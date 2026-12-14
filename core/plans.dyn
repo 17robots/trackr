@@ -1,0 +1,362 @@
+// Unified plan catalog, quotas, and Stripe Cloud billing for Trackr
+// (shared across Hosted Cloud `trackr serve --vaults` and E2EE Sync `trackr relay`).
+//
+// Four tiers:
+//   - free       : $0/mo       | 2 vaults, 3 members/vault, 500 MiB
+//   - pro        : $8/mo       | 10 vaults, 5 members/vault, 10 GiB
+//   - team       : $15/seat/mo | 50 vaults, 25 members/vault, 100 GiB
+//   - enterprise : Custom      | Unlimited vaults & members, 1 TiB+, dedicated option
+//
+// Self-hosted servers leave `enforce_plans` OFF by default so owners never hit
+// artificial limits unless they opt in (TRACKR_ENFORCE_PLANS=1 or Admin toggle).
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub const FreeQuotaBytes: i64 = 500 * 1024 * 1024
+pub const ProQuotaBytes: i64 = 10 * 1024 * 1024 * 1024
+pub const TeamQuotaBytes: i64 = 100 * 1024 * 1024 * 1024
+pub const EnterpriseQuotaBytes: i64 = 1024 * 1024 * 1024 * 1024
+
+pub struct PlanSpec {
+  id: str,
+  name: str,
+  tagline: str,
+  monthly_cents: i64,
+  per_seat: bool,
+  // 0 means unlimited.
+  max_vaults: i64,
+  max_members: i64,
+  quota_bytes: i64,
+  offbox_backups: bool,
+  dedicated_option: bool,
+}
+
+pub struct AccountPlan {
+  user_id: i64,
+  plan: str,
+  seats: i64,
+  quota_bytes: i64,
+  max_vaults: i64,
+  max_members: i64,
+  billing_email: str,
+  stripe_customer_id: str,
+  stripe_sub_id: str,
+  updated_at: str,
+}
+
+pub fn valid_plan(id: str) bool {
+  return bytes.equal(id, "free") ||
+    bytes.equal(id, "pro") ||
+    bytes.equal(id, "team") ||
+    bytes.equal(id, "enterprise")
+}
+
+pub fn normalize_plan_id(raw: str) str {
+  if bytes.equal(raw, "enterprise") || bytes.equal(raw, "Enterprise") { return "enterprise" }
+  if bytes.equal(raw, "team") || bytes.equal(raw, "Team") || bytes.equal(raw, "teams") { return "team" }
+  if bytes.equal(raw, "pro") || bytes.equal(raw, "Pro") { return "pro" }
+  return "free"
+}
+
+pub fn plan_spec(id: str) PlanSpec {
+  if bytes.equal(id, "pro") {
+    return PlanSpec{
+      id: "pro",
+      name: "Pro",
+      tagline: "Personal E2EE Sync & Hosted Cloud",
+      monthly_cents: 800,
+      per_seat: false,
+      max_vaults: 10,
+      max_members: 5,
+      quota_bytes: ProQuotaBytes,
+      offbox_backups: true,
+      dedicated_option: false,
+    }
+  }
+  if bytes.equal(id, "team") {
+    return PlanSpec{
+      id: "team",
+      name: "Team",
+      tagline: "Shared workspaces, automations, audit log & R2 backups",
+      monthly_cents: 1500,
+      per_seat: true,
+      max_vaults: 50,
+      max_members: 25,
+      quota_bytes: TeamQuotaBytes,
+      offbox_backups: true,
+      dedicated_option: false,
+    }
+  }
+  if bytes.equal(id, "enterprise") {
+    return PlanSpec{
+      id: "enterprise",
+      name: "Enterprise",
+      tagline: "Dedicated tenant container, custom domain, SSO & unlimited scale",
+      monthly_cents: 0,
+      per_seat: true,
+      max_vaults: 0,
+      max_members: 0,
+      quota_bytes: EnterpriseQuotaBytes,
+      offbox_backups: true,
+      dedicated_option: true,
+    }
+  }
+  return PlanSpec{
+    id: "free",
+    name: "Free",
+    tagline: "Local-first & self-hosted forever, or starter cloud",
+    monthly_cents: 0,
+    per_seat: false,
+    max_vaults: 2,
+    max_members: 3,
+    quota_bytes: FreeQuotaBytes,
+    offbox_backups: false,
+    dedicated_option: false,
+  }
+}
+
+pub fn plan_rank(id: str) i64 {
+  if bytes.equal(id, "enterprise") { return 3 }
+  if bytes.equal(id, "team") { return 2 }
+  if bytes.equal(id, "pro") { return 1 }
+  return 0
+}
+
+pub fn default_account_plan(user_id: i64) AccountPlan {
+  sp := plan_spec("free")
+  return AccountPlan{
+    user_id: user_id,
+    plan: sp.id,
+    seats: 1,
+    quota_bytes: sp.quota_bytes,
+    max_vaults: sp.max_vaults,
+    max_members: sp.max_members,
+  }
+}
+
+pub fn get_account_plan(arena: *mem.Arena, acc: *Accounts, user_id: i64) AccountPlan {
+  row := orm.one_sql<AccountPlan>(
+    arena,
+    &acc.db,
+    "SELECT user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at FROM account_plans WHERE user_id = {}",
+    user_id,
+  ) catch {
+    return default_account_plan(user_id)
+  }
+  return row
+}
+
+pub fn list_account_plans(arena: *mem.Arena, acc: *Accounts) []AccountPlan!io.IoErr {
+  return try orm.query_sql<AccountPlan>(
+    arena,
+    &acc.db,
+    "SELECT user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at FROM account_plans ORDER BY user_id ASC",
+  )
+}
+
+pub fn set_account_plan(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  user_id: i64,
+  plan_in: str,
+  seats_in: i64,
+  quota_override: i64,
+  vaults_override: i64,
+  members_override: i64,
+  billing_email: str,
+  stripe_customer_id: str,
+  stripe_sub_id: str,
+) AccountPlan!io.IoErr {
+  if !valid_plan(plan_in) { fail .InvalidInput }
+  sp := plan_spec(plan_in)
+  seats := seats_in
+  if seats < 1 { seats = 1 }
+  quota := sp.quota_bytes
+  if quota_override > 0 { quota = quota_override }
+  max_v := sp.max_vaults
+  if vaults_override >= 0 { max_v = vaults_override }
+  max_m := sp.max_members
+  if members_override >= 0 { max_m = members_override }
+  // Team plans scale max members naturally with purchased seats when seats > default.
+  if bytes.equal(plan_in, "team") && members_override < 0 && seats > max_m {
+    max_m = seats
+  }
+  now := now_iso(arena)
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO account_plans (user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, seats = excluded.seats, quota_bytes = excluded.quota_bytes, max_vaults = excluded.max_vaults, max_members = excluded.max_members, billing_email = CASE WHEN excluded.billing_email != '' THEN excluded.billing_email ELSE account_plans.billing_email END, stripe_customer_id = CASE WHEN excluded.stripe_customer_id != '' THEN excluded.stripe_customer_id ELSE account_plans.stripe_customer_id END, stripe_sub_id = CASE WHEN excluded.stripe_sub_id != '' THEN excluded.stripe_sub_id ELSE account_plans.stripe_sub_id END, updated_at = excluded.updated_at",
+    user_id,
+    sp.id,
+    seats,
+    quota,
+    max_v,
+    max_m,
+    bytes.trim(billing_email),
+    bytes.trim(stripe_customer_id),
+    bytes.trim(stripe_sub_id),
+    now,
+  )
+  return get_account_plan(arena, acc, user_id)
+}
+
+pub fn user_owned_vault_count(arena: *mem.Arena, acc: *Accounts, user_id: i64) i64 {
+  rows := orm.query_sql<AccountCountRow>(
+    arena,
+    &acc.db,
+    "SELECT COUNT(*) AS n FROM vault_members WHERE user_id = {} AND role = 'owner'",
+    user_id,
+  ) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].n
+}
+
+pub fn vault_member_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
+  rows := orm.query_sql<AccountCountRow>(
+    arena,
+    &acc.db,
+    "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {}",
+    vault,
+  ) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].n
+}
+
+// Returns the highest-tier plan among a vault's owners (so a Team/Enterprise
+// owner's vault grants its seat & storage quota to all collaborators).
+pub fn vault_owner_plan(arena: *mem.Arena, acc: *Accounts, vault: str) AccountPlan {
+  members := list_members(arena, acc, vault) catch []
+  best := default_account_plan(0)
+  has_owner := false
+  for m in members {
+    if !bytes.equal(m.role, "owner") { continue }
+    p := get_account_plan(arena, acc, m.user_id)
+    if !has_owner || plan_rank(p.plan) > plan_rank(best.plan) ||
+      (plan_rank(p.plan) == plan_rank(best.plan) && p.quota_bytes > best.quota_bytes) {
+      best = p
+      has_owner = true
+    }
+  }
+  return best
+}
+
+pub fn enforce_plans_enabled(arena: *mem.Arena, acc: *Accounts) bool {
+  rows := orm.query_sql<SettingRow>(arena, &acc.db, "SELECT value FROM server_settings WHERE key = 'enforce_plans'") catch []
+  if rows.len == 0 { return false }
+  return bytes.equal(rows[0].value, "1")
+}
+
+pub fn set_enforce_plans(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoErr {
+  val: str = "0"
+  if enabled { val = "1" }
+  _ = try orm.exec_sql(
+    arena,
+    &acc.db,
+    "INSERT INTO server_settings (key, value) VALUES ('enforce_plans', {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    val,
+  )
+}
+
+fn find_user_for_billing(arena: *mem.Arena, acc: *Accounts, username: str, email: str) i64 {
+  if username.len > 0 {
+    u := user_by_name(arena, acc, strings.ascii_lower(arena, username)) catch { break User{} }
+    if u.id > 0 { return u.id }
+  }
+  if email.len > 0 {
+    low := strings.ascii_lower(arena, email)
+    by_plan := orm.query_sql<IdRow>(
+      arena,
+      &acc.db,
+      "SELECT user_id AS id FROM account_plans WHERE LOWER(billing_email) = {} LIMIT 1",
+      low,
+    ) catch []
+    if by_plan.len > 0 { return by_plan[0].id }
+    // Also match direct username == email or username == local-part of email.
+    u := user_by_name(arena, acc, low) catch { break User{} }
+    if u.id > 0 { return u.id }
+    at: usize = 0
+    for at < low.len && low[at] != '@' { at += 1 }
+    if at >= 2 && at < low.len {
+      u2 := user_by_name(arena, acc, low[..at]) catch { break User{} }
+      if u2.id > 0 { return u2.id }
+    }
+  }
+  return 0
+}
+
+fn extract_stripe_plan_and_seats(arena: *mem.Arena, obj: *const json.Value, out_seats: *i64) str {
+  meta := json.object_get(obj, "metadata")
+  raw_plan := bytes.trim(json.get<str>(meta, "plan") catch "")
+  seats := json.get<i64>(obj, "quantity") catch 0
+  if seats <= 0 {
+    seats_str := bytes.trim(json.get<str>(meta, "seats") catch "")
+    if seats_str.len > 0 { seats = parse.value<i64>(seats_str) catch 1 }
+  }
+  if seats <= 0 { seats = 1 }
+  out_seats.* = seats
+  if raw_plan.len > 0 {
+    return normalize_plan_id(strings.ascii_lower(arena, raw_plan))
+  }
+  if seats > 1 { return "team" }
+  return "pro"
+}
+
+// Applies a verified Stripe webhook payload to a Hosted Cloud (`trackr serve --vaults`) account.
+pub fn apply_cloud_stripe_webhook(
+  arena: *mem.Arena,
+  acc: *Accounts,
+  body: str,
+) StripeWebhookResult!io.IoErr {
+  doc := json.parse(arena, body) catch { fail .InvalidInput }
+  ev_type := bytes.trim(json.get<str>(doc, "type") catch "")
+  data := json.object_get(doc, "data")
+  obj := json.object_get(data, "object")
+  email := strings.ascii_lower(arena, extract_stripe_email(obj))
+  meta := json.object_get(obj, "metadata")
+  uname := bytes.trim(json.get<str>(meta, "username") catch "")
+  cust_id := bytes.trim(json.get<str>(obj, "customer") catch "")
+  sub_id := bytes.trim(json.get<str>(obj, "subscription") catch "")
+  if sub_id.len == 0 && bytes.starts_with(ev_type, "customer.subscription.") {
+    sub_id = bytes.trim(json.get<str>(obj, "id") catch "")
+  }
+
+  res := StripeWebhookResult{ event_type: ev_type, email: email }
+  uid := find_user_for_billing(arena, acc, uname, email)
+  if uid <= 0 { return res }
+
+  seats: i64 = 1
+  target_plan := extract_stripe_plan_and_seats(arena, obj, &seats)
+
+  if bytes.equal(ev_type, "checkout.session.completed") {
+    _ = try set_account_plan(arena, acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
+    res.plan = target_plan
+    res.updated = true
+    return res
+  }
+  if bytes.equal(ev_type, "customer.subscription.deleted") {
+    _ = try set_account_plan(arena, acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
+    res.plan = "free"
+    res.updated = true
+    return res
+  }
+  if bytes.equal(ev_type, "customer.subscription.updated") {
+    status := bytes.trim(json.get<str>(obj, "status") catch "")
+    if bytes.equal(status, "active") || bytes.equal(status, "trialing") {
+      _ = try set_account_plan(arena, acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
+      res.plan = target_plan
+      res.updated = true
+    } else if bytes.equal(status, "canceled") || bytes.equal(status, "unpaid") || bytes.equal(status, "past_due") {
+      _ = try set_account_plan(arena, acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
+      res.plan = "free"
+      res.updated = true
+    }
+    return res
+  }
+  return res
+}

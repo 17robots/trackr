@@ -1,0 +1,46 @@
+// Trackr Hosted Cloud / Enterprise — Infrastructure stack for `dam`.
+// Provisions persistent vault storage, optional R2/S3 off-box backup bucket,
+// and custom-domain HTTPS ingress for multi-tenant Cloud or dedicated Enterprise tenants.
+
+name = trackr-cloud-infra
+
+inputs {
+  env {
+    type = string
+    default = prod
+    description = "Deployment environment (staging, prod, enterprise-tenant)"
+  }
+  tenant {
+    type = string
+    default = "shared"
+    description = "Tenant slug ('shared' for multi-tenant Cloud, or customer slug for dedicated Enterprise)"
+  }
+  data_dir {
+    type = string
+    default = "/var/lib/trackr-cloud"
+    description = "Persistent volume storing .trackr vault files and .trackr-server.db"
+  }
+  domain {
+    type = string
+    default = "cloud.trackr.app"
+    description = "Public HTTPS domain (or customer custom domain for Enterprise)"
+  }
+  cloud_port {
+    type = int
+    default = 7331
+  }
+  enforce_plans {
+    type = bool
+    default = true
+  }
+  backup_s3_endpoint {
+    type = string
+    default = ""
+    description = "Cloudflare R2 / S3 endpoint for nightly off-box .trackr backups"
+  }
+  backup_s3_bucket {
+    type = string
+    default = ""
+    description = "R2 / S3 bucket name for off-box backups"
+  }
+}

@@ -54,6 +54,25 @@ pub fn load_relay_s3_config(arena: *mem.Arena) RelayS3Config {
   }
 }
 
+pub fn load_backup_s3_config(arena: *mem.Arena) RelayS3Config {
+  ep := bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_ENDPOINT", ""))
+  if ep.len == 0 {
+    return load_relay_s3_config(arena)
+  }
+  for ep.len > 0 && ep[ep.len - 1] == '/' {
+    ep = ep[..ep.len - 1]
+  }
+  reg := bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_REGION", "auto"))
+  if reg.len == 0 { reg = "auto" }
+  return RelayS3Config{
+    endpoint: ep,
+    bucket: bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_BUCKET", "")),
+    region: reg,
+    access_key: bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_ACCESS_KEY", "")),
+    secret_key: bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_SECRET_KEY", "")),
+  }
+}
+
 pub fn relay_s3_enabled(cfg: *const RelayS3Config) bool {
   return cfg.endpoint.len > 0 && cfg.bucket.len > 0 && cfg.access_key.len > 0 && cfg.secret_key.len > 0
 }
@@ -189,6 +208,25 @@ pub fn s3_sign_request(
     payload_sha256: payload_hash,
     authorization: auth,
   }
+}
+
+pub fn s3_put_object(
+  arena: *mem.Arena,
+  cfg: *const RelayS3Config,
+  key_path: str,
+  data: []const u8,
+) !io.IoErr {
+  uri := strings.format(arena, "/{}/{}", cfg.bucket, key_path)
+  amz_date := format_amz_date(arena, time.realtime_now().seconds)
+  signed := try s3_sign_request(arena, cfg, "PUT", uri, data, amz_date)
+  headers: [4]http.Header = [
+    http.Header{ name: "Authorization", value: signed.authorization },
+    http.Header{ name: "x-amz-date", value: signed.amz_date },
+    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+    http.Header{ name: "Content-Type", value: "application/octet-stream" },
+  ]
+  resp := try http.client_request(arena, signed.url, "PUT", headers[..], data)
+  if resp.status < 200 || resp.status >= 300 { fail .PermissionDenied }
 }
 
 pub fn s3_put_blob(

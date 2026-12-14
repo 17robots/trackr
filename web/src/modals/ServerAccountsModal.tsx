@@ -5,7 +5,55 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { foreignBearerFor, isForeignUrl, saveServerToken, serverCall, type ServerUser, type ServerVault } from "../servers";
 
-export type AccountsTab = "vaults" | "users" | "members" | "invites" | "account";
+export type AccountsTab = "vaults" | "users" | "members" | "invites" | "plans" | "account";
+
+interface PlanSpec {
+  id: "free" | "pro" | "team" | "enterprise";
+  name: string;
+  tagline: string;
+  monthly_cents: number;
+  per_seat: boolean;
+  max_vaults: number;
+  max_members: number;
+  quota_bytes: number;
+  offbox_backups: boolean;
+  dedicated_option: boolean;
+}
+
+interface AccountPlanInfo {
+  user_id: number;
+  plan: "free" | "pro" | "team" | "enterprise";
+  seats: number;
+  quota_bytes: number;
+  max_vaults: number;
+  max_members: number;
+  billing_email: string;
+  updated_at: string;
+}
+
+interface PlansPayload {
+  enforce_plans: boolean;
+  enforce_plans_forced: boolean;
+  stripe_billing: boolean;
+  s3_backups: boolean;
+  vaults_used: number;
+  account_plan: AccountPlanInfo;
+  plans: PlanSpec[];
+  user_plans?: AccountPlanInfo[];
+}
+
+function formatBytesGiB(bytes: number): string {
+  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(0)} TiB`;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(0)} GiB`;
+  return `${Math.round(bytes / (1024 * 1024))} MiB`;
+}
+
+function formatPlanPrice(sp: PlanSpec): string {
+  if (sp.id === "enterprise") return "Custom";
+  if (sp.monthly_cents <= 0) return "$0";
+  const dollars = (sp.monthly_cents / 100).toFixed(0);
+  return sp.per_seat ? `$${dollars}/seat/mo` : `$${dollars}/mo`;
+}
 
 interface ServerApiKey {
   name: string;
@@ -93,6 +141,9 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const [invites, setInvites] = createSignal<ServerInvite[]>([]);
   const [allowSignup, setAllowSignup] = createSignal(false);
   const [allowSignupForced, setAllowSignupForced] = createSignal(false);
+  const [plansData, setPlansData] = createSignal<PlansPayload | null>(null);
+  const [offboxBusy, setOffboxBusy] = createSignal(false);
+  const [planSeatDraft, setPlanSeatDraft] = createSignal<Record<number, string>>({});
   const [inviteVault, setInviteVault] = createSignal("");
   const [inviteRole, setInviteRole] = createSignal("editor");
   const [inviteUses, setInviteUses] = createSignal("1");
@@ -245,12 +296,51 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     );
   };
 
+  const loadPlans = () =>
+    call<PlansPayload>("GET", "/api/v1/plans")
+      .then((r) => setPlansData(r))
+      .catch(() => {});
+
+  const toggleEnforcePlans = (next: boolean) =>
+    attempt(async () => {
+      await call("PATCH", "/api/v1/server/settings", { enforce_plans: next });
+      setNotice(next ? "Plan quotas enabled for vaults & members." : "Plan quotas disabled (unrestricted self-host mode).");
+      await loadPlans();
+    });
+
+  const assignUserPlan = (userId: number, plan: string, seatsRaw?: string) =>
+    attempt(async () => {
+      const seats = Math.max(1, Number.parseInt(seatsRaw || "1", 10) || 1);
+      await call("PATCH", `/api/v1/users/${userId}/plan`, { plan, seats });
+      setNotice(`Updated plan to ${plan.toUpperCase()} (${seats} ${seats === 1 ? "seat" : "seats"}).`);
+      await loadPlans();
+    });
+
+  const runOffboxBackup = () =>
+    attempt(async () => {
+      setOffboxBusy(true);
+      try {
+        const res = await call<{ s3_enabled: boolean; uploaded: number; failed: number; date?: string }>(
+          "POST",
+          "/api/v1/server/backup-offbox",
+        );
+        if (!res.s3_enabled) {
+          setNotice("Off-box S3/R2 backups are not configured (set TRACKR_BACKUP_S3_* env vars).");
+        } else {
+          setNotice(`Off-box backup complete: ${res.uploaded} uploaded, ${res.failed} failed (${res.date ?? "today"}).`);
+        }
+      } finally {
+        setOffboxBusy(false);
+      }
+    });
+
   onSettled(() => {
     void loadMe();
     void loadUsers();
     void loadInvites();
     void loadVaults();
     void loadMembers();
+    void loadPlans();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -489,6 +579,9 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               Members of {props.vault.title}
             </button>
           </Show>
+          <button type="button" class={tab() === "plans" ? "btn compact primary" : "btn compact"} data-tab="plans" onClick={() => setTab("plans")}>
+            Plans &amp; Billing
+          </button>
           <button type="button" class={tab() === "account" ? "btn compact primary" : "btn compact"} data-tab="account" onClick={() => setTab("account")}>
             My Account
           </button>
@@ -1141,6 +1234,165 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                 </For>
               </tbody>
             </table>
+          </Show>
+        </Show>
+
+        <Show when={tab() === "plans"}>
+          <Show
+            when={plansData()}
+            fallback={<div class="muted" style="padding: 16px; font-size: 13px">Loading plans…</div>}
+          >
+            {(pd) => {
+              const myPlan = () => pd().account_plan;
+              const userPlanById = () => {
+                const m = new Map<number, AccountPlanInfo>();
+                for (const p of pd().user_plans ?? []) m.set(p.user_id, p);
+                return m;
+              };
+              return (
+                <div class="plans-panel">
+                  <div class="plans-summary-bar">
+                    <div>
+                      <div class="plans-current-badge">
+                        Current plan: <strong>{myPlan().plan.toUpperCase()}</strong>
+                        <Show when={myPlan().seats > 1}>
+                          <span> · {myPlan().seats} seats</span>
+                        </Show>
+                      </div>
+                      <div class="muted" style="font-size: 12px; margin-top: 3px">
+                        Vaults owned: <strong>{pd().vaults_used}</strong> /{" "}
+                        {myPlan().max_vaults > 0 ? myPlan().max_vaults : "Unlimited"} · Members/vault:{" "}
+                        {myPlan().max_members > 0 ? myPlan().max_members : "Unlimited"} · Storage:{" "}
+                        {formatBytesGiB(myPlan().quota_bytes)}
+                      </div>
+                    </div>
+                    <div class="plans-status-pills">
+                      <span class={pd().enforce_plans ? "plans-pill is-on" : "plans-pill"}>
+                        {pd().enforce_plans ? "Quotas Enforced" : "Self-Host (Unrestricted)"}
+                      </span>
+                      <span class={pd().stripe_billing ? "plans-pill is-on" : "plans-pill"}>
+                        {pd().stripe_billing ? "Stripe Active" : "Stripe Off"}
+                      </span>
+                      <span class={pd().s3_backups ? "plans-pill is-on" : "plans-pill"}>
+                        {pd().s3_backups ? "R2/S3 Backups On" : "Local Backups Only"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="plans-tier-grid">
+                    <For each={pd().plans}>
+                      {(sp) => (
+                        <div class={myPlan().plan === sp.id ? "plan-tier-card is-current" : "plan-tier-card"}>
+                          <div class="plan-tier-head">
+                            <strong>{sp.name}</strong>
+                            <span class="plan-tier-price">{formatPlanPrice(sp)}</span>
+                          </div>
+                          <div class="muted" style="font-size: 11.5px; min-height: 30px">{sp.tagline}</div>
+                          <ul class="plan-tier-list">
+                            <li>{sp.max_vaults > 0 ? `Up to ${sp.max_vaults} vaults` : "Unlimited vaults"}</li>
+                            <li>{sp.max_members > 0 ? `Up to ${sp.max_members} members / vault` : "Unlimited team seats"}</li>
+                            <li>{formatBytesGiB(sp.quota_bytes)} storage quota</li>
+                            <li>{sp.offbox_backups ? "Nightly S3 / R2 off-box backups" : "Local daily backups"}</li>
+                            <Show when={sp.dedicated_option}>
+                              <li>Dedicated tenant container &amp; custom domain</li>
+                            </Show>
+                          </ul>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+
+                  <Show when={props.isAdmin}>
+                    <div class="accounts-section-title" style="margin-top: 14px">
+                      Cloud Host Controls
+                    </div>
+                    <div class="plans-admin-controls">
+                      <label class="accounts-flag-label" style="cursor: pointer">
+                        <input
+                          type="checkbox"
+                          checked={pd().enforce_plans}
+                          disabled={pd().enforce_plans_forced}
+                          onChange={(e) => void toggleEnforcePlans(e.currentTarget.checked)}
+                        />
+                        <span>
+                          Enforce plan vault &amp; member limits (HTTP 402 on over-quota)
+                          <Show when={pd().enforce_plans_forced}>
+                            <span class="muted"> (forced by TRACKR_ENFORCE_PLANS=1)</span>
+                          </Show>
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        disabled={offboxBusy()}
+                        onClick={() => void runOffboxBackup()}
+                      >
+                        {offboxBusy() ? "Uploading…" : "☁ Backup All Vaults to S3/R2"}
+                      </button>
+                    </div>
+
+                    <div class="accounts-section-title" style="margin-top: 14px">
+                      Account Plans &amp; Seats ({users().length})
+                    </div>
+                    <table class="data-table accounts-table">
+                      <thead>
+                        <tr>
+                          <th>User</th>
+                          <th>Plan</th>
+                          <th>Seats</th>
+                          <th>Limits</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={users()}>
+                          {(u) => {
+                            const ap = () => userPlanById().get(u.id);
+                            const curPlan = () => ap()?.plan ?? "free";
+                            const curSeats = () => planSeatDraft()[u.id] ?? String(ap()?.seats ?? 1);
+                            return (
+                              <tr data-plan-user={u.username}>
+                                <td class="accounts-name">{u.username}</td>
+                                <td>
+                                  <select
+                                    class="input compact"
+                                    value={curPlan()}
+                                    onChange={(e) => void assignUserPlan(u.id, e.currentTarget.value, curSeats())}
+                                  >
+                                    <option value="free">Free ($0)</option>
+                                    <option value="pro">Pro ($8/mo)</option>
+                                    <option value="team">Team ($15/seat)</option>
+                                    <option value="enterprise">Enterprise (Custom)</option>
+                                  </select>
+                                </td>
+                                <td>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    max="500"
+                                    class="input compact"
+                                    style="width: 68px"
+                                    value={curSeats()}
+                                    onInput={(e) =>
+                                      setPlanSeatDraft((prev) => ({ ...prev, [u.id]: e.currentTarget.value }))
+                                    }
+                                    onBlur={() => void assignUserPlan(u.id, curPlan(), curSeats())}
+                                  />
+                                </td>
+                                <td class="muted" style="font-size: 11.5px">
+                                  {(ap()?.max_vaults ?? 2) > 0 ? `${ap()?.max_vaults ?? 2}v` : "∞v"} ·{" "}
+                                  {(ap()?.max_members ?? 3) > 0 ? `${ap()?.max_members ?? 3}m` : "∞m"} ·{" "}
+                                  {formatBytesGiB(ap()?.quota_bytes ?? 524288000)}
+                                </td>
+                              </tr>
+                            );
+                          }}
+                        </For>
+                      </tbody>
+                    </table>
+                  </Show>
+                </div>
+              );
+            }}
           </Show>
         </Show>
 

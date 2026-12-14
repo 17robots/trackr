@@ -90,9 +90,13 @@ pub fn apply_stripe_webhook_event(
   res := StripeWebhookResult{ event_type: ev_type, email: email }
   if email.len == 0 { return res }
 
+  seats: i64 = 1
+  target_plan := extract_stripe_plan_and_seats(arena, obj, &seats)
+  target_quota := plan_spec(target_plan).quota_bytes
+
   if bytes.equal(ev_type, "checkout.session.completed") {
-    try relay_set_account_plan(arena, st, email, "pro", ProRelayQuotaBytes)
-    res.plan = "pro"
+    try relay_set_account_plan(arena, st, email, target_plan, target_quota)
+    res.plan = target_plan
     res.updated = true
     return res
   }
@@ -105,8 +109,8 @@ pub fn apply_stripe_webhook_event(
   if bytes.equal(ev_type, "customer.subscription.updated") {
     status := bytes.trim(json.get<str>(obj, "status") catch "")
     if bytes.equal(status, "active") || bytes.equal(status, "trialing") {
-      try relay_set_account_plan(arena, st, email, "pro", ProRelayQuotaBytes)
-      res.plan = "pro"
+      try relay_set_account_plan(arena, st, email, target_plan, target_quota)
+      res.plan = target_plan
       res.updated = true
     } else if bytes.equal(status, "canceled") || bytes.equal(status, "unpaid") || bytes.equal(status, "past_due") {
       try relay_set_account_plan(arena, st, email, "free", DefaultRelayQuotaBytes)

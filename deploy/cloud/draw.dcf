@@ -1,0 +1,37 @@
+// Trackr Hosted Cloud / Enterprise — OCI image recipe for `draw`.
+// Build with: draw build deploy/cloud/draw.dcf (after `just build-web && just build`).
+
+name = trackr-cloud
+target = oci
+tags = ["localhost/trackr-cloud:latest"]
+context = "../.."
+output_dcf = "./.draw/trackr_cloud_artifact.dcf"
+
+stages = [
+  {
+    name = runtime
+    from = "docker.io/library/debian:bookworm-slim"
+    workdir = /var/lib/trackr-cloud
+    run = [
+      "apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates && rm -rf /var/lib/trackr-cloud-tmp /var/lib/apt/lists/*"
+    ]
+    copy = [
+      { src = "build/trackr", dst = "/usr/local/bin/trackr" }
+    ]
+    env {
+      TRACKR_ENFORCE_PLANS = "1"
+    }
+    expose = [7331]
+    cmd = [
+      "/usr/local/bin/trackr",
+      "serve",
+      "--vaults",
+      "/var/lib/trackr-cloud/vaults",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "7331",
+      "--allow-signup"
+    ]
+  }
+]

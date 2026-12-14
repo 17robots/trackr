@@ -27,13 +27,14 @@ use "std/console"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
+use "std/process"
 use "std/sync"
 use "std/thread"
 use "std/time"
 use core "../core"
 use vaultname "../core/vaultname"
 
-const MaxVaults: usize = 64
+const MaxVaults: usize = 512
 
 // One open vault. app and table live here for the whole run, so their
 // addresses stay valid for the workers that hold them; a removed copy keeps
@@ -243,6 +244,29 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
     if creator.can_create_vaults == 0 && creator.is_admin == 0 {
       try send_json(res, 403, "{\"error\":\"this account may not create vaults; an admin can allow it\"}")
       return
+    }
+    if creator.is_admin == 0 && enforce_plans_effective(arena) {
+      sync.lock(&accounts_lock)
+      cplan := core.get_account_plan(arena, accounts, creator.id)
+      owned := core.user_owned_vault_count(arena, accounts, creator.id)
+      sync.unlock(&accounts_lock)
+      if cplan.max_vaults > 0 && owned >= cplan.max_vaults {
+        try send_json(
+          res,
+          402,
+          strings.format(
+            arena,
+            "{{\"error\":\"Vault limit reached ({}/{}) on {} plan. Upgrade to Pro, Team, or Enterprise for more vaults.\",\"code\":\"plan_vault_limit\",\"plan\":\"{}\",\"limit\":{},\"current\":{}}}",
+            owned,
+            cplan.max_vaults,
+            cplan.plan,
+            cplan.plan,
+            cplan.max_vaults,
+            owned,
+          ),
+        )
+        return
+      }
     }
   } else if exposed {
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
@@ -888,6 +912,64 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   try handle_fallback(res, req, &vault_host.slots[0].app)
 }
 
+// Uploads a consistent SQLite snapshot of every open vault to S3 / Cloudflare R2
+// under `backups/<vault>/<YYYY-MM-DD>.trackr` when TRACKR_BACKUP_S3_* (or TRACKR_RELAY_S3_*) is set.
+fn handle_offbox_backup_all(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
+  if user.is_admin == 0 {
+    try send_json(res, 403, "{\"error\":\"only admins run off-box backups\"}")
+    return
+  }
+  s3_cfg := core.load_backup_s3_config(arena)
+  if !core.relay_s3_enabled(&s3_cfg) {
+    try send_json(res, 200, "{\"s3_enabled\":false,\"uploaded\":0,\"failed\":0}")
+    return
+  }
+  dt := time.date_time(time.realtime_now(), 0)
+  iso := time.format_iso8601(arena, &dt)
+  day_str := iso
+  if day_str.len >= 10 { day_str = day_str[..10] }
+
+  sync.lock(&vault_host.lock)
+  count := vault_host.count
+  sync.unlock(&vault_host.lock)
+  uploaded: i64 = 0
+  failed: i64 = 0
+  for i in 0..count {
+    slot := &vault_host.slots[i]
+    if slot.removed { continue }
+    sub := mem.arena_alloc(0)
+    sync.lock(&slot.app.lock)
+    snap := core.create_backup(sub, slot.app.engine, BackupsKept) catch {
+      sync.unlock(&slot.app.lock)
+      mem.arena_release(sub)
+      failed += 1
+      continue
+    }
+    sync.unlock(&slot.app.lock)
+    data := fs.read_all(sub, snap.path, 256 * mem.MiB) catch {
+      mem.arena_release(sub)
+      failed += 1
+      continue
+    }
+    key := strings.format(sub, "backups/{}/{}.trackr", slot.name, day_str)
+    core.s3_put_object(sub, &s3_cfg, key, data) catch {
+      mem.arena_release(sub)
+      failed += 1
+      continue
+    }
+    uploaded += 1
+    mem.arena_release(sub)
+  }
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "s3_enabled", true)
+  json.field(&w, "uploaded", uploaded)
+  json.field(&w, "failed", failed)
+  json.field(&w, "date", day_str)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
 fn vault_memory_trimmer(_host: *VaultHost) {
   for {
     time.sleep(300 * time.Second)
@@ -921,6 +1003,10 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   // Accounts guard the vaults here, not each vault's own access tokens.
   exposed = require_login
   require_login = false
+  ep_env := bytes.trim(process.environment_or(arena, "TRACKR_ENFORCE_PLANS", ""))
+  if bytes.equal(ep_env, "1") || bytes.equal(ep_env, "true") {
+    enforce_plans_flag = true
+  }
 
   try fs.make_directory_all(dir)
   accounts = try core.open_accounts(arena, strings.format(arena, "{}/.trackr-server.db", dir))

@@ -39,6 +39,7 @@ use "std/console"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
+use "std/process"
 use "std/sync"
 use "std/time"
 use random "std/crypto/random"
@@ -54,8 +55,18 @@ accounts_lock: sync.Mutex
 exposed: bool
 // Set by --allow-signup on CLI; OR'd with the persisted DB setting.
 pub allow_signup_flag: bool
+// Set by TRACKR_ENFORCE_PLANS=1; OR'd with persisted DB setting (off by default for self-hosters).
+pub enforce_plans_flag: bool
 setup_code_buf: [16]u8
 setup_code_len: usize
+
+fn enforce_plans_effective(arena: *mem.Arena) bool {
+  if enforce_plans_flag { return true }
+  if accounts == nil { return false }
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+  return core.enforce_plans_enabled(arena, accounts)
+}
 
 fn open_signup_effective(arena: *mem.Arena) bool {
   if allow_signup_flag { return true }
@@ -547,18 +558,135 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, arena: 
     return
   }
   body := body_json(arena, req)
-  allow := body_bool(body, "allow_signup")
+  has_allow := json.is_bool(json.object_get(body, "allow_signup"))
+  has_enforce := json.is_bool(json.object_get(body, "enforce_plans"))
   sync.lock(&accounts_lock)
-  core.set_open_signup(arena, accounts, allow) catch {
+  if has_allow {
+    core.set_open_signup(arena, accounts, body_bool(body, "allow_signup")) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
+      return
+    }
+  }
+  if has_enforce {
+    core.set_enforce_plans(arena, accounts, body_bool(body, "enforce_plans")) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
+      return
+    }
+  }
+  allow_now := allow_signup_flag || core.open_signup_enabled(arena, accounts)
+  enforce_now := enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)
+  sync.unlock(&accounts_lock)
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "allow_signup", allow_now)
+  json.field(&w, "allow_signup_forced", allow_signup_flag)
+  json.field(&w, "enforce_plans", enforce_now)
+  json.field(&w, "enforce_plans_forced", enforce_plans_flag)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn write_plan_spec(w: *json.Writer, sp: core.PlanSpec) {
+  json.object_begin(w)
+  json.field(w, "id", sp.id)
+  json.field(w, "name", sp.name)
+  json.field(w, "tagline", sp.tagline)
+  json.field(w, "monthly_cents", sp.monthly_cents)
+  json.field(w, "per_seat", sp.per_seat)
+  json.field(w, "max_vaults", sp.max_vaults)
+  json.field(w, "max_members", sp.max_members)
+  json.field(w, "quota_bytes", sp.quota_bytes)
+  json.field(w, "offbox_backups", sp.offbox_backups)
+  json.field(w, "dedicated_option", sp.dedicated_option)
+  json.object_end(w)
+}
+
+fn write_account_plan(w: *json.Writer, p: core.AccountPlan) {
+  json.object_begin(w)
+  json.field(w, "user_id", p.user_id)
+  json.field(w, "plan", p.plan)
+  json.field(w, "seats", p.seats)
+  json.field(w, "quota_bytes", p.quota_bytes)
+  json.field(w, "max_vaults", p.max_vaults)
+  json.field(w, "max_members", p.max_members)
+  json.field(w, "billing_email", p.billing_email)
+  json.field(w, "updated_at", p.updated_at)
+  json.object_end(w)
+}
+
+fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
+  stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  s3_cfg := core.load_backup_s3_config(arena)
+  s3_on := core.relay_s3_enabled(&s3_cfg)
+
+  sync.lock(&accounts_lock)
+  my_plan := core.get_account_plan(arena, accounts, user.id)
+  my_vaults := core.user_owned_vault_count(arena, accounts, user.id)
+  enforced := enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)
+  all_plans: []core.AccountPlan
+  if user.is_admin != 0 {
+    all_plans = core.list_account_plans(arena, accounts) catch []
+  }
+  sync.unlock(&accounts_lock)
+
+  w := json.writer(mem.push_bytes(arena, 8192 + all_plans.len * 384))
+  json.object_begin(&w)
+  json.field(&w, "enforce_plans", enforced)
+  json.field(&w, "enforce_plans_forced", enforce_plans_flag)
+  json.field(&w, "stripe_billing", stripe_sec.len > 0)
+  json.field(&w, "s3_backups", s3_on)
+  json.field(&w, "vaults_used", my_vaults)
+  json.key(&w, "account_plan")
+  write_account_plan(&w, my_plan)
+
+  json.key(&w, "plans")
+  json.array_begin(&w)
+  write_plan_spec(&w, core.plan_spec("free"))
+  write_plan_spec(&w, core.plan_spec("pro"))
+  write_plan_spec(&w, core.plan_spec("team"))
+  write_plan_spec(&w, core.plan_spec("enterprise"))
+  json.array_end(&w)
+
+  if user.is_admin != 0 {
+    json.key(&w, "user_plans")
+    json.array_begin(&w)
+    for ap in all_plans {
+      write_account_plan(&w, ap)
+    }
+    json.array_end(&w)
+  }
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+  stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  if stripe_sec.len == 0 {
+    try send_json(res, 503, "{\"error\":\"stripe webhook secret is not configured\"}")
+    return
+  }
+  sig := http.header(req.raw[..req.header_length], "Stripe-Signature") catch ""
+  now := time.realtime_now().seconds
+  if !core.verify_stripe_signature(arena, stripe_sec, sig, req.body, now) {
+    try send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  outcome := core.apply_cloud_stripe_webhook(arena, accounts, req.body) catch {
     sync.unlock(&accounts_lock)
-    try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
+    try send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
     return
   }
   sync.unlock(&accounts_lock)
-  w := json.writer(mem.push_bytes(arena, 128))
+  w := json.writer(mem.push_bytes(arena, 512))
   json.object_begin(&w)
-  json.field(&w, "allow_signup", allow_signup_flag || allow)
-  json.field(&w, "allow_signup_forced", allow_signup_flag)
+  json.field(&w, "received", true)
+  json.field(&w, "event_type", outcome.event_type)
+  json.field(&w, "email", outcome.email)
+  json.field(&w, "plan", outcome.plan)
+  json.field(&w, "updated", outcome.updated)
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
@@ -794,6 +922,35 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     return
   }
   tail := seg[end..]
+  if bytes.equal(tail, "/plan") && bytes.equal(req.method, "PATCH") {
+    body := body_json(arena, req)
+    plan_id := bytes.trim(json.get<str>(body, "plan") catch "free")
+    seats := json.get<i64>(body, "seats") catch 1
+    quota_ov := json.get<i64>(body, "quota_bytes") catch 0
+    vaults_ov := json.get<i64>(body, "max_vaults") catch -1
+    members_ov := json.get<i64>(body, "max_members") catch -1
+    b_email := bytes.trim(json.get<str>(body, "billing_email") catch "")
+    updated := core.set_account_plan(
+      arena,
+      accounts,
+      target.id,
+      plan_id,
+      seats,
+      quota_ov,
+      vaults_ov,
+      members_ov,
+      b_email,
+      "",
+      "",
+    ) catch {
+      try send_json(res, 400, "{\"error\":\"plan must be free, pro, team, or enterprise\"}")
+      return
+    }
+    w := json.writer(mem.push_bytes(arena, 512))
+    write_account_plan(&w, updated)
+    try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+    return
+  }
   if bytes.equal(tail, "/password") && bytes.equal(req.method, "POST") {
     core.set_password(arena, accounts, target.id, json.get<str>(body_json(arena, req), "password") catch "") catch {
       try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
@@ -845,7 +1002,29 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
       return
     }
     role := json.get<str>(body, "role") catch "editor"
-    if bytes.equal(core.vault_role(arena, accounts, vault, who.id), "owner") && !bytes.equal(role, "owner") && core.owner_count(arena, accounts, vault) <= 1 {
+    existing_role := core.vault_role(arena, accounts, vault, who.id)
+    if existing_role.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)) {
+      vplan := core.vault_owner_plan(arena, accounts, vault)
+      cur_members := core.vault_member_count(arena, accounts, vault)
+      if vplan.max_members > 0 && cur_members >= vplan.max_members {
+        try send_json(
+          res,
+          402,
+          strings.format(
+            arena,
+            "{{\"error\":\"Vault member limit reached ({}/{}) on {} plan. Upgrade to Team or Enterprise for more seats.\",\"code\":\"plan_member_limit\",\"plan\":\"{}\",\"limit\":{},\"current\":{}}}",
+            cur_members,
+            vplan.max_members,
+            vplan.plan,
+            vplan.plan,
+            vplan.max_members,
+            cur_members,
+          ),
+        )
+        return
+      }
+    }
+    if bytes.equal(existing_role, "owner") && !bytes.equal(role, "owner") && core.owner_count(arena, accounts, vault) <= 1 {
       try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
       return
     }
@@ -905,9 +1084,14 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
     try handle_adopt_session(res, req, arena)
     return true
   }
+  if bytes.equal(path, "/api/v1/webhooks/stripe") && bytes.equal(req.method, "POST") {
+    try handle_cloud_stripe_webhook(res, req, arena)
+    return true
+  }
   signed_in := bytes.starts_with(path, "/api/v1/auth/") || bytes.starts_with(path, "/api/v1/users") ||
     bytes.equal(path, "/api/v1/invites") || bytes.starts_with(path, "/api/v1/invites/") ||
-    bytes.equal(path, "/api/v1/server/settings") ||
+    bytes.equal(path, "/api/v1/server/settings") || bytes.equal(path, "/api/v1/server/backup-offbox") ||
+    bytes.equal(path, "/api/v1/plans") ||
     (bytes.starts_with(path, "/api/v1/vaults/") && bytes.contains(path, "/members"))
   if !signed_in { return false }
   user := request_user(arena, req)
@@ -941,6 +1125,14 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   if bytes.equal(path, "/api/v1/server/settings") {
     try handle_server_settings(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/plans") && bytes.equal(req.method, "GET") {
+    try handle_plans(res, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/server/backup-offbox") && bytes.equal(req.method, "POST") {
+    try handle_offbox_backup_all(res, arena, user)
     return true
   }
   // /api/v1/vaults/NAME/members[/ID]

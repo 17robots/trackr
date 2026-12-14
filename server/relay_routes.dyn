@@ -674,9 +674,20 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
   try relay_send_json(res, 200, json.finish(&w) catch "{}")
 }
 
-fn handle_relay_fallback(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  _ = req
-  _ = app
+fn handle_relay_fallback(res: *http.Response, req: *const http.Request, _app: *RelayApp) !io.IoErr {
+  if bytes.starts_with(req.path, "/relay/") || (!bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD")) {
+    try relay_send_json(res, 404, "{\"error\":\"relay route not found\"}")
+    return
+  }
+  // Serve the embedded Trackr PWA right from the Relay origin so mobile/browser
+  // users can open https://sync.yourdomain.com directly without separate static hosting.
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  path := req.path
+  if path.len == 0 || bytes.equal(path, "/") { path = "/index.html" }
+  immutable := bytes.starts_with(path, "/assets/")
+  if try try_serve_embedded_ui(res, req, arena, path, immutable) { return }
+  if try try_serve_embedded_ui(res, req, arena, "/index.html", false) { return }
   try relay_send_json(res, 404, "{\"error\":\"relay route not found\"}")
 }
 
