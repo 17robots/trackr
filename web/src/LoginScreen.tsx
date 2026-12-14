@@ -9,6 +9,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import {
   oauthStartUrl,
+  saveServerToken,
   takeAuthFeedbackFromHash,
   takeInviteFromHash,
   type PublicAuthProvider,
@@ -150,8 +151,11 @@ export function LoginScreen(props: { kind: LoginKind }) {
           setBusy(false);
           return;
         }
+        const reply = (await res.json().catch(() => ({}))) as { token?: string; vault_path?: string };
+        if (props.kind === "account" && reply.token) {
+          saveServerToken(window.location.origin, reply.token);
+        }
         if (isRegister()) {
-          const reply = (await res.json().catch(() => ({}))) as { vault_path?: string };
           window.location.assign(reply.vault_path || "/");
         } else {
           window.location.reload();

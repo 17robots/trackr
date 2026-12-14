@@ -262,7 +262,7 @@ fn send_session(res: *http.Response, arena: *mem.Arena, user: core.User, token: 
     path: "/",
     max_age: 365 * 86400,
     http_only: true,
-    same_site: .Strict,
+    same_site: .Lax,
   })
 }
 
@@ -518,7 +518,7 @@ fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Ar
     path: "/",
     max_age: 365 * 86400,
     http_only: true,
-    same_site: .Strict,
+    same_site: .Lax,
   })
 }
 
@@ -807,7 +807,7 @@ fn handle_account_logout(res: *http.Response, req: *const http.Request, arena: *
     core.end_session(arena, accounts, t)
     sync.unlock(&accounts_lock)
   }
-  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Strict })
+  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Lax })
 }
 
 // The receiving end of the switcher's handoff: a page opened with

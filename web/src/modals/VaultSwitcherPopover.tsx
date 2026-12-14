@@ -227,6 +227,7 @@ function ServerGroup(props: ServerGroupProps) {
 
   async function signOut() {
     if (props.current) {
+      saveServerToken(window.location.origin, "");
       await fetch("/api/v1/auth/logout", { method: "POST" }).catch(() => undefined);
       window.location.reload();
       return;

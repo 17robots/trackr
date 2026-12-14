@@ -2,7 +2,7 @@ import { render } from "@solidjs/web";
 import { App } from "./App";
 import { type LoginKind, LoginScreen } from "./LoginScreen";
 import "./styles.css";
-import { serverLabel, serverOrigin, takeHandoff } from "./servers";
+import { foreignBearerFor, saveServerToken, serverLabel, serverOrigin, takeHandoff } from "./servers";
 import { pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
 
 function markNoPasswordManager(el: Element) {
@@ -163,7 +163,24 @@ async function adoptHandoff() {
 /** Which login this server wants first, or null when the app may open. */
 async function needsLogin(): Promise<LoginKind | null> {
   try {
-    const res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
+    let res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
+    if (res.status === 401) {
+      // If the browser/WebView/PWA cleared its session cookie across restarts,
+      // silently restore it from this origin's saved session token before prompting.
+      const saved = foreignBearerFor(window.location.origin);
+      if (saved && saved.startsWith("trs_")) {
+        const adopted = await fetch("/api/v1/auth/session", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${saved}` },
+        }).catch(() => null);
+        if (adopted?.ok) {
+          res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
+          if (res.status !== 401) return null;
+        } else if (adopted && adopted.status === 401) {
+          saveServerToken(window.location.origin, "");
+        }
+      }
+    }
     if (res.status !== 401) return null;
     const body = (await res.json().catch(() => ({}))) as { login?: unknown };
     if (body.login === "account" || body.login === "setup") return body.login;

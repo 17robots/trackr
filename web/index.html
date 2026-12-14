@@ -12,6 +12,18 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Trackr</title>
+    <style>html,body,#root{margin:0;height:100%;background:#191919;color:rgba(255,255,255,.88)}</style>
+    <script>
+      try {
+        var t = localStorage.getItem("trackr.theme.v2") || "notion";
+        document.documentElement.dataset.theme = t;
+        var bgs = { notion:"#191919", "notion-light":"#ffffff", graphite:"#111110", nordic:"#0d1114", rosepine:"#13111c", paper:"#f5f2eb" };
+        var bg = bgs[t] || "#191919";
+        document.documentElement.style.backgroundColor = bg;
+        var tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) tc.setAttribute("content", bg);
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

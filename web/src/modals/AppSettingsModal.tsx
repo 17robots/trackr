@@ -619,6 +619,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   }
 
   async function logOutCurrentServer() {
+    saveServerToken(window.location.origin, "");
     await fetch("/api/v1/auth/logout", { method: "POST" }).catch(() => undefined);
     window.location.reload();
   }

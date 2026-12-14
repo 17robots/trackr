@@ -28,12 +28,37 @@ extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
 extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
 extern fn object_ref "g_object_ref"(object: rawptr) rawptr
 extern fn object_unref "g_object_unref"(object: rawptr)
+struct GdkRGBA {
+  red: f64,
+  green: f64,
+  blue: f64,
+  alpha: f64,
+}
+
 extern fn web_view_new "webkit_web_view_new"() rawptr
 extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: c.string)
 extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: c.string, base_uri: c.string)
 extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
+extern fn web_view_set_background_color "webkit_web_view_set_background_color"(view: rawptr, rgba: *const GdkRGBA)
+extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
+extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"(ctx: rawptr) rawptr
+extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: c.string, storage: c.int)
 extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
 extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
+
+fn platform_cookie_path(arena: *mem.Arena) str {
+  data := process.environment_or(arena, "XDG_DATA_HOME", "")
+  base: str = ""
+  if data.len > 0 && data[0] == '/' {
+    base = strings.format(arena, "{}/trackr", trimmed_slashes(data))
+  } else {
+    home := process.environment_or(arena, "HOME", "")
+    if home.len == 0 { return "" }
+    base = strings.format(arena, "{}/.local/share/trackr", trimmed_slashes(home))
+  }
+  fs.make_directory_all(base) catch { return "" }
+  return strings.format(arena, "{}/cookies.sqlite", base)
+}
 
 fn platform_self_exe(arena: *mem.Arena, argv0: str) str {
   exe: str = fs.read_link(arena, "/proc/self/exe") catch ""
@@ -69,7 +94,23 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   window_set_title(window, c.string_from_bytes(arena, "Trackr") catch nil)
   window_set_icon_name(window, c.string_from_bytes(arena, "trackr") catch nil)
   window_set_default_size(window, 1280, 820)
+  // Persist session cookies to SQLite across desktop app restarts so signed-in
+  // users stay logged in when reopening Trackr.
+  cookie_path := platform_cookie_path(arena)
+  if cookie_path.len > 0 {
+    ctx := web_context_get_default()
+    if ctx != nil {
+      cm := web_context_get_cookie_manager(ctx)
+      if cm != nil {
+        // 1 == WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
+        cookie_manager_set_persistent_storage(cm, c.string_from_bytes(arena, cookie_path) catch nil, 1)
+      }
+    }
+  }
   view := web_view_new()
+  // Paint dark background immediately before HTML/CSS loads to eliminate startup white flash.
+  bg := GdkRGBA{ red: 0.098, green: 0.098, blue: 0.098, alpha: 1.0 }
+  web_view_set_background_color(view, &bg)
   settings := web_view_settings(view)
   settings_clipboard(settings, 1)
   if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
