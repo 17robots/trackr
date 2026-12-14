@@ -280,6 +280,7 @@ export interface AppSettingsModalProps {
   onListRelayDevices?: () => Promise<RelayDeviceInfo[]>;
   onRevokeRelayDevice?: (deviceId: number) => Promise<void>;
   onCompactRelay?: () => Promise<{ through_seq: number; pruned: number }>;
+  onOpenDirectRelay?: (input: RelayConnectInput) => Promise<void>;
   onCreateBackup?: () => Promise<BackupInfo | null>;
   onDownloadBackup?: (filename: string) => Promise<void>;
   onOpenImport?: (source?: "obsidian" | "notion") => void;
@@ -840,13 +841,13 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
-        <Show when={props.connected && props.onConnectRelay}>
+        <Show when={(props.connected && props.onConnectRelay) || props.onOpenDirectRelay}>
           <div class="field" style="margin-top: 10px">
             <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
               <span>Encrypted Cloud Sync (E2EE Relay)</span>
               <span class="muted" style="font-size: 11px; font-weight: 400">
                 {relayStatus()?.enabled
-                  ? `Active · Device #${relayStatus()!.device_id}`
+                  ? `${props.activeUrl.startsWith("relay://") ? "Direct Offline-First" : "Active"} · Device #${relayStatus()!.device_id}`
                   : "Off"}
               </span>
             </label>
@@ -935,7 +936,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                             onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
                             style="flex: 1; font-family: var(--mono); font-size: 12px"
                           />
-                          <Show when={props.onListRelayVaults}>
+                          <Show when={props.onListRelayVaults || props.onOpenDirectRelay}>
                             <button
                               type="button"
                               class="btn compact"
@@ -945,12 +946,20 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                                   setRelayBusy(true);
                                   setRelayError("");
                                   try {
-                                    const list = await props.onListRelayVaults!({
-                                      relay_url: relayUrl().trim(),
-                                      email: relayEmail().trim(),
-                                      password: relayPassword(),
-                                      passphrase: relayPassphrase(),
-                                    });
+                                    let list: RelayVaultOption[];
+                                    if (props.connected && props.onListRelayVaults) {
+                                      list = await props.onListRelayVaults({
+                                        relay_url: relayUrl().trim(),
+                                        email: relayEmail().trim(),
+                                        password: relayPassword(),
+                                        passphrase: relayPassphrase(),
+                                      });
+                                    } else {
+                                      const { DirectRelayClient } = await import("../app/relayDirectClient");
+                                      const dc = new DirectRelayClient(relayUrl().trim());
+                                      await dc.login(relayEmail().trim(), relayPassword());
+                                      list = await dc.listVaults(relayPassphrase());
+                                    }
                                     setRelayVaultList(list);
                                     if (list.length === 0) setRelayError("No encrypted vaults found on this account.");
                                   } catch (e) {
@@ -988,7 +997,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                           </div>
                         </Show>
                       </Show>
-                      <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
+                      <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
                         <label style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 400; margin: 0">
                           <input
                             type="checkbox"
@@ -997,39 +1006,78 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                           />
                           Create new Relay account
                         </label>
-                        <button
-                          type="button"
-                          class="btn compact primary"
-                          disabled={relayBusy()}
-                          onClick={() => {
-                            void (async () => {
-                              setRelayBusy(true);
-                              setRelayError("");
-                              try {
-                                const st = await props.onConnectRelay!({
-                                  relay_url: relayUrl().trim(),
-                                  email: relayEmail().trim(),
-                                  password: relayPassword(),
-                                  passphrase: relayPassphrase(),
-                                  mode: relayMode(),
-                                  vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
-                                  device_name: relayDeviceName().trim() || undefined,
-                                  register: relayRegister(),
-                                });
-                                setRelayStatus(st);
-                                setRelayPassword("");
-                                setRelayPassphrase("");
-                                setRelayFormOpen(false);
-                              } catch (e) {
-                                setRelayError(e instanceof Error ? e.message : String(e));
-                              } finally {
-                                setRelayBusy(false);
-                              }
-                            })();
-                          }}
-                        >
-                          {relayBusy() ? "Encrypting & connecting…" : relayMode() === "join" ? "Join & Decrypt" : "Enable E2EE Sync"}
-                        </button>
+                        <div class="row" style="gap: 6px; flex-wrap: wrap">
+                          <Show when={props.onOpenDirectRelay}>
+                            <button
+                              type="button"
+                              class={`btn compact ${!props.connected ? "primary" : ""}`}
+                              title="Open & sync directly in this browser/phone with IndexedDB (no desktop server needed)"
+                              disabled={relayBusy()}
+                              onClick={() => {
+                                void (async () => {
+                                  setRelayBusy(true);
+                                  setRelayError("");
+                                  try {
+                                    await props.onOpenDirectRelay!({
+                                      relay_url: relayUrl().trim(),
+                                      email: relayEmail().trim(),
+                                      password: relayPassword(),
+                                      passphrase: relayPassphrase(),
+                                      mode: relayMode(),
+                                      vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
+                                      device_name: relayDeviceName().trim() || undefined,
+                                      register: relayRegister(),
+                                    });
+                                    setRelayPassword("");
+                                    setRelayPassphrase("");
+                                    setRelayFormOpen(false);
+                                  } catch (e) {
+                                    setRelayError(e instanceof Error ? e.message : String(e));
+                                  } finally {
+                                    setRelayBusy(false);
+                                  }
+                                })();
+                              }}
+                            >
+                              {relayBusy() ? "Opening…" : "Open Direct (Mobile/Offline)"}
+                            </button>
+                          </Show>
+                          <Show when={props.connected && props.onConnectRelay}>
+                            <button
+                              type="button"
+                              class="btn compact primary"
+                              disabled={relayBusy()}
+                              onClick={() => {
+                                void (async () => {
+                                  setRelayBusy(true);
+                                  setRelayError("");
+                                  try {
+                                    const st = await props.onConnectRelay!({
+                                      relay_url: relayUrl().trim(),
+                                      email: relayEmail().trim(),
+                                      password: relayPassword(),
+                                      passphrase: relayPassphrase(),
+                                      mode: relayMode(),
+                                      vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
+                                      device_name: relayDeviceName().trim() || undefined,
+                                      register: relayRegister(),
+                                    });
+                                    setRelayStatus(st);
+                                    setRelayPassword("");
+                                    setRelayPassphrase("");
+                                    setRelayFormOpen(false);
+                                  } catch (e) {
+                                    setRelayError(e instanceof Error ? e.message : String(e));
+                                  } finally {
+                                    setRelayBusy(false);
+                                  }
+                                })();
+                              }}
+                            >
+                              {relayBusy() ? "Encrypting & connecting…" : relayMode() === "join" ? "Join on Server" : "Enable on Server"}
+                            </button>
+                          </Show>
+                        </div>
                       </div>
                       <Show when={relayError()}>
                         <div class="login-error" style="font-size: 11.5px">

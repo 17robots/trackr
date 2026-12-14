@@ -231,7 +231,7 @@ export function applyScale(s: ScaleId) {
 export function normalizeVaultUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "";
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(https?|relay):\/\//i.test(trimmed)) return trimmed;
   return `http://${trimmed}`;
 }
 

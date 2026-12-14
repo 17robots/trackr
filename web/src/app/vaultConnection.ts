@@ -28,6 +28,8 @@ import {
 import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 import { readVaultSnapshot, writeVaultSnapshot } from "./vaultSnapshotCache";
+import { isRelayVaultUrl } from "./relayLocalStore";
+import { RelayLocalClient } from "./relayLocalClient";
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -207,7 +209,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       return;
     }
     setActiveUrl(normUrl);
-    setCachedClient(new TrackrClient(normUrl));
+    setCachedClient(isRelayVaultUrl(normUrl) ? new RelayLocalClient(normUrl) : new TrackrClient(normUrl));
     setConnecting(true);
     setGlobalError("");
 

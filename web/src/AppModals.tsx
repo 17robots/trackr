@@ -1040,6 +1040,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             showToast(`Compacted encrypted snapshot (pruned ${res.pruned} old delta${res.pruned === 1 ? "" : "s"})`);
             return res;
           }}
+          onOpenDirectRelay={async (input) => {
+            const { connectDirectRelayFromBrowser } = await import("./app/relayLocalClient");
+            const opened = await connectDirectRelayFromBrowser(input);
+            addServer(`🔒 ${opened.label} (Relay)`, opened.url);
+            setAppSettingsOpen(false);
+            await connectTo(opened.url);
+            showToast(`Opened offline-first E2EE vault "${opened.label}"`);
+          }}
           onCreateBackup={async () => {
             const res = await client().createBackup();
             showToast(`Saved DB snapshot: ${res.backup.filename}`);

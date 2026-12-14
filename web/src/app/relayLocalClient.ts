@@ -1,0 +1,838 @@
+// Direct-to-Relay offline-first TrackrClient subclass.
+//
+// Lets the entire Trackr SolidJS UI (mobile PWA, Capacitor iOS/Android, or any
+// browser tab) open a `relay://<vault_uid>` vault directly with ZERO desktop
+// server: every read/write runs instantly against IndexedDB (`relayLocalStore.ts`)
+// and syncs encrypted deltas & blobs with `trackr relay` via WebCrypto.
+
+import {
+  TrackrClient,
+  type MadePage,
+  type NewPageInput,
+  type TrashedBlock,
+  type TrashStep,
+  type TrashRestored,
+} from "../api/client";
+import type {
+  Attachment,
+  Model,
+  ModelForm,
+  PageBlock,
+  PropValue,
+  RelayDeviceInfo,
+  RelaySyncStatus,
+  TrackrNode,
+  Workspace,
+} from "../api/types";
+import { DirectRelayClient } from "./relayDirectClient";
+import { bytesToHex, sealEnvelopeB64, vaultKeysFromMasterHex } from "./relayCrypto";
+import {
+  allocDeviceId,
+  apiValueToPropRow,
+  createEmptyLocalRelayState,
+  exportFullStateBatchJson,
+  hydrateNode,
+  listAttachmentsFromState,
+  listBlocksFromState,
+  listModelsFromState,
+  listWorkspacesFromState,
+  loadRelayProfiles,
+  readLocalRelayState,
+  recordPendingChange,
+  removeRelayProfile,
+  sha256Hex,
+  syncLocalRelayState,
+  vaultUidFromRelayUrl,
+  writeLocalRelayState,
+  type LocalRelayVaultState,
+  type RawAttachmentRow,
+  type RawBlockRow,
+  type RawModelRow,
+  type RawNodeRow,
+  type RawWorkspaceRow,
+} from "./relayLocalStore";
+
+export class RelayLocalClient extends TrackrClient {
+  readonly vaultUid: string;
+  private statePromise: Promise<LocalRelayVaultState> | null = null;
+  private syncInFlight: Promise<void> | null = null;
+  private lastHeadPollMs = 0;
+
+  constructor(relayVaultUrl: string) {
+    super(relayVaultUrl);
+    this.vaultUid = vaultUidFromRelayUrl(relayVaultUrl);
+  }
+
+  private async getState(): Promise<LocalRelayVaultState> {
+    if (!this.statePromise) {
+      this.statePromise = (async () => {
+        const existing = await readLocalRelayState(this.vaultUid);
+        if (existing) return existing;
+        const prof = loadRelayProfiles().find((p) => p.vaultUid === this.vaultUid);
+        if (!prof) {
+          throw new Error(`No local E2EE Relay profile found for vault ${this.vaultUid}`);
+        }
+        const fresh = createEmptyLocalRelayState(prof);
+        await writeLocalRelayState(fresh);
+        return fresh;
+      })();
+    }
+    return this.statePromise;
+  }
+
+  private scheduleSync(state: LocalRelayVaultState): void {
+    if (this.syncInFlight) return;
+    this.syncInFlight = syncLocalRelayState(state)
+      .catch(() => undefined)
+      .finally(() => {
+        this.syncInFlight = null;
+      });
+  }
+
+  private async persistAndSync(state: LocalRelayVaultState): Promise<void> {
+    await writeLocalRelayState(state);
+    this.scheduleSync(state);
+  }
+
+  override async meta(): ReturnType<TrackrClient["meta"]> {
+    const state = await this.getState();
+    // Run an initial sync when online so a freshly joined mobile device hydrates immediately.
+    await syncLocalRelayState(state);
+    return {
+      name: "trackr-direct-relay",
+      version: "0.11.0",
+      protocol: "relay-e2ee-v1",
+      auth: "none",
+      workspaces: listWorkspacesFromState(state),
+    };
+  }
+
+  override async listNodes(wsId: number): Promise<{ nodes: TrackrNode[] }> {
+    const state = await this.getState();
+    const nodes = Object.values(state.nodes)
+      .filter((n) => n.workspace_id === wsId)
+      .map((n) => hydrateNode(state, n))
+      .sort((a, b) => a.id - b.id);
+    return { nodes };
+  }
+
+  override async getNode(wsId: number, id: number): Promise<TrackrNode> {
+    const state = await this.getState();
+    const raw = state.nodes[String(id)];
+    if (!raw || raw.workspace_id !== wsId) throw new Error("page not found");
+    return hydrateNode(state, raw);
+  }
+
+  override async createPage(wsId: number, input: NewPageInput): Promise<MadePage> {
+    const state = await this.getState();
+    const now = new Date().toISOString();
+    const id = allocDeviceId(state);
+    const view = input.view_mode || "text";
+    let body = input.body_md ?? "";
+    if (view === "canvas" && !body.trim()) {
+      body = '{\n\t"nodes": [],\n\t"edges": []\n}';
+    }
+    const raw: RawNodeRow = {
+      id,
+      workspace_id: wsId,
+      parent_id: input.parent_id ?? null,
+      kind: "container",
+      title: input.title.trim() || "Untitled",
+      body_md: body,
+      view_mode: view,
+      updated_at: now,
+    };
+    state.nodes[String(id)] = raw;
+    recordPendingChange(state, "nodes", [id], raw as unknown as Record<string, unknown>, null, true);
+
+    const madeBlocks: PageBlock[] = [];
+    if (view === "collection" && !input.own_blocks) {
+      const bid = allocDeviceId(state);
+      const blk: RawBlockRow = {
+        id: bid,
+        workspace_id: wsId,
+        container_id: id,
+        kind: "collection",
+        config_dcf: 'view = "table"\nscope = "local"\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 8,
+        trashed: "",
+        trash_before: "",
+        trash_after: "",
+      };
+      state.container_blocks[String(bid)] = blk;
+      recordPendingChange(state, "container_blocks", [bid], blk as unknown as Record<string, unknown>, null, true);
+      madeBlocks.push({
+        id: blk.id,
+        workspace_id: blk.workspace_id,
+        container_id: blk.container_id,
+        kind: blk.kind,
+        config_dcf: blk.config_dcf,
+      });
+    }
+
+    if (input.models) {
+      for (const mName of input.models) {
+        const hit = Object.values(state.models).find(
+          (m) => m.workspace_id === wsId && m.name === mName,
+        );
+        if (hit) {
+          const nm = { node_id: id, model_id: hit.id };
+          state.node_models[`${id}:${hit.id}`] = nm;
+          recordPendingChange(state, "node_models", [id, hit.id], nm, null, true);
+        }
+      }
+    }
+
+    if (input.props) {
+      for (const [k, v] of Object.entries(input.props)) {
+        if (v === null || v === undefined) continue;
+        const pr = apiValueToPropRow(wsId, id, k, v);
+        state.node_props[`${id}:${k}`] = pr;
+        recordPendingChange(state, "node_props", [id, k], pr as unknown as Record<string, unknown>, null, true);
+      }
+    }
+
+    await this.persistAndSync(state);
+    return { node: hydrateNode(state, raw), blocks: madeBlocks, pages: [] };
+  }
+
+  override async updateNode(
+    wsId: number,
+    id: number,
+    patch: {
+      title?: string;
+      body_md?: string;
+      view_mode?: string;
+      parent_id?: number | null;
+      models?: string[];
+      props?: Record<string, PropValue | null>;
+    },
+  ): Promise<TrackrNode> {
+    const state = await this.getState();
+    const cur = state.nodes[String(id)];
+    if (!cur || cur.workspace_id !== wsId) throw new Error("page not found");
+    const before = { ...cur };
+    const next: RawNodeRow = {
+      ...cur,
+      title: patch.title !== undefined ? patch.title : cur.title,
+      body_md: patch.body_md !== undefined ? patch.body_md : cur.body_md,
+      view_mode: patch.view_mode !== undefined ? patch.view_mode : cur.view_mode,
+      parent_id: patch.parent_id !== undefined ? patch.parent_id : cur.parent_id,
+      updated_at: new Date().toISOString(),
+    };
+    state.nodes[String(id)] = next;
+    recordPendingChange(
+      state,
+      "nodes",
+      [id],
+      next as unknown as Record<string, unknown>,
+      before as unknown as Record<string, unknown>,
+      false,
+    );
+
+    if (patch.models !== undefined) {
+      const wantedIds = new Set<number>();
+      for (const mName of patch.models) {
+        const hit = Object.values(state.models).find(
+          (m) => m.workspace_id === wsId && m.name === mName,
+        );
+        if (hit) wantedIds.add(hit.id);
+      }
+      for (const [k, nm] of Object.entries(state.node_models)) {
+        if (nm.node_id === id && !wantedIds.has(nm.model_id)) {
+          delete state.node_models[k];
+          recordPendingChange(state, "node_models", [id, nm.model_id], null, nm as unknown as Record<string, unknown>, false);
+        }
+      }
+      for (const mid of wantedIds) {
+        const k = `${id}:${mid}`;
+        if (!state.node_models[k]) {
+          const nm = { node_id: id, model_id: mid };
+          state.node_models[k] = nm;
+          recordPendingChange(state, "node_models", [id, mid], nm, null, true);
+        }
+      }
+    }
+
+    if (patch.props !== undefined) {
+      for (const [key, val] of Object.entries(patch.props)) {
+        const k = `${id}:${key}`;
+        const prev = state.node_props[k] ?? null;
+        if (val === null) {
+          if (prev) {
+            delete state.node_props[k];
+            recordPendingChange(state, "node_props", [id, key], null, prev as unknown as Record<string, unknown>, false);
+          }
+        } else {
+          const pr = apiValueToPropRow(wsId, id, key, val);
+          state.node_props[k] = pr;
+          recordPendingChange(
+            state,
+            "node_props",
+            [id, key],
+            pr as unknown as Record<string, unknown>,
+            prev as unknown as Record<string, unknown> | null,
+            prev === null,
+          );
+        }
+      }
+    }
+
+    await this.persistAndSync(state);
+    return hydrateNode(state, next);
+  }
+
+  override async trashItems(wsId: number, items: { nodeIds?: number[]; blockIds?: number[] }): Promise<TrashStep> {
+    const state = await this.getState();
+    const stamp = new Date().toISOString();
+    const trashedNodes: TrackrNode[] = [];
+    const trashedBlockIds: number[] = [];
+
+    const markNode = (nid: number) => {
+      const raw = state.nodes[String(nid)];
+      if (!raw || raw.workspace_id !== wsId) return;
+      for (const [key, val] of [
+        ["_trashed", "true"],
+        ["_trashed_at", stamp],
+      ] as const) {
+        const k = `${nid}:${key}`;
+        const prev = state.node_props[k] ?? null;
+        const pr = apiValueToPropRow(wsId, nid, key, val);
+        state.node_props[k] = pr;
+        recordPendingChange(state, "node_props", [nid, key], pr as unknown as Record<string, unknown>, prev as unknown as Record<string, unknown> | null, prev === null);
+      }
+      trashedNodes.push(hydrateNode(state, raw));
+      for (const child of Object.values(state.nodes)) {
+        if (child.parent_id === nid) markNode(child.id);
+      }
+    };
+
+    for (const nid of items.nodeIds ?? []) markNode(nid);
+    for (const bid of items.blockIds ?? []) {
+      const blk = state.container_blocks[String(bid)];
+      if (!blk || blk.workspace_id !== wsId) continue;
+      const before = { ...blk };
+      blk.trashed = stamp;
+      recordPendingChange(state, "container_blocks", [bid], blk as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+      trashedBlockIds.push(bid);
+    }
+
+    await this.persistAndSync(state);
+    return { stamp, blocks: trashedBlockIds, hosts: [], nodes: trashedNodes };
+  }
+
+  override async restoreTrash(
+    wsId: number,
+    what: { stamp: string } | { nodeId: number } | { blockId: number },
+  ): Promise<TrashRestored> {
+    const state = await this.getState();
+    const restoredNodes: TrackrNode[] = [];
+    const restoredBlocks: PageBlock[] = [];
+
+    const unmarkNode = (nid: number) => {
+      const raw = state.nodes[String(nid)];
+      if (!raw || raw.workspace_id !== wsId) return;
+      for (const key of ["_trashed", "_trashed_at"]) {
+        const k = `${nid}:${key}`;
+        const prev = state.node_props[k];
+        if (prev) {
+          delete state.node_props[k];
+          recordPendingChange(state, "node_props", [nid, key], null, prev as unknown as Record<string, unknown>, false);
+        }
+      }
+      restoredNodes.push(hydrateNode(state, raw));
+    };
+
+    if ("nodeId" in what) {
+      unmarkNode(what.nodeId);
+    } else if ("stamp" in what) {
+      for (const p of Object.values(state.node_props)) {
+        if (p.key === "_trashed_at" && p.val_text === what.stamp) {
+          unmarkNode(p.node_id);
+        }
+      }
+      for (const b of Object.values(state.container_blocks)) {
+        if (b.trashed === what.stamp) {
+          const before = { ...b };
+          b.trashed = "";
+          recordPendingChange(state, "container_blocks", [b.id], b as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+          restoredBlocks.push({
+            id: b.id, workspace_id: b.workspace_id, container_id: b.container_id,
+            kind: b.kind, config_dcf: b.config_dcf,
+          });
+        }
+      }
+    } else if ("blockId" in what) {
+      const b = state.container_blocks[String(what.blockId)];
+      if (b) {
+        const before = { ...b };
+        b.trashed = "";
+        recordPendingChange(state, "container_blocks", [b.id], b as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+        restoredBlocks.push({
+          id: b.id, workspace_id: b.workspace_id, container_id: b.container_id,
+          kind: b.kind, config_dcf: b.config_dcf,
+        });
+      }
+    }
+
+    await this.persistAndSync(state);
+    return { hosts: [], nodes: restoredNodes, blocks: restoredBlocks };
+  }
+
+  override async listTrash(wsId: number): Promise<{ blocks: TrashedBlock[] }> {
+    const state = await this.getState();
+    const blocks: TrashedBlock[] = Object.values(state.container_blocks)
+      .filter((b) => b.workspace_id === wsId && b.trashed)
+      .map((b) => ({
+        id: b.id,
+        workspace_id: b.workspace_id,
+        container_id: b.container_id,
+        kind: b.kind,
+        config_dcf: b.config_dcf,
+        trashed_at: b.trashed,
+        host_title: state.nodes[String(b.container_id)]?.title ?? "Page",
+        host_trashed: state.node_props[`${b.container_id}:_trashed`]?.val_text === "true",
+      }));
+    return { blocks };
+  }
+
+  override async purgeTrash(wsId: number, items: { nodeIds?: number[]; blockIds?: number[] }): Promise<{ deleted: number }> {
+    const state = await this.getState();
+    let deleted = 0;
+    for (const nid of items.nodeIds ?? []) {
+      const prev = state.nodes[String(nid)];
+      if (prev && prev.workspace_id === wsId) {
+        delete state.nodes[String(nid)];
+        recordPendingChange(state, "nodes", [nid], null, prev as unknown as Record<string, unknown>, false);
+        deleted++;
+      }
+    }
+    for (const bid of items.blockIds ?? []) {
+      const prev = state.container_blocks[String(bid)];
+      if (prev && prev.workspace_id === wsId) {
+        delete state.container_blocks[String(bid)];
+        recordPendingChange(state, "container_blocks", [bid], null, prev as unknown as Record<string, unknown>, false);
+        deleted++;
+      }
+    }
+    await this.persistAndSync(state);
+    return { deleted };
+  }
+
+  override async emptyTrash(wsId: number): Promise<{ deleted: number }> {
+    const state = await this.getState();
+    const nodeIds = Object.values(state.node_props)
+      .filter((p) => p.workspace_id === wsId && p.key === "_trashed" && p.val_text === "true")
+      .map((p) => p.node_id);
+    const blockIds = Object.values(state.container_blocks)
+      .filter((b) => b.workspace_id === wsId && b.trashed)
+      .map((b) => b.id);
+    return this.purgeTrash(wsId, { nodeIds, blockIds });
+  }
+
+  override async searchNodes(wsId: number, q: string, limit = 50): Promise<{ nodes: TrackrNode[] }> {
+    const { nodes } = await this.listNodes(wsId);
+    const needle = q.trim().toLowerCase();
+    if (!needle) return { nodes: nodes.slice(0, limit) };
+    return {
+      nodes: nodes
+        .filter((n) => n.title.toLowerCase().includes(needle) || n.body_md.toLowerCase().includes(needle))
+        .slice(0, limit),
+    };
+  }
+
+  override async listAllBlocks(wsId: number): Promise<{ blocks: PageBlock[] }> {
+    const state = await this.getState();
+    return { blocks: listBlocksFromState(state, wsId) };
+  }
+
+  override async listBlocks(wsId: number, pageId: number): Promise<{ blocks: PageBlock[] }> {
+    const state = await this.getState();
+    return { blocks: listBlocksFromState(state, wsId).filter((b) => b.container_id === pageId) };
+  }
+
+  override async addBlock(
+    wsId: number,
+    pageId: number,
+    block: { kind: string; config_dcf: string },
+  ): Promise<{ block: PageBlock; page: TrackrNode }> {
+    const state = await this.getState();
+    const pageRaw = state.nodes[String(pageId)];
+    if (!pageRaw) throw new Error("page not found");
+    const bid = allocDeviceId(state);
+    const raw: RawBlockRow = {
+      id: bid,
+      workspace_id: wsId,
+      container_id: pageId,
+      kind: block.kind,
+      config_dcf: block.config_dcf,
+      x: 0,
+      y: 0,
+      w: 12,
+      h: 6,
+      trashed: "",
+      trash_before: "",
+      trash_after: "",
+    };
+    state.container_blocks[String(bid)] = raw;
+    recordPendingChange(state, "container_blocks", [bid], raw as unknown as Record<string, unknown>, null, true);
+    await this.persistAndSync(state);
+    return {
+      block: {
+        id: raw.id, workspace_id: raw.workspace_id, container_id: raw.container_id,
+        kind: raw.kind, config_dcf: raw.config_dcf,
+      },
+      page: hydrateNode(state, pageRaw),
+    };
+  }
+
+  override async saveBlock(
+    wsId: number,
+    pageId: number,
+    block: { id: number; kind: string; config_dcf: string },
+  ): Promise<PageBlock> {
+    const state = await this.getState();
+    const cur = state.container_blocks[String(block.id)];
+    const before = cur ? { ...cur } : null;
+    const raw: RawBlockRow = cur
+      ? { ...cur, kind: block.kind, config_dcf: block.config_dcf }
+      : {
+          id: block.id || allocDeviceId(state),
+          workspace_id: wsId,
+          container_id: pageId,
+          kind: block.kind,
+          config_dcf: block.config_dcf,
+          x: 0,
+          y: 0,
+          w: 12,
+          h: 6,
+          trashed: "",
+          trash_before: "",
+          trash_after: "",
+        };
+    state.container_blocks[String(raw.id)] = raw;
+    recordPendingChange(
+      state,
+      "container_blocks",
+      [raw.id],
+      raw as unknown as Record<string, unknown>,
+      before as unknown as Record<string, unknown> | null,
+      before === null,
+    );
+    await this.persistAndSync(state);
+    return {
+      id: raw.id, workspace_id: raw.workspace_id, container_id: raw.container_id,
+      kind: raw.kind, config_dcf: raw.config_dcf,
+    };
+  }
+
+  override async listModels(wsId: number): Promise<{ models: Model[] }> {
+    const state = await this.getState();
+    return { models: listModelsFromState(state, wsId) };
+  }
+
+  override async upsertModel(
+    wsId: number,
+    name: string,
+    schema_dcf: string,
+    scope_node_id?: number | null,
+  ): Promise<Model> {
+    const state = await this.getState();
+    const existing = Object.values(state.models).find(
+      (m) => m.workspace_id === wsId && m.name === name && (m.scope_node_id ?? null) === (scope_node_id ?? null),
+    );
+    const before = existing ? { ...existing } : null;
+    const raw: RawModelRow = existing
+      ? { ...existing, schema_dcf, version: existing.version + 1, updated_at: new Date().toISOString() }
+      : {
+          id: allocDeviceId(state),
+          workspace_id: wsId,
+          scope_node_id: scope_node_id ?? null,
+          name,
+          schema_dcf,
+          version: 1,
+          updated_at: new Date().toISOString(),
+        };
+    state.models[String(raw.id)] = raw;
+    recordPendingChange(
+      state,
+      "models",
+      [raw.id],
+      raw as unknown as Record<string, unknown>,
+      before as unknown as Record<string, unknown> | null,
+      before === null,
+    );
+    await this.persistAndSync(state);
+    return raw;
+  }
+
+  override async getModelForm(_wsId: number, name: string): Promise<ModelForm> {
+    return { model: name, fields: [] } as unknown as ModelForm;
+  }
+
+  override async createWorkspace(name: string, slug?: string): Promise<Workspace> {
+    const state = await this.getState();
+    const id = allocDeviceId(state);
+    const raw: RawWorkspaceRow = {
+      id,
+      slug: (slug || name).toLowerCase().replace(/[^a-z0-9]+/g, "-") || `ws-${id}`,
+      name,
+      settings_dcf: "",
+      created_at: new Date().toISOString(),
+    };
+    state.workspaces[String(id)] = raw;
+    recordPendingChange(state, "workspaces", [id], raw as unknown as Record<string, unknown>, null, true);
+    await this.persistAndSync(state);
+    return raw;
+  }
+
+  override async renameWorkspace(wsId: number, name: string): Promise<Workspace> {
+    const state = await this.getState();
+    const cur = state.workspaces[String(wsId)];
+    if (!cur) throw new Error("workspace not found");
+    const before = { ...cur };
+    cur.name = name;
+    recordPendingChange(state, "workspaces", [wsId], cur as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+    await this.persistAndSync(state);
+    return cur;
+  }
+
+  override async updateWorkspaceSettings(wsId: number, settings_dcf: string): Promise<Workspace> {
+    const state = await this.getState();
+    const cur = state.workspaces[String(wsId)];
+    if (!cur) throw new Error("workspace not found");
+    const before = { ...cur };
+    cur.settings_dcf = settings_dcf;
+    recordPendingChange(state, "workspaces", [wsId], cur as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+    await this.persistAndSync(state);
+    return cur;
+  }
+
+  override async eventsHead(): Promise<{ seq: number }> {
+    const state = await this.getState();
+    const now = Date.now();
+    if (now - this.lastHeadPollMs >= 2000) {
+      this.lastHeadPollMs = now;
+      this.scheduleSync(state);
+    }
+    return { seq: state.eventSeq };
+  }
+
+  override async eventsDelta(wsId: number, since: number): Promise<{
+    seq: number;
+    mode: "full" | "noop" | "delta";
+    nodes?: TrackrNode[];
+    deleted_ids?: number[];
+  }> {
+    const state = await this.getState();
+    if (state.eventSeq <= since) {
+      return { seq: state.eventSeq, mode: "noop" };
+    }
+    return {
+      seq: state.eventSeq,
+      mode: "full",
+      nodes: (await this.listNodes(wsId)).nodes,
+      deleted_ids: [],
+    };
+  }
+
+  override async listEvents() {
+    return { events: [] };
+  }
+
+  override async uploadBlob(
+    wsId: number,
+    file: File | Blob,
+    filename?: string,
+    nodeId?: number | null,
+  ): Promise<{ attachment: Attachment }> {
+    const state = await this.getState();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const hash = await sha256Hex(bytes);
+    const fname = filename || (file instanceof File && file.name ? file.name : "pasted-image.png");
+    const mime = file.type || "application/octet-stream";
+    state.blobs[hash] = bytes;
+    if (!state.pendingBlobHashes.includes(hash)) state.pendingBlobHashes.push(hash);
+
+    const id = allocDeviceId(state);
+    const raw: RawAttachmentRow = {
+      id,
+      workspace_id: wsId,
+      node_id: nodeId ?? null,
+      hash,
+      filename: fname,
+      mime_type: mime,
+      size_bytes: bytes.byteLength,
+      created_at: new Date().toISOString(),
+    };
+    state.attachments[String(id)] = raw;
+    recordPendingChange(state, "attachments", [id], raw as unknown as Record<string, unknown>, null, true);
+    await this.persistAndSync(state);
+    return { attachment: { ...raw, url: URL.createObjectURL(new Blob([bytes], { type: mime })) } };
+  }
+
+  override async listAttachments(wsId: number, nodeId?: number | null): Promise<{ attachments: Attachment[] }> {
+    const state = await this.getState();
+    return { attachments: listAttachmentsFromState(state, wsId, nodeId) };
+  }
+
+  override async getRelayStatus(): Promise<RelaySyncStatus> {
+    const state = await this.getState();
+    return {
+      enabled: true,
+      relay_url: state.profile.relayUrl,
+      vault_uid: state.profile.vaultUid,
+      device_id: state.profile.deviceId,
+      pulled_seq: state.pulledSeq,
+      pending: state.pendingChanges.length,
+      last_ok: state.lastOk,
+      last_error: state.lastError,
+    };
+  }
+
+  override async syncRelayNow(): Promise<RelaySyncStatus> {
+    const state = await this.getState();
+    await syncLocalRelayState(state);
+    return this.getRelayStatus();
+  }
+
+  override async disconnectRelay(): Promise<RelaySyncStatus> {
+    removeRelayProfile(this.vaultUid);
+    return {
+      enabled: false,
+      relay_url: "",
+      vault_uid: this.vaultUid,
+      device_id: 0,
+      pulled_seq: 0,
+      pending: 0,
+      last_ok: 0,
+      last_error: "",
+    };
+  }
+
+  override async listRelayDevices(): Promise<{ devices: RelayDeviceInfo[] }> {
+    const state = await this.getState();
+    const res = await fetch(
+      `${state.profile.relayUrl}/relay/v1/vaults/${encodeURIComponent(state.profile.vaultUid)}/devices`,
+      { headers: { Authorization: `Bearer ${state.profile.token}` } },
+    );
+    if (!res.ok) return { devices: [] };
+    return (await res.json()) as { devices: RelayDeviceInfo[] };
+  }
+
+  override async revokeRelayDevice(deviceId: number): Promise<{ revoked: boolean }> {
+    const state = await this.getState();
+    const res = await fetch(
+      `${state.profile.relayUrl}/relay/v1/vaults/${encodeURIComponent(state.profile.vaultUid)}/devices/${deviceId}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${state.profile.token}` } },
+    );
+    if (!res.ok) throw new Error(`Revoke failed (HTTP ${res.status})`);
+    return (await res.json()) as { revoked: boolean };
+  }
+
+  override async compactRelaySnapshot(): Promise<{ through_seq: number; pruned: number }> {
+    const state = await this.getState();
+    await syncLocalRelayState(state);
+    const keys = await vaultKeysFromMasterHex(state.profile.masterKeyHex, state.profile.saltHex);
+    const snapJson = exportFullStateBatchJson(state);
+    const envelope_b64 = await sealEnvelopeB64(keys, state.profile.vaultUid, state.profile.deviceId, snapJson);
+    const res = await fetch(
+      `${state.profile.relayUrl}/relay/v1/vaults/${encodeURIComponent(state.profile.vaultUid)}/snapshot`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.profile.token}`,
+        },
+        body: JSON.stringify({
+          device_id: state.profile.deviceId,
+          through_seq: state.pulledSeq,
+          envelope_b64,
+        }),
+      },
+    );
+    if (!res.ok) throw new Error(`Compact failed (HTTP ${res.status})`);
+    return (await res.json()) as { through_seq: number; pruned: number };
+  }
+
+  override async listBackups() {
+    return { directory: "IndexedDB (Direct E2EE Relay)", backups: [] };
+  }
+}
+
+/**
+ * Authenticates directly with a Relay server from browser/mobile (no desktop
+ * server needed), saves the local E2EE profile, and returns its `relay://<uid>` URL
+ * so `connectTo(url)` opens it immediately offline-first.
+ */
+export async function connectDirectRelayFromBrowser(input: {
+  relay_url: string;
+  email: string;
+  password: string;
+  passphrase: string;
+  mode: "create" | "join";
+  vault_uid?: string;
+  vault_name?: string;
+  device_name?: string;
+  register?: boolean;
+}): Promise<{ url: string; label: string; vaultUid: string }> {
+  const relay = new DirectRelayClient(input.relay_url);
+  if (input.register) {
+    await relay.register(input.email, input.password);
+  } else {
+    await relay.login(input.email, input.password);
+  }
+  const devName =
+    input.device_name?.trim() ||
+    (typeof navigator !== "undefined" && /iPhone|iPad|Android/i.test(navigator.userAgent)
+      ? "Mobile Browser"
+      : "Web Browser");
+
+  if (input.mode === "create") {
+    const created = await relay.createEncryptedVault(
+      input.vault_name?.trim() || "Personal",
+      input.passphrase,
+      devName,
+    );
+    const profile = {
+      vaultUid: created.uid,
+      name: input.vault_name?.trim() || "Personal",
+      relayUrl: relay.baseUrl,
+      token: relay.token,
+      deviceId: created.deviceId,
+      saltHex: created.keys.saltHex,
+      keyCheckHex: created.keys.keyCheckHex,
+      masterKeyHex: bytesToHex(created.keys.masterKeyBytes),
+    };
+    const { saveRelayProfile } = await import("./relayLocalStore");
+    saveRelayProfile(profile);
+    const state = createEmptyLocalRelayState(profile);
+    await writeLocalRelayState(state);
+    await syncLocalRelayState(state);
+    return { url: `relay://${created.uid}`, label: profile.name, vaultUid: created.uid };
+  }
+
+  if (!input.vault_uid?.trim()) {
+    throw new Error("Choose or enter a Vault UID to join");
+  }
+  const joined = await relay.joinEncryptedVault(input.vault_uid.trim(), input.passphrase, devName);
+  const profile = {
+    vaultUid: joined.uid,
+    name: joined.name || joined.uid.slice(0, 10),
+    relayUrl: relay.baseUrl,
+    token: relay.token,
+    deviceId: joined.deviceId,
+    saltHex: joined.keys.saltHex,
+    keyCheckHex: joined.keys.keyCheckHex,
+    masterKeyHex: bytesToHex(joined.keys.masterKeyBytes),
+  };
+  const { saveRelayProfile } = await import("./relayLocalStore");
+  saveRelayProfile(profile);
+  const state = createEmptyLocalRelayState(profile);
+  await writeLocalRelayState(state);
+  await syncLocalRelayState(state);
+  return { url: `relay://${joined.uid}`, label: profile.name, vaultUid: joined.uid };
+}
