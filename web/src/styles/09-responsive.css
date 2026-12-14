@@ -128,15 +128,15 @@
     right: 0;
     top: 0;
     bottom: auto;
-    height: calc(46px + env(safe-area-inset-top, 0px));
+    height: calc(44px + env(safe-area-inset-top, 0px));
     box-sizing: border-box;
     transform: translate3d(0, var(--vv-top, 0px), 0);
     will-change: transform;
     z-index: 120;
     align-items: center;
     gap: 4px;
-    padding: calc(5px + env(safe-area-inset-top, 0px)) 8px 5px;
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border-strong);
@@ -240,10 +240,13 @@
   }
 
   /* Constant generous bottom scroll buffer on mobile editors so opening/closing
-     the software keyboard causes ZERO padding jumps or frame-by-frame reflows. */
+     the software keyboard causes ZERO padding jumps or frame-by-frame reflows,
+     plus top scroll-padding so content never parks clipped behind the top toolbar. */
   .node-page-scroll,
   .page-peek {
     padding-bottom: max(42dvh, 320px);
+    scroll-padding-top: calc(56px + env(safe-area-inset-top, 0px));
+    scroll-padding-bottom: 96px;
   }
 
   /* Slide-over navigation drawer + dimmed tap-to-dismiss backdrop (pure GPU transform + live finger drag) */
@@ -711,9 +714,10 @@
     animation: none !important;
   }
 
-  /* Fix double horizontal padding (.node-page-scroll had 28px + .node-page-inner had 14px) */
+  /* Fix double horizontal padding (.node-page-scroll had 28px + .node-page-inner had 14px)
+     while preserving the generous bottom keyboard scroll buffer above. */
   .node-page-scroll {
-    padding: 8px 14px 28px;
+    padding: 8px 14px max(42dvh, 320px);
     -webkit-overflow-scrolling: touch;
   }
 
@@ -891,15 +895,15 @@
     right: 0;
     top: 0;
     bottom: auto;
-    height: calc(46px + env(safe-area-inset-top, 0px));
+    height: calc(44px + env(safe-area-inset-top, 0px));
     box-sizing: border-box;
     transform: translate3d(0, var(--vv-top, 0px), 0);
     will-change: transform;
     z-index: 120;
     align-items: center;
     gap: 4px;
-    padding: calc(5px + env(safe-area-inset-top, 0px)) 8px 5px;
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     border-bottom: 1px solid var(--border-strong);
@@ -913,19 +917,32 @@
     position: fixed !important;
     left: 8px !important;
     right: 8px !important;
-    top: calc(var(--vv-top, 0px) + 52px + env(safe-area-inset-top, 0px)) !important;
+    top: calc(var(--vv-top, 0px) + 50px + env(safe-area-inset-top, 0px)) !important;
     bottom: auto !important;
     width: auto !important;
     max-width: none !important;
-    max-height: min(44dvh, calc(var(--vv-height, 100dvh) - 68px)) !important;
+    max-height: min(44dvh, calc(var(--vv-height, 100dvh) - 66px)) !important;
     z-index: 121 !important;
     border-radius: 12px !important;
+  }
+
+  .slash-menu.floating .slash-menu-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
 
   .slash-menu.floating .slash-menu-kbd {
     display: none;
   }
 
+  .slash-menu.floating .slash-menu-close {
+    display: inline-flex;
+  }
+
+  .slash-menu.floating .slash-item,
   .slash-menu.floating .popover-item,
   .wikilink-suggest.floating .popover-item {
     min-height: 40px;

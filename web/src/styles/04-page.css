@@ -2047,6 +2047,22 @@ table.md-table tbody tr:hover td {
   opacity: 0.72;
 }
 
+.slash-menu-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
 .slash-menu-list {
   padding: 4px;
   max-height: 288px;

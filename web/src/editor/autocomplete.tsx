@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { createSignal, For, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { isTemplateNode, isTextTemplate, type BlockPlace, type PageTemplate, type TrackrNode } from "../api";
 import { utf8Offset } from "../docEmbeds";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
@@ -446,51 +447,53 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
         const hasExact = () =>
           wikiMatches().some((n) => n.title.toLowerCase() === qText().toLowerCase());
         return (
-          <div
-            class="wikilink-suggest floating"
-            style={{
-              position: "fixed",
-              left: `${Math.max(12, wikiSuggest()!.left)}px`,
-              ...(wikiSuggest()!.bottom !== undefined
-                ? { top: "auto", bottom: `${Math.max(12, wikiSuggest()!.bottom!)}px` }
-                : { top: `${Math.max(12, wikiSuggest()!.top)}px`, bottom: "auto" }),
-              "z-index": "95",
-            }}
-          >
-            <div class="popover-label">Link to page · ↵</div>
-            <For each={wikiMatches()}>
-              {(n, idx) => (
+          <Portal>
+            <div
+              class="wikilink-suggest floating"
+              style={{
+                position: "fixed",
+                left: `${Math.max(12, wikiSuggest()!.left)}px`,
+                ...(wikiSuggest()!.bottom !== undefined
+                  ? { top: "auto", bottom: `${Math.max(12, wikiSuggest()!.bottom!)}px` }
+                  : { top: `${Math.max(12, wikiSuggest()!.top)}px`, bottom: "auto" }),
+                "z-index": "95",
+              }}
+            >
+              <div class="popover-label">Link to page · ↵</div>
+              <For each={wikiMatches()}>
+                {(n, idx) => (
+                  <button
+                    type="button"
+                    class={wikiIdx() === idx() ? "popover-item active" : "popover-item"}
+                    onMouseEnter={() => setWikiIdx(idx())}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertWikilink(n);
+                    }}
+                  >
+                    <span class="base-view-icon">
+                      {pageIcon(n)}
+                    </span>
+                    <span class="popover-item-label">{n.title}</span>
+                    <span class="popover-item-meta">{n.models[0] ?? n.kind}</span>
+                  </button>
+                )}
+              </For>
+              <Show when={qText().length > 0 && !hasExact()}>
                 <button
                   type="button"
-                  class={wikiIdx() === idx() ? "popover-item active" : "popover-item"}
-                  onMouseEnter={() => setWikiIdx(idx())}
+                  class="popover-item add-view-btn"
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    insertWikilink(n);
+                    insertWikilinkTitle(qText());
                   }}
                 >
-                  <span class="base-view-icon">
-                    {pageIcon(n)}
-                  </span>
-                  <span class="popover-item-label">{n.title}</span>
-                  <span class="popover-item-meta">{n.models[0] ?? n.kind}</span>
+                  <span>+</span>
+                  <span class="popover-item-label">Link &amp; create "{qText()}"</span>
                 </button>
-              )}
-            </For>
-            <Show when={qText().length > 0 && !hasExact()}>
-              <button
-                type="button"
-                class="popover-item add-view-btn"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  insertWikilinkTitle(qText());
-                }}
-              >
-                <span>+</span>
-                <span class="popover-item-label">Link &amp; create "{qText()}"</span>
-              </button>
-            </Show>
-          </div>
+              </Show>
+            </div>
+          </Portal>
         );
       })()}
     </Show>
@@ -498,65 +501,86 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
 }
 
 export function SlashMenu(props: { ac: EditorAutocomplete }) {
-  const { slashSuggest, slashIdx, setSlashIdx, slashMatches, insertSlashCommand, setSlashMenuEl } =
-    props.ac;
+  const {
+    slashSuggest,
+    setSlashSuggest,
+    slashIdx,
+    setSlashIdx,
+    slashMatches,
+    insertSlashCommand,
+    setSlashMenuEl,
+  } = props.ac;
   return (
     <Show when={slashSuggest() && slashMatches().length > 0}>
       {(() => {
         const matches = () => slashMatches();
         const showGroups = () => !(slashSuggest()?.query.trim());
         return (
-          <div
-            ref={(el) => {
-              setSlashMenuEl(el);
-            }}
-            class="slash-menu floating"
-            style={{
-              position: "fixed",
-              left: `${Math.max(12, slashSuggest()!.left)}px`,
-              ...(slashSuggest()!.bottom !== undefined
-                ? { top: "auto", bottom: `${Math.max(12, slashSuggest()!.bottom!)}px` }
-                : { top: `${Math.max(12, slashSuggest()!.top)}px`, bottom: "auto" }),
-              "z-index": "95",
-            }}
-          >
-            <div class="slash-menu-head">
-              <span>
-                {slashSuggest()!.query
-                  ? `/${slashSuggest()!.query}`
-                  : "Insert"}
-              </span>
-              <span class="slash-menu-kbd">↑↓ · ↵ · Esc</span>
+          <Portal>
+            <div
+              ref={(el) => {
+                setSlashMenuEl(el);
+              }}
+              class="slash-menu floating"
+              style={{
+                position: "fixed",
+                left: `${Math.max(12, slashSuggest()!.left)}px`,
+                ...(slashSuggest()!.bottom !== undefined
+                  ? { top: "auto", bottom: `${Math.max(12, slashSuggest()!.bottom!)}px` }
+                  : { top: `${Math.max(12, slashSuggest()!.top)}px`, bottom: "auto" }),
+                "z-index": "95",
+              }}
+            >
+              <div class="slash-menu-head">
+                <span>
+                  {slashSuggest()!.query
+                    ? `/${slashSuggest()!.query}`
+                    : "Insert"}
+                </span>
+                <span class="slash-menu-kbd">↑↓ · ↵ · Esc</span>
+                <button
+                  type="button"
+                  class="slash-menu-close"
+                  aria-label="Close insert menu"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setSlashSuggest(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              <div class="slash-menu-list">
+                <For each={matches()}>
+                  {(cmd, idx) => {
+                    const prevCat = () => (idx() > 0 ? matches()[idx() - 1]?.category : null);
+                    const needsHeader = () => showGroups() && prevCat() !== cmd.category;
+                    return (
+                      <>
+                        <Show when={needsHeader()}>
+                          <div class="slash-menu-cat">{cmd.category}</div>
+                        </Show>
+                        <button
+                          type="button"
+                          class={slashIdx() === idx() ? "slash-item active" : "slash-item"}
+                          onMouseEnter={() => setSlashIdx(idx())}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            insertSlashCommand(cmd);
+                          }}
+                        >
+                          <span class="slash-item-icon">{cmd.icon}</span>
+                          <span class="slash-item-label">{cmd.label}</span>
+                          <span class="slash-item-hint">{cmd.hint}</span>
+                        </button>
+                      </>
+                    );
+                  }}
+                </For>
+              </div>
             </div>
-            <div class="slash-menu-list">
-              <For each={matches()}>
-                {(cmd, idx) => {
-                  const prevCat = () => (idx() > 0 ? matches()[idx() - 1]?.category : null);
-                  const needsHeader = () => showGroups() && prevCat() !== cmd.category;
-                  return (
-                    <>
-                      <Show when={needsHeader()}>
-                        <div class="slash-menu-cat">{cmd.category}</div>
-                      </Show>
-                      <button
-                        type="button"
-                        class={slashIdx() === idx() ? "slash-item active" : "slash-item"}
-                        onMouseEnter={() => setSlashIdx(idx())}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          insertSlashCommand(cmd);
-                        }}
-                      >
-                        <span class="slash-item-icon">{cmd.icon}</span>
-                        <span class="slash-item-label">{cmd.label}</span>
-                        <span class="slash-item-hint">{cmd.hint}</span>
-                      </button>
-                    </>
-                  );
-                }}
-              </For>
-            </div>
-          </div>
+          </Portal>
         );
       })()}
     </Show>

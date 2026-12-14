@@ -175,20 +175,41 @@ export function createMobileEnv() {
     writeViewportVars();
 
     let focusSyncTimer: number | undefined;
-    const onFocusIn = (e: FocusEvent) => {
+    let focusSettleTimer: number | undefined;
+    let blurSettleTimer: number | undefined;
+    const clearFocusTimers = () => {
+      if (focusSyncTimer !== undefined) {
+        window.clearTimeout(focusSyncTimer);
+        focusSyncTimer = undefined;
+      }
+      if (focusSettleTimer !== undefined) {
+        window.clearTimeout(focusSettleTimer);
+        focusSettleTimer = undefined;
+      }
+    };
+    const clearBlurTimers = () => {
       if (blurTimer !== undefined) {
         window.clearTimeout(blurTimer);
         blurTimer = undefined;
       }
+      if (blurSettleTimer !== undefined) {
+        window.clearTimeout(blurSettleTimer);
+        blurSettleTimer = undefined;
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      clearBlurTimers();
       if (isEditableTarget(e.target)) {
         document.documentElement.classList.add("mobile-editing-open");
         scheduleViewportSync();
-        if (focusSyncTimer !== undefined) window.clearTimeout(focusSyncTimer);
-        focusSyncTimer = window.setTimeout(writeViewportVars, 280);
+        clearFocusTimers();
+        focusSyncTimer = window.setTimeout(writeViewportVars, 120);
+        focusSettleTimer = window.setTimeout(writeViewportVars, 360);
       }
     };
     const onFocusOut = () => {
-      if (blurTimer !== undefined) window.clearTimeout(blurTimer);
+      clearFocusTimers();
+      clearBlurTimers();
       blurTimer = window.setTimeout(() => {
         blurTimer = undefined;
         if (!isEditableTarget(document.activeElement)) {
@@ -196,6 +217,11 @@ export function createMobileEnv() {
           writeViewportVars();
         }
       }, 120);
+      // iOS Safari's keyboard-dismiss animation finishes ~300ms after blur; re-read once settled.
+      blurSettleTimer = window.setTimeout(() => {
+        blurSettleTimer = undefined;
+        writeViewportVars();
+      }, 360);
     };
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
@@ -215,8 +241,8 @@ export function createMobileEnv() {
       window.removeEventListener("offline", onOffline);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
-      if (blurTimer !== undefined) window.clearTimeout(blurTimer);
-      if (focusSyncTimer !== undefined) window.clearTimeout(focusSyncTimer);
+      clearBlurTimers();
+      clearFocusTimers();
       if (vvRaf) window.cancelAnimationFrame(vvRaf);
       vv?.removeEventListener("resize", scheduleViewportSync);
       vv?.removeEventListener("scroll", scheduleViewportSync);

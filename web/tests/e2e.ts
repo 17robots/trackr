@@ -8960,7 +8960,21 @@ async function run() {
         const outdented = await until("outdent saves to server", () => nodeBody(mobileNode!.id), (b) => b.startsWith("- [ ]"));
         assert(outdented.startsWith("- [ ]"), `expected outdented checklist: ${JSON.stringify(outdented)}`);
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Quick insert"]').click()`);
-        await until("quick insert opens slash menu", () => safeEval(`!!document.querySelector('.slash-menu.floating')`, false), (v) => v);
+        await until("quick insert opens slash menu portaled to body", () =>
+          safeEval(`(() => {
+            const m = document.querySelector('.slash-menu.floating');
+            const scroll = document.querySelector('.node-page-scroll');
+            const pb = scroll ? parseFloat(getComputedStyle(scroll).paddingBottom) : 0;
+            return !!m && m.parentElement === document.body && pb >= 300;
+          })()`, false),
+          (v) => v,
+        );
+        // Simulate iOS keyboard dismiss (blur) while caret sits right after `/`, then reopen keyboard (focus):
+        // slash menu must close on dismiss and cleanly reopen on focus even when selection hasn't moved.
+        await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Done editing"]').click()`);
+        await until("slash menu closes when keyboard dismissed", () => safeEval(`!document.querySelector('.slash-menu.floating')`, false), (v) => v);
+        await cdp.eval(`document.querySelector('.page-editor-wrap .cm-content').focus()`);
+        await until("slash menu reopens on refocus over /", () => safeEval(`!!document.querySelector('.slash-menu.floating')`, false), (v) => v);
         // Dismiss editor, open page ⋯ action sheet, and verify Delete page is inside the viewport & works!
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Done editing"]').click()`);
         await until("page menu button visible", () => safeEval(`!!document.querySelector('.page-menu-btn')`, false), (v) => v);

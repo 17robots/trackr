@@ -109,6 +109,14 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
   const [editorFocused, setEditorFocused] = createSignal(false);
   let focusBlurTimer: number | undefined;
+  let popupBlurTimer: number | undefined;
+  let focusAcRaf = 0;
+  const cancelPopupBlur = () => {
+    if (popupBlurTimer !== undefined) {
+      window.clearTimeout(popupBlurTimer);
+      popupBlurTimer = undefined;
+    }
+  };
   const setFocusedDebounced = (focused: boolean) => {
     if (focusBlurTimer !== undefined) {
       window.clearTimeout(focusBlurTimer);
@@ -125,6 +133,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   };
   onCleanup(() => {
     if (focusBlurTimer !== undefined) window.clearTimeout(focusBlurTimer);
+    cancelPopupBlur();
+    if (focusAcRaf) window.cancelAnimationFrame(focusAcRaf);
   });
 
   // In-page Find & Replace bar state (Ctrl+F / Ctrl+H)
@@ -594,15 +604,23 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           }
           if (update.focusChanged) {
             setFocusedDebounced(update.view.hasFocus);
+            if (update.view.hasFocus) cancelPopupBlur();
           }
-          if (update.docChanged || update.selectionSet) {
+          if (update.docChanged || update.selectionSet || (update.focusChanged && update.view.hasFocus)) {
             detectAutocompleteInView(update.view);
             if (props.vimMode) emitVimStatus();
           }
         }),
         EditorView.domEventHandlers({
-          focus: () => {
+          focus: (_e, view) => {
+            cancelPopupBlur();
             setFocusedDebounced(true);
+            detectAutocompleteInView(view);
+            if (focusAcRaf) window.cancelAnimationFrame(focusAcRaf);
+            focusAcRaf = window.requestAnimationFrame(() => {
+              focusAcRaf = 0;
+              if (cmView?.hasFocus) detectAutocompleteInView(cmView);
+            });
             setActiveVimWriteHandler(() => {
               if (!cmView) return;
               dirty = false;
@@ -615,13 +633,24 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           },
           blur: () => {
             setFocusedDebounced(false);
-            setTimeout(() => {
-              setWikiSuggest(null);
-              setSlashSuggest(null);
-              setSelectionBar(null);
+            cancelPopupBlur();
+            popupBlurTimer = window.setTimeout(() => {
+              popupBlurTimer = undefined;
+              if (!cmView?.hasFocus) {
+                setWikiSuggest(null);
+                setSlashSuggest(null);
+                setSelectionBar(null);
+              }
             }, 150);
             flushSave();
             props.onBlur?.();
+          },
+          click: (e, view) => {
+            if (inOwnSlot(e.target)) return false;
+            if (view.hasFocus && !slashSuggest() && !wikiSuggest()) {
+              detectAutocompleteInView(view);
+            }
+            return false;
           },
           keydown: (e, view) => {
             if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
