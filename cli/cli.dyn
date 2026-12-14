@@ -64,6 +64,13 @@ fn print_help() i32 {
   console.println("  trackr sync import DIR [DB] [--workspace W]  Import edits & new .md/.dcf files into DB")
   console.println("  trackr sync watch DIR [DB] [--workspace W] [--interval MS]")
   console.println("                                               Live two-way mirror between DB and a .md folder")
+  console.println("  trackr relay serve [RELAY_DB] [--host 127.0.0.1] [--port 7332] [--allow-signup] [--quota-mb 500]")
+  console.println("                                               Run the zero-knowledge E2EE Sync Relay server")
+  console.println("  trackr relay user add [RELAY_DB] EMAIL [--plan free|pro] [--quota-mb 500]")
+  console.println("                                               Add a Relay account (password from TRACKR_PASSWORD or stdin)")
+  console.println("  trackr relay user list [RELAY_DB]            List Relay accounts, plans & storage usage")
+  console.println("  trackr relay user plan [RELAY_DB] EMAIL --plan P [--quota-mb N]")
+  console.println("                                               Update a Relay account's plan and storage quota")
   console.println("  trackr version                               Show version")
   console.println("  trackr help                                  Show this help")
   console.println("")
@@ -1251,6 +1258,141 @@ fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
+fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
+  if args.len == 0 {
+    console.eprintln("trackr relay: expected 'serve' or 'user'")
+    return 2
+  }
+  sub := args[0]
+  rest := args[1..]
+  if bytes.equal(sub, "serve") {
+    db_path: str = "relay.db"
+    if rest.len > 0 && rest[0].len > 0 && rest[0][0] != '-' {
+      db_path = rest[0]
+    }
+    host := flag_value(rest, "--host", process.environment_or(arena, "TRACKR_RELAY_HOST", "127.0.0.1"))
+    port_s := flag_value(rest, "--port", process.environment_or(arena, "TRACKR_RELAY_PORT", "7332"))
+    port := parse.value<u16>(port_s) catch 7332
+    allow_signup := has_flag(rest, "--allow-signup")
+    quota_mb := parse.value<i64>(flag_value(rest, "--quota-mb", "500")) catch 500
+    if quota_mb <= 0 { quota_mb = 500 }
+    store := core.open_relay_store(arena, db_path) catch {
+      console.eprintln("trackr relay: failed to open {}", db_path)
+      return 1
+    }
+    defer core.close_relay_store(store)
+    srv.serve_relay_http(store, host, port, allow_signup, quota_mb * 1024 * 1024) catch err {
+      console.eprintln("trackr relay: server error ({})", err)
+      return 1
+    }
+    return 0
+  }
+  if bytes.equal(sub, "user") {
+    if rest.len == 0 {
+      console.eprintln("trackr relay user: expected 'add', 'list', or 'plan'")
+      return 2
+    }
+    act := rest[0]
+    uargs := rest[1..]
+    if bytes.equal(act, "list") {
+      db_path: str = "relay.db"
+      if uargs.len > 0 && uargs[0].len > 0 && uargs[0][0] != '-' { db_path = uargs[0] }
+      store := core.open_relay_store(arena, db_path) catch {
+        console.eprintln("trackr relay: failed to open {}", db_path)
+        return 1
+      }
+      defer core.close_relay_store(store)
+      accs := core.relay_list_accounts(arena, store) catch []
+      for a in accs {
+        used := core.relay_account_bytes_used(arena, store, a.id)
+        console.println("{}  plan={}  used={}/{} bytes", a.email, a.plan, used, a.storage_limit_bytes)
+      }
+      return 0
+    }
+    if bytes.equal(act, "add") {
+      pos := array.make_in<str>(arena)
+      i: usize = 0
+      for i < uargs.len {
+        a := uargs[i]
+        if bytes.equal(a, "--plan") || bytes.equal(a, "--quota-mb") {
+          i += 2
+          continue
+        }
+        if a.len > 0 && a[0] != '-' { array.push(&pos, a) }
+        i += 1
+      }
+      if pos.items.len < 1 {
+        console.eprintln("usage: trackr relay user add [RELAY_DB] EMAIL [--plan free|pro] [--quota-mb 500]")
+        return 2
+      }
+      db_path: str = "relay.db"
+      email: str = pos.items[0]
+      if pos.items.len >= 2 {
+        db_path = pos.items[0]
+        email = pos.items[1]
+      }
+      plan := flag_value(uargs, "--plan", "free")
+      quota_mb := parse.value<i64>(flag_value(uargs, "--quota-mb", "500")) catch 500
+      pw := bytes.trim(process.environment_or(arena, "TRACKR_PASSWORD", ""))
+      if pw.len == 0 {
+        console.eprintln("trackr relay user add: set TRACKR_PASSWORD env var (6+ chars)")
+        return 2
+      }
+      store := core.open_relay_store(arena, db_path) catch {
+        console.eprintln("trackr relay: failed to open {}", db_path)
+        return 1
+      }
+      defer core.close_relay_store(store)
+      acc := core.relay_create_account(arena, store, email, pw, plan, quota_mb * 1024 * 1024) catch err {
+        console.eprintln("trackr relay: failed to create account ({})", err)
+        return 1
+      }
+      console.println("created relay account {} (plan={}, quota={} MiB)", acc.email, acc.plan, quota_mb)
+      return 0
+    }
+    if bytes.equal(act, "plan") {
+      pos := array.make_in<str>(arena)
+      i: usize = 0
+      for i < uargs.len {
+        a := uargs[i]
+        if bytes.equal(a, "--plan") || bytes.equal(a, "--quota-mb") {
+          i += 2
+          continue
+        }
+        if a.len > 0 && a[0] != '-' { array.push(&pos, a) }
+        i += 1
+      }
+      if pos.items.len < 1 {
+        console.eprintln("usage: trackr relay user plan [RELAY_DB] EMAIL --plan P [--quota-mb N]")
+        return 2
+      }
+      db_path: str = "relay.db"
+      email: str = pos.items[0]
+      if pos.items.len >= 2 {
+        db_path = pos.items[0]
+        email = pos.items[1]
+      }
+      plan := flag_value(uargs, "--plan", "pro")
+      quota_mb := parse.value<i64>(flag_value(uargs, "--quota-mb", "5120")) catch 5120
+      store := core.open_relay_store(arena, db_path) catch {
+        console.eprintln("trackr relay: failed to open {}", db_path)
+        return 1
+      }
+      defer core.close_relay_store(store)
+      core.relay_set_account_plan(arena, store, email, plan, quota_mb * 1024 * 1024) catch {
+        console.eprintln("trackr relay: failed to update plan for {}", email)
+        return 1
+      }
+      console.println("updated {} -> plan={}, quota={} MiB", email, plan, quota_mb)
+      return 0
+    }
+    console.eprintln("trackr relay user: unknown subcommand \"{}\"", act)
+    return 2
+  }
+  console.eprintln("trackr relay: unknown subcommand \"{}\"", sub)
+  return 2
+}
+
 pub fn run(arena: *mem.Arena, args: [][]const u8) i32 {
   if args.len < 2 { return print_help() }
   cmd := args[1]
@@ -1265,6 +1407,7 @@ pub fn run(arena: *mem.Arena, args: [][]const u8) i32 {
   if bytes.equal(cmd, "node") { return cmd_node(arena, rest) }
   if bytes.equal(cmd, "blueprint") { return cmd_blueprint(arena, rest) }
   if bytes.equal(cmd, "sync") { return cmd_sync(arena, rest) }
+  if bytes.equal(cmd, "relay") { return cmd_relay(arena, rest) }
   if bytes.equal(cmd, "token") { return cmd_token(arena, rest) }
   if bytes.equal(cmd, "user") { return cmd_user(arena, rest) }
   if bytes.equal(cmd, "version") || bytes.equal(cmd, "--version") || bytes.equal(cmd, "-V") {

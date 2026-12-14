@@ -1,0 +1,436 @@
+// Zero-knowledge E2EE Sync Relay HTTP server (trackr relay serve).
+//
+// Never sees passphrases, vault keys, or note plaintext. Routes live under
+// /relay/v1/* and authenticate with Bearer session tokens.
+
+use "core/bytes"
+use "core/io"
+use "core/parse"
+use json "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/net/socket"
+use "std/sync"
+use "std/thread"
+use core "../core"
+
+struct RelayApp {
+  store: *core.RelayStore,
+  lock: sync.Mutex,
+  allow_signup: bool,
+  default_quota_bytes: i64,
+}
+
+fn relay_send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
+  headers: [4]http.Header = [
+    http.Header{ name: "Cache-Control", value: "no-store" },
+    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+    http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type" },
+    http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, OPTIONS" },
+  ]
+  try http.respond(res, body, http.ResponseOptions{
+    status: status,
+    content_type: "application/json",
+    headers: headers[..],
+  })
+}
+
+fn relay_send_bytes(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
+  headers: [3]http.Header = [
+    http.Header{ name: "Cache-Control", value: "no-store" },
+    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+    http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type" },
+  ]
+  try http.respond(res, body, http.ResponseOptions{
+    status: status,
+    content_type: "application/octet-stream",
+    headers: headers[..],
+  })
+}
+
+fn relay_bearer(req: *const http.Request) str {
+  head := req.raw[..req.header_length]
+  auth := bytes.trim(http.header(head, "Authorization") catch "")
+  if bytes.starts_with(auth, "Bearer ") { return bytes.trim(auth[7..]) }
+  return ""
+}
+
+fn relay_require_account(
+  arena: *mem.Arena,
+  res: *http.Response,
+  req: *const http.Request,
+  app: *RelayApp,
+) core.RelayAccount!io.IoErr {
+  tok := relay_bearer(req)
+  if tok.len == 0 {
+    try relay_send_json(res, 401, "{\"error\":\"missing bearer token\"}")
+    fail .PermissionDenied
+  }
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  acc := core.relay_session_account(arena, app.store, tok) catch {
+    try relay_send_json(res, 401, "{\"error\":\"invalid or expired relay session\"}")
+    fail .PermissionDenied
+  }
+  return acc
+}
+
+fn write_relay_account(w: *json.Writer, acc: *const core.RelayAccount, bytes_used: i64) {
+  json.object_begin(w)
+  json.field(w, "id", acc.id)
+  json.field(w, "email", acc.email)
+  json.field(w, "plan", acc.plan)
+  json.field(w, "bytes_used", bytes_used)
+  json.field(w, "storage_limit_bytes", acc.storage_limit_bytes)
+  json.field(w, "created_at", acc.created_at)
+  json.object_end(w)
+}
+
+fn write_relay_vault(w: *json.Writer, v: *const core.RelayVault) {
+  json.object_begin(w)
+  json.field(w, "uid", v.uid)
+  json.field(w, "salt_hex", v.salt_hex)
+  json.field(w, "key_check_hex", v.key_check_hex)
+  json.field(w, "next_device_id", v.next_device_id)
+  json.field(w, "bytes_used", v.bytes_used)
+  json.field(w, "created_at", v.created_at)
+  json.object_end(w)
+}
+
+fn handle_relay_meta(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  _ = req
+  arena := evented.arena(res)
+  w := json.writer(mem.push_bytes(arena, 512))
+  json.object_begin(&w)
+  json.field(&w, "name", "trackr-relay")
+  json.field(&w, "version", Version)
+  json.field(&w, "protocol", "relay-e2ee-v1")
+  json.field(&w, "allow_signup", app.allow_signup)
+  json.field(&w, "default_quota_bytes", app.default_quota_bytes)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  if !app.allow_signup {
+    try relay_send_json(res, 403, "{\"error\":\"relay signup is closed; ask the admin or start with --allow-signup\"}")
+    return
+  }
+  doc := json.parse(arena, req.body) catch &json.Nil
+  email := bytes.trim(json.get<str>(doc, "email") catch "")
+  pw := json.get<str>(doc, "password") catch ""
+  sess: core.RelaySessionResult
+  used: i64 = 0
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    _ = core.relay_create_account(arena, app.store, email, pw, "free", app.default_quota_bytes) catch err {
+      if err == .AlreadyExists {
+        try relay_send_json(res, 409, "{\"error\":\"account already exists\"}")
+        return
+      }
+      try relay_send_json(res, 400, "{\"error\":\"valid email and password (6+ chars) required\"}")
+      return
+    }
+    sess = core.relay_authenticate(arena, app.store, email, pw) catch {
+      try relay_send_json(res, 500, "{\"error\":\"failed to start session\"}")
+      return
+    }
+    used = core.relay_account_bytes_used(arena, app.store, sess.account.id)
+  }
+  w := json.writer(mem.push_bytes(arena, 1024))
+  json.object_begin(&w)
+  json.field(&w, "token", sess.token)
+  json.key(&w, "account")
+  write_relay_account(&w, &sess.account, used)
+  json.object_end(&w)
+  try relay_send_json(res, 201, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  doc := json.parse(arena, req.body) catch &json.Nil
+  email := bytes.trim(json.get<str>(doc, "email") catch "")
+  pw := json.get<str>(doc, "password") catch ""
+  sess: core.RelaySessionResult
+  used: i64 = 0
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    sess = core.relay_authenticate(arena, app.store, email, pw) catch {
+      try relay_send_json(res, 401, "{\"error\":\"invalid email or password\"}")
+      return
+    }
+    used = core.relay_account_bytes_used(arena, app.store, sess.account.id)
+  }
+  w := json.writer(mem.push_bytes(arena, 1024))
+  json.object_begin(&w)
+  json.field(&w, "token", sess.token)
+  json.key(&w, "account")
+  write_relay_account(&w, &sess.account, used)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  used: i64 = 0
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    used = core.relay_account_bytes_used(arena, app.store, acc.id)
+  }
+  w := json.writer(mem.push_bytes(arena, 1024))
+  write_relay_account(&w, &acc, used)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  doc := json.parse(arena, req.body) catch &json.Nil
+  uid := bytes.trim(json.get<str>(doc, "uid") catch "")
+  salt_hex := bytes.trim(json.get<str>(doc, "salt_hex") catch "")
+  key_check_hex := bytes.trim(json.get<str>(doc, "key_check_hex") catch "")
+  v: core.RelayVault
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    v = core.relay_create_vault(arena, app.store, acc.id, uid, salt_hex, key_check_hex) catch err {
+      if err == .AlreadyExists {
+        try relay_send_json(res, 409, "{\"error\":\"vault uid already exists\"}")
+        return
+      }
+      try relay_send_json(res, 400, "{\"error\":\"invalid vault parameters\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 1024))
+  json.object_begin(&w)
+  json.field(&w, "device_id", 1)
+  json.key(&w, "vault")
+  write_relay_vault(&w, &v)
+  json.object_end(&w)
+  try relay_send_json(res, 201, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  vaults: []core.RelayVault
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    vaults = core.relay_list_vaults(arena, app.store, acc.id) catch []
+  }
+  w := json.writer(mem.push_bytes(arena, 256 + vaults.len * 384))
+  json.object_begin(&w)
+  json.key(&w, "vaults")
+  json.array_begin(&w)
+  for i in 0..vaults.len {
+    write_relay_vault(&w, &vaults[i])
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  joined: core.RelayDeviceJoin
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    joined = core.relay_register_device(arena, app.store, acc.id, uid) catch {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 1024))
+  json.object_begin(&w)
+  json.field(&w, "vault_uid", joined.vault_uid)
+  json.field(&w, "device_id", joined.device_id)
+  json.field(&w, "salt_hex", joined.salt_hex)
+  json.field(&w, "key_check_hex", joined.key_check_hex)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  doc := json.parse(arena, req.body) catch &json.Nil
+  device_id := json.get<i64>(doc, "device_id") catch 0
+  env := bytes.trim(json.get<str>(doc, "envelope_b64") catch "")
+  seq: i64 = 0
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    seq = core.relay_append_delta(arena, app.store, acc.id, uid, device_id, env) catch err {
+      if err == .PermissionDenied {
+        try relay_send_json(res, 402, "{\"error\":\"storage quota exceeded\"}")
+        return
+      }
+      if err == .NotFound {
+        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+        return
+      }
+      try relay_send_json(res, 400, "{\"error\":\"invalid delta payload\"}")
+      return
+    }
+  }
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "seq", seq)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  abuf: [32]u8
+  lbuf: [32]u8
+  after_seq := parse.value<i64>(http.query_or(req, "after", abuf[..], "0") catch "0") catch 0
+  limit := parse.value<i64>(http.query_or(req, "limit", lbuf[..], "50") catch "50") catch 50
+  page: core.RelayDeltaPage
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    page = core.relay_pull_deltas(arena, app.store, acc.id, uid, after_seq, limit) catch {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
+    }
+  }
+  cap: usize = 256
+  for d in page.deltas { cap += d.envelope_b64.len + 160 }
+  w := json.writer(mem.push_bytes(arena, cap))
+  json.object_begin(&w)
+  json.field(&w, "head", page.head)
+  json.key(&w, "deltas")
+  json.array_begin(&w)
+  for d in page.deltas {
+    json.object_begin(&w)
+    json.field(&w, "seq", d.seq)
+    json.field(&w, "device_id", d.device_id)
+    json.field(&w, "envelope_b64", d.envelope_b64)
+    json.field(&w, "created_at", d.created_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  try relay_send_json(res, 200, json.finish(&w) catch "{}")
+}
+
+fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  blob_id := http.param(req, "blob_id") catch ""
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    core.relay_put_blob(arena, app.store, acc.id, uid, blob_id, req.body) catch err {
+      if err == .PermissionDenied {
+        try relay_send_json(res, 402, "{\"error\":\"storage quota exceeded\"}")
+        return
+      }
+      if err == .NotFound {
+        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+        return
+      }
+      try relay_send_json(res, 400, "{\"error\":\"invalid blob upload\"}")
+      return
+    }
+  }
+  try relay_send_json(res, 200, "{\"ok\":true}")
+}
+
+fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  arena := evented.arena(res)
+  acc := relay_require_account(arena, res, req, app) catch { return }
+  uid := http.param(req, "uid") catch ""
+  blob_id := http.param(req, "blob_id") catch ""
+  data: []u8
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    data = core.relay_get_blob(arena, app.store, acc.id, uid, blob_id) catch {
+      try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
+      return
+    }
+  }
+  try relay_send_bytes(res, 200, data)
+}
+
+fn handle_relay_fallback(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
+  _ = req
+  _ = app
+  try relay_send_json(res, 404, "{\"error\":\"relay route not found\"}")
+}
+
+fn relay_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<RelayApp>) !io.IoErr {
+  if bytes.equal(req.method, "OPTIONS") {
+    try relay_send_json(res, 204, "")
+    return
+  }
+  try http.dispatch(table, res, req)
+}
+
+relay_routes: [11]http.Route<RelayApp> = [
+  http.get("/relay/v1/meta", handle_relay_meta),
+  http.post("/relay/v1/accounts/register", handle_relay_register),
+  http.post("/relay/v1/accounts/login", handle_relay_login),
+  http.get("/relay/v1/account", handle_relay_account),
+  http.post("/relay/v1/vaults", handle_relay_create_vault),
+  http.get("/relay/v1/vaults", handle_relay_list_vaults),
+  http.post("/relay/v1/vaults/:uid/devices", handle_relay_join_device),
+  http.post("/relay/v1/vaults/:uid/deltas", handle_relay_push_delta),
+  http.get("/relay/v1/vaults/:uid/deltas", handle_relay_pull_deltas),
+  http.put("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_put_blob),
+  http.get("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_get_blob),
+]
+
+pub fn serve_relay_http(
+  store: *core.RelayStore,
+  host: str,
+  port: u16,
+  allow_signup: bool,
+  default_quota_bytes: i64,
+) !io.IoErr {
+  quota := default_quota_bytes
+  if quota <= 0 { quota = core.DefaultRelayQuotaBytes }
+  app := RelayApp{
+    store: store,
+    allow_signup: allow_signup,
+    default_quota_bytes: quota,
+  }
+  spawner := server_spawner()
+  router := http.router(relay_routes[..], &app)
+  router.fallback = handle_relay_fallback
+  config := server_config(&spawner)
+
+  workers: [2]evented.Worker
+  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
+  defer mem.arena_release(arena)
+  bind_host := host
+  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
+  address := try socket.parse_ipv4(strings.format(arena, "{}:{}", bind_host, port))
+  console.println("trackr-relay (E2EE zero-knowledge) listening on http://{}:{}", bind_host, port)
+  if allow_signup {
+    console.println("trackr-relay: open signup enabled (--allow-signup)")
+  } else {
+    console.println("trackr-relay: signup closed (create users via `trackr relay user add` or pass --allow-signup)")
+  }
+  if router.failed { fail router.failure }
+  try evented.serve(arena, workers[..], address, config, relay_dispatch, &router)
+}

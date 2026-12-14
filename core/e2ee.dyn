@@ -1,0 +1,187 @@
+// Client-side End-to-End Encryption (E2EE) for Trackr Sync Relay.
+//
+// Zero-knowledge design:
+// - A user's Sync Passphrase NEVER leaves their device.
+// - Each encrypted vault has a random 16-byte public salt stored on the relay.
+// - Master Vault Key (32B) = PBKDF2-HMAC-SHA256(passphrase, salt, 100_000).
+// - Subkeys derived via HKDF-SHA256:
+//     delta_key  = HKDF(master, salt, "trackr-e2ee-v1-delta") -> AES-256-GCM delta envelopes
+//     blob_key   = HKDF(master, salt, "trackr-e2ee-v1-blob")  -> AES-256-GCM blobs + HMAC blind IDs
+//     key_check  = HKDF(master, salt, "trackr-e2ee-v1-check") -> 16B verifier stored on relay so wrong
+//                  passphrases fail immediately without exposing the master key.
+// - Envelope layout: [version: 1B = 0x01][nonce: 12B random][tag: 16B GCM][ciphertext: NB]
+// - Associated Data (AAD) binds every ciphertext to (vault_uid, device_id) or (vault_uid, plain_hash)
+//   so a compromised relay cannot swap ciphertexts across vaults, devices, or files.
+
+use "core/bytes"
+use "core/crypto/aesgcm"
+use crypto_core "core/crypto/core"
+use "core/crypto/hmac"
+use "core/crypto/kdf"
+use "core/crypto/password"
+use "core/io"
+use "core/slice"
+use "heap/encoding/base64"
+use "heap/encoding/hex"
+use "heap/mem"
+use "heap/strings"
+use "std/crypto/random"
+
+pub const E2eeEnvelopeVersion: u8 = 1
+pub const E2eeKdfIterations: u32 = 100000
+const NonceBytes: usize = 12
+const TagBytes: usize = 16
+const HeaderBytes: usize = 1 + NonceBytes + TagBytes
+
+pub struct VaultKeys {
+  master_key: [32]u8,
+  delta_key: [32]u8,
+  blob_key: [32]u8,
+  salt_hex: str,
+  key_check_hex: str,
+}
+
+pub fn generate_salt_hex(arena: *mem.Arena) str!io.IoErr {
+  raw: [16]u8
+  random.fill(raw[..]) catch { fail .Unsupported }
+  return hex.encode(arena, raw[..])
+}
+
+pub fn generate_vault_uid(arena: *mem.Arena) str!io.IoErr {
+  raw: [16]u8
+  random.fill(raw[..]) catch { fail .Unsupported }
+  return hex.encode(arena, raw[..])
+}
+
+fn expand_subkeys(arena: *mem.Arena, master: []const u8, salt_bytes: []const u8, salt_hex: str) VaultKeys!io.IoErr {
+  if master.len != 32 { fail .InvalidInput }
+  out := VaultKeys{ salt_hex: salt_hex }
+  _ = slice.copy(out.master_key[..], master)
+  kdf.hkdf(out.delta_key[..], salt_bytes, master, "trackr-e2ee-v1-delta") catch { fail .InvalidInput }
+  kdf.hkdf(out.blob_key[..], salt_bytes, master, "trackr-e2ee-v1-blob") catch { fail .InvalidInput }
+  check_bytes: [16]u8
+  kdf.hkdf(check_bytes[..], salt_bytes, master, "trackr-e2ee-v1-check") catch { fail .InvalidInput }
+  out.key_check_hex = hex.encode(arena, check_bytes[..])
+  return out
+}
+
+pub fn derive_vault_keys_with_iters(
+  arena: *mem.Arena,
+  passphrase: str,
+  salt_hex: str,
+  iterations: u32,
+) VaultKeys!io.IoErr {
+  if bytes.trim(passphrase).len == 0 || iterations == 0 { fail .InvalidInput }
+  salt_bytes := hex.decode(arena, bytes.trim(salt_hex)) catch { fail .InvalidInput }
+  if salt_bytes.len < 8 { fail .InvalidInput }
+  master: [32]u8
+  scratch := mem.push_array<u8>(arena, salt_bytes.len + 4)
+  password.pbkdf2_sha256(master[..], passphrase, salt_bytes, iterations, scratch) catch { fail .InvalidInput }
+  return try expand_subkeys(arena, master[..], salt_bytes, bytes.trim(salt_hex))
+}
+
+pub fn derive_vault_keys(arena: *mem.Arena, passphrase: str, salt_hex: str) VaultKeys!io.IoErr {
+  return try derive_vault_keys_with_iters(arena, passphrase, salt_hex, E2eeKdfIterations)
+}
+
+pub fn vault_keys_from_master_hex(arena: *mem.Arena, master_hex: str, salt_hex: str) VaultKeys!io.IoErr {
+  master_bytes := hex.decode(arena, bytes.trim(master_hex)) catch { fail .InvalidInput }
+  salt_bytes := hex.decode(arena, bytes.trim(salt_hex)) catch { fail .InvalidInput }
+  if master_bytes.len != 32 || salt_bytes.len < 8 { fail .InvalidInput }
+  return try expand_subkeys(arena, master_bytes, salt_bytes, bytes.trim(salt_hex))
+}
+
+pub fn master_key_hex(arena: *mem.Arena, keys: *const VaultKeys) str {
+  return hex.encode(arena, keys.master_key[..])
+}
+
+pub fn verify_key_check(keys: *const VaultKeys, expected_check_hex: str) bool {
+  exp := bytes.trim(expected_check_hex)
+  if exp.len == 0 || keys.key_check_hex.len != exp.len { return false }
+  return crypto_core.equal_constant_time(keys.key_check_hex, exp)
+}
+
+pub fn delta_aad(arena: *mem.Arena, vault_uid: str, device_id: i64) str {
+  return strings.format(arena, "trackr:delta:{}:{}", vault_uid, device_id)
+}
+
+pub fn blob_aad(arena: *mem.Arena, vault_uid: str, plain_hash: str) str {
+  return strings.format(arena, "trackr:blob:{}:{}", vault_uid, plain_hash)
+}
+
+// Keyed blind identifier for an attachment so the relay cannot correlate
+// plaintext SHA-256 hashes across accounts or vaults.
+pub fn blind_blob_id(arena: *mem.Arena, keys: *const VaultKeys, plain_hash: str) str {
+  mac: [32]u8
+  _ = hmac.sha256(mac[..], keys.blob_key[..], plain_hash)
+  return hex.encode(arena, mac[..])
+}
+
+pub fn seal_bytes(arena: *mem.Arena, key: []const u8, aad: []const u8, plaintext: []const u8) []u8!io.IoErr {
+  if key.len != 32 { fail .InvalidInput }
+  out := mem.push_array<u8>(arena, HeaderBytes + plaintext.len)
+  out[0] = E2eeEnvelopeVersion
+  nonce := out[1..1 + NonceBytes]
+  tag := out[1 + NonceBytes..HeaderBytes]
+  ct := out[HeaderBytes..]
+  random.fill(nonce) catch { fail .Unsupported }
+  aesgcm.seal(ct, tag, plaintext, aad, key, nonce) catch { fail .InvalidInput }
+  return out
+}
+
+pub fn open_bytes(arena: *mem.Arena, key: []const u8, aad: []const u8, envelope: []const u8) []u8!io.IoErr {
+  if key.len != 32 || envelope.len < HeaderBytes { fail .InvalidInput }
+  if envelope[0] != E2eeEnvelopeVersion { fail .InvalidInput }
+  nonce := envelope[1..1 + NonceBytes]
+  tag := envelope[1 + NonceBytes..HeaderBytes]
+  ct := envelope[HeaderBytes..]
+  plain := mem.push_array<u8>(arena, ct.len)
+  aesgcm.open(plain, ct, tag, aad, key, nonce) catch { fail .PermissionDenied }
+  return plain
+}
+
+pub fn seal_envelope_b64(
+  arena: *mem.Arena,
+  keys: *const VaultKeys,
+  vault_uid: str,
+  device_id: i64,
+  plaintext: str,
+) str!io.IoErr {
+  aad := delta_aad(arena, vault_uid, device_id)
+  raw := try seal_bytes(arena, keys.delta_key[..], aad, plaintext)
+  return base64.encode(arena, raw)
+}
+
+pub fn open_envelope_b64(
+  arena: *mem.Arena,
+  keys: *const VaultKeys,
+  vault_uid: str,
+  device_id: i64,
+  envelope_b64: str,
+) str!io.IoErr {
+  raw := base64.decode(arena, bytes.trim(envelope_b64)) catch { fail .InvalidInput }
+  aad := delta_aad(arena, vault_uid, device_id)
+  return try open_bytes(arena, keys.delta_key[..], aad, raw)
+}
+
+pub fn seal_blob(
+  arena: *mem.Arena,
+  keys: *const VaultKeys,
+  vault_uid: str,
+  plain_hash: str,
+  plaintext: []const u8,
+) []u8!io.IoErr {
+  aad := blob_aad(arena, vault_uid, plain_hash)
+  return try seal_bytes(arena, keys.blob_key[..], aad, plaintext)
+}
+
+pub fn open_blob(
+  arena: *mem.Arena,
+  keys: *const VaultKeys,
+  vault_uid: str,
+  plain_hash: str,
+  ciphertext: []const u8,
+) []u8!io.IoErr {
+  aad := blob_aad(arena, vault_uid, plain_hash)
+  return try open_bytes(arena, keys.blob_key[..], aad, ciphertext)
+}

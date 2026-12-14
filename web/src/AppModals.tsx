@@ -1009,6 +1009,26 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             });
           }}
           onListBackups={() => client().listBackups()}
+          onGetRelayStatus={() => client().getRelayStatus()}
+          onConnectRelay={async (input) => {
+            const st = await client().connectRelay(input);
+            showToast(
+              input.mode === "join"
+                ? `Joined encrypted vault ${st.vault_uid}`
+                : `Encrypted Relay Sync enabled (${st.vault_uid})`,
+            );
+            return st;
+          }}
+          onSyncRelayNow={async () => {
+            const st = await client().syncRelayNow();
+            if (!st.last_error) showToast("Encrypted Relay sync complete");
+            return st;
+          }}
+          onDisconnectRelay={async () => {
+            const st = await client().disconnectRelay();
+            showToast("Disconnected from Encrypted Relay");
+            return st;
+          }}
           onCreateBackup={async () => {
             const res = await client().createBackup();
             showToast(`Saved DB snapshot: ${res.backup.filename}`);

@@ -504,6 +504,9 @@ fn automation_worker(app: *ServerApp) {
         _ = core.dispatch_matches(arena, app.engine, &app.lock, ws.id, &clock)
       }
     }
+    if ticks % 3 == 0 {
+      _ = run_relay_sync_round(arena, app)
+    }
     mem.arena_release(arena)
     sync.lock(&app.lock)
     app.auto_busy = false

@@ -2,6 +2,8 @@ import type {
   Attachment,
   AutomationRun,
   BackupInfo,
+  RelayConnectInput,
+  RelaySyncStatus,
   PageBlock,
   Model,
   ModelForm,
@@ -256,6 +258,29 @@ export class TrackrClient {
 
   createBackup() {
     return this.request<{ backup: BackupInfo }>("/api/v1/backups", {
+      method: "POST",
+    });
+  }
+
+  getRelayStatus() {
+    return this.request<RelaySyncStatus>("/api/v1/relay/status");
+  }
+
+  connectRelay(input: RelayConnectInput) {
+    return this.request<RelaySyncStatus>("/api/v1/relay/connect", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  syncRelayNow() {
+    return this.request<RelaySyncStatus>("/api/v1/relay/sync", {
+      method: "POST",
+    });
+  }
+
+  disconnectRelay() {
+    return this.request<RelaySyncStatus>("/api/v1/relay/disconnect", {
       method: "POST",
     });
   }

@@ -1,0 +1,250 @@
+// Local vault state & delta packing/applying for E2EE Relay Sync.
+//
+// Builds directly on replica.dyn (disjoint device ID spans, sync_log/sync_base
+// triggers, and three-way line-by-line merge in merge_push) while encrypting
+// every delta batch and attachment client-side before it touches the Relay.
+
+use "core/bytes"
+use "core/io"
+use "heap/mem"
+use "heap/strings"
+use json "heap/encoding/json"
+use orm "../deps/dyn_orm/orm"
+
+pub struct RelaySyncConfig {
+  enabled: i64,
+  relay_url: str,
+  token: str,
+  vault_uid: str,
+  device_id: i64,
+  salt_hex: str,
+  key_check_hex: str,
+  master_key_hex: str,
+  pulled_seq: i64,
+  last_ok: i64,
+  last_error: str,
+}
+
+pub struct RelayPushPayload {
+  json: str,
+  count: i64,
+  max_log_seq: i64,
+  last_event: i64,
+}
+
+struct RelayPkRow {
+  pk: str,
+}
+
+struct RelaySeqRow {
+  seq: i64,
+}
+
+pub fn ensure_relay_sync_table(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    arena,
+    db,
+    "CREATE TABLE IF NOT EXISTS relay_sync (one INTEGER PRIMARY KEY CHECK (one = 1), enabled INTEGER NOT NULL DEFAULT 0, relay_url TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', vault_uid TEXT NOT NULL DEFAULT '', device_id INTEGER NOT NULL DEFAULT 0, salt_hex TEXT NOT NULL DEFAULT '', key_check_hex TEXT NOT NULL DEFAULT '', master_key_hex TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
+  )
+  _ = try orm.exec_sql(arena, db, "INSERT OR IGNORE INTO relay_sync (one) VALUES (1)")
+}
+
+pub fn load_relay_sync_config(arena: *mem.Arena, eng: *const Engine) RelaySyncConfig {
+  _ = ensure_relay_sync_table(arena, &eng.db) catch {}
+  rows := orm.query_sql<RelaySyncConfig>(
+    arena,
+    &eng.db,
+    "SELECT enabled, relay_url, token, vault_uid, device_id, salt_hex, key_check_hex, master_key_hex, pulled_seq, last_ok, last_error FROM relay_sync WHERE one = 1 LIMIT 1",
+  ) catch []
+  if rows.len == 0 { return RelaySyncConfig{} }
+  return rows[0]
+}
+
+// Activates E2EE Relay Sync on this vault, assigning its unique device_id so
+// newly created rows occupy a disjoint DeviceSpan range and never collide.
+pub fn configure_relay_sync(arena: *mem.Arena, eng: *Engine, cfg: RelaySyncConfig) !io.IoErr {
+  try ensure_relay_sync_table(arena, &eng.db)
+  try ensure_sync_tables(arena, &eng.db)
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "UPDATE relay_sync SET enabled = {}, relay_url = {}, token = {}, vault_uid = {}, device_id = {}, salt_hex = {}, key_check_hex = {}, master_key_hex = {}, pulled_seq = {}, last_ok = {}, last_error = {} WHERE one = 1",
+    cfg.enabled,
+    cfg.relay_url,
+    cfg.token,
+    cfg.vault_uid,
+    cfg.device_id,
+    cfg.salt_hex,
+    cfg.key_check_hex,
+    cfg.master_key_hex,
+    cfg.pulled_seq,
+    cfg.last_ok,
+    cfg.last_error,
+  )
+  if cfg.enabled != 0 && cfg.device_id > 0 {
+    _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET device = {} WHERE one = 1", cfg.device_id)
+    eng.device = cfg.device_id
+  }
+}
+
+pub fn disconnect_relay_sync(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  try ensure_relay_sync_table(arena, &eng.db)
+  _ = try orm.exec_sql(
+    arena,
+    &eng.db,
+    "UPDATE relay_sync SET enabled = 0, last_error = '' WHERE one = 1",
+  )
+}
+
+pub fn update_relay_sync_progress(
+  arena: *mem.Arena,
+  eng: *Engine,
+  pulled_seq: i64,
+  last_ok: i64,
+  last_error: str,
+) !io.IoErr {
+  try ensure_relay_sync_table(arena, &eng.db)
+  if last_ok > 0 {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "UPDATE relay_sync SET pulled_seq = {}, last_ok = {}, last_error = {} WHERE one = 1",
+      pulled_seq,
+      last_ok,
+      last_error,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "UPDATE relay_sync SET pulled_seq = {}, last_error = {} WHERE one = 1",
+      pulled_seq,
+      last_error,
+    )
+  }
+}
+
+// Serializes the entire synced state of this vault as one changeset JSON so a
+// freshly connected vault can seed an encrypted Relay vault with all existing data.
+pub fn relay_export_full_batch(arena: *mem.Arena, eng: *const Engine) str!io.IoErr {
+  out := strings.make_builder(arena, 8192)
+  strings.push(&out, "{\"changes\":[")
+  wrote: i64 = 0
+  for t in synced_tables {
+    keys := strings.split(arena, t.keys, ",")
+    pk_expr := strings.make_builder(arena, 64)
+    strings.push(&pk_expr, "json_array(")
+    for k_i in 0..keys.len {
+      if k_i > 0 { strings.push(&pk_expr, ",") }
+      strings.push(&pk_expr, keys[k_i])
+    }
+    strings.push(&pk_expr, ")")
+    sql := strings.format(arena, "SELECT {} AS pk FROM {}", strings.bytes(&pk_expr), t.name)
+    pks := orm.query_sql<RelayPkRow>(arena, &eng.db, sql) catch []
+    for r in pks {
+      row := row_json(arena, &eng.db, t.name, r.pk)
+      if row.len == 0 { continue }
+      if wrote > 0 { strings.push(&out, ",") }
+      wrote += 1
+      strings.push_format(
+        &out,
+        "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"at\":1,\"row\":{},\"base\":null,\"new\":true}}",
+        json.write_string(arena, t.name),
+        r.pk,
+        wrote,
+        row,
+      )
+    }
+  }
+  strings.push(&out, "],\"events\":[]}")
+  return strings.bytes(&out)
+}
+
+// Reads pending local sync_log changes for an encrypted push to the Relay.
+pub fn relay_take_push_batch(arena: *mem.Arena, eng: *const Engine, limit: i64) RelayPushPayload!io.IoErr {
+  batch := try push_batch(arena, eng, limit)
+  max_rows := orm.query_sql<RelaySeqRow>(
+    arena,
+    &eng.db,
+    "SELECT COALESCE(MAX(seq), 0) AS seq FROM (SELECT seq FROM sync_log ORDER BY seq LIMIT {})",
+    limit,
+  ) catch []
+  max_seq: i64 = 0
+  if max_rows.len > 0 { max_seq = max_rows[0].seq }
+  return RelayPushPayload{
+    json: batch.json,
+    count: batch.count,
+    max_log_seq: max_seq,
+    last_event: batch.last_event,
+  }
+}
+
+// Clears local sync_log rows that were successfully uploaded to the Relay,
+// leaving any newer edits made mid-push untouched.
+pub fn relay_ack_push(arena: *mem.Arena, eng: *Engine, max_log_seq: i64, last_event: i64) !io.IoErr {
+  if max_log_seq > 0 {
+    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_log WHERE seq <= {}", max_log_seq)
+    _ = try orm.exec_sql(
+      arena,
+      &eng.db,
+      "DELETE FROM sync_base WHERE NOT EXISTS (SELECT 1 FROM sync_log l WHERE l.tbl = sync_base.tbl AND l.pk = sync_base.pk)",
+    )
+  }
+  if last_event > 0 {
+    try set_events_pushed(arena, eng, last_event)
+  }
+}
+
+// Clears all local sync_log/sync_base rows (used right after seeding a new Relay
+// vault with relay_export_full_batch so the initial rows aren't pushed twice).
+pub fn relay_clear_pending(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_log")
+  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM sync_base")
+  ev_rows := orm.query_sql<RelaySeqRow>(arena, &eng.db, "SELECT COALESCE(MAX(seq), 0) AS seq FROM events_log") catch []
+  if ev_rows.len > 0 && ev_rows[0].seq > 0 {
+    try set_events_pushed(arena, eng, ev_rows[0].seq)
+  }
+}
+
+// Applies a decrypted delta batch pulled from another device on the Relay,
+// running replica.dyn's three-way line merge without echoing incoming rows
+// back into local sync_log.
+pub fn relay_apply_remote_batch(
+  arena: *mem.Arena,
+  eng: *Engine,
+  sender_device: i64,
+  plaintext_json: str,
+) i64!io.IoErr {
+  // If joining onto a brand-new empty vault that only has a placeholder workspace
+  // with zero nodes, drop that placeholder before applying the seed batch so
+  // workspace slug uniqueness never collides.
+  cfg := load_relay_sync_config(arena, eng)
+  if cfg.pulled_seq == 0 {
+    nc := orm.query_sql<RelaySeqRow>(arena, &eng.db, "SELECT COUNT(*) AS seq FROM nodes") catch []
+    if nc.len > 0 && nc[0].seq == 0 {
+      _ = orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 1") catch 0
+      _ = orm.exec_sql(arena, &eng.db, "DELETE FROM workspaces") catch 0
+      _ = orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 0") catch 0
+    }
+  }
+
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 1")
+  defer { _ = orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 0") catch 0 }
+  outcome := try merge_push(arena, eng, sender_device, plaintext_json)
+  _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 0")
+
+  // Emit PulledEvent so any open browser/mobile tabs refresh live.
+  ws_rows := list_workspaces(arena, eng) catch []
+  now := now_iso(arena)
+  for ws in ws_rows {
+    _ = orm.exec_sql(
+      arena,
+      &eng.db,
+      "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, 'relay', '{}', {})",
+      ws.id,
+      PulledEvent,
+      now,
+    ) catch 0
+  }
+  return outcome.conflicts
+}

@@ -16,6 +16,27 @@ export interface BackupInfo {
   created_at: string;
 }
 
+export interface RelaySyncStatus {
+  enabled: boolean;
+  relay_url: string;
+  vault_uid: string;
+  device_id: number;
+  pulled_seq: number;
+  pending: number;
+  last_ok: number;
+  last_error: string;
+}
+
+export interface RelayConnectInput {
+  relay_url: string;
+  email: string;
+  password: string;
+  passphrase: string;
+  mode: "create" | "join";
+  vault_uid?: string;
+  register?: boolean;
+}
+
 export interface Model {
   id: number;
   workspace_id: number;

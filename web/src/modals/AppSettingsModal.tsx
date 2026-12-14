@@ -1,5 +1,13 @@
 import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
-import { formatFileSize, parseFlatDcf, type BackupInfo, type VaultConnection, type Workspace } from "../api";
+import {
+  formatFileSize,
+  parseFlatDcf,
+  type BackupInfo,
+  type RelayConnectInput,
+  type RelaySyncStatus,
+  type VaultConnection,
+  type Workspace,
+} from "../api";
 import { setVaultAccess } from "../app/access";
 import {
   blockedByMixedContent,
@@ -257,6 +265,10 @@ export interface AppSettingsModalProps {
   onExportBlueprint: () => void;
   onExportMarkdownVault?: () => void;
   onListBackups?: () => Promise<{ directory: string; backups: BackupInfo[] }>;
+  onGetRelayStatus?: () => Promise<RelaySyncStatus>;
+  onConnectRelay?: (input: RelayConnectInput) => Promise<RelaySyncStatus>;
+  onSyncRelayNow?: () => Promise<RelaySyncStatus>;
+  onDisconnectRelay?: () => Promise<RelaySyncStatus>;
   onCreateBackup?: () => Promise<BackupInfo | null>;
   onDownloadBackup?: (filename: string) => Promise<void>;
   onOpenImport?: (source?: "obsidian" | "notion") => void;
@@ -277,7 +289,18 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [downloadingBackup, setDownloadingBackup] = createSignal<string | null>(null);
   const [checkingRelease, setCheckingRelease] = createSignal(false);
   const [releaseInfo, setReleaseInfo] = createSignal<GithubReleaseCheck | "error" | null>(null);
-  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios" | "mise">("");
+  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios" | "mise" | "relay_uid">("");
+  const [relayStatus, setRelayStatus] = createSignal<RelaySyncStatus | null>(null);
+  const [relayFormOpen, setRelayFormOpen] = createSignal(false);
+  const [relayMode, setRelayMode] = createSignal<"create" | "join">("create");
+  const [relayUrl, setRelayUrl] = createSignal("http://127.0.0.1:7332");
+  const [relayEmail, setRelayEmail] = createSignal("");
+  const [relayPassword, setRelayPassword] = createSignal("");
+  const [relayPassphrase, setRelayPassphrase] = createSignal("");
+  const [relayVaultUid, setRelayVaultUid] = createSignal("");
+  const [relayRegister, setRelayRegister] = createSignal(false);
+  const [relayBusy, setRelayBusy] = createSignal(false);
+  const [relayError, setRelayError] = createSignal("");
   const activeMirrorDir = () => (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_dir ?? "").trim();
   const [mirrorDraft, setMirrorDraft] = createSignal(activeMirrorDir());
   createEffect(
@@ -314,7 +337,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   };
   const clipIosShortcutUrl = () =>
     `${clipBaseUrl()}/#capture?title=REPLACE_WITH_SHORTCUT_INPUT`;
-  function copyClipText(kind: "bookmarklet" | "cli" | "ios" | "mise", text: string) {
+  function copyClipText(kind: "bookmarklet" | "cli" | "ios" | "mise" | "relay_uid", text: string) {
     navigator.clipboard?.writeText(text).then(() => {
       setClipCopied(kind);
       window.setTimeout(() => setClipCopied((cur) => (cur === kind ? "" : cur)), 1800);
@@ -348,8 +371,20 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
     }
   }
 
+  async function refreshRelayStatus() {
+    if (!props.connected || !props.onGetRelayStatus) return;
+    try {
+      const st = await props.onGetRelayStatus();
+      setRelayStatus(st);
+      if (st.relay_url) setRelayUrl(st.relay_url);
+    } catch {
+      // older server without /api/v1/relay/status
+    }
+  }
+
   onSettled(() => {
     void refreshBackups();
+    void refreshRelayStatus();
     void loadCurrentServerUser();
     if (props.initialSection !== "vaults") return;
     requestAnimationFrame(() => {
@@ -787,6 +822,220 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             >
               {clipCliSnippet()}
             </div>
+          </div>
+        </Show>
+
+        <Show when={props.connected && props.onConnectRelay}>
+          <div class="field" style="margin-top: 10px">
+            <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <span>Encrypted Cloud Sync (E2EE Relay)</span>
+              <span class="muted" style="font-size: 11px; font-weight: 400">
+                {relayStatus()?.enabled
+                  ? `Active · Device #${relayStatus()!.device_id}`
+                  : "Off"}
+              </span>
+            </label>
+            <Show
+              when={relayStatus()?.enabled}
+              fallback={
+                <div>
+                  <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
+                    <button
+                      type="button"
+                      class="btn compact"
+                      onClick={() => {
+                        setRelayError("");
+                        setRelayFormOpen((v) => !v);
+                      }}
+                    >
+                      {relayFormOpen() ? "Cancel" : "Set up E2EE Relay Sync…"}
+                    </button>
+                    <span class="muted" style="font-size: 11px">
+                      Zero-knowledge AES-256-GCM sync — no Tailscale required
+                    </span>
+                  </div>
+                  <Show when={relayFormOpen()}>
+                    <div
+                      style="margin-top: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg); display: flex; flex-direction: column; gap: 7px"
+                    >
+                      <div class="row" style="gap: 6px">
+                        <button
+                          type="button"
+                          class={`btn compact ${relayMode() === "create" ? "primary" : ""}`}
+                          onClick={() => setRelayMode("create")}
+                        >
+                          Create encrypted vault
+                        </button>
+                        <button
+                          type="button"
+                          class={`btn compact ${relayMode() === "join" ? "primary" : ""}`}
+                          onClick={() => setRelayMode("join")}
+                        >
+                          Join existing Vault UID
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Relay URL (e.g. https://sync.yourdomain.com or http://127.0.0.1:7332)"
+                        value={relayUrl()}
+                        onInput={(e) => setRelayUrl(e.currentTarget.value)}
+                        style="font-family: var(--mono); font-size: 12px"
+                      />
+                      <div class="row" style="gap: 6px">
+                        <input
+                          type="email"
+                          placeholder="Relay account email"
+                          value={relayEmail()}
+                          onInput={(e) => setRelayEmail(e.currentTarget.value)}
+                          style="flex: 1; font-size: 12px"
+                        />
+                        <input
+                          type="password"
+                          placeholder="Account password"
+                          value={relayPassword()}
+                          onInput={(e) => setRelayPassword(e.currentTarget.value)}
+                          style="flex: 1; font-size: 12px"
+                        />
+                      </div>
+                      <input
+                        type="password"
+                        placeholder="Vault Encryption Passphrase (never leaves your device)"
+                        value={relayPassphrase()}
+                        onInput={(e) => setRelayPassphrase(e.currentTarget.value)}
+                        style="font-size: 12px"
+                      />
+                      <Show when={relayMode() === "join"}>
+                        <input
+                          type="text"
+                          placeholder="Vault UID to join (32-char ID from first device)"
+                          value={relayVaultUid()}
+                          onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
+                          style="font-family: var(--mono); font-size: 12px"
+                        />
+                      </Show>
+                      <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
+                        <label style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 400; margin: 0">
+                          <input
+                            type="checkbox"
+                            checked={relayRegister()}
+                            onChange={(e) => setRelayRegister(e.currentTarget.checked)}
+                          />
+                          Create new Relay account
+                        </label>
+                        <button
+                          type="button"
+                          class="btn compact primary"
+                          disabled={relayBusy()}
+                          onClick={() => {
+                            void (async () => {
+                              setRelayBusy(true);
+                              setRelayError("");
+                              try {
+                                const st = await props.onConnectRelay!({
+                                  relay_url: relayUrl().trim(),
+                                  email: relayEmail().trim(),
+                                  password: relayPassword(),
+                                  passphrase: relayPassphrase(),
+                                  mode: relayMode(),
+                                  vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
+                                  register: relayRegister(),
+                                });
+                                setRelayStatus(st);
+                                setRelayPassword("");
+                                setRelayPassphrase("");
+                                setRelayFormOpen(false);
+                              } catch (e) {
+                                setRelayError(e instanceof Error ? e.message : String(e));
+                              } finally {
+                                setRelayBusy(false);
+                              }
+                            })();
+                          }}
+                        >
+                          {relayBusy() ? "Encrypting & connecting…" : relayMode() === "join" ? "Join & Decrypt" : "Enable E2EE Sync"}
+                        </button>
+                      </div>
+                      <Show when={relayError()}>
+                        <div class="login-error" style="font-size: 11.5px">
+                          {relayError()}
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+                </div>
+              }
+            >
+              <div
+                style="padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg); display: flex; flex-direction: column; gap: 6px"
+              >
+                <div class="row" style="justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap">
+                  <div style="font-size: 11.5px; display: flex; flex-direction: column; gap: 2px">
+                    <div>
+                      <strong>Relay:</strong>{" "}
+                      <code style="font-size: 11px">{relayStatus()!.relay_url}</code>
+                    </div>
+                    <div>
+                      <strong>Vault UID:</strong>{" "}
+                      <code style="font-size: 11px">{relayStatus()!.vault_uid}</code>
+                    </div>
+                  </div>
+                  <div class="row" style="gap: 6px">
+                    <button
+                      type="button"
+                      class="btn compact"
+                      onClick={() => copyClipText("relay_uid", relayStatus()!.vault_uid)}
+                    >
+                      {clipCopied() === "relay_uid" ? "Copied UID" : "Copy UID"}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      disabled={relayBusy()}
+                      onClick={() => {
+                        void (async () => {
+                          setRelayBusy(true);
+                          try {
+                            const st = await props.onSyncRelayNow?.();
+                            if (st) setRelayStatus(st);
+                          } finally {
+                            setRelayBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {relayBusy() ? "Syncing…" : "Sync now"}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      disabled={relayBusy()}
+                      onClick={() => {
+                        void (async () => {
+                          setRelayBusy(true);
+                          try {
+                            const st = await props.onDisconnectRelay?.();
+                            if (st) setRelayStatus(st);
+                          } finally {
+                            setRelayBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </div>
+                <div class="muted" style="font-size: 11px">
+                  Seq #{relayStatus()!.pulled_seq} · {relayStatus()!.pending} pending change
+                  {relayStatus()!.pending === 1 ? "" : "s"}
+                </div>
+                <Show when={relayStatus()!.last_error}>
+                  <div class="login-error" style="font-size: 11px">
+                    {relayStatus()!.last_error}
+                  </div>
+                </Show>
+              </div>
+            </Show>
           </div>
         </Show>
 
