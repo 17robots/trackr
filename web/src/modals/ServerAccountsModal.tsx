@@ -176,6 +176,8 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const [createdKey, setCreatedKey] = createSignal<{ name: string; key: string } | null>(null);
   const [curPassword, setCurPassword] = createSignal("");
   const [nextPassword, setNextPassword] = createSignal("");
+  const [accountEmailDraft, setAccountEmailDraft] = createSignal("");
+  const [accountEmailTouched, setAccountEmailTouched] = createSignal(false);
   const [users, setUsers] = createSignal<ServerUser[]>([]);
   const [members, setMembers] = createSignal<Member[]>([]);
   const [serverVaults, setServerVaults] = createSignal<ServerVault[]>([]);
@@ -401,8 +403,22 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
 
   const loadPlans = () =>
     call<PlansPayload>("GET", "/api/v1/plans")
-      .then((r) => setPlansData(r))
+      .then((r) => {
+        setPlansData(r);
+        if (!accountEmailTouched()) setAccountEmailDraft(r.account_plan?.billing_email ?? "");
+      })
       .catch(() => {});
+
+  const saveAccountEmail = (e: Event) => {
+    e.preventDefault();
+    void attempt(async () => {
+      const email = accountEmailDraft().trim();
+      await call("PATCH", "/api/v1/auth/email", { email });
+      setAccountEmailTouched(false);
+      setNotice(email ? `Saved account email (${email}) for password resets & billing.` : "Cleared account email.");
+      await loadPlans();
+    });
+  };
 
   const toggleEnforcePlans = (next: boolean) =>
     attempt(async () => {
@@ -1450,7 +1466,25 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
             )}
           </Show>
 
-          <div class="accounts-section-title">Change password</div>
+          <div class="accounts-section-title">Recovery &amp; billing email</div>
+          <form class="accounts-form" onSubmit={saveAccountEmail}>
+            <input
+              class="input compact"
+              type="email"
+              placeholder="you@example.com (for password reset & receipts)"
+              autocomplete="email"
+              value={accountEmailDraft()}
+              onInput={(e) => {
+                setAccountEmailTouched(true);
+                setAccountEmailDraft(e.currentTarget.value);
+              }}
+            />
+            <button type="submit" class="btn compact primary">
+              Save email
+            </button>
+          </form>
+
+          <div class="accounts-section-title" style="margin-top: 14px">Change password</div>
           <form class="accounts-form accounts-change-password" onSubmit={changeOwnPassword}>
             <input
               class="input compact accounts-cur-password"

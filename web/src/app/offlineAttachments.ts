@@ -194,6 +194,20 @@ export async function queueOfflineAttachment(
   };
 }
 
+/** Synchronous lookup of a cached Object URL for `trackr-offline://<id>`. */
+export function peekOfflineAttachmentUrl(rawUrl: string): string | null {
+  if (!rawUrl.startsWith(OFFLINE_ATTACHMENT_SCHEME)) return null;
+  const id = rawUrl.slice(OFFLINE_ATTACHMENT_SCHEME.length);
+  return objectUrlCache.get(id) ?? null;
+}
+
+/** Pre-warms in-memory Object URLs for queued offline attachments so offline photos preview after reload. */
+export async function hydrateOfflineAttachmentUrls(): Promise<void> {
+  const metas = listOfflineAttachmentMeta();
+  if (metas.length === 0) return;
+  await Promise.all(metas.map((m) => resolveOfflineAttachmentUrl(`${OFFLINE_ATTACHMENT_SCHEME}${m.id}`)));
+}
+
 /** Resolves a `trackr-offline://<id>` URL into a browser object URL if available. */
 export async function resolveOfflineAttachmentUrl(rawUrl: string): Promise<string | null> {
   if (!rawUrl.startsWith(OFFLINE_ATTACHMENT_SCHEME)) return null;

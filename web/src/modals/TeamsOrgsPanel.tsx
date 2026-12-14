@@ -178,9 +178,8 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
       const email = inviteEmail().trim();
       const res = await call<{ code: string; invite_url: string; emailed: boolean }>(
         "POST",
-        "/api/v1/invites",
+        `/api/v1/orgs/${encodeURIComponent(org.slug)}/invites`,
         {
-          org_slug: org.slug,
           email,
           max_uses: email ? 1 : 10,
         },
@@ -388,7 +387,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
                 </Show>
               </div>
 
-              <Show when={props.isAdmin}>
+              <Show when={canManageSelected()}>
                 <div>
                   <div class="accounts-section-title" style="margin-top: 0">
                     Invite New Teammate

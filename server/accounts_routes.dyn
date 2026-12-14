@@ -784,6 +784,9 @@ fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request, ar
     try send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
     return
   }
+  if outcome.updated {
+    core.record_audit(arena, accounts, 0, "stripe", "plan.stripe_webhook", outcome.email, strings.format(arena, "{} -> {}", outcome.event_type, outcome.plan), request_client_ip(req))
+  }
   sync.unlock(&accounts_lock)
   w := json.writer(mem.push_bytes(arena, 512))
   json.object_begin(&w)
@@ -948,11 +951,13 @@ fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
       return
     }
     try send_json(res, 201, strings.format(arena, "{{\"name\":{},\"key\":\"{}\"}}", json.write_string(arena, name), key))
+    core.record_audit(arena, accounts, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
     return
   }
   if bytes.equal(req.method, "DELETE") {
     name := bytes.trim(json.get<str>(body_json(arena, req), "name") catch "")
     core.revoke_api_key(arena, accounts, user.id, name) catch {}
+    core.record_audit(arena, accounts, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -1001,6 +1006,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
         core.set_user_flags(arena, accounts, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
         created = core.user_by_id(arena, accounts, created.id) catch created
       }
+      core.record_audit(arena, accounts, user.id, user.username, "user.created", created.username, "admin created user", request_client_ip(req))
       try send_json(res, 201, encode_user(arena, created))
       return
     }
@@ -1053,6 +1059,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     }
     w := json.writer(mem.push_bytes(arena, 512))
     write_account_plan(&w, updated)
+    core.record_audit(arena, accounts, user.id, user.username, "user.plan_updated", target.username, strings.format(arena, "{} ({} seats)", updated.plan, updated.seats), request_client_ip(req))
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
@@ -1067,6 +1074,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
       try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
       return
     }
+    core.record_audit(arena, accounts, user.id, user.username, "user.password_changed", target.username, "admin reset password", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -1080,6 +1088,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
     }
+    core.record_audit(arena, accounts, user.id, user.username, "user.updated", target.username, "updated account flags", request_client_ip(req))
     try send_json(res, 200, encode_user(arena, core.user_by_id(arena, accounts, target.id) catch target))
     return
   }
@@ -1088,6 +1097,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
     }
+    core.record_audit(arena, accounts, user.id, user.username, "user.deleted", target.username, "admin deleted user", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -1143,6 +1153,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
       try send_json(res, 400, "{\"error\":\"role is owner, editor or viewer\"}")
       return
     }
+    core.record_audit(arena, accounts, user.id, user.username, "vault.member_set", vault, strings.format(arena, "{} -> {}", who.username, role), request_client_ip(req))
   } else if rest.len > 1 && bytes.equal(req.method, "DELETE") {
     id := parse.value<i64>(rest[1..]) catch 0
     if bytes.equal(core.vault_role(arena, accounts, vault, id), "owner") && core.owner_count(arena, accounts, vault) <= 1 {
@@ -1150,6 +1161,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
       return
     }
     core.remove_member(arena, accounts, vault, id) catch {}
+    core.record_audit(arena, accounts, user.id, user.username, "vault.member_removed", vault, strings.format(arena, "user_id={}", id), request_client_ip(req))
   } else if !bytes.equal(req.method, "GET") {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
@@ -1248,6 +1260,10 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   if bytes.equal(path, "/api/v1/auth/password") && bytes.equal(req.method, "POST") {
     try handle_change_password(res, req, arena, user)
+    return true
+  }
+  if bytes.equal(path, "/api/v1/auth/email") && bytes.equal(req.method, "PATCH") {
+    try handle_update_account_email(res, req, arena, user)
     return true
   }
   if bytes.equal(path, "/api/v1/auth/keys") {

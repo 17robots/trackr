@@ -18,6 +18,7 @@ import type {
 } from "./types";
 import { isViewOnlyRefusal, VIEW_ONLY_MESSAGE } from "../app/access";
 import { foreignBearerFor, isForeignUrl, isLoopbackOrigin, serverOrigin } from "../servers";
+import { peekOfflineAttachmentUrl } from "../app/offlineAttachments";
 
 /** A step taken to Trash (trashItems). */
 export interface TrashStep {
@@ -154,6 +155,8 @@ export function formatFileSize(bytes: number): string {
 export function resolveBlobUrl(baseUrl: string | undefined, url: string): string {
   const trimmed = (url || "").trim();
   if (!trimmed) return "";
+  const offlineUrl = peekOfflineAttachmentUrl(trimmed);
+  if (offlineUrl) return offlineUrl;
   if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
   if (trimmed.startsWith("/api/v1/blobs/")) {
     const cleanBase = (baseUrl || "").replace(/\/+$/, "");

@@ -504,6 +504,9 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *
     }
     if user.id > 0 {
       token = core.start_session(arena, accounts, user.id) catch ""
+      if token.len > 0 {
+        core.record_audit(arena, accounts, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", request_client_ip(req))
+      }
     }
   }
 

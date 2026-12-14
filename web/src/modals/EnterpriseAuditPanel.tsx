@@ -158,9 +158,12 @@ export function EnterpriseAuditPanel(props: EnterpriseAuditPanelProps) {
               }}
             >
               <option value="">All events</option>
-              <option value="auth.">Auth (login / register / reset)</option>
+              <option value="auth.">Auth (login / SSO / API keys / reset)</option>
+              <option value="user.">Users &amp; Plans</option>
+              <option value="vault.">Vault Members</option>
               <option value="org.">Teams / Orgs</option>
               <option value="invite.">Invites</option>
+              <option value="plan.">Billing / Stripe</option>
               <option value="settings.">Server settings</option>
             </select>
             <button type="button" class="btn compact" onClick={() => void loadAudit()}>

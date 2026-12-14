@@ -52,6 +52,7 @@ import {
 import {
   countOfflineAttachmentsFor,
   flushOfflineAttachmentsFor,
+  hydrateOfflineAttachmentUrls,
   subscribeOfflineAttachments,
 } from "./app/offlineAttachments";
 import type { ConflictInfo } from "./conflicts";
@@ -334,6 +335,26 @@ export function App() {
   const [offlineEditsTick, setOfflineEditsTick] = createSignal(0);
   onCleanup(subscribeOfflineEdits(() => setOfflineEditsTick((n) => n + 1)));
   onCleanup(subscribeOfflineAttachments(() => setOfflineEditsTick((n) => n + 1)));
+  onSettled(() => {
+    void hydrateOfflineAttachmentUrls();
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const billing = params.get("billing");
+      if (billing === "success") {
+        showToast("Subscription active! Your plan has been upgraded.");
+        params.delete("billing");
+        const nextQs = params.toString();
+        window.history.replaceState(null, "", `${window.location.pathname}${nextQs ? `?${nextQs}` : ""}${window.location.hash}`);
+      } else if (billing === "cancel") {
+        showToast("Checkout canceled — your current plan is unchanged.");
+        params.delete("billing");
+        const nextQs = params.toString();
+        window.history.replaceState(null, "", `${window.location.pathname}${nextQs ? `?${nextQs}` : ""}${window.location.hash}`);
+      }
+    } catch {
+      // ignore non-browser env
+    }
+  });
   const pendingOfflineEditCount = () => {
     offlineEditsTick();
     return (

@@ -2218,6 +2218,22 @@
     padding: 4px 10px;
   }
 
+  /* Accounts / Admin / Teams / Enterprise modal polish on phones */
+  .accounts-tabs {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+
+  .accounts-tabs > .btn {
+    flex-shrink: 0;
+  }
+
+  .admin-stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
   /* Comfortable reading & editing type size on phones */
   .cm-editor .cm-content {
     font-size: 16px;

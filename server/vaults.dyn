@@ -147,6 +147,12 @@ fn vault_names_locked(arena: *mem.Arena) []str {
 fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []const u8 {
   active := accounts_active(arena)
   reg_mode := registration_mode(arena)
+  sso_only := false
+  if active {
+    sync.lock(&accounts_lock)
+    sso_only = sso_only_effective(arena)
+    sync.unlock(&accounts_lock)
+  }
   user := request_user(arena, req)
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
@@ -165,7 +171,7 @@ fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []cons
     json.field(&w, "accounts", active)
     json.field(&w, "setup_needed", !active && exposed)
     json.field(&w, "registration", reg_mode)
-    json.field(&w, "sso_only", sso_only_effective(arena))
+    json.field(&w, "sso_only", sso_only)
     json.field(&w, "email_enabled", email_delivery_enabled(arena))
     json.key(&w, "auth_providers")
     write_public_auth_providers(arena, &w)
@@ -825,6 +831,15 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
         return
       }
       ok := try check_vault_access(res, req, slot, sub)
+      if ok && bytes.equal(req.method, "POST") && bytes.ends_with(sub, "/blobs") {
+        q_ok := try check_blob_storage_quota(res, evented.arena(res), slot, #cast(i64, req.body.len))
+        if !q_ok {
+          cors_origin = ""
+          vault_account = 0
+          vault_access = ""
+          return
+        }
+      }
       cors_origin = ""
       if !ok { return }
     }

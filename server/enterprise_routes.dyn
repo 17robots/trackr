@@ -138,6 +138,90 @@ fn user_storage_used_bytes(arena: *mem.Arena, user_id: i64) i64 {
   return total
 }
 
+// Enforces vault owner's storage quota on blob uploads when `enforce_plans` is active.
+fn check_blob_storage_quota(
+  res: *http.Response,
+  arena: *mem.Arena,
+  slot: *VaultSlot,
+  incoming_bytes: i64,
+) bool !io.IoErr {
+  if accounts == nil { return true }
+  sync.lock(&accounts_lock)
+  enforced := enforce_plans_effective(arena)
+  if !enforced {
+    sync.unlock(&accounts_lock)
+    return true
+  }
+  vplan := core.vault_owner_plan(arena, accounts, slot.name)
+  sync.unlock(&accounts_lock)
+  if vplan.quota_bytes <= 0 { return true }
+
+  used: i64 = 0
+  meta := fs.metadata(slot.full_path) catch { break fs.Metadata{} }
+  used += #cast(i64, meta.size)
+  blobs := strings.format(arena, "{}.blobs", slot.full_path)
+  if fs.exists(blobs) {
+    used += dir_bytes_shallow(arena, blobs)
+  }
+  if used + incoming_bytes > vplan.quota_bytes {
+    try send_json(
+      res,
+      402,
+      strings.format(
+        arena,
+        "{{\"error\":\"Vault storage quota exceeded on {} plan. Upgrade your plan in Plans & Billing for more storage.\",\"code\":\"plan_storage_limit\",\"plan\":\"{}\",\"used_bytes\":{},\"quota_bytes\":{}}}",
+        vplan.plan,
+        vplan.plan,
+        used,
+        vplan.quota_bytes,
+      ),
+    )
+    return false
+  }
+  return true
+}
+
+fn handle_update_account_email(
+  res: *http.Response,
+  req: *const http.Request,
+  arena: *mem.Arena,
+  user: core.User,
+) !io.IoErr {
+  body := body_json(arena, req)
+  email := strings.ascii_lower(arena, body_str(body, "email"))
+  if email.len > 0 && (!bytes.contains(email, "@") || email.len > 160) {
+    try send_json(res, 400, "{\"error\":\"enter a valid email address\"}")
+    return
+  }
+  sync.lock(&accounts_lock)
+  cur := core.get_account_plan(arena, accounts, user.id)
+  _ = core.set_account_plan(
+    arena,
+    accounts,
+    user.id,
+    cur.plan,
+    cur.seats,
+    cur.quota_bytes,
+    cur.max_vaults,
+    cur.max_members,
+    email,
+    cur.stripe_customer_id,
+    cur.stripe_sub_id,
+  ) catch {
+    sync.unlock(&accounts_lock)
+    try send_json(res, 500, "{\"error\":\"could not save email\"}")
+    return
+  }
+  core.record_audit(arena, accounts, user.id, user.username, "auth.email_updated", user.username, email, request_client_ip(req))
+  sync.unlock(&accounts_lock)
+  w := json.writer(mem.push_bytes(arena, 256))
+  json.object_begin(&w)
+  json.field(&w, "ok", true)
+  json.field(&w, "email", email)
+  json.object_end(&w)
+  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
 // --- Stripe Checkout & Billing Portal ---
 
 fn handle_billing_checkout(
@@ -561,6 +645,45 @@ fn handle_orgs(
   if !can_manage_org(user, my_role) {
     sync.unlock(&accounts_lock)
     try send_json(res, 403, "{\"error\":\"only team admins can manage team members or vaults\"}")
+    return
+  }
+
+  // /invites: Team owners/admins can create invite links scoped strictly to their team.
+  if bytes.equal(sub, "/invites") && bytes.equal(req.method, "POST") {
+    body := body_json(arena, req)
+    invite_email := body_str(body, "email")
+    max_uses := json.get<i64>(body, "max_uses") catch 5
+    if max_uses < 1 { max_uses = 1 }
+    if max_uses > 50 { max_uses = 50 }
+    inv := core.create_invite(arena, accounts, user.id, "", "editor", false, max_uses) catch {
+      sync.unlock(&accounts_lock)
+      try send_json(res, 500, "{\"error\":\"could not create team invite\"}")
+      return
+    }
+    core.set_invite_org(arena, accounts, inv.code, org.slug) catch {}
+    core.record_audit(arena, accounts, user.id, user.username, "org.invite_created", org.slug, inv.code, request_client_ip(req))
+    sync.unlock(&accounts_lock)
+    invite_url := strings.format(arena, "{}/?invite={}", request_public_origin(arena, req), inv.code)
+    emailed := false
+    if invite_email.len > 0 && email_delivery_enabled(arena) {
+      html := strings.format(
+        arena,
+        "<p><strong>{}</strong> invited you to join team <strong>{}</strong> on Trackr.</p><p><a href=\"{}\">Accept team invite</a></p><p>Invite code: <code>{}</code></p>",
+        user.username,
+        org.name,
+        invite_url,
+        inv.code,
+      )
+      emailed = send_resend_email(arena, invite_email, strings.format(arena, "Join {} on Trackr", org.name), html)
+    }
+    w := json.writer(mem.push_bytes(arena, 512 + invite_url.len * 2))
+    json.object_begin(&w)
+    json.field(&w, "code", inv.code)
+    json.field(&w, "org_slug", org.slug)
+    json.field(&w, "invite_url", invite_url)
+    json.field(&w, "emailed", emailed)
+    json.object_end(&w)
+    try send_json(res, 201, json.finish(&w) catch EncodeFailed)
     return
   }
 
