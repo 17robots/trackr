@@ -54,7 +54,7 @@ import {
 import { MarkdownPreview } from "./editor/ReadingView";
 import { makeRichBlockExtension } from "./editor/richBlocks";
 import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
-import { ensureVimExCommands, getLoadedVim, loadVimRuntime } from "./editor/vim";
+import { ensureVimExCommands, exitVimInsertIfLoaded, getLoadedVim, loadVimRuntime } from "./editor/vim";
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
 import { canEdit } from "./app/access";
 import type { HistoryEntry } from "./app/modalState";
@@ -511,6 +511,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     }
 
     if (cmView) {
+      exitVimInsertIfLoaded(cmView);
       const lineNum = Math.max(1, Math.min(cmView.state.doc.lines, match.lineIdx + 1));
       const line = cmView.state.doc.line(lineNum);
       cmView.dispatch({
@@ -836,6 +837,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           cmView.focus();
         }
       } else if (edge === "end") {
+        if (!vimInsert) exitVimInsertIfLoaded(cmView);
         focusAtBottomOfEditor();
       } else {
         // A page that opens with a row of blocks lands on the row, not on its marker line.
@@ -845,6 +847,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           enterEmbedSlot(lead, "start");
           return;
         }
+        if (!vimInsert) exitVimInsertIfLoaded(cmView);
         cmView.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
         cmView.focus();
       }
@@ -895,6 +898,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       const detail = (ev as CustomEvent<{ line?: number; col?: number }>).detail;
       const line = detail?.line;
       if (line === undefined || !cmView) return;
+      exitVimInsertIfLoaded(cmView);
       const doc = cmView.state.doc;
       const target = doc.line(Math.max(1, Math.min(doc.lines, line + 1)));
       const at = target.from + Math.max(0, Math.min(target.length, detail?.col ?? 0));
@@ -1004,6 +1008,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         if (upPos.head === sel.head || upPos.head === curLine.from) {
           e.preventDefault();
           e.stopPropagation();
+          exitVimInsertIfLoaded(cmView);
           cmView.contentDOM.blur();
           props.onExitUp();
           return;
@@ -1018,6 +1023,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           if (downPos.head === sel.head || downPos.head === curLine.to) {
             e.preventDefault();
             e.stopPropagation();
+            exitVimInsertIfLoaded(cmView);
             cmView.contentDOM.blur();
             props.onExitDown();
             return;
@@ -1048,6 +1054,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           if (downPos.head === sel.head || downPos.head === curLine.to) {
             e.preventDefault();
             e.stopPropagation();
+            exitVimInsertIfLoaded(cmView);
             cmView.contentDOM.blur();
             props.onExitDown();
             return;
@@ -1204,15 +1211,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       if (nextId === lastVimNodeId) return;
       lastVimNodeId = nextId;
       if (!cmView || !props.vimMode) return;
-      const runtime = getLoadedVim();
-      const cm = runtime ? runtime.getCM(cmView) : null;
-      if (runtime && cm && cm.state.vim) {
-        try {
-          runtime.Vim.exitInsertMode(cm as Parameters<typeof runtime.Vim.exitInsertMode>[0]);
-        } catch {
-          // ignore if already in normal mode
-        }
-      }
+      exitVimInsertIfLoaded(cmView);
       setVimStatus("NORMAL");
       emitVimStatus("NORMAL");
     },

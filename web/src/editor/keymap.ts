@@ -15,6 +15,7 @@ import { docRows, rowAtLine, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { createEmbedSlots } from "./embedSlots";
 import type { FindReplace } from "./findReplace";
 import type { ObsidianEditorProps } from "./types";
+import { exitVimInsertIfLoaded } from "./vim";
 
 /**
  * The editor's own key bindings, at Prec.highest so they run before Vim and
@@ -179,6 +180,7 @@ export function createEditorKeymap(
               }
             }
             if (props.onExitDown && curLine.number === doc.lines) {
+              exitVimInsertIfLoaded(view);
               view.contentDOM.blur();
               props.onExitDown();
               return true;
@@ -213,6 +215,7 @@ export function createEditorKeymap(
               }
             }
             if (props.onExitUp && curLine.number === 1) {
+              exitVimInsertIfLoaded(view);
               view.contentDOM.blur();
               props.onExitUp();
               return true;

@@ -153,6 +153,7 @@ export function createEmbedSlots(
               if (cmView) {
                 intentionalEmbedExit = true;
                 activeEmbedFocusTarget = null;
+                leaveVimInsert(cmView);
                 cmView.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
                 cmView.focus();
               }
@@ -176,6 +177,7 @@ export function createEmbedSlots(
               } else {
                 intentionalEmbedExit = true;
                 activeEmbedFocusTarget = null;
+                leaveVimInsert(cmView);
                 cmView.dispatch({ selection: { anchor: lastLine.from }, scrollIntoView: true });
                 cmView.focus();
               }
@@ -220,6 +222,8 @@ export function createEmbedSlots(
           activeEmbedFocusTarget = e.target;
           intentionalEmbedExit = false;
         }
+        const cmView = getView();
+        if (cmView) leaveVimInsert(cmView);
       });
       el.addEventListener("focusout", (e) => {
         if (intentionalEmbedExit) return;
@@ -348,7 +352,10 @@ export function createEmbedSlots(
   function activateEmbedSlot(blockId: number, edge: "start" | "end") {
     const cmView = getView();
     intentionalEmbedExit = false;
-    if (cmView) cmView.contentDOM.blur();
+    if (cmView) {
+      leaveVimInsert(cmView);
+      cmView.contentDOM.blur();
+    }
     const slotEl = getOrCreateEmbedHost(blockId);
     const focusInner = () => {
       if (!slotEl.isConnected) return false;
@@ -411,6 +418,7 @@ export function createEmbedSlots(
     const doc = cmView.state.doc;
     const span = slotLines(blockId);
     if (!span) {
+      leaveVimInsert(cmView);
       cmView.focus();
       return;
     }
@@ -423,10 +431,12 @@ export function createEmbedSlots(
           enterEmbedSlot(prevRow.lead, "end");
           return;
         }
+        leaveVimInsert(cmView);
         cmView.dispatch({ selection: { anchor: prevLine.to }, scrollIntoView: true });
         cmView.focus();
       } else {
         // The page above takes the highlight, so the row lets go of focus first.
+        leaveVimInsert(cmView);
         embedDomCache.get(blockId)?.blur();
         props.onExitUp?.();
       }
@@ -438,10 +448,12 @@ export function createEmbedSlots(
           enterEmbedSlot(nextRow.lead, "start");
           return;
         }
+        leaveVimInsert(cmView);
         cmView.dispatch({ selection: { anchor: nextLine.from }, scrollIntoView: true });
         cmView.focus();
       } else {
-        // Embed is on the very last line — append a fresh line below it so you can type right away
+        // Embed is on the very last line — append a fresh line below it
+        leaveVimInsert(cmView);
         const end = doc.length;
         cmView.dispatch({
           changes: { from: end, to: end, insert: "\n" },
