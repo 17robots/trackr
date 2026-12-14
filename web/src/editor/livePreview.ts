@@ -30,6 +30,7 @@ import {
   CodeFenceCapWidget,
   ExternalLinkWidget,
   FootnoteRefWidget,
+  HiddenPrefixWidget,
   HrWidget,
   ImageWidget,
   MathInlineWidget,
@@ -261,14 +262,29 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
 
       if (!inMdTable) {
         // Headings (# .. ######)
+        // Keep `# ` cleanly hidden whenever the caret is in the heading text (after the space)
+        // so selecting Heading from `/` or tapping into a heading never jumps text horizontally.
         const hMatch = text.match(/^(#{1,6})(\s+)/);
         if (hMatch) {
           activeCalloutTone = null;
           const level = hMatch[1].length;
           const prefixLen = hMatch[0].length;
-          out.push(Decoration.line({ class: `cm-md-h cm-md-h${level}` }).range(line.from));
-          if (!onLine) {
-            out.push(Decoration.replace({}).range(line.from, line.from + prefixLen));
+          const emptyHeading = text.length === prefixLen;
+          out.push(
+            Decoration.line({
+              class: emptyHeading
+                ? `cm-md-h cm-md-h${level} cm-md-h-empty`
+                : `cm-md-h cm-md-h${level}`,
+              attributes: emptyHeading ? { "data-h-placeholder": `Heading ${level}` } : undefined,
+            }).range(line.from),
+          );
+          if (!cursorTouches(line.from, line.from + prefixLen - 1)) {
+            out.push(
+              Decoration.replace({ widget: new HiddenPrefixWidget() }).range(
+                line.from,
+                line.from + prefixLen,
+              ),
+            );
           } else {
             out.push(
               Decoration.mark({ class: "cm-md-syntax" }).range(line.from, line.from + prefixLen),
@@ -345,8 +361,8 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             } else {
               out.push(Decoration.line({ class: "cm-md-quote-line" }).range(line.from));
             }
-            if (!onLine) {
-              out.push(Decoration.replace({}).range(qFrom, qTo));
+            if (!cursorTouches(qFrom, qTo - 1)) {
+              out.push(Decoration.replace({ widget: new HiddenPrefixWidget() }).range(qFrom, qTo));
             } else {
               out.push(Decoration.mark({ class: "cm-md-syntax" }).range(qFrom, qTo));
             }
@@ -371,7 +387,9 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               if (indent > 0 && !onLine) {
                 out.push(Decoration.replace({}).range(line.from, markerFrom));
               }
-              if (!cursorTouches(markerFrom, markerTo + 1)) {
+              // Only reveal raw `- [ ]` if the caret moves directly into the marker itself,
+              // never when typing after the space (prevents snap/jump on the first character).
+              if (!cursorTouches(markerFrom, markerTo)) {
                 out.push(
                   Decoration.replace({
                     widget: new CheckboxWidget(checked, bracketPos, opts.onDocMutateSave),
@@ -409,7 +427,8 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
                     out.push(Decoration.replace({}).range(line.from, bFrom));
                   }
                 }
-                if (!cursorTouches(bFrom, bTo + 1)) {
+                // Only reveal raw `-` if the caret moves directly onto `-`, not after `- `.
+                if (!cursorTouches(bFrom, bTo)) {
                   out.push(
                     Decoration.replace({ widget: new BulletWidget() }).range(bFrom, bTo),
                   );

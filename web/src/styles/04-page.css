@@ -1105,10 +1105,26 @@
 }
 
 /* Live Preview Headings */
+.cm-md-prefix-hidden {
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
 .cm-line.cm-md-h {
   font-weight: 650;
   letter-spacing: -0.02em;
   color: var(--text);
+}
+
+.cm-line.cm-md-h-empty::after {
+  content: attr(data-h-placeholder);
+  color: var(--muted);
+  opacity: 0.42;
+  pointer-events: none;
+  user-select: none;
 }
 
 .cm-line.cm-md-h1 {

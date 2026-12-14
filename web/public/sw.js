@@ -1,8 +1,8 @@
 // Trackr PWA Service Worker: instant app-shell loading + offline read fallback.
 // Never caches auth endpoints or non-GET mutations.
 
-const SHELL_CACHE = "trackr-shell-v12";
-const DATA_CACHE = "trackr-data-v12";
+const SHELL_CACHE = "trackr-shell-v13";
+const DATA_CACHE = "trackr-data-v13";
 const PRECACHE = ["/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {

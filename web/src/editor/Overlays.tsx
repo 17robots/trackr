@@ -251,14 +251,31 @@ function indentSelectedLines(view: EditorView, outdent: boolean) {
 }
 
 function cycleHeadingLine(view: EditorView) {
-  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.head);
   const m = line.text.match(/^(#{1,3})\s+/);
   if (!m) {
-    view.dispatch({ changes: { from: line.from, to: line.from, insert: "# " } });
+    const insert = "# ";
+    view.dispatch({
+      changes: { from: line.from, to: line.from, insert },
+      selection:
+        sel.empty && sel.head === line.from
+          ? { anchor: line.from + insert.length }
+          : undefined,
+    });
   } else if (m[1].length < 3) {
-    view.dispatch({ changes: { from: line.from, to: line.from + m[0].length, insert: `${m[1]}# ` } });
+    const insert = `${m[1]}# `;
+    view.dispatch({
+      changes: { from: line.from, to: line.from + m[0].length, insert },
+      selection:
+        sel.empty && sel.head <= line.from + m[0].length
+          ? { anchor: line.from + insert.length }
+          : undefined,
+    });
   } else {
-    view.dispatch({ changes: { from: line.from, to: line.from + m[0].length, insert: "" } });
+    view.dispatch({
+      changes: { from: line.from, to: line.from + m[0].length, insert: "" },
+    });
   }
 }
 
@@ -330,9 +347,14 @@ export function TouchFormatToolbar(props: {
                 view.dispatch({
                   changes: { from: pos, to: pos, insert },
                   selection: { anchor: pos + insert.length },
-                  scrollIntoView: true,
                 });
-                view.focus();
+                if (!view.hasFocus) {
+                  try {
+                    view.contentDOM.focus({ preventScroll: true });
+                  } catch {
+                    view.focus();
+                  }
+                }
               })
             }
           >
@@ -431,7 +453,13 @@ export function TouchFormatToolbar(props: {
                   changes: { from: pos, to: pos, insert: "[[" },
                   selection: { anchor: pos + 2 },
                 });
-                view.focus();
+                if (!view.hasFocus) {
+                  try {
+                    view.contentDOM.focus({ preventScroll: true });
+                  } catch {
+                    view.focus();
+                  }
+                }
               })
             }
           >

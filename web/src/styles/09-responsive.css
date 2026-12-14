@@ -911,19 +911,19 @@
     animation: mobileToolbarFadeIn 120ms ease-out;
   }
 
-  /* Dock slash-insert & wikilink menus cleanly below the top formatting toolbar on phones */
+  /* Caret-anchored slash & wikilink menus on phones: full-width with visualViewport-aware
+     vertical positioning computed in autocomplete.tsx so they never cover the `/` line. */
   .slash-menu.floating,
   .wikilink-suggest.floating {
     position: fixed !important;
     left: 8px !important;
     right: 8px !important;
-    top: calc(var(--vv-top, 0px) + 50px + env(safe-area-inset-top, 0px)) !important;
-    bottom: auto !important;
     width: auto !important;
     max-width: none !important;
-    max-height: min(44dvh, calc(var(--vv-height, 100dvh) - 66px)) !important;
     z-index: 121 !important;
     border-radius: 12px !important;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   .slash-menu.floating .slash-menu-list {

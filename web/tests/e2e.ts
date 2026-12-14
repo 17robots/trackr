@@ -8948,9 +8948,9 @@ async function run() {
           (v) => v,
         );
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Checklist"]').click()`);
-        await until("checklist item inserted by touch toolbar", () =>
-          safeEval(`document.querySelector('.page-editor-wrap .cm-content')?.textContent ?? ''`, ""),
-          (t) => t.includes("- [ ]") || !!t,
+        await until("checklist item renders checkbox immediately without raw - [ ] flash", () =>
+          safeEval(`!!document.querySelector('.page-editor-wrap .cm-md-checkbox')`, false),
+          (v) => v,
         );
         // Indent & outdent + Quick Insert (+) opens the slash menu cleanly on mobile.
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Indent"]').click()`);
@@ -8960,12 +8960,16 @@ async function run() {
         const outdented = await until("outdent saves to server", () => nodeBody(mobileNode!.id), (b) => b.startsWith("- [ ]"));
         assert(outdented.startsWith("- [ ]"), `expected outdented checklist: ${JSON.stringify(outdented)}`);
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Quick insert"]').click()`);
-        await until("quick insert opens slash menu portaled to body", () =>
+        await until("quick insert opens slash menu portaled to body without covering the / line", () =>
           safeEval(`(() => {
             const m = document.querySelector('.slash-menu.floating');
             const scroll = document.querySelector('.node-page-scroll');
+            const line = document.querySelector('.page-editor-wrap .cm-activeLine, .page-editor-wrap .cm-line');
             const pb = scroll ? parseFloat(getComputedStyle(scroll).paddingBottom) : 0;
-            return !!m && m.parentElement === document.body && pb >= 300;
+            if (!m || !line || m.parentElement !== document.body || pb < 300) return false;
+            const mr = m.getBoundingClientRect();
+            const lr = line.getBoundingClientRect();
+            return mr.top >= lr.bottom - 2 || mr.bottom <= lr.top + 2;
           })()`, false),
           (v) => v,
         );
@@ -8975,6 +8979,21 @@ async function run() {
         await until("slash menu closes when keyboard dismissed", () => safeEval(`!document.querySelector('.slash-menu.floating')`, false), (v) => v);
         await cdp.eval(`document.querySelector('.page-editor-wrap .cm-content').focus()`);
         await until("slash menu reopens on refocus over /", () => safeEval(`!!document.querySelector('.slash-menu.floating')`, false), (v) => v);
+        // Pick Heading 1 from slash menu: auto-starts on its own line, hides raw `# `, and accepts typing cleanly without jumping!
+        await cdp.eval(`(() => {
+          const item = [...document.querySelectorAll('.slash-menu .slash-item')].find((b) => b.textContent?.includes('Heading 1'));
+          item?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        })()`);
+        await until("heading 1 renders cleanly without raw # syntax", () =>
+          safeEval(`(() => {
+            const h1 = document.querySelector('.page-editor-wrap .cm-line.cm-md-h1');
+            return !!h1 && !h1.textContent?.includes('#');
+          })()`, false),
+          (v) => v,
+        );
+        await cdp.send("Input.insertText", { text: "Mobile Title" });
+        const withHeading = await until("typing into Heading 1 saves # Mobile Title", () => nodeBody(mobileNode!.id), (b) => b.includes("# Mobile Title"));
+        assert(withHeading.includes("# Mobile Title"), `expected # Mobile Title in body: ${JSON.stringify(withHeading)}`);
         // Dismiss editor, open page ⋯ action sheet, and verify Delete page is inside the viewport & works!
         await cdp.eval(`document.querySelector('.touch-format-toolbar button[aria-label="Done editing"]').click()`);
         await until("page menu button visible", () => safeEval(`!!document.querySelector('.page-menu-btn')`, false), (v) => v);

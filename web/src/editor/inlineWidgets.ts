@@ -70,6 +70,21 @@ export class BulletWidget extends WidgetType {
   }
 }
 
+/** Zero-width widget used to hide `# ` / `> ` prefixes while keeping CodeMirror's widget buffer intact on iOS Safari. */
+export class HiddenPrefixWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "cm-md-prefix-hidden";
+    return span;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
 export class HrWidget extends WidgetType {
   eq() {
     return true;

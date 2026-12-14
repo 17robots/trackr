@@ -43,6 +43,8 @@ export function createEditorAutocomplete(
     left: number;
     top: number;
     bottom?: number;
+    maxHeight?: number;
+    hasCoords?: boolean;
   } | null>(null);
   const [wikiIdx, setWikiIdx] = createSignal(0);
 
@@ -54,6 +56,8 @@ export function createEditorAutocomplete(
     left: number;
     top: number;
     bottom?: number;
+    maxHeight?: number;
+    hasCoords?: boolean;
   } | null>(null);
   const [slashIdx, setSlashIdx] = createSignal(0);
   let slashMenuEl: HTMLDivElement | undefined;
@@ -64,11 +68,58 @@ export function createEditorAutocomplete(
     top: number;
   } | null>(null);
 
+  function focusViewWithoutScroll(view: EditorView) {
+    if (view.hasFocus) return;
+    try {
+      view.contentDOM.focus({ preventScroll: true });
+    } catch {
+      view.focus();
+    }
+  }
+
+  function computePopupPlacement(
+    coords: { left: number; top: number; bottom: number } | null,
+    preferredHeight: number,
+  ): { left: number; top: number; bottom?: number; maxHeight: number } {
+    const narrow = window.innerWidth <= 780;
+    const vv = window.visualViewport;
+    const vvTop = vv ? Math.round(vv.offsetTop) : 0;
+    const vvHeight = vv ? Math.round(vv.height) : window.innerHeight;
+    const safeTop = narrow ? vvTop + 50 : 8;
+    const safeBottom = vvTop + vvHeight - 8;
+    const fallbackMaxH = Math.max(120, Math.min(preferredHeight, safeBottom - safeTop));
+    if (!coords) {
+      return { left: narrow ? 8 : 40, top: safeTop, maxHeight: fallbackMaxH };
+    }
+    const left = narrow ? 8 : Math.min(Math.max(12, coords.left), window.innerWidth - 292);
+    const spaceBelow = safeBottom - (coords.bottom + 6);
+    const spaceAbove = coords.top - 6 - safeTop;
+    // Always pick the side with enough room so the popup never covers the `/` or `[[` line.
+    const minComfort = narrow ? 160 : preferredHeight;
+    const placeAbove = spaceBelow < minComfort && spaceAbove > spaceBelow;
+    if (placeAbove) {
+      const maxHeight = Math.max(110, Math.min(preferredHeight, spaceAbove));
+      const bottom = Math.max(8, Math.round(window.innerHeight - (coords.top - 6)));
+      return { left, top: safeTop, bottom, maxHeight };
+    }
+    const top = Math.max(safeTop, Math.round(coords.bottom + 6));
+    const maxHeight = Math.max(110, Math.min(preferredHeight, safeBottom - top));
+    return { left, top, maxHeight };
+  }
+
   function scrollSlashActiveIntoView() {
     queueMicrotask(() => {
+      const list = slashMenuEl?.querySelector(".slash-menu-list");
       const active = slashMenuEl?.querySelector(".slash-item.active");
-      if (active instanceof HTMLElement) {
-        active.scrollIntoView({ block: "nearest" });
+      if (!(list instanceof HTMLElement) || !(active instanceof HTMLElement)) return;
+      // Scroll ONLY the menu list itself (never call Element.scrollIntoView, which can
+      // scroll ancestor .node-page-scroll / window behind the popup!).
+      const itemTop = active.offsetTop;
+      const itemBottom = itemTop + active.offsetHeight;
+      if (itemTop < list.scrollTop) {
+        list.scrollTop = itemTop;
+      } else if (itemBottom > list.scrollTop + list.clientHeight) {
+        list.scrollTop = itemBottom - list.clientHeight;
       }
     });
   }
@@ -275,7 +326,7 @@ export function createEditorAutocomplete(
       pos += before.length + text.length;
     }
     void props.onInsertTemplate(t, { at_offset: utf8Offset(view.state.doc.toString(), pos) });
-    view.focus();
+    focusViewWithoutScroll(view);
   }
 
   function detectAutocompleteInView(view: EditorView) {
@@ -311,18 +362,38 @@ export function createEditorAutocomplete(
     if (open >= 0) {
       const between = before.slice(open + 2);
       if (!between.includes("]]")) {
-        const coords = view.coordsAtPos(pos);
-        const spaceBelow = coords ? window.innerHeight - coords.bottom : 360;
-        const flipUp = coords !== null && spaceBelow < 240 && coords.top > 240;
+        const startIdx = line.from + open;
+        const prev = wikiSuggest();
         setSlashSuggest(null);
-        setWikiSuggest({
-          startIdx: line.from + open,
-          cursorIdx: pos,
-          query: between,
-          left: coords ? Math.min(Math.max(12, coords.left), window.innerWidth - 292) : 40,
-          top: coords ? coords.bottom + 6 : 120,
-          bottom: flipUp && coords ? window.innerHeight - coords.top + 6 : undefined,
-        });
+        if (prev && prev.startIdx === startIdx && prev.hasCoords) {
+          // Keep placement stable while typing query characters on the same `[[` trigger.
+          setWikiSuggest({ ...prev, cursorIdx: pos, query: between });
+        } else {
+          const coords = view.coordsAtPos(startIdx) ?? view.coordsAtPos(pos);
+          const posBox = computePopupPlacement(coords, 260);
+          setWikiSuggest({
+            startIdx,
+            cursorIdx: pos,
+            query: between,
+            ...posBox,
+            hasCoords: coords !== null,
+          });
+          // Re-measure right after CodeMirror finishes DOM layout so newly typed lines
+          // never stay stuck at fallback coordinates or cover the `[[` line.
+          view.requestMeasure({
+            read: (v) => v.coordsAtPos(startIdx) ?? v.coordsAtPos(Math.min(pos, v.state.doc.length)),
+            write: (measured) => {
+              if (!measured) return;
+              const cur = wikiSuggest();
+              if (!cur || cur.startIdx !== startIdx) return;
+              setWikiSuggest({
+                ...cur,
+                ...computePopupPlacement(measured, 260),
+                hasCoords: true,
+              });
+            },
+          });
+        }
         setWikiIdx(0);
         return;
       }
@@ -334,17 +405,36 @@ export function createEditorAutocomplete(
     if (slashMatch) {
       const slashPosInLine = before.length - slashMatch[2].length - 1;
       const anchorPos = line.from + slashPosInLine;
-      const coords = view.coordsAtPos(anchorPos) ?? view.coordsAtPos(pos);
-      const spaceBelow = coords ? window.innerHeight - coords.bottom : 360;
-      const flipUp = coords !== null && spaceBelow < 320 && coords.top > 300;
-      setSlashSuggest({
-        startIdx: anchorPos,
-        cursorIdx: pos,
-        query: slashMatch[2],
-        left: coords ? Math.min(Math.max(12, coords.left), window.innerWidth - 292) : 40,
-        top: coords ? coords.bottom + 6 : 120,
-        bottom: flipUp && coords ? window.innerHeight - coords.top + 6 : undefined,
-      });
+      const prev = slashSuggest();
+      if (prev && prev.startIdx === anchorPos && prev.hasCoords) {
+        // Keep placement stable while filtering `/query` so the menu never jumps mid-typing.
+        setSlashSuggest({ ...prev, cursorIdx: pos, query: slashMatch[2] });
+      } else {
+        const coords = view.coordsAtPos(anchorPos) ?? view.coordsAtPos(pos);
+        const posBox = computePopupPlacement(coords, 300);
+        setSlashSuggest({
+          startIdx: anchorPos,
+          cursorIdx: pos,
+          query: slashMatch[2],
+          ...posBox,
+          hasCoords: coords !== null,
+        });
+        // Re-measure right after CodeMirror finishes DOM layout so newly typed `/` lines
+        // always anchor cleanly above or below the caret instead of covering it.
+        view.requestMeasure({
+          read: (v) => v.coordsAtPos(anchorPos) ?? v.coordsAtPos(Math.min(pos, v.state.doc.length)),
+          write: (measured) => {
+            if (!measured) return;
+            const cur = slashSuggest();
+            if (!cur || cur.startIdx !== anchorPos) return;
+            setSlashSuggest({
+              ...cur,
+              ...computePopupPlacement(measured, 300),
+              hasCoords: true,
+            });
+          },
+        });
+      }
       setSlashIdx(0);
       return;
     }
@@ -367,23 +457,30 @@ export function createEditorAutocomplete(
       const tableFrom = s.startIdx + prefix.length;
       const insertText = `${prefix}${tableMd}\n`;
       const caretAfter = s.startIdx + insertText.length;
+      setSlashSuggest(null);
       setPendingTableFocus({ tableFrom, row: -1, col: 0, selectAll: true });
       cmView.dispatch({
         changes: { from: s.startIdx, to: s.cursorIdx, insert: insertText },
         selection: { anchor: caretAfter },
       });
-      setSlashSuggest(null);
       return;
     }
     const res = cmd.insert();
+    const lineStart = cmView.state.doc.lineAt(s.startIdx).from;
+    const prefix = cmd.block && s.startIdx > lineStart ? "\n" : "";
+    const needsTrailingNl =
+      Boolean(cmd.trailingLine) && s.cursorIdx >= cmView.state.doc.length;
+    const suffix = needsTrailingNl ? "\n" : "";
+    const insertText = `${prefix}${res.text}${suffix}`;
+    const baseOffset = s.startIdx + prefix.length;
     const nextCaret =
-      res.cursorOffset !== undefined ? s.startIdx + res.cursorOffset : s.startIdx + res.text.length;
+      res.cursorOffset !== undefined ? baseOffset + res.cursorOffset : baseOffset + res.text.length;
+    setSlashSuggest(null);
     cmView.dispatch({
-      changes: { from: s.startIdx, to: s.cursorIdx, insert: res.text },
+      changes: { from: s.startIdx, to: s.cursorIdx, insert: insertText },
       selection: { anchor: nextCaret },
     });
-    setSlashSuggest(null);
-    cmView.focus();
+    focusViewWithoutScroll(cmView);
   }
 
   function insertWikilinkTitle(title: string) {
@@ -394,12 +491,12 @@ export function createEditorAutocomplete(
     const closing = after === "]]" ? "" : "]]";
     const inserted = `[[${title}${closing}`;
     const nextCaret = s.startIdx + inserted.length + (closing ? 0 : 2);
+    setWikiSuggest(null);
     cmView.dispatch({
       changes: { from: s.startIdx, to: s.cursorIdx, insert: inserted },
       selection: { anchor: nextCaret },
     });
-    setWikiSuggest(null);
-    cmView.focus();
+    focusViewWithoutScroll(cmView);
   }
 
   function insertWikilink(node: TrackrNode) {
@@ -452,10 +549,13 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
               class="wikilink-suggest floating"
               style={{
                 position: "fixed",
-                left: `${Math.max(12, wikiSuggest()!.left)}px`,
+                left: `${Math.max(8, wikiSuggest()!.left)}px`,
                 ...(wikiSuggest()!.bottom !== undefined
-                  ? { top: "auto", bottom: `${Math.max(12, wikiSuggest()!.bottom!)}px` }
-                  : { top: `${Math.max(12, wikiSuggest()!.top)}px`, bottom: "auto" }),
+                  ? { top: "auto", bottom: `${Math.max(8, wikiSuggest()!.bottom!)}px` }
+                  : { top: `${Math.max(8, wikiSuggest()!.top)}px`, bottom: "auto" }),
+                ...(wikiSuggest()!.maxHeight !== undefined
+                  ? { "max-height": `${wikiSuggest()!.maxHeight}px` }
+                  : {}),
                 "z-index": "95",
               }}
             >
@@ -524,10 +624,13 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
               class="slash-menu floating"
               style={{
                 position: "fixed",
-                left: `${Math.max(12, slashSuggest()!.left)}px`,
+                left: `${Math.max(8, slashSuggest()!.left)}px`,
                 ...(slashSuggest()!.bottom !== undefined
-                  ? { top: "auto", bottom: `${Math.max(12, slashSuggest()!.bottom!)}px` }
-                  : { top: `${Math.max(12, slashSuggest()!.top)}px`, bottom: "auto" }),
+                  ? { top: "auto", bottom: `${Math.max(8, slashSuggest()!.bottom!)}px` }
+                  : { top: `${Math.max(8, slashSuggest()!.top)}px`, bottom: "auto" }),
+                ...(slashSuggest()!.maxHeight !== undefined
+                  ? { "max-height": `${slashSuggest()!.maxHeight}px` }
+                  : {}),
                 "z-index": "95",
               }}
             >

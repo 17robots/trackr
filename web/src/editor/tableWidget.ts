@@ -136,7 +136,11 @@ export class MarkdownTableWidget extends WidgetType {
       const targetPos =
         where === "above" ? Math.max(0, tableFrom - 1) : Math.min(docLen, tableTo + 1);
       view.dispatch({ selection: { anchor: targetPos } });
-      view.focus();
+      try {
+        view.contentDOM.focus({ preventScroll: true });
+      } catch {
+        view.focus();
+      }
     };
 
     // Floating hover tools (raw Markdown toggle)
@@ -318,7 +322,11 @@ export class MarkdownTableWidget extends WidgetType {
       cellEl.appendChild(ta);
       activeEditor = { row, col, ta, cellEl, committed: false };
       autoSize();
-      ta.focus();
+      try {
+        ta.focus({ preventScroll: true });
+      } catch {
+        ta.focus();
+      }
       if (selectAll) {
         ta.select();
       } else {

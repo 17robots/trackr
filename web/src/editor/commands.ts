@@ -156,11 +156,17 @@ export function toggleLinePrefix(view: EditorView, prefix: string): boolean {
   if (existing) {
     view.dispatch({
       changes: { from: line.from, to: line.from + existing[0].length, insert: prefix },
+      selection:
+        main.empty && main.head <= line.from + existing[0].length
+          ? { anchor: line.from + prefix.length }
+          : undefined,
     });
     return true;
   }
   view.dispatch({
     changes: { from: line.from, to: line.from, insert: prefix },
+    selection:
+      main.empty && main.head === line.from ? { anchor: line.from + prefix.length } : undefined,
   });
   return true;
 }
