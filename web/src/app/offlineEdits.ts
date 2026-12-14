@@ -23,7 +23,17 @@ export interface OfflineNodeEdit {
   icon?: string;
   body_md?: string;
   props?: Record<string, PropValue>;
+  /** Server's `updated_at` timestamp when the offline edit started (for conflict detection). */
+  baseUpdatedAt?: string;
   updatedAt: number;
+}
+
+export interface OfflineEditConflict {
+  url: string;
+  wsId: number;
+  nodeId: number;
+  serverNode: TrackrNode;
+  localEdit: OfflineNodeEdit;
 }
 
 export interface OfflineCreateOp {
@@ -137,15 +147,22 @@ function saveOfflineOps(list: OfflineStructuralOp[]) {
   notifyListeners();
 }
 
-export function queueOfflineBodyEdit(url: string, wsId: number, nodeId: number, body_md: string): void {
+export function queueOfflineBodyEdit(
+  url: string,
+  wsId: number,
+  nodeId: number,
+  body_md: string,
+  baseUpdatedAt?: string,
+): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
   const existing = list.find((e) => e.url === u && e.wsId === wsId && e.nodeId === nodeId);
   if (existing) {
     existing.body_md = body_md;
+    if (!existing.baseUpdatedAt && baseUpdatedAt) existing.baseUpdatedAt = baseUpdatedAt;
     existing.updatedAt = Date.now();
   } else {
-    list.push({ url: u, wsId, nodeId, body_md, updatedAt: Date.now() });
+    list.push({ url: u, wsId, nodeId, body_md, baseUpdatedAt, updatedAt: Date.now() });
   }
   saveOfflineEdits(list);
 }
@@ -155,6 +172,7 @@ export function queueOfflineTitleEdit(
   wsId: number,
   nodeId: number,
   patch: { title?: string; icon?: string },
+  baseUpdatedAt?: string,
 ): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
@@ -162,9 +180,10 @@ export function queueOfflineTitleEdit(
   if (existing) {
     if (patch.title !== undefined) existing.title = patch.title;
     if (patch.icon !== undefined) existing.icon = patch.icon;
+    if (!existing.baseUpdatedAt && baseUpdatedAt) existing.baseUpdatedAt = baseUpdatedAt;
     existing.updatedAt = Date.now();
   } else {
-    list.push({ url: u, wsId, nodeId, ...patch, updatedAt: Date.now() });
+    list.push({ url: u, wsId, nodeId, ...patch, baseUpdatedAt, updatedAt: Date.now() });
   }
   saveOfflineEdits(list);
 }
@@ -197,17 +216,24 @@ export function queueOfflinePropEdit(
   nodeId: number,
   key: string,
   val: PropValue,
+  baseUpdatedAt?: string,
 ): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
   const existing = list.find((e) => e.url === u && e.wsId === wsId && e.nodeId === nodeId);
   if (existing) {
     existing.props = { ...(existing.props ?? {}), [key]: val };
+    if (!existing.baseUpdatedAt && baseUpdatedAt) existing.baseUpdatedAt = baseUpdatedAt;
     existing.updatedAt = Date.now();
   } else {
-    list.push({ url: u, wsId, nodeId, props: { [key]: val }, updatedAt: Date.now() });
+    list.push({ url: u, wsId, nodeId, props: { [key]: val }, baseUpdatedAt, updatedAt: Date.now() });
   }
   saveOfflineEdits(list);
+}
+
+export function dropOfflineEdit(url: string, wsId: number, nodeId: number): void {
+  const u = normUrl(url);
+  saveOfflineEdits(loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && e.nodeId === nodeId)));
 }
 
 export function queueOfflineCreate(
@@ -338,10 +364,12 @@ export async function flushOfflineEditsFor(
   client: TrackrClient,
   onNodeSynced: (node: TrackrNode) => void,
   onTempIdReplaced?: (tempId: number, created: TrackrNode) => void,
+  onConflict?: (conflict: OfflineEditConflict) => void,
+  tempIdMapOut?: Map<number, number>,
 ): Promise<number> {
   const u = normUrl(url);
   let flushed = 0;
-  const tempIdMap = new Map<number, number>();
+  const tempIdMap = tempIdMapOut ?? new Map<number, number>();
 
   // 1. Flush queued offline creates first (remapping negative temp IDs to real IDs)
   const ops = loadOfflineOps();
@@ -392,6 +420,21 @@ export async function flushOfflineEditsFor(
       continue;
     }
     try {
+      // Conflict check: if the server version moved ahead while this device was offline
+      // and the body diverged, pause this edit and surface it for user resolution instead
+      // of silently clobbering the server copy.
+      if (onConflict && item.baseUpdatedAt && item.body_md !== undefined && item.nodeId > 0) {
+        const live = await client.getNode(wsId, targetId);
+        if (
+          live &&
+          live.updated_at &&
+          live.updated_at !== item.baseUpdatedAt &&
+          (live.body_md ?? "") !== item.body_md
+        ) {
+          onConflict({ url: u, wsId, nodeId: targetId, serverNode: live, localEdit: item });
+          continue;
+        }
+      }
       const updated = await client.updateNode(wsId, targetId, patch);
       onNodeSynced(updated);
       succeededEditIds.add(item.nodeId);

@@ -1,7 +1,7 @@
 // Everything App draws over the workspace: the peek card, the modals and
 // dialogs, the vim ex line, the toast, and the drop dock shown while dragging.
 
-import { createSignal, lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
+import { lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
   isCanvasBlock,
@@ -20,6 +20,7 @@ import {
   type MatchPreview,
 } from "./api";
 import type { createAutomationActions } from "./app/automationActions";
+import type { SavedSearch } from "./app/workspaceSettings";
 import { exLine } from "./app/keyboard";
 import type {
   AddBlockKind,
@@ -176,6 +177,8 @@ export interface AppModalsCtx {
   connected: Accessor<boolean>;
   client: () => TrackrClient;
   setGlobalSearchOpen: Setter<boolean>;
+  globalSearchInitialQuery: Accessor<string>;
+  setGlobalSearchInitialQuery: Setter<string>;
   setPendingHeadingTarget: Setter<{ nodeId: number; heading: string; } | null>;
   openNodeInNewTab: (n: TrackrNode) => void;
   paletteMode: Accessor<PaletteMode | null>;
@@ -283,6 +286,9 @@ export interface AppModalsCtx {
   serverWorkspaces: Accessor<Workspace[]>;
   setVimModeEnabled: (next: boolean) => void;
   setMirrorDir: (dir: string) => void;
+  setMirrorGitAuto: (enabled: boolean) => void;
+  savedSearches: () => SavedSearch[];
+  saveSearch: (query: string, label?: string) => void;
   connectTo: (url: string, preferredWsId?: number, preferredPageId?: number) => Promise<void>;
   addServer: (label: string, url: string) => void;
   removeServer: (origin: string) => void;
@@ -328,7 +334,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     automationReports, automationPages, automationCollectionBlocks, automationFields, automationPreview,
     setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
-    setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
+    setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
@@ -349,7 +356,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
-    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, connectTo,
+    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
+    savedSearches, saveSearch, connectTo,
     addServer, removeServer, openAdminPortal, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
     restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
@@ -357,8 +365,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
     extractDockHover, setExtractDockHover, handleDropNodesToHostPage, handleDropNodesOnPage,
   } = props.ctx;
-
-  const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = createSignal("");
 
   // How the peeked page would show in full, which its preview follows.
   // A collection's title, for labelling its row templates in a template picker.
@@ -639,6 +645,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             nodes={nonTemplateNodes()}
             models={models()}
             initialQuery={globalSearchInitialQuery()}
+            savedQueries={savedSearches().map((s) => s.query)}
+            onSaveSearch={(q) => saveSearch(q)}
             onServerSearch={async (q) => {
               const ws = workspace();
               if (!ws || !connected()) return [];
@@ -700,6 +708,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           themes={THEMES}
           activeTheme={theme()}
           activeScale={scale()}
+          onSaveSearch={(q) => saveSearch(q)}
           onSearchServer={async (q) => {
             const ws = workspace();
             if (!ws) return [];
@@ -1008,6 +1017,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onSelectScale={(s) => selectScale(s)}
           onSetVimMode={setVimModeEnabled}
           onSetMirrorDir={setMirrorDir}
+          onSetMirrorGitAuto={setMirrorGitAuto}
           onConnectTo={(url, wsId) => void connectTo(url, wsId)}
           onAddServer={(label, url) => addServer(label, url)}
           onRemoveServer={(origin) => removeServer(origin)}

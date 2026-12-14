@@ -1478,19 +1478,42 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
             }
           >
             <Show when={createdKey()}>
-              {(k) => (
-                <div class="accounts-created-key">
-                  <div style="font-size: 11.5px; margin-bottom: 4px">
-                    New key <strong>{k().name}</strong> — copy it now, it won't be shown again:
+              {(k) => {
+                const mcpJson = () =>
+                  JSON.stringify(
+                    {
+                      mcpServers: {
+                        trackr: {
+                          command: "trackr",
+                          args: ["mcp", "--url", props.origin, "--token", k().key],
+                        },
+                      },
+                    },
+                    null,
+                    2,
+                  );
+                return (
+                  <div class="accounts-created-key">
+                    <div style="font-size: 11.5px; margin-bottom: 4px">
+                      New key <strong>{k().name}</strong> — copy it now, it won't be shown again:
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                      <code class="accounts-key-value">{k().key}</code>
+                      <button type="button" class="btn compact primary" onClick={() => copyText(k().key, "API key")}>
+                        Copy key
+                      </button>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        title="Copy ready-to-paste MCP client JSON config for Claude, Cursor, or T3 Code"
+                        onClick={() => copyText(mcpJson(), "MCP JSON config")}
+                      >
+                        Copy MCP JSON
+                      </button>
+                    </div>
                   </div>
-                  <div style="display: flex; align-items: center; gap: 8px">
-                    <code class="accounts-key-value">{k().key}</code>
-                    <button type="button" class="btn compact primary" onClick={() => copyText(k().key, "API key")}>
-                      Copy key
-                    </button>
-                  </div>
-                </div>
-              )}
+                );
+              }}
             </Show>
 
             <Show

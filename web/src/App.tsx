@@ -42,7 +42,23 @@ import { createQuickActions } from "./app/quickActions";
 import { createDisplayPrefs } from "./app/displayPrefs";
 import { createMobileEnv } from "./app/mobile";
 import { computeRubberBandPull, shouldSettleDrawerOpen } from "./app/mobileGestures";
-import { countOfflineEditsFor, flushOfflineEditsFor, subscribeOfflineEdits } from "./app/offlineEdits";
+import {
+  countOfflineEditsFor,
+  dropOfflineEdit,
+  flushOfflineEditsFor,
+  subscribeOfflineEdits,
+  type OfflineEditConflict,
+} from "./app/offlineEdits";
+import {
+  countOfflineAttachmentsFor,
+  flushOfflineAttachmentsFor,
+  subscribeOfflineAttachments,
+} from "./app/offlineAttachments";
+import type { ConflictInfo } from "./conflicts";
+
+const OfflineConflictModal = lazy(() => import("./modals/ConflictDiffModal"), {
+  export: "ConflictDiffModal",
+});
 import { startReminderWatcher } from "./app/reminders";
 import {
   currentClientVersion,
@@ -317,10 +333,66 @@ export function App() {
 
   const [offlineEditsTick, setOfflineEditsTick] = createSignal(0);
   onCleanup(subscribeOfflineEdits(() => setOfflineEditsTick((n) => n + 1)));
+  onCleanup(subscribeOfflineAttachments(() => setOfflineEditsTick((n) => n + 1)));
   const pendingOfflineEditCount = () => {
     offlineEditsTick();
-    return countOfflineEditsFor(activeUrl(), workspace()?.id);
+    return (
+      countOfflineEditsFor(activeUrl(), workspace()?.id) +
+      countOfflineAttachmentsFor(activeUrl(), workspace()?.id)
+    );
   };
+  const [offlineConflicts, setOfflineConflicts] = createSignal<OfflineEditConflict[]>([]);
+  const [resolvingOfflineConflict, setResolvingOfflineConflict] = createSignal<OfflineEditConflict | null>(null);
+
+  function toOfflineConflictInfo(c: OfflineEditConflict): ConflictInfo {
+    const localCopy: TrackrNode = {
+      ...c.serverNode,
+      title: c.localEdit.title ?? c.serverNode.title,
+      body_md: c.localEdit.body_md ?? c.serverNode.body_md,
+    };
+    return {
+      role: "original",
+      original: c.serverNode,
+      copy: localCopy,
+      source: "this device (offline)",
+      allCopies: [localCopy],
+    };
+  }
+
+  async function resolveOfflineConflict(
+    c: OfflineEditConflict,
+    choice: "keep_server" | "use_local" | "merge",
+    mergedBody?: string,
+  ) {
+    try {
+      if (choice === "keep_server") {
+        dropOfflineEdit(c.url, c.wsId, c.nodeId);
+        setNodes((prev) => prev.map((n) => (n.id === c.serverNode.id ? c.serverNode : n)));
+        showToast(`Kept server version of "${c.serverNode.title}"`);
+      } else {
+        const patch: { title?: string; body_md?: string; props?: Record<string, any> } = {};
+        if (choice === "use_local") {
+          if (c.localEdit.title !== undefined) patch.title = c.localEdit.title;
+          if (c.localEdit.body_md !== undefined) patch.body_md = c.localEdit.body_md;
+          if (c.localEdit.props) patch.props = c.localEdit.props;
+        } else {
+          patch.body_md = mergedBody ?? c.localEdit.body_md ?? c.serverNode.body_md;
+        }
+        const updated = await client().updateNode(c.wsId, c.nodeId, patch);
+        dropOfflineEdit(c.url, c.wsId, c.nodeId);
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        showToast(
+          choice === "merge"
+            ? `Merged offline & server versions of "${updated.title}"`
+            : `Saved your offline version of "${updated.title}"`,
+        );
+      }
+      setOfflineConflicts((prev) => prev.filter((x) => !(x.wsId === c.wsId && x.nodeId === c.nodeId)));
+      setResolvingOfflineConflict(null);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Failed to resolve conflict");
+    }
+  }
 
   let flushingOffline = false;
   async function flushOfflineCaptures() {
@@ -328,11 +400,15 @@ export function App() {
     const ws = workspace()!;
     const pending = offlineQueue();
     const pendingEdits = countOfflineEditsFor(activeUrl(), ws.id);
-    if (pending.length === 0 && pendingEdits === 0) return;
+    const pendingAtts = countOfflineAttachmentsFor(activeUrl(), ws.id);
+    if (pending.length === 0 && pendingEdits === 0 && pendingAtts === 0) return;
     flushingOffline = true;
     let syncedCaptures = 0;
     let syncedEdits = 0;
+    let syncedAtts = 0;
     const remaining = [...pending];
+    const detectedConflicts: OfflineEditConflict[] = [];
+    const tempIdMap = new Map<number, number>();
     try {
       for (const item of pending) {
         try {
@@ -366,9 +442,30 @@ export function App() {
               })),
             );
           },
+          (conflict) => {
+            detectedConflicts.push(conflict);
+          },
+          tempIdMap,
         );
       }
-      const totalSynced = syncedCaptures + syncedEdits;
+      if (pendingAtts > 0) {
+        syncedAtts = await flushOfflineAttachmentsFor(
+          activeUrl(),
+          ws.id,
+          client(),
+          (updated) => {
+            setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+          },
+          tempIdMap,
+        );
+      }
+      if (detectedConflicts.length > 0) {
+        setOfflineConflicts(detectedConflicts);
+        showToast(
+          `${detectedConflicts.length} offline edit conflict${detectedConflicts.length === 1 ? "" : "s"} — tap Resolve to review`,
+        );
+      }
+      const totalSynced = syncedCaptures + syncedEdits + syncedAtts;
       if (totalSynced > 0) {
         showToast(`Synced ${totalSynced} offline change${totalSynced === 1 ? "" : "s"}`);
       }
@@ -413,7 +510,8 @@ export function App() {
   const {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw, applyPulledSettings,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
-    setDefaultPageTemplate, setMirrorDir, isPinned, togglePin, recordRecent, dismissRecent,
+    setDefaultPageTemplate, setMirrorDir, setMirrorGitAuto, savedSearches, saveSearch, removeSavedSearch,
+    isPinned, togglePin, recordRecent, dismissRecent,
     pruneNodeIdsFromHistory,
   } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
   const effectiveVimMode = () => vimMode() && !touchOnly();
@@ -452,7 +550,8 @@ export function App() {
     studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
-    globalSearchOpen, setGlobalSearchOpen, shortcutsOpen, setShortcutsOpen, editBlockModal,
+    globalSearchOpen, setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    shortcutsOpen, setShortcutsOpen, editBlockModal,
     setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
     blueprintModal, setBlueprintModal, importModalSource, setImportModalSource, pageMenu,
@@ -1180,7 +1279,8 @@ export function App() {
     automationReports, automationPages, automationCollectionBlocks, automationFields, automationPreview,
     setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
-    setGlobalSearchOpen, setPendingHeadingTarget, openNodeInNewTab, paletteMode,
+    setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
@@ -1201,7 +1301,8 @@ export function App() {
     setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
-    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, connectTo,
+    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
+    savedSearches, saveSearch, connectTo,
     addServer, removeServer,
     openAdminPortal: (origin: string, isAdmin: boolean) => {
       const m = activeUrl().match(/\/v\/([^/?#]+)/);
@@ -1386,6 +1487,13 @@ export function App() {
         rootPages={rootPages()}
         pinnedIds={pinnedIds()}
         recentIds={recentIds()}
+        savedSearches={savedSearches()}
+        onRunSavedSearch={(q) => {
+          if (isMobile()) setSidebarCollapsed(true);
+          setGlobalSearchInitialQuery(q);
+          setGlobalSearchOpen(true);
+        }}
+        onRemoveSavedSearch={removeSavedSearch}
         expanded={expanded()}
         currentPageId={currentPageId()}
         containerTab={containerTab()}
@@ -1599,7 +1707,26 @@ export function App() {
             onPointerDown={() => setActivePane("primary")}
             onFocusIn={() => setActivePane("primary")}
           >
-          <Show when={totalPendingOffline() > 0}>
+          <Show when={offlineConflicts().length > 0}>
+            <div
+              class="offline-pending-banner"
+              style="margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--warn, #d97706); background: color-mix(in srgb, var(--warn, #d97706) 12%, var(--surface)); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px"
+              role="alert"
+            >
+              <span>
+                ⚠ <strong>{offlineConflicts().length}</strong> offline edit conflict
+                {offlineConflicts().length === 1 ? "" : "s"} (server changed while offline)
+              </span>
+              <button
+                type="button"
+                class="btn compact primary"
+                onClick={() => setResolvingOfflineConflict(offlineConflicts()[0] ?? null)}
+              >
+                Resolve…
+              </button>
+            </div>
+          </Show>
+          <Show when={totalPendingOffline() > 0 && offlineConflicts().length === 0}>
             <div
               class="offline-pending-banner"
               style="margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--subtle-bg); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px"
@@ -1698,6 +1825,26 @@ export function App() {
               </button>
             </div>
           </div>
+        )}
+      </Show>
+
+      <Show when={resolvingOfflineConflict()}>
+        {(conflict) => (
+          <Loading>
+            <OfflineConflictModal
+              conflict={toOfflineConflictInfo(conflict())}
+              onKeepOriginal={() => void resolveOfflineConflict(conflict(), "keep_server")}
+              onUseCopy={() => void resolveOfflineConflict(conflict(), "use_local")}
+              onMergeBoth={(_orig, _copy, mergedBody) =>
+                void resolveOfflineConflict(conflict(), "merge", mergedBody)
+              }
+              onOpenOther={(target) => {
+                setResolvingOfflineConflict(null);
+                openNode(target);
+              }}
+              onClose={() => setResolvingOfflineConflict(null)}
+            />
+          </Loading>
         )}
       </Show>
 

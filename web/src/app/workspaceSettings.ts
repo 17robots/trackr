@@ -7,12 +7,34 @@ import { encodeFlatDcf, parseFlatDcf, type PageTemplate, type TrackrClient, type
 import { loadJsonIds, saveJsonIds } from "./workspaceHelpers";
 import { loadSavedVimMode, saveVimMode } from "../workspacePrefs";
 
+export interface SavedSearch {
+  id: string;
+  label: string;
+  query: string;
+}
+
+export function parseSavedSearches(raw?: string): SavedSearch[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (s): s is SavedSearch =>
+        Boolean(s) && typeof s.id === "string" && typeof s.query === "string" && s.query.trim().length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** A change to the vault's settings. */
 export interface WorkspaceSettingsPatch {
   pinned?: number[];
   defaultPageTemplate?: string;
   sidebarOrder?: number[];
   mirrorDir?: string;
+  mirrorGitAuto?: boolean;
+  savedSearches?: SavedSearch[];
   dropVimMode?: boolean;
 }
 
@@ -82,6 +104,14 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
       if (cleanDir) curMap.mirror_dir = cleanDir;
       else delete curMap.mirror_dir;
     }
+    if (patch.mirrorGitAuto !== undefined) {
+      if (patch.mirrorGitAuto) curMap.mirror_git_auto = "true";
+      else delete curMap.mirror_git_auto;
+    }
+    if (patch.savedSearches !== undefined) {
+      if (patch.savedSearches.length > 0) curMap.saved_searches = JSON.stringify(patch.savedSearches);
+      else delete curMap.saved_searches;
+    }
     // Vim mode moved to the device (workspacePrefs); the vault forgets it.
     if (patch.dropVimMode) delete curMap.vim_mode;
     const nextDcf = encodeFlatDcf(curMap);
@@ -91,6 +121,8 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
       ...(patch.sidebarOrder !== undefined ? ["sidebar_order"] : []),
       ...(patch.defaultPageTemplate !== undefined ? ["default_page_template"] : []),
       ...(patch.mirrorDir !== undefined ? ["mirror_dir"] : []),
+      ...(patch.mirrorGitAuto !== undefined ? ["mirror_git_auto"] : []),
+      ...(patch.savedSearches !== undefined ? ["saved_searches"] : []),
       ...(patch.dropVimMode ? ["vim_mode"] : []),
     ];
     for (const k of keys) savingKeys.set(k, (savingKeys.get(k) ?? 0) + 1);
@@ -173,6 +205,41 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
   }
 
+  function setMirrorGitAuto(enabled: boolean) {
+    persistWorkspaceSettings({ mirrorGitAuto: enabled });
+    showToast(enabled ? "Enabled Git auto-commit on mirrored folder" : "Disabled Git auto-commit");
+  }
+
+  const savedSearches = () => parseSavedSearches(parseFlatDcf(workspace()?.settings_dcf || "").saved_searches);
+
+  function saveSearch(rawQuery: string, rawLabel?: string) {
+    const query = rawQuery.trim();
+    if (!query) return;
+    const cur = savedSearches();
+    if (cur.some((s) => s.query.toLowerCase() === query.toLowerCase())) {
+      showToast(`Search "${query}" is already saved`);
+      return;
+    }
+    const label = (rawLabel ?? "").trim() || query;
+    const entry: SavedSearch = {
+      id: `ss_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      query,
+    };
+    persistWorkspaceSettings({ savedSearches: [...cur, entry] });
+    showToast(`Saved search "${label}"`);
+  }
+
+  function removeSavedSearch(id: string) {
+    const cur = savedSearches();
+    const hit = cur.find((s) => s.id === id);
+    const next = cur.filter((s) => s.id !== id);
+    if (next.length !== cur.length) {
+      persistWorkspaceSettings({ savedSearches: next });
+      if (hit) showToast(`Removed saved search "${hit.label}"`);
+    }
+  }
+
   function isPinned(id: number): boolean {
     return pinnedIds().includes(id);
   }
@@ -224,7 +291,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   return {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings, applyPulledSettings,
-    setDefaultPageTemplate, setMirrorDir, isPinned, togglePin, recordRecent, dismissRecent,
-    pruneNodeIdsFromHistory,
+    setDefaultPageTemplate, setMirrorDir, setMirrorGitAuto, savedSearches, saveSearch, removeSavedSearch,
+    isPinned, togglePin, recordRecent, dismissRecent, pruneNodeIdsFromHistory,
   };
 }

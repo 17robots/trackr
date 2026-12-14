@@ -3,6 +3,8 @@
 
 import type { Accessor } from "solid-js";
 import type { Attachment, TrackrClient, Workspace } from "../api";
+import { queueOfflineAttachment } from "./offlineAttachments";
+import { isNetworkLikeError } from "./offlineEdits";
 
 export interface AttachmentDeps {
   workspace: Accessor<Workspace | null>;
@@ -30,6 +32,13 @@ export function createAttachmentActions(deps: AttachmentDeps) {
       showToast(`Uploaded ${res.attachment.filename}`);
       return res.attachment;
     } catch (e) {
+      if (isNetworkLikeError(e)) {
+        const queued = await queueOfflineAttachment(client().baseUrl, ws.id, file, nodeId ?? null);
+        if (queued) {
+          showToast(`Queued "${file.name}" — will upload when back online`);
+          return queued;
+        }
+      }
       const msg = e instanceof Error ? e.message : String(e);
       showToast(`Upload failed: ${msg}`);
       return null;

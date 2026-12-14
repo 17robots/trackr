@@ -91,6 +91,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
     setPaletteMode("open");
   };
   const [globalSearchOpen, setGlobalSearchOpen] = createSignal(false);
+  const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = createSignal("");
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
 
   const [editBlockModal, setEditBlockModal] = createSignal<PageBlock | null>(null);
@@ -205,7 +206,8 @@ export function createOverlayState(deps: OverlayStateDeps) {
     studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
-    globalSearchOpen, setGlobalSearchOpen, shortcutsOpen, setShortcutsOpen, editBlockModal,
+    globalSearchOpen, setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    shortcutsOpen, setShortcutsOpen, editBlockModal,
     setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
     blueprintModal, setBlueprintModal, importModalSource, setImportModalSource, pageMenu,

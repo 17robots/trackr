@@ -35,6 +35,7 @@ import {
 import { isLocalVaultUrl } from "../app/localVaults";
 import { qrSvgDataUri } from "../qr";
 import { AddServerForm } from "./AddServerForm";
+import { OfflineStorageCard } from "./OfflineStorageCard";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
 interface DesktopSharingStatus {
@@ -499,6 +500,7 @@ export interface AppSettingsModalProps {
   onSelectScale: (scale: ScaleId) => void;
   onSetVimMode: (enabled: boolean) => void;
   onSetMirrorDir?: (dir: string) => void;
+  onSetMirrorGitAuto?: (enabled: boolean) => void;
   onConnectTo: (url: string, workspaceId?: number) => void;
   /** The same server list the vault switcher uses (servers.ts). */
   onAddServer: (label: string, url: string) => void;
@@ -561,6 +563,8 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [relayBusy, setRelayBusy] = createSignal(false);
   const [relayError, setRelayError] = createSignal("");
   const activeMirrorDir = () => (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_dir ?? "").trim();
+  const activeMirrorGitAuto = () =>
+    (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_git_auto ?? "").trim() === "true";
   const [mirrorDraft, setMirrorDraft] = createSignal(activeMirrorDir());
   createEffect(
     () => activeMirrorDir(),
@@ -1621,6 +1625,16 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 </button>
               </Show>
             </div>
+            <Show when={activeMirrorDir() && props.onSetMirrorGitAuto}>
+              <label style="display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 12px; font-weight: 400; cursor: pointer">
+                <input
+                  type="checkbox"
+                  checked={activeMirrorGitAuto()}
+                  onChange={(e) => props.onSetMirrorGitAuto?.(e.currentTarget.checked)}
+                />
+                <span>Auto-commit mirrored changes to Git (when folder has a <code>.git</code> repo)</span>
+              </label>
+            </Show>
             <div class="muted" style="font-size: 11px; margin-top: 4px; line-height: 1.4">
               Mirrors this vault live on the server as clean <code>.md</code>, <code>.collection.dcf</code>,{" "}
               <code>.canvas</code>, and <code>assets/</code> files. Ready for Git, Obsidian, or any editor.
@@ -1708,6 +1722,12 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </Show>
           </div>
         </Show>
+
+        <OfflineStorageCard
+          activeUrl={props.activeUrl}
+          vaults={props.vaults}
+          onConnectTo={props.onConnectTo}
+        />
 
         {(() => {
           const isStandalone =

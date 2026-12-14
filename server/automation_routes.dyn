@@ -7,6 +7,7 @@ use "core/parse"
 use json "heap/encoding/json"
 use "heap/mem"
 use "heap/strings"
+use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/process"
@@ -388,6 +389,34 @@ struct MirrorSlot {
   dir_hash: u64,
   last_seq: i64,
   last_fp: u64,
+  git_last_commit: i64,
+}
+
+fn mirror_git_auto_enabled(arena: *mem.Arena, settings_dcf: str) bool {
+  if settings_dcf.len == 0 { return false }
+  root := dcf.parse_value(arena, settings_dcf) catch { return false }
+  raw := bytes.trim(dcf.text(dcf.get(root, "mirror_git_auto")))
+  return bytes.equal(raw, "true") || bytes.equal(raw, "1")
+}
+
+fn maybe_git_commit_mirror(arena: *mem.Arena, dir: str, slot: *MirrorSlot, now: i64) {
+  if now - slot.git_last_commit < 20 { return }
+  git_dir := strings.format(arena, "{}/.git", dir)
+  if !fs.exists(git_dir) { return }
+  git_bin := process.find_executable(arena, "git") catch { return }
+  stage_argv: [4][]const u8 = ["-C", dir, "add", "-A"]
+  _ = process.capture(arena, git_bin, stage_argv[..], process.Options{}, process.CaptureOptions{
+    timeout: 5 * time.Second,
+    output_limit: 8 * mem.KiB,
+    error_limit: 8 * mem.KiB,
+  }) catch { return }
+  slot.git_last_commit = now
+  commit_argv: [5][]const u8 = ["-C", dir, "commit", "-m", "Trackr sync"]
+  _ = process.capture(arena, git_bin, commit_argv[..], process.Options{}, process.CaptureOptions{
+    timeout: 5 * time.Second,
+    output_limit: 8 * mem.KiB,
+    error_limit: 8 * mem.KiB,
+  }) catch { return }
 }
 
 fn hash_mirror_path(s: str) u64 {
@@ -428,6 +457,7 @@ fn step_workspace_mirror(
   app: *ServerApp,
   ws: *const core.Workspace,
   mirrors: []MirrorSlot,
+  now: i64,
 ) {
   dir := resolve_mirror_dir(arena, ws.settings_dcf)
   slot_idx: i64 = -1
@@ -452,6 +482,8 @@ fn step_workspace_mirror(
   }
   slot := &mirrors[#cast(usize, slot_idx)]
   dh := hash_mirror_path(dir)
+  prev_seq := slot.last_seq
+  prev_fp := slot.last_fp
   sync.lock(&app.lock)
   if slot.dir_hash != dh {
     core.sync_mirror_init(arena, app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
@@ -466,6 +498,9 @@ fn step_workspace_mirror(
     }
   }
   sync.unlock(&app.lock)
+  if (slot.last_seq != prev_seq || slot.last_fp != prev_fp) && mirror_git_auto_enabled(arena, ws.settings_dcf) {
+    maybe_git_commit_mirror(arena, dir, slot, now)
+  }
 }
 
 // Every second: run item_created / prop_changed automations (and
@@ -494,7 +529,7 @@ fn automation_worker(app: *ServerApp) {
       ws := &workspaces[i]
       _ = core.dispatch_events(arena, app.engine, &app.lock, ws.id)
       if ticks % 2 == 0 {
-        step_workspace_mirror(arena, app, ws, mirrors[..])
+        step_workspace_mirror(arena, app, ws, mirrors[..], now)
       }
       if ticks % 30 == 0 {
         _ = core.dispatch_schedules(arena, app.engine, &app.lock, ws.id, now)

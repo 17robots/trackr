@@ -19,6 +19,7 @@ import { pageIcon } from "./pageView";
 import { isLoopbackOrigin, savedServerLabel, serverOrigin } from "./servers";
 import type { SyncPillState } from "./syncStatus";
 import { canEdit } from "./app/access";
+import type { SavedSearch } from "./app/workspaceSettings";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
@@ -26,6 +27,9 @@ export interface SidebarProps {
   rootPages: TrackrNode[];
   pinnedIds: number[];
   recentIds: number[];
+  savedSearches?: SavedSearch[];
+  onRunSavedSearch?: (query: string) => void;
+  onRemoveSavedSearch?: (id: string) => void;
   expanded: Record<number, boolean>;
   currentPageId: number | null;
   containerTab: ContainerTab;
@@ -445,6 +449,43 @@ export function Sidebar(props: SidebarProps) {
                   </div>
                 );
               }}
+            </For>
+          </div>
+        </Show>
+
+        {/* Saved Searches / Smart Views */}
+        <Show when={!filterTerm() && (props.savedSearches?.length ?? 0) > 0}>
+          <div class="sidebar-section">
+            <div class="sidebar-heading">
+              <span>⌕ Saved Searches</span>
+            </div>
+            <For each={props.savedSearches}>
+              {(sv) => (
+                <div
+                  class="tree-item"
+                  role="button"
+                  tabindex={0}
+                  title={`Run search: ${sv.query}`}
+                  onClick={() => props.onRunSavedSearch?.(sv.query)}
+                >
+                  <span class="tree-icon">
+                    <span>⌕</span>
+                  </span>
+                  <span class="tree-label">{sv.label}</span>
+                  <span class="tree-actions">
+                    <span
+                      class="tree-action edit-only"
+                      title="Remove saved search"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onRemoveSavedSearch?.(sv.id);
+                      }}
+                    >
+                      ×
+                    </span>
+                  </span>
+                </div>
+              )}
             </For>
           </div>
         </Show>

@@ -336,7 +336,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     } catch (e) {
       if (isNetworkLikeError(e)) {
         for (const [k, v] of Object.entries(patch)) {
-          queueOfflinePropEdit(client().baseUrl, ws.id, node.id, k, v);
+          queueOfflinePropEdit(client().baseUrl, ws.id, node.id, k, v, prevNode.updated_at);
         }
         showToast("Saved offline — will sync when online");
         return;
@@ -436,7 +436,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         );
       } catch (e) {
         if (isNetworkLikeError(e)) {
-          queueOfflineTitleEdit(client().baseUrl, ws.id, node.id, { title: to });
+          queueOfflineTitleEdit(client().baseUrl, ws.id, node.id, { title: to }, node.updated_at);
           showToast(`Renamed "${to}" offline — will sync when reconnected`);
           return { ids: [] as number[], links: 0, skipped: 0 };
         }

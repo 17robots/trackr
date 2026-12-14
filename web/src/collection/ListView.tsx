@@ -32,6 +32,7 @@ export interface ListViewProps {
   onOpenNodeWithEvent: (node: TrackrNode, e: MouseEvent) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenRowContextMenu: (node: TrackrNode, e: MouseEvent) => void;
+  onSwipeRightComplete?: (node: TrackrNode) => void;
   renderEditableTitle: (node: TrackrNode) => SolidElement;
   renderEditablePropChip: (node: TrackrNode, col: string, showLabel: boolean) => SolidElement;
 }
@@ -41,7 +42,7 @@ export function ListView(props: ListViewProps) {
     const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
     let touchStartX = 0;
     let touchStartY = 0;
-    let swipeLeftDx = 0;
+    let swipeDx = 0;
     return (
       <div
         data-item-id={n.id}
@@ -59,7 +60,7 @@ export function ListView(props: ListViewProps) {
           if (!t) return;
           touchStartX = t.clientX;
           touchStartY = t.clientY;
-          swipeLeftDx = 0;
+          swipeDx = 0;
         }}
         onTouchMove={(e) => {
           const t = e.touches[0];
@@ -67,14 +68,17 @@ export function ListView(props: ListViewProps) {
           const dx = t.clientX - touchStartX;
           const dy = t.clientY - touchStartY;
           if (dx < -14 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-            swipeLeftDx = Math.max(-72, dx);
-            e.currentTarget.style.transform = `translateX(${swipeLeftDx}px)`;
+            swipeDx = Math.max(-72, dx);
+            e.currentTarget.style.transform = `translateX(${swipeDx}px)`;
+          } else if (props.onSwipeRightComplete && dx > 14 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            swipeDx = Math.min(72, dx);
+            e.currentTarget.style.transform = `translateX(${swipeDx}px)`;
           }
         }}
         onTouchEnd={(e) => {
           const el = e.currentTarget;
           el.style.transform = "";
-          if (swipeLeftDx <= -52) {
+          if (swipeDx <= -52) {
             const rect = el.getBoundingClientRect();
             props.onOpenRowContextMenu(
               n,
@@ -85,8 +89,15 @@ export function ListView(props: ListViewProps) {
                 clientY: Math.max(16, rect.top + rect.height / 2),
               }),
             );
+          } else if (props.onSwipeRightComplete && swipeDx >= 52) {
+            try {
+              navigator.vibrate?.(12);
+            } catch {
+              // ignore unsupported haptics
+            }
+            props.onSwipeRightComplete(n);
           }
-          swipeLeftDx = 0;
+          swipeDx = 0;
         }}
         onDragStart={(e) => {
           props.onSetDragRowId(n.id);

@@ -133,3 +133,94 @@ export async function writeVaultSnapshot(snap: Omit<VaultSnapshot, "key" | "save
     }
   });
 }
+
+export interface VaultSnapshotSummary {
+  key: string;
+  url: string;
+  workspaceId: number;
+  title: string;
+  nodeCount: number;
+  savedAt: number;
+  approxBytes: number;
+}
+
+/** Lists all cached full vault snapshots stored in IndexedDB with approximate byte sizes. */
+export async function listVaultSnapshots(): Promise<VaultSnapshotSummary[]> {
+  const db = await openCacheDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as StoredRecord[] | undefined) ?? [];
+        const out: VaultSnapshotSummary[] = [];
+        for (const rec of rows) {
+          if (isPointer(rec)) continue;
+          let approxBytes = 0;
+          try {
+            approxBytes = JSON.stringify(rec).length * 2;
+          } catch {
+            approxBytes = 0;
+          }
+          out.push({
+            key: rec.key,
+            url: rec.url,
+            workspaceId: rec.workspaceId,
+            title: rec.workspace?.name || rec.url,
+            nodeCount: rec.nodes?.length ?? 0,
+            savedAt: rec.savedAt ?? 0,
+            approxBytes,
+          });
+        }
+        out.sort((a, b) => b.savedAt - a.savedAt);
+        resolve(out);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+/** Removes all cached snapshots and pointers for a vault URL. */
+export async function deleteVaultSnapshotsForUrl(url: string): Promise<void> {
+  const db = await openCacheDb();
+  if (!db) return;
+  const norm = url.trim().replace(/\/+$/, "");
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = (req.result as string[] | undefined) ?? [];
+        for (const k of keys) {
+          if (k === `${norm}::default` || k.startsWith(`${norm}::`)) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/** Clears every cached vault snapshot from IndexedDB. */
+export async function clearAllVaultSnapshots(): Promise<void> {
+  const db = await openCacheDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}

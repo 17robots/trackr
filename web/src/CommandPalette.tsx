@@ -165,6 +165,7 @@ export function CommandPaletteModal(props: {
   vimMode?: boolean;
   onToggleVimMode?: () => void;
   onOpenGlobalSearch?: (initialQuery?: string) => void;
+  onSaveSearch?: (query: string) => void;
   onOpenGraph?: () => void;
   onOpenVaultHealth?: () => void;
   onOpenActivityFeed?: () => void;
@@ -1281,6 +1282,16 @@ export function CommandPaletteModal(props: {
                 );
               }}
             </For>
+            <Show when={props.onSaveSearch && query().trim().length > 0}>
+              <button
+                type="button"
+                class="cmd-quick-chip"
+                title="Pin this search query to the sidebar"
+                onClick={() => props.onSaveSearch?.(query().trim())}
+              >
+                <span>☆ Save</span>
+              </button>
+            </Show>
             <Show when={props.onOpenGlobalSearch}>
               <button
                 type="button"

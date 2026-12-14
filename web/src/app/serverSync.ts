@@ -119,11 +119,11 @@ export function createServerSync(deps: ServerSyncDeps) {
     const nextPollDelay = () => {
       const mobile = isNarrowViewport();
       const idleMs = Date.now() - lastActivityAt;
-      if (idleMs > 60_000) return mobile ? 15_000 : 10_000;
-      if (consecutiveNoops < 4) return mobile ? 1_200 : 750;
-      if (consecutiveNoops < 10) return mobile ? 3_000 : 2_000;
-      if (consecutiveNoops < 20) return mobile ? 6_000 : 4_500;
-      return mobile ? 12_000 : 8_000;
+      if (idleMs > 60_000) return mobile ? 6_000 : 3_500;
+      if (consecutiveNoops < 4) return mobile ? 1_000 : 750;
+      if (consecutiveNoops < 10) return mobile ? 2_000 : 1_500;
+      if (consecutiveNoops < 20) return mobile ? 3_500 : 2_500;
+      return mobile ? 5_000 : 3_500;
     };
 
     const scheduleNext = () => {
@@ -280,6 +280,7 @@ export function createServerSync(deps: ServerSyncDeps) {
     };
     document.addEventListener("visibilitychange", onVisChange);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("pageshow", onFocus);
     window.addEventListener("online", onOnline);
     window.addEventListener("pointerdown", noteActivity, { passive: true });
     window.addEventListener("keydown", noteActivity, { passive: true });
@@ -291,6 +292,7 @@ export function createServerSync(deps: ServerSyncDeps) {
       }
       document.removeEventListener("visibilitychange", onVisChange);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pageshow", onFocus);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("pointerdown", noteActivity);
       window.removeEventListener("keydown", noteActivity);

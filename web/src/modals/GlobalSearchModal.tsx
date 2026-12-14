@@ -14,6 +14,8 @@ export interface GlobalSearchModalProps {
   nodes: TrackrNode[];
   models: Model[];
   initialQuery?: string;
+  savedQueries?: string[];
+  onSaveSearch?: (query: string) => void;
   onServerSearch?: (query: string) => Promise<TrackrNode[]>;
   onClose: () => void;
   onOpenNode: (node: TrackrNode, headingContext?: string) => void;
@@ -171,6 +173,24 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 }
               }}
             />
+            <Show when={props.onSaveSearch && query().trim().length > 0}>
+              {(() => {
+                const isSaved = () =>
+                  (props.savedQueries ?? []).some(
+                    (q) => q.toLowerCase() === query().trim().toLowerCase(),
+                  );
+                return (
+                  <button
+                    type="button"
+                    class={isSaved() ? "ghost-tool active" : "ghost-tool"}
+                    title="Pin this search to the sidebar"
+                    onClick={() => props.onSaveSearch?.(query().trim())}
+                  >
+                    {isSaved() ? "★ Saved" : "☆ Save"}
+                  </button>
+                );
+              })()}
+            </Show>
             <button
               type="button"
               class={caseSensitive() ? "ghost-tool active" : "ghost-tool"}

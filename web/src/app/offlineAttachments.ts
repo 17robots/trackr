@@ -1,0 +1,326 @@
+// Offline Attachment Queue: stores queued photo/file uploads in IndexedDB when
+// the browser/PWA is offline, keeps synchronous metadata in localStorage for
+// instant UI badges, and uploads + rewrites inline markdown URLs on reconnect.
+
+import type { Attachment, TrackrClient, TrackrNode } from "../api";
+import { isNetworkLikeError, loadOfflineEdits } from "./offlineEdits";
+
+const DB_NAME = "trackr-offline-attachments-v1";
+const STORE_NAME = "blobs";
+const META_KEY = "trackr.offlineAttachmentMeta.v1";
+export const OFFLINE_ATTACHMENT_SCHEME = "trackr-offline://";
+
+export interface OfflineAttachmentMeta {
+  id: string;
+  url: string;
+  wsId: number;
+  nodeId: number | null;
+  filename: string;
+  mimeType: string;
+  size: number;
+  createdAt: number;
+}
+
+interface StoredOfflineAttachment extends OfflineAttachmentMeta {
+  blob: Blob;
+}
+
+const listeners = new Set<() => void>();
+function notifyListeners() {
+  for (const fn of listeners) fn();
+}
+
+export function subscribeOfflineAttachments(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function normUrl(url: string | undefined): string {
+  return (url ?? "").trim().replace(/\/+$/, "");
+}
+
+const objectUrlCache = new Map<string, string>();
+
+export function listOfflineAttachmentMeta(): OfflineAttachmentMeta[] {
+  try {
+    const raw = localStorage.getItem(META_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is OfflineAttachmentMeta =>
+        Boolean(x) && typeof x.id === "string" && typeof x.url === "string" && typeof x.wsId === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineAttachmentMeta(list: OfflineAttachmentMeta[]) {
+  try {
+    if (list.length === 0) localStorage.removeItem(META_KEY);
+    else localStorage.setItem(META_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota errors
+  }
+  notifyListeners();
+}
+
+export function countOfflineAttachmentsFor(url: string, wsId?: number | null): number {
+  const u = normUrl(url);
+  if (!u) return 0;
+  return listOfflineAttachmentMeta().filter((m) => m.url === u && (wsId == null || m.wsId === wsId)).length;
+}
+
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+function openAttachmentsDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: "id" });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => { dbPromise = null; };
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      dbPromise = null;
+      resolve(null);
+    }
+  });
+  return dbPromise;
+}
+
+async function putRecord(rec: StoredOfflineAttachment): Promise<boolean> {
+  const db = await openAttachmentsDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(rec);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function getRecord(id: string): Promise<StoredOfflineAttachment | null> {
+  const db = await openAttachmentsDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(id);
+      req.onsuccess = () => resolve((req.result as StoredOfflineAttachment | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function deleteRecord(id: string): Promise<void> {
+  const db = await openAttachmentsDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/** Queues a file/photo upload in IndexedDB and returns a synthetic Attachment pointing to `trackr-offline://<id>`. */
+export async function queueOfflineAttachment(
+  url: string,
+  wsId: number,
+  file: File,
+  nodeId?: number | null,
+): Promise<Attachment | null> {
+  const u = normUrl(url);
+  const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const meta: OfflineAttachmentMeta = {
+    id,
+    url: u,
+    wsId,
+    nodeId: nodeId ?? null,
+    filename: file.name || "attachment",
+    mimeType: file.type || "application/octet-stream",
+    size: file.size,
+    createdAt: Date.now(),
+  };
+  const ok = await putRecord({ ...meta, blob: file });
+  if (!ok) return null;
+  saveOfflineAttachmentMeta([...listOfflineAttachmentMeta(), meta]);
+  try {
+    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      objectUrlCache.set(id, URL.createObjectURL(file));
+    }
+  } catch {
+    // ignore in non-browser test environments
+  }
+  const syntheticUrl = `${OFFLINE_ATTACHMENT_SCHEME}${id}`;
+  return {
+    id: -Math.floor(Date.now() % 1_000_000_000),
+    workspace_id: wsId,
+    node_id: nodeId ?? null,
+    hash: id,
+    filename: meta.filename,
+    mime_type: meta.mimeType,
+    size_bytes: meta.size,
+    url: syntheticUrl,
+    created_at: new Date(meta.createdAt).toISOString(),
+  };
+}
+
+/** Resolves a `trackr-offline://<id>` URL into a browser object URL if available. */
+export async function resolveOfflineAttachmentUrl(rawUrl: string): Promise<string | null> {
+  if (!rawUrl.startsWith(OFFLINE_ATTACHMENT_SCHEME)) return null;
+  const id = rawUrl.slice(OFFLINE_ATTACHMENT_SCHEME.length);
+  const cached = objectUrlCache.get(id);
+  if (cached) return cached;
+  const rec = await getRecord(id);
+  if (!rec) return null;
+  try {
+    const obj = URL.createObjectURL(rec.blob);
+    objectUrlCache.set(id, obj);
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Uploads queued offline attachments for `(url, wsId)` and rewrites any
+ * `trackr-offline://<id>` links in the target page's body (both on the server
+ * and in queued offline edits if still pending).
+ */
+export async function flushOfflineAttachmentsFor(
+  url: string,
+  wsId: number,
+  client: TrackrClient,
+  onNodeRewritten?: (node: TrackrNode) => void,
+  tempIdMap?: Map<number, number>,
+): Promise<number> {
+  const u = normUrl(url);
+  const metas = listOfflineAttachmentMeta().filter((m) => m.url === u && m.wsId === wsId);
+  if (metas.length === 0) return 0;
+
+  let uploaded = 0;
+  const completedIds = new Set<string>();
+
+  for (const meta of metas) {
+    const rec = await getRecord(meta.id);
+    if (!rec) {
+      completedIds.add(meta.id);
+      continue;
+    }
+    const targetNodeId =
+      meta.nodeId !== null && meta.nodeId < 0
+        ? (tempIdMap?.get(meta.nodeId) ?? null)
+        : meta.nodeId;
+    try {
+      const file =
+        typeof File !== "undefined"
+          ? new File([rec.blob], rec.filename, { type: rec.mimeType })
+          : (rec.blob as unknown as File);
+      const res = await client.uploadBlob(wsId, file, rec.filename, targetNodeId);
+      const placeholder = `${OFFLINE_ATTACHMENT_SCHEME}${meta.id}`;
+      const realUrl = res.attachment.url;
+
+      // Rewrite in server node body if targetNodeId exists
+      if (targetNodeId && targetNodeId > 0) {
+        try {
+          const live = await client.getNode(wsId, targetNodeId);
+          if (live.body_md && live.body_md.includes(placeholder)) {
+            const nextBody = live.body_md.split(placeholder).join(realUrl);
+            const updated = await client.updateNode(wsId, targetNodeId, { body_md: nextBody });
+            onNodeRewritten?.(updated);
+          }
+        } catch {
+          // Best-effort rewrite; if a queued edit still holds the placeholder, rewrite it below.
+        }
+      }
+
+      // Also rewrite any pending localStorage offline edit that still references the placeholder
+      const edits = loadOfflineEdits();
+      let editedQueue = false;
+      for (const e of edits) {
+        if (e.url === u && e.wsId === wsId && e.body_md && e.body_md.includes(placeholder)) {
+          e.body_md = e.body_md.split(placeholder).join(realUrl);
+          editedQueue = true;
+        }
+      }
+      if (editedQueue) {
+        try {
+          localStorage.setItem("trackr.offlineEdits.v1", JSON.stringify(edits));
+        } catch {
+          // ignore
+        }
+      }
+
+      await deleteRecord(meta.id);
+      const cachedObj = objectUrlCache.get(meta.id);
+      if (cachedObj) {
+        try {
+          URL.revokeObjectURL(cachedObj);
+        } catch {
+          // ignore
+        }
+        objectUrlCache.delete(meta.id);
+      }
+      completedIds.add(meta.id);
+      uploaded += 1;
+    } catch (err) {
+      if (isNetworkLikeError(err)) break;
+      // Permanent server error (e.g., 413 too large): drop to prevent infinite retry loop
+      await deleteRecord(meta.id);
+      completedIds.add(meta.id);
+    }
+  }
+
+  if (completedIds.size > 0) {
+    saveOfflineAttachmentMeta(listOfflineAttachmentMeta().filter((m) => !completedIds.has(m.id)));
+  }
+  return uploaded;
+}
+
+export async function clearOfflineAttachmentsFor(url: string): Promise<void> {
+  const u = normUrl(url);
+  const all = listOfflineAttachmentMeta();
+  const mine = all.filter((m) => m.url === u);
+  for (const m of mine) {
+    await deleteRecord(m.id);
+    const cachedObj = objectUrlCache.get(m.id);
+    if (cachedObj) {
+      try {
+        URL.revokeObjectURL(cachedObj);
+      } catch {
+        // ignore
+      }
+      objectUrlCache.delete(m.id);
+    }
+  }
+  saveOfflineAttachmentMeta(all.filter((m) => m.url !== u));
+}

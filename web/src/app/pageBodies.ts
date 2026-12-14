@@ -41,7 +41,9 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       const [wsId, id] = key.split(":").map(Number);
       if (isNetworkLikeError(err)) {
         const latest = bodySaves.latestBody(key);
-        if (latest !== undefined) queueOfflineBodyEdit(client().baseUrl, wsId, id, latest);
+        if (latest !== undefined) {
+          queueOfflineBodyEdit(client().baseUrl, wsId, id, latest, nodesById().get(id)?.updated_at);
+        }
       }
       if (attempt > 1) return;
       const title = nodesById().get(id)?.title ?? "page";
