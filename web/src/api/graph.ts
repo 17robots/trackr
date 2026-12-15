@@ -241,6 +241,131 @@ export function resolveCollectionNodes(
   return out;
 }
 
+const resolvedSourcesCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<readonly PageBlock[], Map<string, Map<number, string>>>
+>();
+
+function baseLabelForCollectionBlock(
+  blk: PageBlock,
+  nodesById: ReadonlyMap<number, TrackrNode>,
+): string {
+  const cfg = parseFlatDcf(blk.config_dcf);
+  const title = (cfg.title || "").trim();
+  const containerTitle = nodesById.get(blk.container_id)?.title?.trim() ?? "";
+  return title || containerTitle || "Collection";
+}
+
+function disambiguatedLabels(
+  blocks: PageBlock[],
+  nodesById: ReadonlyMap<number, TrackrNode>,
+): Map<number, string> {
+  const baseCount = new Map<string, number>();
+  const baseById = new Map<number, string>();
+  for (const blk of blocks) {
+    const base = baseLabelForCollectionBlock(blk, nodesById);
+    baseById.set(blk.id, base);
+    baseCount.set(base, (baseCount.get(base) ?? 0) + 1);
+  }
+  const out = new Map<number, string>();
+  for (const blk of blocks) {
+    const base = baseById.get(blk.id) ?? "Collection";
+    const containerTitle = nodesById.get(blk.container_id)?.title?.trim() ?? "";
+    if ((baseCount.get(base) ?? 0) > 1 && containerTitle && containerTitle !== base) {
+      out.set(blk.id, `${containerTitle} › ${base}`);
+    } else {
+      out.set(blk.id, base);
+    }
+  }
+  return out;
+}
+
+/**
+ * Maps each resolved node id in a collection to its human-readable source
+ * collection name. For rollup collections (`source_collections`), attributes
+ * items to the tied-in collection they came from (disambiguating duplicate
+ * titles with `Parent › Title`). For local/subtree/global collections, resolves
+ * from `_collection` tag -> collection block title, container collection block,
+ * or parent page title.
+ */
+export function resolveCollectionSources(
+  block: PageBlock,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+): Map<number, string> {
+  const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}`;
+  let byBlocks = resolvedSourcesCache.get(allNodes);
+  if (!byBlocks) {
+    byBlocks = new WeakMap();
+    resolvedSourcesCache.set(allNodes, byBlocks);
+  }
+  let blockCache = byBlocks.get(allBlocks);
+  if (!blockCache) {
+    blockCache = new Map();
+    byBlocks.set(allBlocks, blockCache);
+  }
+  const hit = blockCache.get(cacheKey);
+  if (hit) return hit;
+
+  const nodesById = getNodeByIdMap(allNodes);
+  const { byId: blocksById } = getBlocksIndex(allBlocks);
+  const cfg = parseFlatDcf(block.config_dcf);
+  const result = new Map<number, string>();
+
+  // 1. Attribute items pulled from tied-in Collection blocks
+  const linkedBlockIds = parseCsvIds(cfg.source_collections);
+  const linkedBlocks = linkedBlockIds
+    .map((bid) => blocksById.get(bid))
+    .filter((b): b is PageBlock => Boolean(b));
+  const linkedLabels = disambiguatedLabels(linkedBlocks, nodesById);
+  for (const srcBlock of linkedBlocks) {
+    const label = linkedLabels.get(srcBlock.id) ?? baseLabelForCollectionBlock(srcBlock, nodesById);
+    const subNodes = resolveCollectionNodes(srcBlock, allNodes, allBlocks, new Set([block.id]));
+    for (const n of subNodes) {
+      if (!result.has(n.id)) result.set(n.id, label);
+    }
+  }
+
+  // 2. Attribute any remaining resolved items (own query, subtree, global, source_containers)
+  const resolved = resolveCollectionNodes(block, allNodes, allBlocks);
+  if (resolved.some((n) => !result.has(n.id))) {
+    const colBlocks = allBlocks.filter((b) => b.kind === "collection");
+    const allColLabels = disambiguatedLabels(colBlocks, nodesById);
+    const labelByTag = new Map<string, string>();
+    const labelByContainer = new Map<number, string>();
+    const containerCounts = new Map<number, number>();
+    for (const cb of colBlocks) {
+      containerCounts.set(cb.container_id, (containerCounts.get(cb.container_id) ?? 0) + 1);
+    }
+    for (const cb of colBlocks) {
+      const cbCfg = parseFlatDcf(cb.config_dcf);
+      const lbl = allColLabels.get(cb.id) ?? baseLabelForCollectionBlock(cb, nodesById);
+      const tag = (cbCfg.collection_tag || "").trim();
+      if (tag && !labelByTag.has(tag)) labelByTag.set(tag, lbl);
+      if (containerCounts.get(cb.container_id) === 1 && !labelByContainer.has(cb.container_id)) {
+        labelByContainer.set(cb.container_id, lbl);
+      }
+    }
+    const ownLabel = baseLabelForCollectionBlock(block, nodesById);
+    for (const n of resolved) {
+      if (result.has(n.id)) continue;
+      const tag = String(n.props._collection ?? "").trim();
+      if (tag && labelByTag.has(tag)) {
+        result.set(n.id, labelByTag.get(tag)!);
+      } else if (n.parent_id !== null && labelByContainer.has(n.parent_id)) {
+        result.set(n.id, labelByContainer.get(n.parent_id)!);
+      } else if (n.parent_id !== null) {
+        result.set(n.id, nodesById.get(n.parent_id)?.title ?? ownLabel);
+      } else {
+        result.set(n.id, ownLabel);
+      }
+    }
+  }
+
+  blockCache.set(cacheKey, result);
+  return result;
+}
+
 // --- Relations, wikilinks and backlinks ---
 
 export function relationCandidates(

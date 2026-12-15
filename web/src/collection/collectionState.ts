@@ -214,6 +214,7 @@ export function createCollectionState(props: CollectionProps) {
         props.modelForm,
         props.extraColumns,
         props.showPageColumn,
+        props.showCollectionColumn,
       );
       const savedOrder = activeView().colOrder;
       if (!savedOrder || savedOrder.length === 0) return raw;
@@ -243,6 +244,7 @@ export function createCollectionState(props: CollectionProps) {
   const defaultChartGroupBy = () => {
     const sel = props.modelForm?.fields.find((f) => f.widget === "select");
     if (sel) return sel.name;
+    if (props.showCollectionColumn) return "collection";
     if (props.showPageColumn) return "page";
     return allColumns()[0] ?? "view";
   };
@@ -301,15 +303,20 @@ export function createCollectionState(props: CollectionProps) {
   );
 
   function resolveScriptField(node: TrackrNode, name: string, pool: TrackrNode[]) {
+    const low = name.toLowerCase();
+    if (low === "collection" || low === "page" || low === "view") {
+      const val = fieldValueOf(node, low, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId);
+      return val === "" ? null : val;
+    }
     const f =
       props.modelForm?.fields.find(
         (x) =>
           x.name === name ||
-          x.name.toLowerCase() === name.toLowerCase() ||
-          x.name.toLowerCase() === name.toLowerCase().replace(/_/g, " "),
+          x.name.toLowerCase() === low ||
+          x.name.toLowerCase() === low.replace(/_/g, " "),
       ) ?? null;
     if (f && (isComputedField(f) || relationTargetOf(f))) {
-      const val = fieldValueOf(node, f.name, pool, props.modelForm, props.formsByModel);
+      const val = fieldValueOf(node, f.name, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId);
       return val === "" ? null : val;
     }
     return null;
@@ -329,7 +336,7 @@ export function createCollectionState(props: CollectionProps) {
       // actually touches a relation, computed, or page column — prevents multi-collection
       // pages from re-sorting unaffected collections when editing an unrelated note!
       const fieldNeedsPool = (fname: string): boolean => {
-        if (fname === "page") return true;
+        if (fname === "page" || fname === "collection") return true;
         const f = fieldByCol(fname);
         return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
       };
@@ -344,7 +351,15 @@ export function createCollectionState(props: CollectionProps) {
       const filtered = props.nodes.filter((n) => {
         if (
           cur.filters.length > 0 &&
-          !matchesFilters(n, cur.filters, pool, props.modelForm, props.formsByModel)
+          !matchesFilters(
+            n,
+            cur.filters,
+            pool,
+            props.modelForm,
+            props.formsByModel,
+            undefined,
+            props.collectionNameByNodeId,
+          )
         ) {
           return false;
         }
@@ -361,7 +376,7 @@ export function createCollectionState(props: CollectionProps) {
         if (n.title.toLowerCase().includes(q)) return true;
         if (n.body_md.toLowerCase().includes(q)) return true;
         for (const col of cols) {
-          const v = fieldValueOf(n, col, pool, props.modelForm, props.formsByModel);
+          const v = fieldValueOf(n, col, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId);
           if (v.toLowerCase().includes(q)) return true;
         }
         return false;
@@ -377,7 +392,7 @@ export function createCollectionState(props: CollectionProps) {
       }
 
       return sortByRules(filtered, effectiveRules, (n, field) =>
-        fieldValueOf(n, field, pool, props.modelForm, props.formsByModel),
+        fieldValueOf(n, field, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
       );
     },
     { equals: shallowArrayEqual },
@@ -437,7 +452,13 @@ export function createCollectionState(props: CollectionProps) {
         columns: [] as [string, TrackrNode[]][],
       };
     }
-    return boardGrouping(displayedNodes(), props.modelForm, activeView().groupBy, poolNodes());
+    return boardGrouping(
+      displayedNodes(),
+      props.modelForm,
+      activeView().groupBy,
+      poolNodes(),
+      props.collectionNameByNodeId,
+    );
   });
   const boardColNames = createMemo(
     () => board().columns.map(([name]) => name),
@@ -460,7 +481,7 @@ export function createCollectionState(props: CollectionProps) {
     const f = fieldByCol(grpCol);
     const pool = poolNodes();
     return groupNodesByValue(displayedNodes(), f?.choices, (n) =>
-      fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel),
+      fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
     );
   });
 

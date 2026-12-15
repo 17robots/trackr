@@ -73,6 +73,8 @@ export interface CollectionProps {
   formsByModel?: Record<string, ModelForm>;
   extraColumns?: string[];
   showPageColumn?: boolean;
+  showCollectionColumn?: boolean;
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
   headerLeft?: SolidElement;
   headerRight?: SolidElement;
   headerDraggable?: boolean;
@@ -293,7 +295,7 @@ export function CollectionViews(rawProps: CollectionProps) {
   });
 
   const labelOfNodeField = (n: TrackrNode, field: string) =>
-    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel);
+    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId);
 
   const numberOfNodeField = (n: TrackrNode, field: string): number | undefined => {
     const fld = fieldByCol(field);
@@ -587,7 +589,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                 if (field === "title") return n.title;
                 const raw = n.props?.[field];
                 if (raw !== undefined && raw !== null && raw !== "") return raw;
-                return fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel);
+                return fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId);
               }}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
               renderPropBadge={renderCompactPropBadge}
@@ -625,6 +627,7 @@ export function CollectionViews(rawProps: CollectionProps) {
           <Loading fallback={<div class="muted" style="padding: 16px">Loading chart...</div>}>
             {(() => {
               const grp = () => activeView().chartGroupBy || defaultChartGroupBy();
+              const splitBy = () => (activeView().chartSplitBy || "").trim();
               return (
                 <ChartView
               onExitUp={props.onExitUp}
@@ -633,9 +636,13 @@ export function CollectionViews(rawProps: CollectionProps) {
                   nodes={visibleNodes()}
                   chartKind={activeView().chartKind ?? "bar"}
                   groupBy={grp()}
+                  splitBy={splitBy() || undefined}
+                  stackMode={activeView().chartStackMode ?? "stacked"}
                   metric={activeView().chartMetric ?? "count"}
                   valueField={activeView().chartValueField || numericColumns()[0] || ""}
                   colorMap={colorsForCol(grp())}
+                  splitColorMap={splitBy() ? colorsForCol(splitBy()) : undefined}
+                  onChangeStackMode={(chartStackMode) => patchActiveView({ chartStackMode })}
                   keyboardActive={ownViewKeysActive()}
                   labelOf={labelOfNodeField}
                   numberOf={numberOfNodeField}
@@ -746,7 +753,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                 cols()[0] ||
                 "view";
               const isEdit = (k: string) => {
-                if (!k || k === "page" || k === "view") return false;
+                if (!k || k === "page" || k === "collection" || k === "view") return false;
                 const fld = fieldByCol(k);
                 return !fld || !isComputedField(fld);
               };

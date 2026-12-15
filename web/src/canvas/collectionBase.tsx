@@ -8,6 +8,7 @@ import {
   parseFlatDcf,
   parseSavedViews,
   resolveCollectionNodes,
+  resolveCollectionSources,
   resolveDefaultProps,
   type BaseViewStyle,
   type PageTemplate,
@@ -76,6 +77,9 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       { equals: shallowArrayEqual },
     );
 
+    const sourceCollectionNames = createMemo(() =>
+      resolveCollectionSources(liveBlock(), props.allNodes, props.allBlocks),
+    );
     const linkedCols = createMemo(() => parseCsvIds(cfg().source_collections));
     const explicitConts = createMemo(() => parseCsvIds(cfg().source_containers));
     const modelNames = createMemo(() => parseCsvStrings(cfg().models || cfg().model));
@@ -203,6 +207,8 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         formsByModel={props.formsByModel}
         extraColumns={extraFields()}
         showPageColumn={isMultiSource()}
+        showCollectionColumn={isMultiSource()}
+        collectionNameByNodeId={sourceCollectionNames()}
         headerLeft={
           !expanded ? (
             <span class="block-title notion-db-title">

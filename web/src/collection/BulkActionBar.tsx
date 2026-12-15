@@ -22,7 +22,7 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
 
   const editableBulkCols = createMemo(() =>
     allColumns().filter((c) => {
-      if (c === "page") return false;
+      if (c === "page" || c === "collection") return false;
       const f = fieldByCol(c);
       return !(f && isComputedField(f));
     }),

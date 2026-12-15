@@ -24,7 +24,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { isStatusLikeCol, parseHttpUrl } from "../collectionEngine";
+import { fieldValueOf, isStatusLikeCol, parseHttpUrl } from "../collectionEngine";
 import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../InlineCellEditors";
 import { evaluateComputedField, type ComputedResult } from "../formulas";
 import { hasWikilinks, WikilinkText } from "../WikilinkText";
@@ -397,6 +397,21 @@ export function createCellRenderers(deps: CollectionActions) {
         </span>
       );
     }
+    if (col === "collection") {
+      const colName = fieldValueOf(
+        node,
+        "collection",
+        poolNodes(),
+        props.modelForm,
+        props.formsByModel,
+        props.collectionNameByNodeId,
+      );
+      return (
+        <span class="compact-prop-badge" title={`Source collection: ${colName}`}>
+          ⊞ {colName}
+        </span>
+      );
+    }
     if (col === "page") {
       const parent =
         node.parent_id !== null
@@ -521,6 +536,22 @@ export function createCellRenderers(deps: CollectionActions) {
       return (
         <span class="editable-prop-chip readonly" title="view">
           {viewIcon(pageViewOf(node))} {viewCellText(node, poolNodes())}
+        </span>
+      );
+    }
+    if (col === "collection") {
+      const colName = fieldValueOf(
+        node,
+        "collection",
+        poolNodes(),
+        props.modelForm,
+        props.formsByModel,
+        props.collectionNameByNodeId,
+      );
+      return (
+        <span class="editable-prop-chip readonly" title={`Source collection: ${colName}`}>
+          <span class="container-glyph" style="margin-right: 2px">⊞</span>
+          <span>{colName}</span>
         </span>
       );
     }
@@ -894,6 +925,32 @@ export function createCellRenderers(deps: CollectionActions) {
           <span class="view-cell">
             <span class="container-glyph" style="margin-right: 4px">{viewIcon(pageViewOf(node))}</span>
             <span>{viewCellText(node, poolNodes())}</span>
+          </span>
+        </td>
+      );
+    }
+    if (col === "collection") {
+      const colName = fieldValueOf(
+        node,
+        "collection",
+        poolNodes(),
+        props.modelForm,
+        props.formsByModel,
+        props.collectionNameByNodeId,
+      );
+      return (
+        <td
+          data-col-idx={colIdx}
+          class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFocusedNodeId(node.id);
+            setFocusedColIdx(colIdx);
+          }}
+        >
+          <span class="editable-prop-chip readonly" title={`Source collection: ${colName}`}>
+            <span class="container-glyph" style="margin-right: 2px">⊞</span>
+            <span>{colName}</span>
           </span>
         </td>
       );

@@ -850,12 +850,59 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <For each={props.allColumns}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
+                    <Show when={!props.allColumns.includes("collection")}>
+                      <option value="collection">collection</option>
+                    </Show>
                     <Show when={!props.allColumns.includes("page")}>
                       <option value="page">page</option>
                     </Show>
                     <option value="view">view</option>
                   </select>
                 </SettingRow>
+                <SettingRow label="Split by">
+                  <select
+                    class="input vs-select"
+                    value={ev().chartSplitBy || ""}
+                    onChange={(e) => patchDraft({ chartSplitBy: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">None (single series)</option>
+                    <For each={props.allColumns}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <Show when={!props.allColumns.includes("collection")}>
+                      <option value="collection">collection</option>
+                    </Show>
+                    <Show when={!props.allColumns.includes("page")}>
+                      <option value="page">page</option>
+                    </Show>
+                    <option value="view">view</option>
+                  </select>
+                </SettingRow>
+                <Show
+                  when={
+                    Boolean(ev().chartSplitBy) &&
+                    ((ev().chartKind ?? "bar") === "bar" || ev().chartKind === "hbar")
+                  }
+                >
+                  <SettingRow label="Bars">
+                    <div class="segmented vs-seg">
+                      <button
+                        type="button"
+                        class={(ev().chartStackMode ?? "stacked") === "stacked" ? "active" : ""}
+                        onClick={() => patchDraft({ chartStackMode: "stacked" })}
+                      >
+                        Stacked
+                      </button>
+                      <button
+                        type="button"
+                        class={ev().chartStackMode === "grouped" ? "active" : ""}
+                        onClick={() => patchDraft({ chartStackMode: "grouped" })}
+                      >
+                        Grouped
+                      </button>
+                    </div>
+                  </SettingRow>
+                </Show>
                 <SettingRow label="Metric">
                   <select
                     class="input vs-select"
@@ -1285,6 +1332,43 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                           Hierarchy
                         </button>
                       </div>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "chart"}>
+                    <SettingRow label="Group by">
+                      <select
+                        class="input vs-select"
+                        value={newViewPatch().chartGroupBy || props.defaultChartGroupBy}
+                        onChange={(e) => setNewViewPatch((p) => ({ ...p, chartGroupBy: e.currentTarget.value }))}
+                      >
+                        <For each={props.allColumns}>{(c) => <option value={c}>{c}</option>}</For>
+                        <Show when={!props.allColumns.includes("collection")}>
+                          <option value="collection">collection</option>
+                        </Show>
+                        <Show when={!props.allColumns.includes("page")}>
+                          <option value="page">page</option>
+                        </Show>
+                        <option value="view">view</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow label="Split by">
+                      <select
+                        class="input vs-select"
+                        value={newViewPatch().chartSplitBy || ""}
+                        onChange={(e) =>
+                          setNewViewPatch((p) => ({ ...p, chartSplitBy: e.currentTarget.value || undefined }))
+                        }
+                      >
+                        <option value="">None (single series)</option>
+                        <For each={props.allColumns}>{(c) => <option value={c}>{c}</option>}</For>
+                        <Show when={!props.allColumns.includes("collection")}>
+                          <option value="collection">collection</option>
+                        </Show>
+                        <Show when={!props.allColumns.includes("page")}>
+                          <option value="page">page</option>
+                        </Show>
+                        <option value="view">view</option>
+                      </select>
                     </SettingRow>
                   </Show>
                   <Show when={newViewType() === "lightbox"}>

@@ -2010,6 +2010,33 @@ tr:hover .inline-rename-btn,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chart-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.chart-mode-toggle {
+  font-size: 11px;
+}
+
+.chart-mode-toggle button {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.chart-series-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.chart-legend-pill.dimmed {
+  opacity: 0.4;
 }
 
 .chart-total {
@@ -2076,6 +2103,71 @@ tr:hover .inline-rename-btn,
   transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 120ms ease;
 }
 
+.chart-vbar-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column-reverse;
+  border-radius: 7px 7px 2px 2px;
+  overflow: hidden;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chart-vbar-seg {
+  width: 100%;
+  min-height: 2px;
+  transition: opacity 140ms ease, filter 120ms ease;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface) 35%, transparent);
+}
+
+.chart-vbar-seg:hover,
+.chart-vbar-sub:hover,
+.chart-hbar-seg:hover,
+.chart-hbar-sub:hover {
+  filter: brightness(1.16);
+}
+
+.chart-vbar-seg.seg-selected,
+.chart-vbar-sub.seg-selected,
+.chart-hbar-seg.seg-selected,
+.chart-hbar-sub.seg-selected {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+.chart-vbar-seg.dimmed,
+.chart-vbar-sub.dimmed,
+.chart-hbar-seg.dimmed,
+.chart-hbar-sub.dimmed,
+.chart-series-line.dimmed {
+  opacity: 0.22;
+}
+
+.chart-bars-vertical.grouped .chart-vcol {
+  min-width: 84px;
+  max-width: 168px;
+}
+
+.chart-vbar-group {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
+  background: var(--subtle-bg);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.chart-vbar-sub {
+  flex: 1;
+  min-width: 6px;
+  max-width: 22px;
+  border-radius: 4px 4px 1px 1px;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, filter 120ms ease;
+}
+
 .chart-vcol:hover .chart-vbar,
 .chart-vcol.selected .chart-vbar {
   filter: brightness(1.15);
@@ -2140,6 +2232,45 @@ tr:hover .inline-rename-btn,
   transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.chart-hbar-stack {
+  height: 100%;
+  display: flex;
+  border-radius: 6px;
+  overflow: hidden;
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chart-hbar-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: opacity 140ms ease, filter 120ms ease;
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--surface) 35%, transparent);
+}
+
+.chart-hbar-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+}
+
+.chart-hbar-subrow {
+  height: 8px;
+  background: var(--subtle-bg);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.chart-hbar-sub {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, filter 120ms ease;
+}
+
+.chart-series-line {
+  transition: opacity 140ms ease;
+}
+
 .chart-hval {
   text-align: right;
   font-size: var(--fs-sm);
@@ -2181,6 +2312,13 @@ tr:hover .inline-rename-btn,
 .chart-line-stroke {
   fill: none;
   stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chart-line-stroke-multi {
+  fill: none;
   stroke-width: 2.5;
   stroke-linecap: round;
   stroke-linejoin: round;

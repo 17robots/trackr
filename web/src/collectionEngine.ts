@@ -119,9 +119,14 @@ export function collectColumns(
   modelForm?: ModelForm,
   extraColumns?: string[],
   showPageColumn?: boolean,
+  showCollectionColumn?: boolean,
 ): string[] {
   const cols: string[] = [];
   const seen = new Set<string>();
+  if (showCollectionColumn) {
+    seen.add("collection");
+    cols.push("collection");
+  }
   if (showPageColumn) {
     seen.add("page");
     cols.push("page");
@@ -174,11 +179,15 @@ export function fieldValueOf(
   allNodes?: TrackrNode[],
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
+  collectionNameByNodeId?: ReadonlyMap<number, string>,
 ): string {
   if (field === "title") return node.title;
   if (field === "view") return VIEW_LABELS[pageViewOf(node)];
   if (field === "updated_at") return node.updated_at;
   if (field === "page") return parentTitleOf(node, allNodes);
+  if (field === "collection") {
+    return collectionNameByNodeId?.get(node.id) ?? parentTitleOf(node, allNodes);
+  }
   const f = form?.fields.find((x) => x.name === field);
   if (f && isComputedField(f)) {
     const res = evaluateComputedField(node, f, allNodes ?? [], formsByModel);
@@ -215,11 +224,17 @@ export function matchesFilters(
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
   clock: FilterClock = systemClock(),
+  collectionNameByNodeId?: ReadonlyMap<number, string>,
 ): boolean {
   for (const f of filters) {
     if (f.disabled) continue;
-    const raw = fieldValueOf(node, f.field, allNodes, form, formsByModel);
-    const has = f.field in node.props || f.field === "title" || f.field === "updated_at";
+    const raw = fieldValueOf(node, f.field, allNodes, form, formsByModel, collectionNameByNodeId);
+    const has =
+      f.field in node.props ||
+      f.field === "title" ||
+      f.field === "updated_at" ||
+      f.field === "page" ||
+      f.field === "collection";
     if (!rowHolds(raw, f, clock, node.updated_at, has)) return false;
   }
   return true;
@@ -238,6 +253,7 @@ export function boardGrouping(
   modelForm?: ModelForm,
   customGroupBy?: string,
   allNodes?: TrackrNode[],
+  collectionNameByNodeId?: ReadonlyMap<number, string>,
 ) {
   const defaultSelect = modelForm?.fields.find((f) => f.widget === "select");
   const groupKey = customGroupBy?.trim() || defaultSelect?.name || "status";
@@ -253,6 +269,8 @@ export function boardGrouping(
       bucket = VIEW_LABELS[pageViewOf(n)];
     } else if (groupKey === "page") {
       bucket = parentTitleOf(n, allNodes);
+    } else if (groupKey === "collection") {
+      bucket = collectionNameByNodeId?.get(n.id) ?? parentTitleOf(n, allNodes);
     } else {
       const raw = n.props[groupKey];
       bucket = raw !== undefined && String(raw) !== "" ? String(raw) : UNASSIGNED_GROUP;
@@ -265,7 +283,7 @@ export function boardGrouping(
   return {
     groupKey,
     choices,
-    isEditableProp: groupKey !== "view" && groupKey !== "page",
+    isEditableProp: groupKey !== "view" && groupKey !== "page" && groupKey !== "collection",
     columns: Array.from(buckets.entries()),
   };
 }

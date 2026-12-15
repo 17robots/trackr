@@ -142,6 +142,10 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
       else props.onOpenNode(node);
       return;
     }
+    if (col === "collection") {
+      props.onOpenNode(node);
+      return;
+    }
     if (col === "page") {
       const parent =
         node.parent_id !== null
@@ -173,7 +177,7 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
   function navigateFromCell(node: TrackrNode, col: string, dir: "next" | "prev" | "down") {
     const rows = navRows();
     const cols = visibleColumns().filter((c) => {
-      if (c === "page") return false;
+      if (c === "page" || c === "collection") return false;
       const fld = fieldByCol(c);
       if (fld && (isComputedField(fld) || fld.widget === "checkbox")) return false;
       return true;

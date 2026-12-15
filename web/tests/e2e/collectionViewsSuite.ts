@@ -1022,4 +1022,130 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
 
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
+
+  await test("178. Multi-collection rollup charts: virtual collection group-by, stacked/grouped bars, multi-series line & segment drilldown", async () => {
+    const hub = (await post(`${wsPath}/nodes`, {
+      title: "Multi-Collection Rollup Hub",
+      view_mode: "text",
+    })) as { id: number };
+    const tasksBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({ title: "Tasks", scope: "local", collection_tag: "mc178_tasks" }),
+    })) as { id: number };
+    const bugsBlk = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({ title: "Bugs", scope: "local", collection_tag: "mc178_bugs" }),
+    })) as { id: number };
+
+    for (const [title, tag, status] of [
+      ["Ship API", "mc178_tasks", "Done"],
+      ["Write Spec", "mc178_tasks", "Open"],
+      ["Fix Crash", "mc178_bugs", "Open"],
+      ["Fix Leak", "mc178_bugs", "Open"],
+      ["Patch Auth", "mc178_bugs", "Done"],
+    ]) {
+      await post(`${wsPath}/nodes`, {
+        title,
+        parent_id: hub.id,
+        props: { _collection: tag, status },
+      });
+    }
+
+    const rollupViews = [
+      {
+        id: "v_chart",
+        name: "By Collection",
+        type: "chart",
+        filters: [],
+        sortField: "title",
+        sortDir: "asc",
+        chartKind: "bar",
+        chartGroupBy: "collection",
+        chartSplitBy: "status",
+        chartStackMode: "stacked",
+        chartMetric: "count",
+      },
+      {
+        id: "v_line",
+        name: "Trend",
+        type: "chart",
+        filters: [],
+        sortField: "title",
+        sortDir: "asc",
+        chartKind: "line",
+        chartGroupBy: "collection",
+        chartSplitBy: "status",
+        chartMetric: "count",
+      },
+    ];
+    await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "All Work Rollup",
+        scope: "none",
+        source_collections: `${tasksBlk.id},${bugsBlk.id}`,
+        view: "chart",
+        active_view: "v_chart",
+        views_json: JSON.stringify(rollupViews),
+      }),
+    });
+
+    await openPage(hub.id);
+    const res = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      for (let i = 0; i < 60 && !document.querySelector('.chart-view .chart-vbar-seg'); i++) {
+        await sleep(80);
+      }
+      const chart = document.querySelector('.chart-view');
+      if (!chart) return { step: 'no-chart' };
+      const colLabels = [...chart.querySelectorAll('.chart-x-label')].map(el => el.textContent?.trim());
+      const stackedSegs = chart.querySelectorAll('.chart-vbar-seg').length;
+      const legendPills = [...chart.querySelectorAll('.chart-series-legend .chart-legend-pill')].map(el => el.textContent?.trim());
+
+      // Click the inline Grouped toggle button
+      const grpBtn = [...chart.querySelectorAll('.chart-mode-toggle button')].find(b => b.textContent?.trim() === 'Grouped');
+      grpBtn?.click();
+      await sleep(160);
+      const groupedSubs = chart.querySelectorAll('.chart-vbar-sub').length;
+
+      // Click a specific segment to open filtered drill-down
+      const targetSub = [...chart.querySelectorAll('.chart-vbar-sub')].find(el => (el.getAttribute('title') || '').includes('Bugs · Open'));
+      targetSub?.click();
+      await sleep(120);
+      const drillItems = [...chart.querySelectorAll('.chart-drilldown .backlink-chip')].map(el => el.textContent?.trim()).sort();
+
+      // Switch rollup view to multi-series Line
+      const baseWrap = chart.closest('.base-wrap');
+      baseWrap?.querySelector('.base-view-trigger')?.click();
+      await sleep(120);
+      const lineBtn = [...document.querySelectorAll('.views-popover .view-row-main, .base-popover .view-row-main')].find(b => (b.textContent || '').includes('Trend'));
+      lineBtn?.click();
+      for (let i = 0; i < 40 && !document.querySelector('.chart-line-stroke-multi'); i++) {
+        await sleep(80);
+      }
+      const multiLines = document.querySelectorAll('.chart-line-stroke-multi').length;
+      return { step: 'done', colLabels, stackedSegs, legendPills, groupedSubs, drillItems, multiLines };
+    })()`)) as {
+      step: string;
+      colLabels?: string[];
+      stackedSegs?: number;
+      legendPills?: string[];
+      groupedSubs?: number;
+      drillItems?: string[];
+      multiLines?: number;
+    };
+
+    assert(
+      res.step === "done" &&
+        res.colLabels?.includes("Tasks") &&
+        res.colLabels?.includes("Bugs") &&
+        (res.stackedSegs ?? 0) === 4 &&
+        (res.legendPills?.length ?? 0) === 2 &&
+        (res.groupedSubs ?? 0) === 4 &&
+        JSON.stringify(res.drillItems) === JSON.stringify(["Fix Crash", "Fix Leak"]) &&
+        (res.multiLines ?? 0) === 2,
+      `Multi-collection rollup chart E2E failed: ${JSON.stringify(res)}`,
+    );
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
 }

@@ -315,6 +315,7 @@ export function renameFieldInViews(views: SavedBaseView[], from: string, to: str
     if (copy.startDateField === from) copy.startDateField = to;
     if (copy.endDateField === from) copy.endDateField = to;
     if (copy.chartGroupBy === from) copy.chartGroupBy = to;
+    if (copy.chartSplitBy === from) copy.chartSplitBy = to;
     if (copy.chartValueField === from) copy.chartValueField = to;
     if (Array.isArray(copy.filters)) {
       copy.filters = copy.filters.map((f) => (f.field === from ? { ...f, field: to } : f));
@@ -348,6 +349,7 @@ export function removeFieldFromViews(views: SavedBaseView[], name: string): Save
     if (copy.startDateField === name) delete copy.startDateField;
     if (copy.endDateField === name) delete copy.endDateField;
     if (copy.chartGroupBy === name) delete copy.chartGroupBy;
+    if (copy.chartSplitBy === name) delete copy.chartSplitBy;
     if (copy.chartValueField === name) delete copy.chartValueField;
     if (Array.isArray(copy.filters)) copy.filters = copy.filters.filter((f) => f.field !== name);
     return copy;

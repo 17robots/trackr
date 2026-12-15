@@ -204,6 +204,7 @@ export type BaseViewStyle =
 
 export type ChartKind = "bar" | "hbar" | "line" | "donut";
 export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
+export type ChartStackMode = "stacked" | "grouped";
 export type TimelineZoom = "week" | "month" | "quarter";
 export type ChronicleOrientation = "horizontal" | "vertical";
 export type ChronicleScale = "proportional" | "even";
@@ -298,6 +299,8 @@ export interface SavedBaseView {
   chronicleSummaryField?: string;
   chartKind?: ChartKind;
   chartGroupBy?: string;
+  chartSplitBy?: string;
+  chartStackMode?: ChartStackMode;
   chartMetric?: ChartMetric;
   chartValueField?: string;
   /** Feed view: expand full Markdown bodies by default. */
