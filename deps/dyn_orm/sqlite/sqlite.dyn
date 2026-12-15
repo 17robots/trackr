@@ -1,6 +1,7 @@
 // SQLite 3 driver adapter for dyn-orm, backed by vendor/sqlite.
 // Works out of the box with ":memory:" or any file path.
 
+use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/mem"
@@ -8,8 +9,129 @@ use "heap/strings"
 use sq "vendor/sqlite"
 use orm "../orm"
 
+const StmtCacheCap: usize = 32
+const StmtKeyMax: usize = 512
+
+struct StmtSlot {
+  used: bool,
+  in_use: bool,
+  hash: u64,
+  key_len: usize,
+  key_buf: [StmtKeyMax]u8,
+  stmt: sq.Statement,
+}
+
 struct Conn {
   db: sq.Database,
+  cache: [StmtCacheCap]StmtSlot,
+  cursor: usize,
+}
+
+pub struct AcquiredStmt {
+  stmt: sq.Statement,
+  slot: i64,
+  empty: bool,
+}
+
+fn sql_hash(s: str) u64 {
+  h: u64 = 14695981039346656037
+  for i in 0..s.len {
+    h ^= #cast(u64, s[i])
+    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+  }
+  return h
+}
+
+fn acquire_stmt_conn(conn: *Conn, sql_text: str) AcquiredStmt!io.IoErr {
+  if sql_text.len > 0 && sql_text.len <= StmtKeyMax {
+    h := sql_hash(sql_text)
+    for i in 0..StmtCacheCap {
+      s := &conn.cache[i]
+      if s.used && !s.in_use && s.hash == h && s.key_len == sql_text.len && bytes.equal(s.key_buf[..s.key_len], sql_text) {
+        s.in_use = true
+        return AcquiredStmt{ stmt: s.stmt, slot: #cast(i64, i), empty: false }
+      }
+    }
+    prep := try sq.prepare(conn.db, sql_text)
+    if prep.empty { return AcquiredStmt{ slot: -1, empty: true } }
+    // Pick a free slot, or evict round-robin among non-in_use slots.
+    pick: i64 = -1
+    for i in 0..StmtCacheCap {
+      if !conn.cache[i].used {
+        pick = #cast(i64, i)
+        break
+      }
+    }
+    if pick < 0 {
+      for step in 0..StmtCacheCap {
+        idx := (conn.cursor + step) % StmtCacheCap
+        if !conn.cache[idx].in_use {
+          pick = #cast(i64, idx)
+          conn.cursor = (idx + 1) % StmtCacheCap
+          break
+        }
+      }
+    }
+    if pick >= 0 {
+      s := &conn.cache[#cast(usize, pick)]
+      if s.used {
+        sq.finalize(&s.stmt)
+      }
+      s.used = true
+      s.in_use = true
+      s.hash = h
+      s.key_len = sql_text.len
+      for j in 0..sql_text.len { s.key_buf[j] = sql_text[j] }
+      s.stmt = prep.statement
+      return AcquiredStmt{ stmt: s.stmt, slot: pick, empty: false }
+    }
+    return AcquiredStmt{ stmt: prep.statement, slot: -1, empty: false }
+  }
+  prep := try sq.prepare(conn.db, sql_text)
+  if prep.empty { return AcquiredStmt{ slot: -1, empty: true } }
+  return AcquiredStmt{ stmt: prep.statement, slot: -1, empty: false }
+}
+
+fn release_stmt_conn(conn: *Conn, acq: *AcquiredStmt) {
+  if acq.empty { return }
+  if acq.slot >= 0 {
+    s := &conn.cache[#cast(usize, acq.slot)]
+    reset_ok := true
+    sq.reset(&acq.stmt) catch { reset_ok = false }
+    if reset_ok {
+      sq.clear_bindings(&acq.stmt) catch { reset_ok = false }
+    }
+    if reset_ok {
+      s.stmt = acq.stmt
+      s.in_use = false
+    } else {
+      sq.finalize(&acq.stmt)
+      s.used = false
+      s.in_use = false
+    }
+  } else {
+    sq.finalize(&acq.stmt)
+  }
+}
+
+pub fn acquire_stmt(db: *const orm.Db, sql_text: str) AcquiredStmt!io.IoErr {
+  conn := #cast(*Conn, db.ctx)
+  return try acquire_stmt_conn(conn, sql_text)
+}
+
+pub fn release_stmt(db: *const orm.Db, acq: *AcquiredStmt) {
+  conn := #cast(*Conn, db.ctx)
+  release_stmt_conn(conn, acq)
+}
+
+pub fn clear_stmt_cache(db: *const orm.Db) {
+  conn := #cast(*Conn, db.ctx)
+  for i in 0..StmtCacheCap {
+    if conn.cache[i].used && !conn.cache[i].in_use {
+      sq.finalize(&conn.cache[i].stmt)
+      conn.cache[i].used = false
+    }
+  }
 }
 
 pub fn bind_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
@@ -43,12 +165,12 @@ fn sqlite_exec(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const or
     try sq.execute(conn.db, sql_text, buf)
     return 0
   }
-  prep := try sq.prepare(conn.db, sql_text)
-  if prep.empty { return 0 }
-  defer sq.finalize(&prep.statement)
-  try bind_params(&prep.statement, params)
+  acq := try acquire_stmt_conn(conn, sql_text)
+  if acq.empty { return 0 }
+  defer release_stmt_conn(conn, &acq)
+  try bind_params(&acq.stmt, params)
   for {
-    st := try sq.step(&prep.statement)
+    st := try sq.step(&acq.stmt)
     if st == .Done { break }
   }
   return 1
@@ -56,20 +178,20 @@ fn sqlite_exec(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const or
 
 fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr {
   conn := #cast(*Conn, ctx)
-  prep := try sq.prepare(conn.db, sql_text)
-  if prep.empty { return orm.ResultSet{} }
-  defer sq.finalize(&prep.statement)
-  try bind_params(&prep.statement, params)
+  acq := try acquire_stmt_conn(conn, sql_text)
+  if acq.empty { return orm.ResultSet{} }
+  defer release_stmt_conn(conn, &acq)
+  try bind_params(&acq.stmt, params)
 
-  ncols := sq.column_count(&prep.statement)
+  ncols := sq.column_count(&acq.stmt)
   rows := array.make_borrowing<orm.Row>(arena)
   for {
-    st := try sq.step(&prep.statement)
+    st := try sq.step(&acq.stmt)
     if st == .Done { break }
     if st != .Row { fail .InvalidInput }
     cells := mem.push_array<orm.Value>(arena, ncols)
     for c in 0..ncols {
-      col := try sq.column(&prep.statement, c)
+      col := try sq.column(&acq.stmt, c)
       case col.kind {
         .Null => { cells[c] = .Null }
         .Integer => { cells[c] = .Int(col.integer) }
@@ -97,6 +219,13 @@ fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const o
 
 fn sqlite_close(ctx: rawptr) {
   conn := #cast(*Conn, ctx)
+  for i in 0..StmtCacheCap {
+    if conn.cache[i].used {
+      sq.finalize(&conn.cache[i].stmt)
+      conn.cache[i].used = false
+      conn.cache[i].in_use = false
+    }
+  }
   sq.close(conn.db)
   conn.db = nil
 }

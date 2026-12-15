@@ -108,6 +108,11 @@ export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
       setStatus(null);
       if (!url) return;
       async function poll() {
+        if (stopped) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          timer = setTimeout(poll, everyMs);
+          return;
+        }
         let again = true;
         try {
           const foreign = isForeignUrl(url);

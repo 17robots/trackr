@@ -74,8 +74,17 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
   const getFootnoteDefs = (doc: EditorState["doc"]): Map<string, FootnoteDef> => {
     if (doc === lastFootnoteDoc) return lastFootnoteDefs;
     lastFootnoteDoc = doc;
-    const raw = doc.toString();
-    lastFootnoteDefs = raw.includes("[^") ? extractFootnoteDefs(raw) : new Map();
+    // Scan chunks without allocating a full-document string when no footnotes exist.
+    let hasFootnote = false;
+    const iter = doc.iter();
+    while (!iter.done) {
+      iter.next();
+      if (iter.value.includes("[^")) {
+        hasFootnote = true;
+        break;
+      }
+    }
+    lastFootnoteDefs = hasFootnote ? extractFootnoteDefs(doc.toString()) : new Map();
     return lastFootnoteDefs;
   };
 

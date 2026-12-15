@@ -1,5 +1,6 @@
 import { EditorView, WidgetType } from "@codemirror/view";
 import { resolveBlobUrl, type TrackrNode } from "../api";
+import { getNodeTitleSet } from "../api/graph";
 import { writeClipboardText } from "../clipboardText";
 import {
   followWikilink,
@@ -24,7 +25,7 @@ export class CheckboxWidget extends WidgetType {
     super();
   }
   eq(other: CheckboxWidget) {
-    return other.checked === this.checked && other.bracketPos === this.bracketPos;
+    return other.checked === this.checked;
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("span");
@@ -39,7 +40,7 @@ export class CheckboxWidget extends WidgetType {
     });
     input.addEventListener("click", (e) => {
       e.stopPropagation();
-      const pos = this.bracketPos;
+      const pos = view.posAtDOM(wrap);
       if (pos < 0 || pos + 3 > view.state.doc.length) return;
       const replacement = this.checked ? "[ ]" : "[x]";
       view.dispatch({
@@ -169,8 +170,7 @@ export class WikilinkWidget extends WidgetType {
     return (
       other.target === this.target &&
       other.label === this.label &&
-      other.exists === this.exists &&
-      other.from === this.from
+      other.exists === this.exists
     );
   }
   toDOM(view: EditorView) {
@@ -185,7 +185,8 @@ export class WikilinkWidget extends WidgetType {
       if (e.altKey) {
         // Alt-click moves cursor inside to edit the raw [[wikilink]]
         e.preventDefault();
-        view.dispatch({ selection: { anchor: this.from + 2 } });
+        const pos = view.posAtDOM(btn);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 2) } });
         view.focus();
         return;
       }
@@ -221,7 +222,7 @@ export class ExternalLinkWidget extends WidgetType {
     super();
   }
   eq(other: ExternalLinkWidget) {
-    return other.label === this.label && other.href === this.href && other.from === this.from;
+    return other.label === this.label && other.href === this.href;
   }
   toDOM(view: EditorView) {
     const a = document.createElement("a");
@@ -234,7 +235,8 @@ export class ExternalLinkWidget extends WidgetType {
     a.addEventListener("mousedown", (e) => {
       if (e.altKey) {
         e.preventDefault();
-        view.dispatch({ selection: { anchor: this.from + 1 } });
+        const pos = view.posAtDOM(a);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 1) } });
         view.focus();
         return;
       }
@@ -264,7 +266,7 @@ export class ImageWidget extends WidgetType {
     super();
   }
   eq(other: ImageWidget) {
-    return other.alt === this.alt && other.src === this.src && other.from === this.from;
+    return other.alt === this.alt && other.src === this.src;
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("span");
@@ -278,7 +280,8 @@ export class ImageWidget extends WidgetType {
     img.addEventListener("mousedown", (e) => {
       if (e.altKey) {
         e.preventDefault();
-        view.dispatch({ selection: { anchor: this.from + 2 } });
+        const pos = view.posAtDOM(wrap);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 2) } });
         view.focus();
         return;
       }
@@ -316,7 +319,7 @@ export function appendSafeInlineDom(
   text: string,
   opts: Pick<LivePreviewCallbacks, "getAllNodes" | "getBlobBaseUrl" | "onOpenWikilink" | "onJumpToHeading" | "onClickTag">,
 ) {
-  const allNodes = opts.getAllNodes();
+  const titleSet = getNodeTitleSet(opts.getAllNodes());
   for (const tok of tokenizeInline(text)) {
     if (tok.kind === "comment") continue;
     if (tok.kind === "bolditalic") {
@@ -355,9 +358,7 @@ export function appendSafeInlineDom(
       parent.appendChild(el);
     } else if (tok.kind === "wikilink") {
       const ref = parseWikilinkRef(tok.target);
-      const exists =
-        !ref.page ||
-        allNodes.some((n) => n.title.trim().toLowerCase() === ref.page.toLowerCase());
+      const exists = !ref.page || titleSet.has(ref.page.toLowerCase());
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = exists ? "md-wikilink" : "md-wikilink missing";
@@ -431,9 +432,7 @@ export class CalloutHeaderWidget extends WidgetType {
       other.title === this.title &&
       other.tone === this.tone &&
       other.fold === this.fold &&
-      other.hasBody === this.hasBody &&
-      other.lineFrom === this.lineFrom &&
-      other.lineTo === this.lineTo
+      other.hasBody === this.hasBody
     );
   }
   toDOM(view: EditorView) {
@@ -453,11 +452,11 @@ export class CalloutHeaderWidget extends WidgetType {
       foldBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const curLine = view.state.doc.sliceString(this.lineFrom, this.lineTo);
-        const nextLine = toggleCalloutFoldLine(curLine);
+        const line = view.state.doc.lineAt(view.posAtDOM(wrap));
+        const nextLine = toggleCalloutFoldLine(line.text);
         if (!nextLine) return;
         view.dispatch({
-          changes: { from: this.lineFrom, to: this.lineTo, insert: nextLine },
+          changes: { from: line.from, to: line.to, insert: nextLine },
         });
         this.onAfterToggle(view.state.doc.toString());
       });
@@ -486,7 +485,7 @@ export class MathInlineWidget extends WidgetType {
     super();
   }
   eq(other: MathInlineWidget) {
-    return other.expr === this.expr && other.from === this.from;
+    return other.expr === this.expr;
   }
   toDOM(view: EditorView) {
     const span = document.createElement("span");
@@ -496,7 +495,8 @@ export class MathInlineWidget extends WidgetType {
     span.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      view.dispatch({ selection: { anchor: this.from + 1 } });
+      const pos = view.posAtDOM(span);
+      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 1) } });
       view.focus();
     });
     return span;
@@ -519,8 +519,7 @@ export class FootnoteRefWidget extends WidgetType {
     return (
       other.id === this.id &&
       other.defText === this.defText &&
-      other.defLineIdx === this.defLineIdx &&
-      other.from === this.from
+      other.defLineIdx === this.defLineIdx
     );
   }
   toDOM(view: EditorView) {
@@ -534,7 +533,8 @@ export class FootnoteRefWidget extends WidgetType {
       e.preventDefault();
       e.stopPropagation();
       if (e.altKey || this.defLineIdx === null) {
-        view.dispatch({ selection: { anchor: this.from + 2 } });
+        const pos = view.posAtDOM(sup);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 2) } });
         view.focus();
         return;
       }
@@ -562,7 +562,7 @@ export class TagWidget extends WidgetType {
     super();
   }
   eq(other: TagWidget) {
-    return other.tag === this.tag && other.from === this.from;
+    return other.tag === this.tag;
   }
   toDOM(view: EditorView) {
     const span = document.createElement("span");
@@ -572,7 +572,8 @@ export class TagWidget extends WidgetType {
     span.addEventListener("mousedown", (e) => {
       if (e.altKey) {
         e.preventDefault();
-        view.dispatch({ selection: { anchor: this.from + 1 } });
+        const pos = view.posAtDOM(span);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 1) } });
         view.focus();
         return;
       }

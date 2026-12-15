@@ -314,7 +314,8 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
 
   return {
     models, setModels, formsByModelId, setFormsByModelId, formsByModel, allBlocks, setAllBlocks,
-    setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, modelsForScope,
+    setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, structuralNodes,
+    structuralNodesById, modelsForScope,
     formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
     canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,

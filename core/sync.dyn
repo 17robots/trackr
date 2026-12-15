@@ -410,9 +410,22 @@ fn find_embedded_col_folder(
 }
 
 fn node_collection_tag_from(props: []const NodeProp, node_id: i64) str {
-  for p in props {
-    if p.node_id == node_id && bytes.equal(p.key, "_collection") {
-      return bytes.trim(p.val_text)
+  // props is ordered by node_id ASC (from list_workspace_props), so binary search
+  // avoids O(N * depth * P) quadratic scans on large folder exports.
+  lo: usize = 0
+  hi: usize = props.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if props[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  for i in lo..props.len {
+    if props[i].node_id != node_id { break }
+    if bytes.equal(props[i].key, "_collection") {
+      return bytes.trim(props[i].val_text)
     }
   }
   return ""

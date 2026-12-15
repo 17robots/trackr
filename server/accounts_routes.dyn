@@ -133,8 +133,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
   if bytes.equal(req.method, "OPTIONS") { return true }
   // Webhooks carry their own secret.
   if is_hook_path(sub) { return true }
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  arena := evented.arena(res)
   name := slot.name
   // The vault's own access tokens (trackr token new) and synced devices.
   bearer := bearer_token(req)
@@ -142,7 +141,31 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     owner := request_owner(arena, &slot.app, req)
     if owner.len > 0 { return try check_device_account(res, req, slot, owner, sub) }
   }
-  if !accounts_active(arena) {
+  if accounts == nil {
+    if !exposed { return true }
+    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+    return false
+  }
+  tok := bearer
+  if tok.len == 0 && !foreign_origin { tok = http.cookie(req, SessionCookie) catch "" }
+  user := core.User{}
+  role: str = ""
+  active := false
+  {
+    // Single accounts_lock acquisition for user + role + active check.
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    if tok.len > 0 && !bytes.starts_with(bearer, core.TokenPrefix) {
+      user = core.token_user(arena, accounts, tok) catch core.User{}
+    }
+    if user.id != 0 {
+      active = true
+      role = core.vault_role(arena, accounts, name, user.id)
+    } else {
+      active = core.user_count(arena, accounts) > 0
+    }
+  }
+  if !active {
     if !exposed { return true }
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
     return false
@@ -151,14 +174,10 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     try send_json(res, 401, "{\"error\":\"this device or token is not known here (it may have been removed)\"}")
     return false
   }
-  user := request_user(arena, req)
   if user.id == 0 {
     try send_json(res, 401, "{\"error\":\"sign in to use this vault\",\"login\":\"account\"}")
     return false
   }
-  sync.lock(&accounts_lock)
-  role := core.vault_role(arena, accounts, name, user.id)
-  sync.unlock(&accounts_lock)
   vault_account = user.id
   vault_access = static_role(role)
   if user.is_admin != 0 { return true }
@@ -327,14 +346,23 @@ fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *m
   body := body_json(arena, req)
   username := bytes.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
+  pw_hash: str = ""
+  {
+    sync.lock(&accounts_lock)
+    pw_hash = core.user_password_hash(arena, accounts, username) catch ""
+    sync.unlock(&accounts_lock)
+  }
+  // Run Argon2id verification outside accounts_lock so concurrent requests aren't stalled.
+  pw_ok := core.verify_user_password(pw_hash, pw)
   user: core.User
   token: str = ""
   sso_blocked := false
-  {
+  if pw_ok {
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
-    user = core.check_password(arena, accounts, username, pw) catch core.User{}
-    if user.id != 0 {
+    u := core.user_by_name(arena, accounts, username) catch core.User{}
+    if u.id != 0 && u.disabled == 0 {
+      user = u
       if user.is_admin == 0 && sso_only_effective(arena) {
         provs := core.list_enabled_auth_providers(arena, accounts) catch []
         if provs.len > 0 {

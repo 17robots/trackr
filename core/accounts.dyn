@@ -115,8 +115,14 @@ struct VaultRow {
 
 pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
   db := try sqlitedb.open(arena, path)
-  stmts: [19]str = [
+  stmts: [26]str = [
     "PRAGMA foreign_keys = ON",
+    "PRAGMA journal_mode = WAL",
+    "PRAGMA synchronous = NORMAL",
+    "PRAGMA busy_timeout = 5000",
+    "PRAGMA cache_size = -2000",
+    "PRAGMA temp_store = MEMORY",
+    "PRAGMA mmap_size = 0",
     "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, can_create_vaults INTEGER NOT NULL DEFAULT 0, mcp_allowed INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS api_keys (hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(user_id, name))",
@@ -135,6 +141,7 @@ pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_identities_user ON user_identities(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_vault_members_user ON vault_members(user_id)",
   ]
   for sql in stmts {
     _ = orm.exec_sql(arena, &db, sql) catch err {
@@ -142,6 +149,7 @@ pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
       fail err
     }
   }
+  _ = orm.exec_sql(arena, &db, "CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)") catch 0
   acc := mem.push<Accounts>(arena)
   acc.* = Accounts{ db: db }
   return acc
@@ -235,6 +243,17 @@ pub fn user_by_id(arena: *mem.Arena, acc: *Accounts, id: i64) User!io.IoErr {
 
 pub fn list_users(arena: *mem.Arena, acc: *Accounts) []User!io.IoErr {
   return try orm.query_sql<User>(arena, &acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users ORDER BY username")
+}
+
+pub fn user_password_hash(arena: *mem.Arena, acc: *Accounts, username: str) str!io.IoErr {
+  rows := orm.query_sql<HashRow>(arena, &acc.db, "SELECT pw_hash FROM users WHERE username = {}", username) catch []
+  if rows.len == 0 { fail .PermissionDenied }
+  return rows[0].pw_hash
+}
+
+pub fn verify_user_password(encoded: str, pw: str) bool {
+  if encoded.len == 0 || pw.len > MaxPasswordLength { return false }
+  return verify_password(nil, encoded, pw)
 }
 
 // The account for username and pw, or PermissionDenied (wrong name or

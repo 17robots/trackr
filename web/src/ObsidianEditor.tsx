@@ -176,12 +176,24 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     props.onVimStatusChange({ mode: resolved, line, col });
   }
 
+  let vimModeCm: { off?: (ev: string, fn: (ev: { mode?: string; subMode?: string }) => void) => void } | null = null;
+  let vimModeHandler: ((ev: { mode?: string; subMode?: string }) => void) | null = null;
+
+  function detachVimModeListener() {
+    if (vimModeCm && vimModeHandler && typeof vimModeCm.off === "function") {
+      vimModeCm.off("vim-mode-change", vimModeHandler);
+    }
+    vimModeCm = null;
+    vimModeHandler = null;
+  }
+
   function attachVimModeListener(view: EditorView) {
+    detachVimModeListener();
     const runtime = getLoadedVim();
     if (!runtime) return;
     const cm = runtime.getCM(view);
     if (!cm) return;
-    cm.on("vim-mode-change", (ev: { mode?: string; subMode?: string }) => {
+    const handler = (ev: { mode?: string; subMode?: string }) => {
       const m = (ev.mode ?? "normal").toLowerCase();
       const sub = (ev.subMode ?? "").toLowerCase();
       let nextMode = "NORMAL";
@@ -192,7 +204,10 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
       setVimStatus(nextMode);
       emitVimStatus(nextMode);
-    });
+    };
+    cm.on("vim-mode-change", handler);
+    vimModeCm = cm as typeof vimModeCm;
+    vimModeHandler = handler;
   }
 
   function applyLoadedVimExtension(view: EditorView) {
@@ -211,6 +226,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const view = cmView;
     if (!view) return;
     if (!props.vimMode) {
+      detachVimModeListener();
       view.dispatch({ effects: vimCompartment.reconfigure([]) });
       setVimStatus("NORMAL");
       return;
@@ -803,6 +819,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
   function destroyCodeMirror() {
     flushSave();
+    detachVimModeListener();
     setEmbedMounts([]);
     clearEmbedDomCache();
     undoSession += 1;

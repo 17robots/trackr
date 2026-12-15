@@ -25,6 +25,20 @@ pub struct Engine {
   // This computer's device number for synced vaults; 0 on home and on a
   // vault that never joined one (see replica.dyn).
   device: i64,
+  // Bumped on every event insert so background automation ticks skip idle DB polls.
+  dirty_events: bool,
+}
+
+pub fn events_dirty(eng: *const Engine) bool {
+  return eng.dirty_events
+}
+
+pub fn mark_events_dirty(eng: *Engine) {
+  eng.dirty_events = true
+}
+
+pub fn clear_events_dirty(eng: *Engine) {
+  eng.dirty_events = false
 }
 
 pub fn blobs_dir(eng: *const Engine) str {
@@ -67,7 +81,7 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
     fail err
   }
   eng := mem.push<Engine>(arena)
-  eng.* = Engine{ db: db, device: load_device(arena, &db) }
+  eng.* = Engine{ db: db, device: load_device(arena, &db), dirty_events: true }
   bdir: str = "/tmp/trackr_memory_blobs"
   bkdir: str = ""
   if path.len > 0 && !bytes.equal(path, ":memory:") {
@@ -340,6 +354,7 @@ fn emit_event(
   if who.len == 0 { who = "local" }
   payload := payload_json
   if payload.len == 0 { payload = "{}" }
+  eng.dirty_events = true
   now := now_iso(arena)
   if node_id.valid {
     _ = try orm.exec_sql(
@@ -925,94 +940,108 @@ fn sq_col_null_f64(stmt: *sq.Statement, idx: usize) orm.Null<f64>!io.IoErr {
 }
 
 fn sqlite_scan_nodes(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []Node!io.IoErr {
-  raw := sqlitedb.raw_database(&eng.db)
-  prep := try sq.prepare(raw, sql_text)
-  if prep.empty { return [] }
-  defer sq.finalize(&prep.statement)
-  try sqlitedb.bind_params(&prep.statement, params)
+  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
+  if acq.empty { return [] }
+  defer sqlitedb.release_stmt(&eng.db, &acq)
+  try sqlitedb.bind_params(&acq.stmt, params)
   out := array.make_borrowing<Node>(arena)
   for {
-    st := try sq.step(&prep.statement)
+    st := try sq.step(&acq.stmt)
     if st == .Done { break }
     if st != .Row { fail .InvalidInput }
     array.push(&out, Node{
-      id: try sq_col_i64(&prep.statement, 0),
-      workspace_id: try sq_col_i64(&prep.statement, 1),
-      parent_id: try sq_col_null_i64(&prep.statement, 2),
-      kind: try sq_col_str(arena, &prep.statement, 3),
-      title: try sq_col_str(arena, &prep.statement, 4),
-      body_md: try sq_col_str(arena, &prep.statement, 5),
-      view_mode: try sq_col_str(arena, &prep.statement, 6),
-      updated_at: try sq_col_str(arena, &prep.statement, 7),
+      id: try sq_col_i64(&acq.stmt, 0),
+      workspace_id: try sq_col_i64(&acq.stmt, 1),
+      parent_id: try sq_col_null_i64(&acq.stmt, 2),
+      kind: try sq_col_str(arena, &acq.stmt, 3),
+      title: try sq_col_str(arena, &acq.stmt, 4),
+      body_md: try sq_col_str(arena, &acq.stmt, 5),
+      view_mode: try sq_col_str(arena, &acq.stmt, 6),
+      updated_at: try sq_col_str(arena, &acq.stmt, 7),
     })
   }
   return out.items
 }
 
 fn sqlite_scan_props(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeProp!io.IoErr {
-  raw := sqlitedb.raw_database(&eng.db)
-  prep := try sq.prepare(raw, sql_text)
-  if prep.empty { return [] }
-  defer sq.finalize(&prep.statement)
-  try sqlitedb.bind_params(&prep.statement, params)
+  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
+  if acq.empty { return [] }
+  defer sqlitedb.release_stmt(&eng.db, &acq)
+  try sqlitedb.bind_params(&acq.stmt, params)
   out := array.make_borrowing<NodeProp>(arena)
   for {
-    st := try sq.step(&prep.statement)
+    st := try sq.step(&acq.stmt)
     if st == .Done { break }
     if st != .Row { fail .InvalidInput }
     array.push(&out, NodeProp{
-      node_id: try sq_col_i64(&prep.statement, 0),
-      workspace_id: try sq_col_i64(&prep.statement, 1),
-      key: try sq_col_str(arena, &prep.statement, 2),
-      val_type: try sq_col_str(arena, &prep.statement, 3),
-      val_text: try sq_col_str(arena, &prep.statement, 4),
-      val_num: try sq_col_null_f64(&prep.statement, 5),
-      val_bool: try sq_col_null_i64(&prep.statement, 6),
-      val_dcf: try sq_col_str(arena, &prep.statement, 7),
+      node_id: try sq_col_i64(&acq.stmt, 0),
+      workspace_id: try sq_col_i64(&acq.stmt, 1),
+      key: try sq_col_str(arena, &acq.stmt, 2),
+      val_type: try sq_col_str(arena, &acq.stmt, 3),
+      val_text: try sq_col_str(arena, &acq.stmt, 4),
+      val_num: try sq_col_null_f64(&acq.stmt, 5),
+      val_bool: try sq_col_null_i64(&acq.stmt, 6),
+      val_dcf: try sq_col_str(arena, &acq.stmt, 7),
     })
   }
   return out.items
 }
 
 fn sqlite_scan_node_models(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeModelRow!io.IoErr {
-  raw := sqlitedb.raw_database(&eng.db)
-  prep := try sq.prepare(raw, sql_text)
-  if prep.empty { return [] }
-  defer sq.finalize(&prep.statement)
-  try sqlitedb.bind_params(&prep.statement, params)
+  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
+  if acq.empty { return [] }
+  defer sqlitedb.release_stmt(&eng.db, &acq)
+  try sqlitedb.bind_params(&acq.stmt, params)
   out := array.make_borrowing<NodeModelRow>(arena)
   for {
-    st := try sq.step(&prep.statement)
+    st := try sq.step(&acq.stmt)
     if st == .Done { break }
     if st != .Row { fail .InvalidInput }
     array.push(&out, NodeModelRow{
-      node_id: try sq_col_i64(&prep.statement, 0),
-      name: try sq_col_str(arena, &prep.statement, 1),
+      node_id: try sq_col_i64(&acq.stmt, 0),
+      name: try sq_col_str(arena, &acq.stmt, 1),
     })
   }
   return out.items
 }
 
 fn sqlite_scan_blocks(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []ContainerBlock!io.IoErr {
-  raw := sqlitedb.raw_database(&eng.db)
-  prep := try sq.prepare(raw, sql_text)
-  if prep.empty { return [] }
-  defer sq.finalize(&prep.statement)
-  try sqlitedb.bind_params(&prep.statement, params)
+  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
+  if acq.empty { return [] }
+  defer sqlitedb.release_stmt(&eng.db, &acq)
+  try sqlitedb.bind_params(&acq.stmt, params)
   out := array.make_borrowing<ContainerBlock>(arena)
   for {
-    st := try sq.step(&prep.statement)
+    st := try sq.step(&acq.stmt)
     if st == .Done { break }
     if st != .Row { fail .InvalidInput }
     array.push(&out, ContainerBlock{
-      id: try sq_col_i64(&prep.statement, 0),
-      workspace_id: try sq_col_i64(&prep.statement, 1),
-      container_id: try sq_col_i64(&prep.statement, 2),
-      kind: try sq_col_str(arena, &prep.statement, 3),
-      config_dcf: try sq_col_str(arena, &prep.statement, 4),
+      id: try sq_col_i64(&acq.stmt, 0),
+      workspace_id: try sq_col_i64(&acq.stmt, 1),
+      container_id: try sq_col_i64(&acq.stmt, 2),
+      kind: try sq_col_str(arena, &acq.stmt, 3),
+      config_dcf: try sq_col_str(arena, &acq.stmt, 4),
     })
   }
   return out.items
+}
+
+pub fn list_automation_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr {
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [.Int(workspace_id)]
+    return try sqlite_scan_blocks(
+      arena,
+      eng,
+      "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND kind = 'automation' AND trashed = '' ORDER BY id",
+      params[..],
+    )
+  }
+  return try orm.query_sql<ContainerBlock>(
+    arena,
+    &eng.db,
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'automation' AND trashed = '' ORDER BY id",
+    workspace_id,
+  )
 }
 
 fn append_node_id_list(b: *strings.Builder, nodes: []const Node) {

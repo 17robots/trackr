@@ -431,10 +431,10 @@ pub fn parse_automation(arena: *mem.Arena, blk: ContainerBlock) AutomationDef!io
 
 // Every parseable automation in a workspace.
 pub fn list_automations(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []AutomationDef {
-  blocks := list_all_blocks(arena, eng, workspace_id) catch { return [] }
+  blocks := list_automation_blocks(arena, eng, workspace_id) catch { return [] }
+  if blocks.len == 0 { return [] }
   out := array.make_borrowing<AutomationDef>(arena)
   for blk in blocks {
-    if !bytes.equal(blk.kind, "automation") { continue }
     def := parse_automation(arena, blk) catch { continue }
     array.push(&out, def)
   }
@@ -1555,13 +1555,16 @@ fn parse_change(arena: *mem.Arena, payload: str) ChangePayload {
 // Returns how many runs happened.
 pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 {
   if !runs_automations(eng) { return 0 }
-  clock := system_clock(arena)
   sync.lock(lock)
   since := automation_cursor(arena, eng, workspace_id)
   events := list_events(arena, eng, workspace_id, since, 200) catch []
+  if events.len == 0 {
+    sync.unlock(lock)
+    return 0
+  }
   autos := list_automations(arena, eng, workspace_id)
   sync.unlock(lock)
-  if events.len == 0 { return 0 }
+  clock := system_clock(arena)
 
   runs: i64 = 0
   last := since

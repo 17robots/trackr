@@ -146,12 +146,8 @@ fn check_blob_storage_quota(
   incoming_bytes: i64,
 ) bool !io.IoErr {
   if accounts == nil { return true }
+  if !enforce_plans_effective(arena) { return true }
   sync.lock(&accounts_lock)
-  enforced := enforce_plans_effective(arena)
-  if !enforced {
-    sync.unlock(&accounts_lock)
-    return true
-  }
   vplan := core.vault_owner_plan(arena, accounts, slot.name)
   sync.unlock(&accounts_lock)
   if vplan.quota_bytes <= 0 { return true }

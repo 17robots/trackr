@@ -1,4 +1,5 @@
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import { getNodeTitleMap } from "../api/graph";
 import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
@@ -11,9 +12,7 @@ export function resolveTransclusionData(
   allNodes: TrackrNode[],
 ): { exists: boolean; resolvedTitle: string; excerptLines: string[] } {
   const ref = parseWikilinkRef(target);
-  const node = ref.page
-    ? allNodes.find((n) => n.title.trim().toLowerCase() === ref.page.toLowerCase())
-    : undefined;
+  const node = ref.page ? getNodeTitleMap(allNodes).get(ref.page.toLowerCase()) : undefined;
   if (!node) {
     return { exists: false, resolvedTitle: alias || target, excerptLines: [] };
   }

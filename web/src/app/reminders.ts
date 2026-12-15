@@ -89,6 +89,7 @@ export function startReminderWatcher(opts: {
   if (typeof window === "undefined") return () => {};
 
   const tick = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     if (!loadRemindersEnabled()) return;
     const now = new Date();
     const todayIso = isoDate(now);

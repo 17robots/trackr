@@ -112,10 +112,13 @@ pub fn run_relay_sync_round(arena: *mem.Arena, app: *ServerApp) str {
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
+    if app.relay_state < 0 { return "" }
     cfg = core.load_relay_sync_config(arena, app.engine)
-  }
-  if cfg.enabled == 0 || cfg.relay_url.len == 0 || cfg.vault_uid.len == 0 || cfg.master_key_hex.len == 0 {
-    return ""
+    if cfg.enabled == 0 || cfg.relay_url.len == 0 || cfg.vault_uid.len == 0 || cfg.master_key_hex.len == 0 {
+      app.relay_state = -1
+      return ""
+    }
+    app.relay_state = 1
   }
   keys := core.vault_keys_from_master_hex(arena, cfg.master_key_hex, cfg.salt_hex) catch {
     sync.lock(&app.lock)
@@ -149,7 +152,11 @@ pub fn run_relay_sync_round(arena: *mem.Arena, app: *ServerApp) str {
     if remote_head <= pulled && local_pending == 0 && local_miss == 0 {
       now_idle := time.realtime_now().seconds
       sync.lock(&app.lock)
-      _ = core.update_relay_sync_progress(arena, app.engine, pulled, now_idle, "") catch {}
+      app.relay_last_ok = now_idle
+      // Persist last_ok at most once per 60s when idle instead of writing SQLite every 1s.
+      if cfg.last_ok == 0 || now_idle - cfg.last_ok >= 60 {
+        _ = core.update_relay_sync_progress(arena, app.engine, pulled, now_idle, "") catch {}
+      }
       sync.unlock(&app.lock)
       return ""
     }
@@ -408,6 +415,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
         try send_json(res, 500, encode_error(arena, "failed to save local relay sync config"))
         return
       }
+      app.relay_state = 0
     }
     err_msg := run_relay_sync_round(arena, app)
     if err_msg.len > 0 {
@@ -488,6 +496,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
       try send_json(res, 500, encode_error(arena, "failed to save local relay sync config"))
       return
     }
+    app.relay_state = 0
     seed_json = core.relay_export_full_batch(arena, app.engine) catch ""
     ws_list := core.list_workspaces(arena, app.engine) catch []
     for ws in ws_list {
@@ -548,6 +557,8 @@ fn handle_vault_relay_disconnect(res: *http.Response, req: *const http.Request, 
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
     _ = core.disconnect_relay_sync(arena, app.engine) catch {}
+    app.relay_state = -1
+    app.relay_last_ok = 0
   }
   try send_json(res, 200, write_relay_status_json(arena, app))
 }

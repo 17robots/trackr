@@ -51,6 +51,7 @@ export function BoardView(props: BoardViewProps) {
   const [draggingNodeId, setDraggingNodeId] = createSignal<number | null>(null);
   const [dragOverCol, setDragOverCol] = createSignal<string | null>(null);
   const [moveMenuNodeId, setMoveMenuNodeId] = createSignal<number | null>(null);
+  const isMoveMenuOpen = createKeySelector(moveMenuNodeId);
   const [quickAddColText, setQuickAddColText] = createSignal("");
   const [addingBoardGroup, setAddingBoardGroup] = createSignal(false);
   const [newBoardGroupText, setNewBoardGroupText] = createSignal("");
@@ -222,7 +223,7 @@ export function BoardView(props: BoardViewProps) {
                             >
                               ⇄
                             </button>
-                            <Show when={moveMenuNodeId() === n.id}>
+                            <Show when={isMoveMenuOpen(n.id)}>
                               <MobileSheetPortal onClose={() => setMoveMenuNodeId(null)}>
                                 <div
                                   class="base-popover board-card-move-popover"

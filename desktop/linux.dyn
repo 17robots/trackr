@@ -9,6 +9,7 @@ use "heap/strings"
 use "std/console"
 use "std/fs"
 use "std/process"
+use "std/time"
 use vaultname "../core/vaultname"
 
 #link("gtk-3")
@@ -41,9 +42,16 @@ extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: 
 extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
 extern fn web_view_set_background_color "webkit_web_view_set_background_color"(view: rawptr, rgba: *const GdkRGBA)
 extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
+extern fn web_context_set_cache_model "webkit_web_context_set_cache_model"(ctx: rawptr, model: c.int)
 extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"(ctx: rawptr) rawptr
+extern fn web_context_get_website_data_manager "webkit_web_context_get_website_data_manager"(ctx: rawptr) rawptr
+extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() rawptr
+extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
+extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
+extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(mgr: rawptr, settings: rawptr)
 extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: c.string, storage: c.int)
 extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
 extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
 
 fn platform_cookie_path(arena: *mem.Arena) str {
@@ -98,12 +106,23 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   window_set_title(window, c.string_from_bytes(arena, "Trackr") catch nil)
   window_set_icon_name(window, c.string_from_bytes(arena, "trackr") catch nil)
   window_set_default_size(window, 1280, 820)
-  // Persist session cookies to SQLite across desktop app restarts so signed-in
-  // users stay logged in when reopening Trackr.
-  cookie_path := platform_cookie_path(arena)
-  if cookie_path.len > 0 {
-    ctx := web_context_get_default()
-    if ctx != nil {
+  // Tune WebKitGTK memory model for a single local SPA and persist session
+  // cookies to SQLite across desktop app restarts.
+  ctx := web_context_get_default()
+  if ctx != nil {
+    // 0 == WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER (avoids multi-tab browser RAM bloat)
+    web_context_set_cache_model(ctx, 0)
+    wdm := web_context_get_website_data_manager(ctx)
+    if wdm != nil {
+      mps := memory_pressure_settings_new()
+      if mps != nil {
+        memory_pressure_settings_set_memory_limit(mps, 384)
+        website_data_manager_set_memory_pressure_settings(wdm, mps)
+        memory_pressure_settings_free(mps)
+      }
+    }
+    cookie_path := platform_cookie_path(arena)
+    if cookie_path.len > 0 {
       cm := web_context_get_cookie_manager(ctx)
       if cm != nil {
         // 1 == WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
@@ -117,6 +136,7 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   web_view_set_background_color(view, &bg)
   settings := web_view_settings(view)
   settings_clipboard(settings, 1)
+  settings_enable_page_cache(settings, 0)
   if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
     settings_developer_extras(settings, 1)
   }
@@ -132,9 +152,14 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   _ = object_ref(window)
   defer object_unref(window)
 
+  last_check := time.realtime_now().seconds
   for widget_visible(window) != 0 {
     _ = main_iteration(1)
-    if server_has_exited(server) { return 1 }
+    now := time.realtime_now().seconds
+    if now != last_check {
+      last_check = now
+      if server_has_exited(server) { return 1 }
+    }
   }
   return 0
 }

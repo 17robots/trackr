@@ -280,15 +280,37 @@ fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *Ser
   if (try sync_device(res, req, app, arena)) == 0 { return }
   obuf := mem.push_bytes(arena, 32)
   offset := parse.value<usize>(http.query_or(req, "offset", obuf, "0") catch "0") catch 0
-  data := fs.read_all(arena, snapshot_path(arena, app), 1024 * mem.MiB) catch {
+  spath := snapshot_path(arena, app)
+  info := fs.metadata(spath) catch {
     try send_json(res, 404, encode_error(arena, "no vault copy is waiting; join again"))
     return
   }
-  if offset > data.len { offset = data.len }
-  end := offset + SnapshotChunk
-  if end > data.len { end = data.len }
+  file_len := #cast(usize, info.size)
+  if offset > file_len { offset = file_len }
+  want := file_len - offset
+  if want > SnapshotChunk { want = SnapshotChunk }
+  buf := mem.push_bytes(arena, want)
+  got: usize = 0
+  if want > 0 {
+    f := fs.open(spath) catch {
+      try send_json(res, 404, encode_error(arena, "no vault copy is waiting; join again"))
+      return
+    }
+    defer fs.close(&f)
+    if offset > 0 {
+      _ = fs.seek(&f, #cast(isize, offset), 0) catch {
+        try send_json(res, 500, encode_error(arena, "could not seek vault snapshot"))
+        return
+      }
+    }
+    for got < want {
+      n := fs.read(&f, buf[got..want]) catch { break }
+      if n == 0 { break }
+      got += n
+    }
+  }
   headers: [1]http.Header = [http.Header{ name: "Cache-Control", value: "no-store" }]
-  try http.respond(res, data[offset..end], http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
+  try http.respond(res, buf[..got], http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
 }
 
 fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -588,7 +610,7 @@ pub fn start_sync_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
     app.sync.stop = false
     app.sync.running = true
   }
-  _ = thread.spawn<ServerApp>(arena, sync_worker, app, thread.SpawnOptions{ stack_size: 4 * mem.MiB }) catch err {
+  _ = thread.spawn<ServerApp>(arena, sync_worker, app, thread.SpawnOptions{ stack_size: 1 * mem.MiB }) catch err {
     sync.lock(&app.lock)
     app.sync.running = false
     sync.unlock(&app.lock)

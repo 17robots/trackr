@@ -1,4 +1,5 @@
 import {
+  getNodeByIdMap,
   isComputedField,
   isInternalPropKey,
   isMultiSelectField,
@@ -146,7 +147,7 @@ export function collectColumns(
 
 function parentTitleOf(node: TrackrNode, allNodes?: TrackrNode[]): string {
   if (node.parent_id === null || !allNodes) return "Root";
-  return allNodes.find((x) => x.id === node.parent_id)?.title ?? "Workspace";
+  return getNodeByIdMap(allNodes).get(node.parent_id)?.title ?? "Workspace";
 }
 
 export function fieldValueOf(

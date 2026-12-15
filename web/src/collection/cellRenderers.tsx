@@ -3,6 +3,7 @@ import {
   formatDateRangeDisplay,
   formatMultiValue,
   formulaExprOf,
+  getNodeByIdMap,
   isComputedField,
   isMultiSelectField,
   multiSelectChoicesOf,
@@ -165,7 +166,7 @@ export function createCellRenderers(deps: CollectionActions) {
   function renderInlineEditorControl(node: TrackrNode, col: string) {
     const f = fieldByCol(col);
     const relTarget = f ? relationTargetOf(f) : null;
-    const latestNode = () => poolNodes().find((x) => x.id === node.id) ?? node;
+    const latestNode = () => getNodeByIdMap(poolNodes()).get(node.id) ?? node;
     const raw = () => latestNode().props[col];
 
     if (relTarget) {
@@ -339,7 +340,7 @@ export function createCellRenderers(deps: CollectionActions) {
     if (col === "page") {
       const parent =
         node.parent_id !== null
-          ? poolNodes().find((x) => x.id === node.parent_id) ?? null
+          ? getNodeByIdMap(poolNodes()).get(node.parent_id) ?? null
           : null;
       return (
         <span class="compact-prop-badge" title={`Parent page: ${parent?.title ?? "Root"}`}>
@@ -433,7 +434,7 @@ export function createCellRenderers(deps: CollectionActions) {
     }
     if (col === "page") {
       const parent = node.parent_id !== null
-        ? poolNodes().find((x) => x.id === node.parent_id) ?? null
+        ? getNodeByIdMap(poolNodes()).get(node.parent_id) ?? null
         : null;
       return (
         <button

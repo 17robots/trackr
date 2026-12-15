@@ -481,7 +481,6 @@ fn rule_text(arena: *mem.Arena, trigger: *const json.Value) str {
 pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64, clock: *const Clock) i64 {
   if !runs_automations(eng) { return 0 }
   sync.lock(lock)
-  forget_gone_automations(arena, eng)
   autos := list_automations(arena, eng, workspace_id)
   wanted := false
   for def in autos {
@@ -496,6 +495,7 @@ pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, work
     sync.unlock(lock)
     return 0
   }
+  forget_gone_automations(arena, eng)
   g := load_graph(arena, eng, workspace_id) catch {
     sync.unlock(lock)
     return 0
@@ -542,7 +542,9 @@ pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, work
       if gn != nil && gn.trashed { continue }
       drop_match(arena, eng, def.block_id, id)
     }
-    set_rule(arena, eng, def.block_id, rule)
+    if first {
+      set_rule(arena, eng, def.block_id, rule)
+    }
     sync.unlock(lock)
 
     for id in fires.items {

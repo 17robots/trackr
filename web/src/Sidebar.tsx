@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
 import {
   isTemplateNode,
   isTrashedNode,
@@ -87,19 +87,6 @@ export function Sidebar(props: SidebarProps) {
     pos: "before" | "inside" | "after";
   } | null>(null);
   let filterInputEl: HTMLInputElement | undefined;
-
-  // Warm the lazy VaultSwitcherPopover chunk + current server /api/v1/meta right
-  // after initial paint so tapping Vault in the sidebar or mobile bar opens in 0ms.
-  onSettled(() => {
-    if (typeof window === "undefined") return;
-    const timer = window.setTimeout(() => {
-      const origin = serverOrigin(window.location.origin) || serverOrigin(props.activeUrl);
-      void import("./modals/VaultSwitcherPopover")
-        .then((m) => m.prefetchVaultSwitcher(origin))
-        .catch(() => undefined);
-    }, 600);
-    return () => window.clearTimeout(timer);
-  });
 
   const filterTerm = () => treeFilter().trim().toLowerCase();
 

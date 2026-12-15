@@ -859,6 +859,8 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   }
 
   defer cors_origin = ""
+  defer req_accepts_gzip = false
+  defer current_req = nil
   if !accept_origin(req, path, true) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
@@ -996,9 +998,9 @@ fn handle_offbox_backup_all(res: *http.Response, arena: *mem.Arena, user: core.U
 // page caches (replacing N per-vault worker threads).
 fn vaults_background_worker(_host: *VaultHost) {
   ticks: i64 = 0
-  setup := mem.arena_alloc(0)
-  match_every := match_tick_seconds(setup)
-  mem.arena_release(setup)
+  tick_arena := mem.arena_alloc(0)
+  defer mem.arena_release(tick_arena)
+  match_every := match_tick_seconds(tick_arena)
   for {
     now := time.realtime_now().seconds
     sync.lock(&vault_host.lock)
@@ -1007,17 +1009,19 @@ fn vaults_background_worker(_host: *VaultHost) {
     for i in 0..count {
       slot := vault_host.slots[i]
       if slot == nil || slot.removed { continue }
+      mem.arena_reset(tick_arena)
+      if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
+        ensure_daily_backup_today(&slot.app)
+      }
       if core.runs_automations(slot.app.engine) {
-        _ = step_app_automations(&slot.app, slot.mirrors[..], ticks, match_every, now)
+        _ = step_app_automations(tick_arena, &slot.app, slot.mirrors[..], ticks, match_every, now)
       }
       if ticks > 0 && ticks % 300 == 0 && now - slot.last_used_at >= 300 {
-        arena := mem.arena_alloc(0)
         sync.lock(&slot.app.lock)
         if !slot.app.auto_stop {
-          core.shrink_memory(arena, slot.app.engine)
+          core.shrink_memory(tick_arena, slot.app.engine)
         }
         sync.unlock(&slot.app.lock)
-        mem.arena_release(arena)
       }
     }
     ticks += 1
@@ -1030,7 +1034,10 @@ fn vaults_background_worker(_host: *VaultHost) {
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   spawner := server_spawner()
   config := server_config(&spawner)
-  workers: [2]evented.Worker
+  workers_buf: [2]evented.Worker
+  worker_count: usize = 2
+  if desktop_mode { worker_count = 1 }
+  workers := workers_buf[..worker_count]
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + 2 * mem.MiB)
   defer mem.arena_release(arena)
   setup_origins(arena, allow_origins)
@@ -1085,7 +1092,6 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
 
   for i in 0..vault_host.count {
     slot := vault_host.slots[i]
-    ensure_daily_backup_today(&slot.app)
     core.shrink_memory(arena, slot.app.engine)
     if core.is_device(slot.app.engine) {
       try start_sync_worker(slot.arena, &slot.app)

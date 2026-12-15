@@ -1,9 +1,14 @@
+import { lazy } from "solid-js";
 import { render } from "@solidjs/web";
 import { App } from "./App";
-import { type LoginKind, LoginScreen } from "./LoginScreen";
+import type { LoginKind } from "./LoginScreen";
 import "./styles.css";
 import { foreignBearerFor, saveServerToken, serverLabel, serverOrigin, takeHandoff } from "./servers";
 import { pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
+
+const LoginScreen = lazy(() =>
+  import("./LoginScreen").then((m) => ({ default: m.LoginScreen })),
+);
 
 function markNoPasswordManager(el: Element) {
   const tag = el.tagName;
@@ -106,19 +111,8 @@ function suppressPasswordManagers(rootEl: HTMLElement) {
   installPreInsertionNoPasswordManagerHooks();
   applyNoPasswordManagerTree(rootEl);
 
-  const observer = new MutationObserver((mutations) => {
-    for (let j = 0; j < mutations.length; j += 1) {
-      const added = mutations[j].addedNodes;
-      for (let i = 0; i < added.length; i += 1) {
-        const n = added[i];
-        if (n instanceof Element) {
-          applyNoPasswordManagerTree(n);
-        }
-      }
-    }
-  });
-  observer.observe(rootEl, { childList: true, subtree: true });
-
+  // Pre-insertion template hooks (cloneNode/importNode/createElement) plus
+  // focusin cover every form control without a root subtree MutationObserver.
   rootEl.addEventListener(
     "focusin",
     (e) => {
@@ -175,13 +169,29 @@ async function needsLogin(): Promise<LoginKind | null> {
         }).catch(() => null);
         if (adopted?.ok) {
           res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
-          if (res.status !== 401) return null;
+          if (res.status !== 401) {
+      if (res.ok) {
+        const meta = await res.json().catch(() => null);
+        if (meta) {
+          (window as unknown as { __trackrBootMeta?: unknown }).__trackrBootMeta = meta;
+        }
+      }
+      return null;
+    }
         } else if (adopted && adopted.status === 401) {
           saveServerToken(window.location.origin, "");
         }
       }
     }
-    if (res.status !== 401) return null;
+    if (res.status !== 401) {
+      if (res.ok) {
+        const meta = await res.json().catch(() => null);
+        if (meta) {
+          (window as unknown as { __trackrBootMeta?: unknown }).__trackrBootMeta = meta;
+        }
+      }
+      return null;
+    }
     const body = (await res.json().catch(() => ({}))) as { login?: unknown };
     if (body.login === "account" || body.login === "setup") return body.login;
     return "token";

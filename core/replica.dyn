@@ -694,10 +694,21 @@ pub fn merge_push(arena: *mem.Arena, eng: *Engine, device: i64, body: str) PushO
   }
   try repair_foreign_keys(arena, &eng.db)
   try orm.commit(arena, &tx)
+  eng.dirty_events = true
   // A computer on older code may have sent shapes this vault no longer
-  // keeps (unify.dyn); they take their one shape now, before the answer
-  // reads the rows back.
-  try reshape_after_push(arena, eng)
+  // keeps (unify.dyn); only run shape sweeps when blocks or props changed.
+  needs_reshape := false
+  for i in 0..json.count(changes) {
+    ch := json.at(changes, i)
+    tbl := json.get<str>(ch, "tbl") catch ""
+    if bytes.equal(tbl, "container_blocks") || bytes.equal(tbl, "node_props") {
+      needs_reshape = true
+      break
+    }
+  }
+  if needs_reshape {
+    try reshape_after_push(arena, eng)
+  }
 
   out := strings.make_builder(arena, 4096)
   strings.push(&out, "{\"results\":[")

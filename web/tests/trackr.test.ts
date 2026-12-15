@@ -86,6 +86,7 @@ import {
   sortByRules,
   sortFieldLabel,
   summarizeColumn,
+  VIRTUAL_TABLE_MIN_ROWS,
   virtualRowWindow,
 } from "../src/collection/collectionHelpers";
 import {
@@ -2391,7 +2392,7 @@ describe("Collection view helpers (collection/collectionHelpers)", () => {
 
   test("virtualRowWindow renders short tables whole and keeps the focused row in long ones", () => {
     const rows = Array.from({ length: 1000 }, (_, i) => makeNode({ id: i + 1, title: `r${i}` }));
-    const short = rows.slice(0, 400);
+    const short = rows.slice(0, VIRTUAL_TABLE_MIN_ROWS);
     expect(virtualRowWindow(short, 800, 5000, null)).toEqual({ items: short, topPad: 0, bottomPad: 0 });
 
     const top = virtualRowWindow(rows, 800, 0, null);

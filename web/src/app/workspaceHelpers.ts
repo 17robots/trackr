@@ -1,4 +1,5 @@
 import {
+  getNodeByIdMap,
   isTemplateNode,
   parseFlatDcf,
   type PageBlock,
@@ -92,15 +93,16 @@ export function computeTabDisplayInfo(
   if (t.containerTab === "health") {
     return { icon: "✚", title: "Vault Health" };
   }
+  const byId = getNodeByIdMap(nodes);
   if (t.containerTab === "graph") {
     const focusNode =
-      t.graphFocusNodeId != null ? nodes.find((n) => n.id === t.graphFocusNodeId) : undefined;
+      t.graphFocusNodeId != null ? byId.get(t.graphFocusNodeId) : undefined;
     return {
       icon: "◈",
       title: focusNode ? `Graph · ${focusNode.title}` : "Knowledge Graph",
     };
   }
-  const cont = nodes.find((n) => n.id === t.containerId);
+  const cont = t.containerId != null ? byId.get(t.containerId) : undefined;
   // A text page's expanded block is an embed inside its text, so the tab keeps the page's name.
   if (t.expandedBlockId !== null && pageViewOf(cont) !== "text") {
     const blk = allBlocks.find((b) => b.id === t.expandedBlockId);

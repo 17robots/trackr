@@ -108,19 +108,16 @@ export function CardsView(props: CardsViewProps) {
                   />
                 </Show>
               </div>
-              <Show
-                when={
-                  props.showExcerpt &&
-                  stripAllEmbedMarkers(n.body_md).length > 0
-                }
-              >
-                <div class="base-card-excerpt">
-                  {stripAllEmbedMarkers(n.body_md)
-                    .replace(/^#+\s*/gm, "")
-                    .trim()
-                    .slice(0, 120)}
-                </div>
-              </Show>
+              {(() => {
+                if (!props.showExcerpt) return null;
+                const stripped = stripAllEmbedMarkers(n.body_md);
+                if (stripped.length === 0) return null;
+                return (
+                  <div class="base-card-excerpt">
+                    {stripped.replace(/^#+\s*/gm, "").trim().slice(0, 120)}
+                  </div>
+                );
+              })()}
               <Show when={props.previewCols.length > 0}>
                 <div class="card-props-wrap">
                   <For each={props.previewCols}>

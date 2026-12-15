@@ -28,7 +28,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.18.7"
+pub const Version: str = "0.18.8"
 
 const MaxPresence: usize = 64
 
@@ -52,6 +52,12 @@ struct ServerApp {
   // Background automation worker stop coordination, under lock.
   auto_stop: bool,
   auto_busy: bool,
+  // Cached idle-tick hints so idle vaults do zero SQLite queries per second:
+  // relay_state: 0 = unknown, -1 = disabled, 1 = enabled.
+  relay_state: i8,
+  relay_last_ok: i64,
+  mirror_checked: bool,
+  has_mirror: bool,
   // Ephemeral in-memory live page presence slots (30s TTL, zero disk I/O), under lock.
   presence: [MaxPresence]PresenceEntry,
 }
@@ -79,31 +85,42 @@ thread_local cors_origin: []const u8
 thread_local foreign_origin: bool
 // Whether the client sent Accept-Encoding: gzip for this request.
 thread_local req_accepts_gzip: bool
+// Active request on this worker thread (used by send_json -> evented.respond_gzip).
+thread_local current_req: *const http.Request
 // The account behind this request to a vault on a --vaults server, and its
 // role there ("owner", "editor", "viewer" or ""), set by check_vault_access.
 thread_local vault_account: i64
 thread_local vault_access: []const u8
 
+// Hot paths sit at the front of the linear route table so polling and editor
+// saves match in the first few comparisons instead of scanning 60+ routes.
 routes: [78]http.Route<ServerApp> = [
-  http.get("/", handle_root),
-  http.get("/api/v1/meta", handle_meta),
+  http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
+  http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
+  http.post("/api/v1/workspaces/:ws/presence", handle_presence),
+  http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
+  http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
   http.get("/api/v1/bootstrap", handle_bootstrap),
   http.get("/api/v1/workspaces/:ws/bootstrap", handle_workspace_bootstrap),
-  http.get("/api/v1/backups", handle_list_backups),
-  http.post("/api/v1/backups", handle_create_backup),
-  http.get("/api/v1/backups/:name", handle_download_backup),
-  http.get("/api/v1/workspaces", handle_list_workspaces),
-  http.post("/api/v1/workspaces", handle_create_workspace),
-  http.patch("/api/v1/workspaces/:ws", handle_rename_workspace),
-  http.delete("/api/v1/workspaces/:ws", handle_delete_workspace),
-  http.get("/api/v1/workspaces/:ws/models", handle_list_models),
-  http.post("/api/v1/workspaces/:ws/models", handle_upsert_model),
-  http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
-  http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
-  http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
-  http.get("/api/v1/workspaces/:ws/blueprint.dcf", handle_blueprint),
   http.get("/api/v1/workspaces/:ws/nodes", handle_list_nodes),
   http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
+  http.post("/api/v1/workspaces/:ws/query", handle_query),
+  http.get("/api/v1/workspaces/:ws/search", handle_search_nodes),
+  http.get("/api/v1/workspaces/:ws/blocks", handle_list_all_blocks),
+  http.get("/api/v1/blobs/:hash", handle_get_blob),
+  http.get("/", handle_root),
+  http.get("/api/v1/meta", handle_meta),
+  http.get("/api/v1/workspaces", handle_list_workspaces),
+  http.get("/api/v1/sync/pull", handle_sync_pull),
+  http.post("/api/v1/sync/push", handle_sync_push),
+  http.get("/api/v1/sync/status", handle_sync_status),
+  http.get("/api/v1/sync/ping", handle_sync_ping),
+  http.get("/api/v1/workspaces/:ws/events", handle_list_events),
+  http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
+  http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
+  http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
+  http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
+  http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
   http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
   http.post("/api/v1/workspaces/:ws/move-pages", handle_move_pages),
   http.get("/api/v1/workspaces/:ws/trash", handle_list_trash),
@@ -113,48 +130,41 @@ routes: [78]http.Route<ServerApp> = [
   http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
   http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
   http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
-  http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
-  http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
-  http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
   http.get("/api/v1/workspaces/:ws/nodes/:id/share", handle_get_page_share),
   http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_page_share),
   http.delete("/api/v1/workspaces/:ws/nodes/:id/share", handle_revoke_page_share),
   http.get("/s/:token", handle_public_share_page),
-  http.get("/api/v1/workspaces/:ws/search", handle_search_nodes),
-  http.post("/api/v1/workspaces/:ws/query", handle_query),
-  http.get("/api/v1/workspaces/:ws/blocks", handle_list_all_blocks),
-  http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
-  http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
-  http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
   http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
   http.get("/api/v1/workspaces/:ws/blocks/:bid/rows", handle_collection_rows),
   http.post("/api/v1/workspaces/:ws/nodes/:id/insert-template", handle_insert_template),
-  http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
-  http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
-  http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
-  http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
-  http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
-  http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
-  http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
-  http.get("/api/v1/workspaces/:ws/events", handle_list_events),
-  http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
-  http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
-  http.post("/api/v1/workspaces/:ws/presence", handle_presence),
-  http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
   http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
   http.delete("/api/v1/workspaces/:ws/blobs/:id", handle_delete_attachment),
-  http.get("/api/v1/blobs/:hash", handle_get_blob),
+  http.get("/api/v1/workspaces/:ws/models", handle_list_models),
+  http.post("/api/v1/workspaces/:ws/models", handle_upsert_model),
+  http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
+  http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
+  http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
+  http.get("/api/v1/workspaces/:ws/blueprint.dcf", handle_blueprint),
+  http.post("/api/v1/workspaces", handle_create_workspace),
+  http.patch("/api/v1/workspaces/:ws", handle_rename_workspace),
+  http.delete("/api/v1/workspaces/:ws", handle_delete_workspace),
+  http.get("/api/v1/backups", handle_list_backups),
+  http.post("/api/v1/backups", handle_create_backup),
+  http.get("/api/v1/backups/:name", handle_download_backup),
+  http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
+  http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
+  http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
+  http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
+  http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
+  http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
+  http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/login", handle_login),
   http.post("/api/v1/logout", handle_logout),
-  http.get("/api/v1/sync/status", handle_sync_status),
   http.delete("/api/v1/sync/devices/:device", handle_revoke_device),
   http.post("/api/v1/sync/join", handle_sync_join),
   http.get("/api/v1/sync/snapshot", handle_sync_snapshot),
-  http.post("/api/v1/sync/push", handle_sync_push),
-  http.get("/api/v1/sync/pull", handle_sync_pull),
   http.put("/api/v1/sync/blobs/:hash", handle_sync_put_blob),
-  http.get("/api/v1/sync/ping", handle_sync_ping),
   http.get("/api/v1/relay/status", handle_vault_relay_status),
   http.post("/api/v1/relay/connect", handle_vault_relay_connect),
   http.post("/api/v1/relay/sync", handle_vault_relay_sync_now),
@@ -240,21 +250,14 @@ fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
   headers: [7]http.Header
   headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
   n := add_cors_headers(headers[..], 1)
-  if req_accepts_gzip && body.len >= 1024 {
-    gz_arena := mem.arena_alloc(0)
-    defer mem.arena_release(gz_arena)
-    gz := gzip.compress(gz_arena, body, 1)
-    if gz.len > 0 && gz.len < body.len {
-      headers[1] = http.Header{ name: "Vary", value: "Origin, Accept-Encoding" }
-      headers[n] = http.Header{ name: "Content-Encoding", value: "gzip" }
-      n += 1
-      try http.respond(res, gz, http.ResponseOptions{
-        status: code,
-        content_type: "application/json",
-        headers: headers[..n],
-      })
-      return
-    }
+  if req_accepts_gzip && current_req != nil && body.len >= 1024 {
+    // Reuses the evented worker's pre-allocated deflate.Encoder (zero per-request 300 KiB arena / page faults).
+    try evented.respond_gzip(res, current_req, body, http.ResponseOptions{
+      status: code,
+      content_type: "application/json",
+      headers: headers[..n],
+    })
+    return
   }
   try http.respond(res, body, http.ResponseOptions{
     status: code,
@@ -329,8 +332,7 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
     try send_json(res, 204, "")
     return
   }
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  arena := evented.arena(res)
   _ = app
   // Serve the built web UI for non-API GET requests, unless started with --no-ui.
   if ui_enabled && bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
@@ -393,8 +395,7 @@ fn request_actor(req: *const http.Request) str {
 
 fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if ui_enabled {
-    arena := mem.arena_alloc(0)
-    defer mem.arena_release(arena)
+    arena := evented.arena(res)
     if try try_serve_ui_path(res, req, arena, "/index.html", false) {
       return
     }
@@ -404,11 +405,13 @@ fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 
 fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  workspaces := core.list_workspaces(arena, app.engine) catch []
+  arena := evented.arena(res)
+  workspaces: []core.Workspace
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    workspaces = core.list_workspaces(arena, app.engine) catch []
+  }
   try send_json(res, 200, encode_meta(arena, Version, workspaces))
 }
 
@@ -574,6 +577,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
         try send_json(res, 404, encode_error(arena, msg))
         return
       }
+      app.mirror_checked = false
     }
   }
   if has_name {
@@ -869,8 +873,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
 }
 
 fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  arena := evented.arena(res)
   buf := mem.push_bytes(arena, 64)
   raw_ws := http.query_or(req, "ws", buf, "0") catch "0"
   ws_id := parse.value<i64>(raw_ws) catch 0
@@ -878,8 +881,7 @@ fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerA
 }
 
 fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -1396,8 +1398,7 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
@@ -1637,6 +1638,7 @@ pub const BackupsKept: usize = 7
 // so a server left running keeps getting daily backups.
 fn ensure_daily_backup_today(app: *ServerApp) {
   day := time.realtime_now().seconds / 86400
+  if app.backup_day == day { return }
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   if app.backup_day == day { return }
@@ -1654,6 +1656,7 @@ fn ensure_daily_backup_today(app: *ServerApp) {
 fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
   cors_origin = ""
   foreign_origin = false
+  current_req = req
   head := req.raw[..req.header_length]
   req_accepts_gzip = bytes.contains(http.header(head, "Accept-Encoding") catch "", "gzip")
   origin := bytes.trim(http.header(head, "Origin") catch "")
@@ -1671,13 +1674,13 @@ fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
 fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<ServerApp>) !io.IoErr {
   defer cors_origin = ""
   defer req_accepts_gzip = false
+  defer current_req = nil
   if !accept_origin(req, req.path, false) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
   }
   if !(try check_login(res, req, table.state)) { return }
   if !(try allow_copy_change(res, req, table.state, req.path)) { return }
-  ensure_daily_backup_today(table.state)
   if bytes.equal(req.method, "OPTIONS") {
     try send_json(res, 204, "")
     return
@@ -1728,6 +1731,7 @@ fn server_config(spawner: *const thread.Spawner) evented.Config {
   config := evented.default_config()
   config.spawner = spawner
   config.connections_per_worker = 32
+  if desktop_mode { config.connections_per_worker = 16 }
   // Route handlers allocate large scratch buffers (e.g., Argon2id, queries) in
   // temporary arenas, so the per-worker request arena only needs modest room.
   config.request_arena_size = 1 * mem.MiB
@@ -1736,6 +1740,7 @@ fn server_config(spawner: *const thread.Spawner) evented.Config {
   config.upload_count = 1
   config.overflow_send_size = 16 * mem.MiB
   config.overflow_send_count = 1
+  config.compress_level = 1
   config.on_too_large = handle_too_large
   return config
 }

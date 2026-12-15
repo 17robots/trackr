@@ -177,7 +177,7 @@ export interface VirtualRowWindow {
 }
 
 // Tables with more than this many rows render only a window of them.
-export const VIRTUAL_TABLE_MIN_ROWS = 400;
+export const VIRTUAL_TABLE_MIN_ROWS = 120;
 
 // The rows of a long table to render, given how far it is scrolled, with
 // padding heights standing in for the rest. The focused row is always kept

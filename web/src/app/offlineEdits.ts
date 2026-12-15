@@ -91,19 +91,34 @@ export function isNetworkLikeError(err: unknown): boolean {
   );
 }
 
+let cachedEditsRaw: string | null = null;
+let cachedEditsList: OfflineNodeEdit[] = [];
+let cachedOpsRaw: string | null = null;
+let cachedOpsList: OfflineStructuralOp[] = [];
+
 export function loadOfflineEdits(): OfflineNodeEdit[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedEditsRaw = null;
+      cachedEditsList = [];
+      return [];
+    }
+    if (raw === cachedEditsRaw) {
+      return cachedEditsList.map((item) => ({ ...item }));
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const list = parsed.filter(
       (item): item is OfflineNodeEdit =>
         Boolean(item) &&
         typeof item.url === "string" &&
         typeof item.wsId === "number" &&
         typeof item.nodeId === "number",
     );
+    cachedEditsRaw = raw;
+    cachedEditsList = list;
+    return list.map((item) => ({ ...item }));
   } catch {
     return [];
   }
@@ -111,8 +126,16 @@ export function loadOfflineEdits(): OfflineNodeEdit[] {
 
 function saveOfflineEdits(list: OfflineNodeEdit[]) {
   try {
-    if (list.length === 0) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    if (list.length === 0) {
+      localStorage.removeItem(STORAGE_KEY);
+      cachedEditsRaw = null;
+      cachedEditsList = [];
+    } else {
+      const raw = JSON.stringify(list);
+      localStorage.setItem(STORAGE_KEY, raw);
+      cachedEditsRaw = raw;
+      cachedEditsList = list.map((item) => ({ ...item }));
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -122,16 +145,26 @@ function saveOfflineEdits(list: OfflineNodeEdit[]) {
 export function loadOfflineOps(): OfflineStructuralOp[] {
   try {
     const raw = localStorage.getItem(OPS_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedOpsRaw = null;
+      cachedOpsList = [];
+      return [];
+    }
+    if (raw === cachedOpsRaw) {
+      return cachedOpsList.map((item) => ({ ...item }));
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const list = parsed.filter(
       (item): item is OfflineStructuralOp =>
         Boolean(item) &&
         (item.kind === "create" || item.kind === "delete") &&
         typeof item.url === "string" &&
         typeof item.wsId === "number",
     );
+    cachedOpsRaw = raw;
+    cachedOpsList = list;
+    return list.map((item) => ({ ...item }));
   } catch {
     return [];
   }
@@ -139,8 +172,16 @@ export function loadOfflineOps(): OfflineStructuralOp[] {
 
 function saveOfflineOps(list: OfflineStructuralOp[]) {
   try {
-    if (list.length === 0) localStorage.removeItem(OPS_STORAGE_KEY);
-    else localStorage.setItem(OPS_STORAGE_KEY, JSON.stringify(list));
+    if (list.length === 0) {
+      localStorage.removeItem(OPS_STORAGE_KEY);
+      cachedOpsRaw = null;
+      cachedOpsList = [];
+    } else {
+      const raw = JSON.stringify(list);
+      localStorage.setItem(OPS_STORAGE_KEY, raw);
+      cachedOpsRaw = raw;
+      cachedOpsList = list.map((item) => ({ ...item }));
+    }
   } catch {
     // ignore storage quota errors
   }

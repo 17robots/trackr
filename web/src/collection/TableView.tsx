@@ -25,7 +25,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     collapsedGroups,
     toggleGroupCollapsed,
     setTableEl,
-    renamingNode,
+    isRowRenaming,
     setRenamingNode,
     colMenu,
     setColMenu,
@@ -153,7 +153,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   title="Select all visible rows"
                   checked={
                     visibleNodes().length > 0 &&
-                    visibleNodes().every((n) => selectedIds().includes(n.id))
+                    visibleNodes().every((n) => selectedIdSet().has(n.id))
                   }
                   onChange={(e) => {
                     if (e.currentTarget.checked) {
@@ -333,7 +333,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
               return (
                 <tr
                   data-item-id={n.id}
-                  draggable={renamingNode() !== n.id ? "true" : "false"}
+                  draggable={!isRowRenaming(n.id) ? "true" : "false"}
                   class={[
                     isChecked() ? "row-selected" : "",
                     isRowFocused(n.id) ? "row-focused" : "",

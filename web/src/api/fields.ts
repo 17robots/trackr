@@ -133,8 +133,14 @@ export function notionColorForValue(
   return NOTION_PALETTE_CYCLE[Math.abs(hash) % NOTION_PALETTE_CYCLE.length];
 }
 
+const FLAT_DCF_CACHE_MAX = 512;
+const flatDcfCache = new Map<string, Record<string, string>>();
+
 // Lossless flat key = value parser for block `config_dcf`.
 export function parseFlatDcf(text: string): Record<string, string> {
+  if (!text) return {};
+  const hit = flatDcfCache.get(text);
+  if (hit) return { ...hit };
   const out: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -161,7 +167,12 @@ export function parseFlatDcf(text: string): Record<string, string> {
       out[key] = rawVal;
     }
   }
-  return out;
+  if (flatDcfCache.size >= FLAT_DCF_CACHE_MAX) {
+    const first = flatDcfCache.keys().next().value;
+    if (first !== undefined) flatDcfCache.delete(first);
+  }
+  flatDcfCache.set(text, out);
+  return { ...out };
 }
 
 /** A DCF string literal: quoted, with backslashes and quotes escaped. */

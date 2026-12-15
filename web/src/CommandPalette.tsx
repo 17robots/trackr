@@ -1094,9 +1094,9 @@ export function CommandPaletteModal(props: {
     return orderCommandsWithMru(matched, recent, true).slice(0, 22);
   };
 
-  const filtered = () => (mode() === "open" ? openEntries() : commandEntries());
+  const filtered = createMemo(() => (mode() === "open" ? openEntries() : commandEntries()));
 
-  const grouped = () => {
+  const grouped = createMemo(() => {
     const list = filtered();
     const groups: { name: string; items: { cmd: PaletteEntry; flatIdx: number }[] }[] = [];
     const byName = new Map<string, { name: string; items: { cmd: PaletteEntry; flatIdx: number }[] }>();
@@ -1110,7 +1110,7 @@ export function CommandPaletteModal(props: {
       g.items.push({ cmd, flatIdx });
     });
     return groups;
-  };
+  });
 
   function runEntry(cmd: PaletteEntry, opts?: { newTab?: boolean; split?: boolean }) {
     if (mode() === "commands") {

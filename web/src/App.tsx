@@ -191,7 +191,8 @@ export function App() {
   // Workspace data (allBlocks cached across the workspace for instant page switching & linked collections)
   const {
     models, setModels, formsByModelId, setFormsByModelId, formsByModel, allBlocks, setAllBlocks,
-    setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, modelsForScope,
+    setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, structuralNodes,
+    structuralNodesById, modelsForScope,
     formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
     canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
@@ -682,7 +683,7 @@ export function App() {
     (): TrackrNode[] => {
       const cur = currentPage();
       if (!cur) return [];
-      const byId = nodesById();
+      const byId = structuralNodesById();
       const trail: TrackrNode[] = [];
       let pid = cur.parent_id;
       let guard = 0;
@@ -699,7 +700,7 @@ export function App() {
   );
 
   function workspaceCollections(excludeBlockId?: number) {
-    const byId = nodesById();
+    const byId = structuralNodesById();
     const activeHostId = currentPage()?.id ?? null;
     return allBlocks()
       .filter((b) => {
@@ -715,7 +716,7 @@ export function App() {
       })
       .map((b) => {
         const cfg = parseFlatDcf(b.config_dcf);
-        const host = nodes().find((n) => n.id === b.container_id);
+        const host = byId.get(b.container_id);
         return {
           block: b,
           containerTitle: host?.title ?? "Page",
@@ -738,7 +739,7 @@ export function App() {
   }
 
   function tabDisplayInfo(t: WorkspaceTab): { icon: string; title: string } {
-    return computeTabDisplayInfo(t, nodes(), allBlocks());
+    return computeTabDisplayInfo(t, structuralNodes(), allBlocks());
   }
 
   const {
@@ -844,6 +845,14 @@ export function App() {
       let stopped = false;
       const beat = () => {
         if (stopped || document.visibilityState !== "visible") return;
+        // Skip presence heartbeats on single-user loopback local servers with no accounts.
+        if (
+          !activeServerUser() &&
+          !isForeignUrl(url) &&
+          (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost")
+        ) {
+          return;
+        }
         void client()
           .sendPresence(wsId, nodeId, presenceClientId, presenceDisplayName())
           .then((res) => {
@@ -853,11 +862,12 @@ export function App() {
               const cur = prev[nodeId] ?? [];
               if (
                 cur.length === list.length &&
-                cur.every((v, i) => v.client_id === list[i].client_id && v.name === list[i].name)
+                cur.every((v, i) => v.client_id === list[i].client_id && v.name === list[i].name) &&
+                Object.keys(prev).length <= 1
               ) {
                 return prev;
               }
-              return { ...prev, [nodeId]: list };
+              return list.length > 0 ? { [nodeId]: list } : {};
             });
           })
           .catch(() => {});
@@ -1202,18 +1212,23 @@ export function App() {
       } else {
         await runConnect(startUrl);
       }
-      // Fetch current signed-in username once (best-effort) for live presence pills.
-      void serverCall<ServerMeta>(serverOrigin(startUrl), "GET", "/api/v1/meta")
-        .then((m) => {
-          if (m?.user?.username) setActiveServerUser({ username: m.user.username });
-        })
-        .catch(() => {});
+      // Reuse /api/v1/meta cached during boot when on the same origin to avoid a duplicate RTT.
+      const bootMeta = (window as unknown as { __trackrBootMeta?: ServerMeta }).__trackrBootMeta;
+      if (bootMeta && serverOrigin(startUrl) === window.location.origin) {
+        if (bootMeta.user?.username) setActiveServerUser({ username: bootMeta.user.username });
+      } else {
+        void serverCall<ServerMeta>(serverOrigin(startUrl), "GET", "/api/v1/meta")
+          .then((m) => {
+            if (m?.user?.username) setActiveServerUser({ username: m.user.username });
+          })
+          .catch(() => {});
+      }
     };
     void bootConnect();
     const stopPolling = startPolling();
     const stopRunPolling = autoActions.startRunPolling();
     const stopReminders = startReminderWatcher({
-      getNodes: () => nodes(),
+      getNodes: () => dueTodayNodes(),
       onNotify: (msg) => showToast(msg),
       onOpenNode: (n) => openNode(n),
     });
@@ -1504,7 +1519,7 @@ export function App() {
       >
       {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Recent + Pages + bottom Vault Switcher */}
       <Sidebar
-        nodes={nodes()}
+        nodes={structuralNodes()}
         rootPages={rootPages()}
         pinnedIds={pinnedIds()}
         recentIds={recentIds()}

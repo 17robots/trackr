@@ -14,8 +14,20 @@ use "heap/compress/gzip"
 use "heap/mem"
 use "heap/strings"
 use "std/net/http"
+use "std/sync"
 
 const EmbeddedUiBundle: []const u8 = #load("ui_bundle.bin")
+const MaxUiEntries: usize = 256
+
+struct UiEntry {
+  path: str,
+  body: []const u8,
+}
+
+ui_index_lock: sync.Mutex
+ui_index_ready: bool = false
+ui_entries: [MaxUiEntries]UiEntry
+ui_entry_count: usize = 0
 
 fn read_u32_le(buf: []const u8, off: usize) u32 {
   b0 := #cast(u32, buf[off])
@@ -25,31 +37,47 @@ fn read_u32_le(buf: []const u8, off: usize) u32 {
   return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 
+fn ensure_ui_index() {
+  if ui_index_ready { return }
+  sync.lock(&ui_index_lock)
+  defer sync.unlock(&ui_index_lock)
+  if ui_index_ready { return }
+  if EmbeddedUiBundle.len >= 8 && bytes.equal(EmbeddedUiBundle[0..4], "TKUI") {
+    count := #cast(usize, read_u32_le(EmbeddedUiBundle, 4))
+    off: usize = 8
+    n: usize = 0
+    for _ in 0..count {
+      if off + 4 > EmbeddedUiBundle.len { break }
+      plen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
+      off += 4
+      if off + plen + 4 > EmbeddedUiBundle.len { break }
+      epath := EmbeddedUiBundle[off..off + plen]
+      off += plen
+      blen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
+      off += 4
+      if off + blen > EmbeddedUiBundle.len { break }
+      ebody := EmbeddedUiBundle[off..off + blen]
+      off += blen
+      if n < MaxUiEntries {
+        ui_entries[n] = UiEntry{ path: epath, body: ebody }
+        n += 1
+      }
+    }
+    ui_entry_count = n
+  }
+  ui_index_ready = true
+}
+
 pub fn has_embedded_ui() bool {
-  if EmbeddedUiBundle.len < 8 { return false }
-  if !bytes.equal(EmbeddedUiBundle[0..4], "TKUI") { return false }
-  return read_u32_le(EmbeddedUiBundle, 4) > 0
+  ensure_ui_index()
+  return ui_entry_count > 0
 }
 
 fn find_embedded_ui(path: str) []const u8 {
-  if EmbeddedUiBundle.len < 8 { return [] }
-  if !bytes.equal(EmbeddedUiBundle[0..4], "TKUI") { return [] }
-  count := #cast(usize, read_u32_le(EmbeddedUiBundle, 4))
-  off: usize = 8
-  for _ in 0..count {
-    if off + 4 > EmbeddedUiBundle.len { return [] }
-    plen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
-    off += 4
-    if off + plen + 4 > EmbeddedUiBundle.len { return [] }
-    epath := EmbeddedUiBundle[off..off + plen]
-    off += plen
-    blen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
-    off += 4
-    if off + blen > EmbeddedUiBundle.len { return [] }
-    ebody := EmbeddedUiBundle[off..off + blen]
-    off += blen
-    if bytes.equal(epath, path) {
-      return ebody
+  ensure_ui_index()
+  for i in 0..ui_entry_count {
+    if bytes.equal(ui_entries[i].path, path) {
+      return ui_entries[i].body
     }
   }
   return []
@@ -59,33 +87,61 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *
   mime := static_mime_for_path(path)
   cache: str = "no-cache"
   if immutable { cache = "public, max-age=31536000, immutable" }
+  head := req.raw[..req.header_length]
+  etag := strings.format(arena, "W/\"{}-{}\"", Version, ui_entry_count)
+  inm := bytes.trim(http.header(head, "If-None-Match") catch "")
+  if inm.len > 0 && bytes.equal(inm, etag) {
+    // Confirm the asset exists before returning 304.
+    exists := find_embedded_ui(path).len > 0 || find_embedded_ui(strings.format(arena, "{}.gz", path)).len > 0
+    if exists {
+      headers: [3]http.Header = [
+        http.Header{ name: "Cache-Control", value: cache },
+        http.Header{ name: "ETag", value: etag },
+        http.Header{ name: "Vary", value: "Accept-Encoding" },
+      ]
+      try http.respond(res, "", http.ResponseOptions{
+        status: 304,
+        content_type: mime,
+        headers: headers[..],
+      })
+      return true
+    }
+  }
 
-  accept_enc := http.header(req.raw[..req.header_length], "Accept-Encoding") catch ""
-  gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
-  if gz.len > 0 && bytes.contains(accept_enc, "gzip") {
-    headers: [4]http.Header = [
-      http.Header{ name: "Cache-Control", value: cache },
-      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-      http.Header{ name: "Content-Encoding", value: "gzip" },
-      http.Header{ name: "Vary", value: "Accept-Encoding" },
-    ]
-    try http.respond(res, gz, http.ResponseOptions{
-      status: 200,
-      content_type: mime,
-      headers: headers[..],
-    })
-    return true
+  accept_enc := http.header(head, "Accept-Encoding") catch ""
+  wants_gzip := bytes.contains(accept_enc, "gzip")
+  if wants_gzip {
+    gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
+    if gz.len > 0 {
+      headers: [5]http.Header = [
+        http.Header{ name: "Cache-Control", value: cache },
+        http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+        http.Header{ name: "Content-Encoding", value: "gzip" },
+        http.Header{ name: "ETag", value: etag },
+        http.Header{ name: "Vary", value: "Accept-Encoding" },
+      ]
+      try http.respond(res, gz, http.ResponseOptions{
+        status: 200,
+        content_type: mime,
+        headers: headers[..],
+      })
+      return true
+    }
   }
 
   data := find_embedded_ui(path)
-  if data.len == 0 && gz.len > 0 {
-    inflated := gzip.decompress(arena, gz) catch { return false }
-    data = inflated.value
+  if data.len == 0 {
+    gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
+    if gz.len > 0 {
+      inflated := gzip.decompress(arena, gz) catch { return false }
+      data = inflated.value
+    }
   }
   if data.len == 0 { return false }
-  headers: [3]http.Header = [
+  headers: [4]http.Header = [
     http.Header{ name: "Cache-Control", value: cache },
     http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+    http.Header{ name: "ETag", value: etag },
     http.Header{ name: "Vary", value: "Accept-Encoding" },
   ]
   try http.respond(res, data, http.ResponseOptions{

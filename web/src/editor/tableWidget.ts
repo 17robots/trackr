@@ -55,8 +55,7 @@ export class MarkdownTableWidget extends WidgetType {
   }
   eq(other: MarkdownTableWidget) {
     if (
-      other.tableFrom !== this.tableFrom ||
-      other.tableTo !== this.tableTo ||
+      other.tableTo - other.tableFrom !== this.tableTo - this.tableFrom ||
       other.headers.length !== this.headers.length ||
       other.rows.length !== this.rows.length
     ) {
@@ -86,9 +85,19 @@ export class MarkdownTableWidget extends WidgetType {
       alignments: [...this.alignments],
       rows: this.rows.map((r) => [...r]),
     };
-    const tableFrom = this.tableFrom;
-    const tableTo = this.tableTo;
+    const initialFrom = this.tableFrom;
+    const tableLen = this.tableTo - this.tableFrom;
     const opts = this.opts;
+
+    const gap = document.createElement("div");
+    gap.className = "cm-block-gap cm-table-gap";
+    gap.appendChild(wrap);
+
+    const liveBounds = () => {
+      const from = gap.isConnected ? view.posAtDOM(gap) : initialFrom;
+      const to = Math.min(from + tableLen, view.state.doc.length);
+      return { from, to };
+    };
 
     let openMenuEl: HTMLElement | null = null;
     let menuDismissHandler: ((ev: MouseEvent) => void) | null = null;
@@ -108,17 +117,18 @@ export class MarkdownTableWidget extends WidgetType {
       focusTarget?: { row: number; col: number; selectAll?: boolean } | null,
     ) => {
       closeMenu();
+      const { from, to } = liveBounds();
       const nextMd = serializeMarkdownTable(next.headers, next.alignments, next.rows);
-      const currentSlice = view.state.sliceDoc(tableFrom, Math.min(tableTo, view.state.doc.length));
+      const currentSlice = view.state.sliceDoc(from, to);
       if (nextMd === currentSlice) {
         if (focusTarget) {
           activateCell(focusTarget.row, focusTarget.col, focusTarget.selectAll);
         }
         return;
       }
-      pendingTableFocus = focusTarget ? { tableFrom, ...focusTarget } : null;
+      pendingTableFocus = focusTarget ? { tableFrom: from, ...focusTarget } : null;
       view.dispatch({
-        changes: { from: tableFrom, to: Math.min(tableTo, view.state.doc.length), insert: nextMd },
+        changes: { from, to, insert: nextMd },
       });
     };
 
@@ -132,9 +142,10 @@ export class MarkdownTableWidget extends WidgetType {
 
     const exitToEditor = (where: "above" | "below") => {
       closeMenu();
+      const { from, to } = liveBounds();
       const docLen = view.state.doc.length;
       const targetPos =
-        where === "above" ? Math.max(0, tableFrom - 1) : Math.min(docLen, tableTo + 1);
+        where === "above" ? Math.max(0, from - 1) : Math.min(docLen, to + 1);
       view.dispatch({ selection: { anchor: targetPos } });
       try {
         view.contentDOM.focus({ preventScroll: true });
@@ -155,7 +166,7 @@ export class MarkdownTableWidget extends WidgetType {
       e.preventDefault();
       e.stopPropagation();
       closeMenu();
-      view.dispatch({ selection: { anchor: tableFrom } });
+      view.dispatch({ selection: { anchor: liveBounds().from } });
       view.focus();
     });
     tools.appendChild(rawBtn);
@@ -569,17 +580,12 @@ export class MarkdownTableWidget extends WidgetType {
     });
     wrap.appendChild(addRowBtn);
 
-    if (pendingTableFocus && pendingTableFocus.tableFrom === tableFrom) {
+    if (pendingTableFocus && pendingTableFocus.tableFrom === initialFrom) {
       const target = pendingTableFocus;
       pendingTableFocus = null;
       queueMicrotask(() => activateCell(target.row, target.col, target.selectAll));
     }
 
-    // The gap around the table is padding on this wrapper, not margin on the table:
-    // CodeMirror does not measure block widget margins, so they put j/k on the wrong line.
-    const gap = document.createElement("div");
-    gap.className = "cm-block-gap cm-table-gap";
-    gap.appendChild(wrap);
     return gap;
   }
   ignoreEvent() {

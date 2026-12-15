@@ -20,6 +20,20 @@ import { resolveTransclusionData } from "./transclusion";
  * Live Preview Rich Widgets (Callouts, Math, Tables, Transclusions)
  * ============================================================================ */
 
+const MERMAID_CACHE_MAX = 64;
+const mermaidSvgCache = new Map<string, string>();
+function renderMermaidCached(code: string): string {
+  const hit = mermaidSvgCache.get(code);
+  if (hit !== undefined) return hit;
+  const svg = renderMermaidSvg(code).svg || "";
+  if (mermaidSvgCache.size >= MERMAID_CACHE_MAX) {
+    const first = mermaidSvgCache.keys().next().value;
+    if (first !== undefined) mermaidSvgCache.delete(first);
+  }
+  mermaidSvgCache.set(code, svg);
+  return svg;
+}
+
 class MathBlockWidget extends WidgetType {
   constructor(
     readonly expr: string,
@@ -28,7 +42,7 @@ class MathBlockWidget extends WidgetType {
     super();
   }
   eq(other: MathBlockWidget) {
-    return other.expr === this.expr && other.editPos === this.editPos;
+    return other.expr === this.expr;
   }
   toDOM(view: EditorView) {
     const div = document.createElement("div");
@@ -38,13 +52,17 @@ class MathBlockWidget extends WidgetType {
     inner.className = "md-math-block-inner";
     inner.innerHTML = renderMathHtml(this.expr);
     div.appendChild(inner);
+    const root = blockGap(div);
     div.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      view.dispatch({ selection: { anchor: this.editPos } });
+      const base = view.posAtDOM(root);
+      const line = view.state.doc.lineAt(base);
+      const anchor = line.number < view.state.doc.lines ? view.state.doc.line(line.number + 1).from : line.to;
+      view.dispatch({ selection: { anchor } });
       view.focus();
     });
-    return blockGap(div);
+    return root;
   }
   ignoreEvent() {
     return true;
@@ -60,7 +78,7 @@ class MermaidBlockWidget extends WidgetType {
     super();
   }
   eq(other: MermaidBlockWidget) {
-    return other.code === this.code && other.editPos === this.editPos;
+    return other.code === this.code;
   }
   toDOM(view: EditorView) {
     const card = document.createElement("div");
@@ -76,28 +94,28 @@ class MermaidBlockWidget extends WidgetType {
     editBtn.type = "button";
     editBtn.className = "cm-md-copy-btn";
     editBtn.textContent = "✎ Edit";
-    editBtn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      view.dispatch({ selection: { anchor: this.editPos } });
-      view.focus();
-    });
     head.appendChild(lbl);
     head.appendChild(editBtn);
 
     const body = document.createElement("div");
     body.className = "md-mermaid-body";
     body.innerHTML = this.svg;
-    body.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      view.dispatch({ selection: { anchor: this.editPos } });
-      view.focus();
-    });
 
     card.appendChild(head);
     card.appendChild(body);
-    return blockGap(card);
+    const root = blockGap(card);
+    const enterEdit = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const base = view.posAtDOM(root);
+      const line = view.state.doc.lineAt(base);
+      const anchor = line.number < view.state.doc.lines ? view.state.doc.line(line.number + 1).from : line.to;
+      view.dispatch({ selection: { anchor } });
+      view.focus();
+    };
+    editBtn.addEventListener("mousedown", enterEdit);
+    body.addEventListener("mousedown", enterEdit);
+    return root;
   }
   ignoreEvent() {
     return true;
@@ -115,8 +133,7 @@ class MediaBlockWidget extends WidgetType {
     return (
       other.media.url === this.media.url &&
       other.media.kind === this.media.kind &&
-      other.media.label === this.media.label &&
-      other.editPos === this.editPos
+      other.media.label === this.media.label
     );
   }
   toDOM(view: EditorView) {
@@ -144,12 +161,6 @@ class MediaBlockWidget extends WidgetType {
     editBtn.className = "cm-md-copy-btn";
     editBtn.textContent = "✎";
     editBtn.title = "Edit markdown";
-    editBtn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      view.dispatch({ selection: { anchor: this.editPos } });
-      view.focus();
-    });
     actions.appendChild(link);
     actions.appendChild(editBtn);
     head.appendChild(title);
@@ -179,7 +190,14 @@ class MediaBlockWidget extends WidgetType {
       iframe.loading = "lazy";
       card.appendChild(iframe);
     }
-    return blockGap(card);
+    const root = blockGap(card);
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: view.posAtDOM(root) } });
+      view.focus();
+    });
+    return root;
   }
   ignoreEvent() {
     return true;
@@ -203,7 +221,6 @@ class TransclusionWidget extends WidgetType {
       other.target === this.target &&
       other.alias === this.alias &&
       other.exists === this.exists &&
-      other.editPos === this.editPos &&
       other.excerptLines.join("\n") === this.excerptLines.join("\n")
     );
   }
@@ -244,7 +261,8 @@ class TransclusionWidget extends WidgetType {
     editBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      view.dispatch({ selection: { anchor: this.editPos + 3 } });
+      const base = view.posAtDOM(card.parentElement ?? card);
+      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, base + 3) } });
       view.focus();
     });
 
@@ -356,12 +374,12 @@ function buildRichBlockDecorations(
             const code = buf.join("\n").trim();
             const blockFrom = line.from;
             const blockTo = doc.line(endLn).to;
-            const rendered = renderMermaidSvg(code);
-            if (rendered.svg && !touches(blockFrom, blockTo)) {
+            const svg = renderMermaidCached(code);
+            if (svg && !touches(blockFrom, blockTo)) {
               const editPos = endLn > ln + 1 ? doc.line(ln + 1).from : line.to;
               decos.push(
                 Decoration.replace({
-                  widget: new MermaidBlockWidget(code, rendered.svg, editPos),
+                  widget: new MermaidBlockWidget(code, svg, editPos),
                   block: true,
                 }).range(blockFrom, blockTo),
               );

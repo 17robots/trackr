@@ -9,22 +9,25 @@ use json "heap/encoding/json"
 use "heap/mem"
 use "heap/strings"
 use "std/net/http"
+use "std/net/http/evented"
 use "std/sync"
 use core "../core"
 use dcf "../deps/dcf"
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  arena := evented.arena(res)
   ws_id := parse_id_param(req, "ws") catch {
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  seq := core.latest_event_seq(arena, app.engine, ws_id) catch {
-    try send_json(res, 500, encode_error(arena, "failed to read event head"))
-    return
+  seq: i64 = 0
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    seq = core.latest_event_seq(arena, app.engine, ws_id) catch {
+      try send_json(res, 500, encode_error(arena, "failed to read event head"))
+      return
+    }
   }
   w := json.writer(mem.push_bytes(arena, 64))
   json.object_begin(&w)
@@ -220,17 +223,21 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
   nbuf := mem.push_bytes(arena, 128)
   cal_name := http.query_or(req, "name", nbuf, "Trackr Calendar") catch "Trackr Calendar"
 
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  nodes := core.query_collection(arena, app.engine, core.CollectionQuery{
-    workspace_id: ws_id,
-    scope: .Global,
-    limit: core.NoLimit,
-  }) catch {
-    try send_json(res, 500, encode_error(arena, "failed to load calendar items"))
-    return
+  nodes: []core.Node
+  all_props: []core.NodeProp
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    nodes = core.query_collection(arena, app.engine, core.CollectionQuery{
+      workspace_id: ws_id,
+      scope: .Global,
+      limit: core.NoLimit,
+    }) catch {
+      try send_json(res, 500, encode_error(arena, "failed to load calendar items"))
+      return
+    }
+    all_props = core.list_workspace_props(arena, app.engine, ws_id) catch []
   }
-  all_props := core.list_workspace_props(arena, app.engine, ws_id) catch []
 
   out := strings.make_builder(arena, 4096)
   strings.push(&out, "BEGIN:VCALENDAR\r\n")
@@ -244,8 +251,16 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
   for node in nodes {
     date_val: str = ""
     loc_val: str = ""
-    for p in all_props {
-      if p.node_id != node.id { continue }
+    // all_props is ordered by node_id ASC — binary search for this node's slice.
+    lo: usize = 0
+    hi: usize = all_props.len
+    for lo < hi {
+      mid := lo + (hi - lo) / 2
+      if all_props[mid].node_id < node.id { lo = mid + 1 } else { hi = mid }
+    }
+    for pi in lo..all_props.len {
+      p := all_props[pi]
+      if p.node_id != node.id { break }
       if bytes.equal(p.key, date_field) || (date_val.len == 0 && ascii_equal_ci(p.key, date_field)) {
         date_val = bytes.trim(p.val_text)
       } else if ascii_equal_ci(p.key, "location") {

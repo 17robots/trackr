@@ -160,8 +160,12 @@ pub fn relay_valid_email(raw: str) bool {
 pub fn open_relay_store(arena: *mem.Arena, path: str) *RelayStore!io.IoErr {
   db := try sqlitedb.open(arena, path)
   _ = try orm.exec_sql(arena, &db, "PRAGMA journal_mode = WAL")
+  _ = try orm.exec_sql(arena, &db, "PRAGMA synchronous = NORMAL")
   _ = try orm.exec_sql(arena, &db, "PRAGMA foreign_keys = ON")
   _ = try orm.exec_sql(arena, &db, "PRAGMA busy_timeout = 5000")
+  _ = try orm.exec_sql(arena, &db, "PRAGMA cache_size = -2000")
+  _ = try orm.exec_sql(arena, &db, "PRAGMA temp_store = MEMORY")
+  _ = orm.exec_sql(arena, &db, "PRAGMA mmap_size = 0") catch 0
   _ = try orm.exec_sql(
     arena,
     &db,
@@ -198,6 +202,8 @@ pub fn open_relay_store(arena: *mem.Arena, path: str) *RelayStore!io.IoErr {
     &db,
     "CREATE INDEX IF NOT EXISTS idx_relay_deltas_vault_seq ON relay_deltas (vault_uid, seq)",
   )
+  _ = orm.exec_sql(arena, &db, "CREATE INDEX IF NOT EXISTS idx_relay_vaults_owner ON relay_vaults (owner_id)") catch 0
+  _ = orm.exec_sql(arena, &db, "CREATE INDEX IF NOT EXISTS idx_relay_sessions_account ON relay_sessions (account_id)") catch 0
   _ = try orm.exec_sql(
     arena,
     &db,

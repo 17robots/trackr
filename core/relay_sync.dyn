@@ -50,7 +50,6 @@ pub fn ensure_relay_sync_table(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
 }
 
 pub fn load_relay_sync_config(arena: *mem.Arena, eng: *const Engine) RelaySyncConfig {
-  _ = ensure_relay_sync_table(arena, &eng.db) catch {}
   rows := orm.query_sql<RelaySyncConfig>(
     arena,
     &eng.db,
@@ -103,7 +102,6 @@ pub fn update_relay_sync_progress(
   last_ok: i64,
   last_error: str,
 ) !io.IoErr {
-  try ensure_relay_sync_table(arena, &eng.db)
   if last_ok > 0 {
     _ = try orm.exec_sql(
       arena,

@@ -183,6 +183,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       setRuns([]);
       setSecrets([]);
     }
+    if (automations().length === 0) return;
     if (lastSeenRunId < 0) {
       await refreshRuns();
       return;

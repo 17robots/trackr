@@ -376,14 +376,14 @@ fn port_is_free(port: u16) bool {
 // Waits up to 15 seconds for the server to accept connections; fails early
 // if it exits (a vault it can't open, say).
 fn wait_until_listening(arena: *mem.Arena, child: *process.Child, port: u16) !io.IoErr {
-  for _ in 0..300 {
+  for _ in 0..1500 {
     status := try process.wait(child, true)
     if status.finished {
       tell(strings.format(arena, "trackr serve exited (code {}, signal {}); see the console for why", status.code, status.signal))
       fail .Unsupported
     }
     if accepts_connections(port) { return }
-    time.sleep(50 * time.Millisecond)
+    time.sleep(10 * time.Millisecond)
   }
   fail .WouldBlock
 }

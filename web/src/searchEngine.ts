@@ -50,17 +50,21 @@ export interface IndexedNodeEntry {
   propsFlatLow: string;
 }
 
-const bodyLowCache = new WeakMap<TrackrNode, string>();
+const BODY_LOW_CACHE_MAX = 250;
+const bodyLowCache = new Map<string, string>();
 
-/** Lazily lowercases a node's markdown body on demand so idle vaults don't duplicate all bodies in RAM. */
+/** Lazily lowercases a node's markdown body into a bounded LRU cache so memory stays capped after global searches. */
 function getBodyLow(node: TrackrNode): string {
   const body = node.body_md;
   if (!body) return "";
-  let low = bodyLowCache.get(node);
-  if (low === undefined) {
-    low = body.toLowerCase();
-    bodyLowCache.set(node, low);
+  const hit = bodyLowCache.get(body);
+  if (hit !== undefined) return hit;
+  const low = body.toLowerCase();
+  if (bodyLowCache.size >= BODY_LOW_CACHE_MAX) {
+    const first = bodyLowCache.keys().next().value;
+    if (first !== undefined) bodyLowCache.delete(first);
   }
+  bodyLowCache.set(body, low);
   return low;
 }
 
