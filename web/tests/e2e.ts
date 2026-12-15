@@ -9576,15 +9576,20 @@ async function run() {
       assert(spotlightState.stackBar === "Stack 2 / 2", `expected Stack 2 / 2 bar, got ${JSON.stringify(spotlightState)}`);
       assert(Boolean(spotlightState.propsText?.includes("Harbor")), `expected Location property rendered: ${JSON.stringify(spotlightState)}`);
 
-      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and Vertical toggle
+      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and Vertical toggle inside tucked-away Options popover
       await cdp.eval(`(() => {
         document.querySelectorAll('.chr-zoom-btn')[1]?.click();
         const stage = document.querySelector('.chr-stage');
         stage?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: 360, clientY: 200, bubbles: true, cancelable: true }));
-        const vertBtn = [...document.querySelectorAll('.chr-orient-seg button')].find(b => b.textContent?.trim() === 'Vertical');
-        vertBtn?.click();
+        // Orientation toggle is tucked away inside the Display Options popover (⚙)
+        document.querySelector('.chr-options-btn')?.click();
       })()`);
-      await cdp.eval(`new Promise(r => setTimeout(r, 150))`);
+      await cdp.eval(`(async () => {
+        await new Promise(r => setTimeout(r, 80));
+        const vertBtn = [...document.querySelectorAll('.chr-options-pop .chr-orient-seg button')].find(b => b.textContent?.trim() === 'Vertical');
+        vertBtn?.click();
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
 
       const afterZoomAndVert = (await cdp.eval(`(() => ({
         orient: document.querySelector('.chr-root')?.getAttribute('data-orientation'),

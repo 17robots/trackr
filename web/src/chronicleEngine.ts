@@ -17,6 +17,41 @@ export interface ParsedChroniclePoint {
   displayLabel: string;
 }
 
+export interface PreparedChronicleEntry {
+  node: TrackrNode;
+  coord: number;
+  /** Pixel offset from startPad at zoom = 1.0 (for horizontal & vertical base scales). */
+  baseOffsetH: number;
+  baseOffsetV: number;
+  dateLabel: string;
+  era: string;
+  index: number;
+  hasAxisValue: boolean;
+}
+
+export interface PreparedEraMeta {
+  rank: number;
+  min: number;
+  max: number;
+  label: string;
+  offset: number;
+}
+
+export interface PreparedChronicleData {
+  axisKind: ChronicleAxisKind;
+  axisPrefix: string;
+  effectiveScale: ChronicleScale;
+  entries: PreparedChronicleEntry[];
+  unscheduled: TrackrNode[];
+  minCoord: number;
+  maxCoord: number;
+  /** Base pixels per coordinate unit at zoom = 1.0 (for horizontal / vertical). */
+  basePxPerUnitH: number;
+  basePxPerUnitV: number;
+  eraMetas: PreparedEraMeta[];
+  summaryField?: string;
+}
+
 export interface ChronicleItem {
   node: TrackrNode;
   /** Normalized numeric coordinate along the axis (post multi-era offset). */
@@ -25,9 +60,9 @@ export interface ChronicleItem {
   dateLabel: string;
   /** Era label (from explicit eraField or parsed fantasy era). */
   era: string;
-  /** Plain-text documentary blurb (from summaryField or cleaned body_md). */
+  /** Plain-text documentary blurb (computed lazily for active item when using viewport layout). */
   excerpt: string;
-  /** Pixel position along the spine at current zoom (before viewport padding). */
+  /** Pixel position along the spine at current zoom (including startPad). */
   px: number;
   /** Sort order index (0..N-1). */
   index: number;
@@ -77,7 +112,7 @@ export interface ChronicleLayout {
   /** Normalized coordinate bounds. */
   minCoord: number;
   maxCoord: number;
-  /** Number of items lacking an axis value (if any, placed in unscheduled tray or appended). */
+  /** Items lacking an axis value (placed in unscheduled tray). */
   unscheduled: TrackrNode[];
 }
 
@@ -141,11 +176,7 @@ export function parseChronicleAxisValue(raw: unknown): ParsedChroniclePoint | nu
   if (raw === null || raw === undefined) return null;
   if (typeof raw === "number") {
     if (!Number.isFinite(raw)) return null;
-    return {
-      kind: "number",
-      value: raw,
-      displayLabel: String(raw),
-    };
+    return { kind: "number", value: raw, displayLabel: String(raw) };
   }
   if (typeof raw === "boolean") return null;
 
@@ -159,15 +190,9 @@ export function parseChronicleAxisValue(raw: unknown): ParsedChroniclePoint | nu
     const mo = Number(isoDay[2]);
     const da = Number(isoDay[3]);
     if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
-      const ms = Date.UTC(y, mo - 1, da);
-      // Date.UTC maps 0..99 to 1900..1999; restore exact year if < 100
-      const d = new Date(ms);
+      const d = new Date(Date.UTC(y, mo - 1, da));
       if (y >= 0 && y < 100) d.setUTCFullYear(y);
-      return {
-        kind: "date",
-        value: d.getTime(),
-        displayLabel: formatIsoDatePretty(d.getTime(), "day"),
-      };
+      return { kind: "date", value: d.getTime(), displayLabel: formatIsoDatePretty(d.getTime(), "day") };
     }
   }
   const isoMonth = s.match(/^(-?\d{1,6})-(\d{1,2})$/);
@@ -177,11 +202,7 @@ export function parseChronicleAxisValue(raw: unknown): ParsedChroniclePoint | nu
     if (mo >= 1 && mo <= 12) {
       const d = new Date(Date.UTC(y, mo - 1, 1));
       if (y >= 0 && y < 100) d.setUTCFullYear(y);
-      return {
-        kind: "date",
-        value: d.getTime(),
-        displayLabel: formatIsoDatePretty(d.getTime(), "month"),
-      };
+      return { kind: "date", value: d.getTime(), displayLabel: formatIsoDatePretty(d.getTime(), "month") };
     }
   }
 
@@ -189,49 +210,35 @@ export function parseChronicleAxisValue(raw: unknown): ParsedChroniclePoint | nu
   const slashDay = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
   if (slashDay) {
     const ms = Date.UTC(Number(slashDay[1]), Number(slashDay[2]) - 1, Number(slashDay[3]));
-    return {
-      kind: "date",
-      value: ms,
-      displayLabel: formatIsoDatePretty(ms, "day"),
-    };
+    return { kind: "date", value: ms, displayLabel: formatIsoDatePretty(ms, "day") };
   }
 
-  // 3. Historical BCE / BC / CE / AD year: "44 BC", "500 BCE", "1066 AD", "1492 CE"
+  // 3. Historical BCE / BC / CE / AD year
   const bceMatch = s.match(/^(\d+(?:\.\d+)?)\s*(BCE|BC|B\.C\.E\.|B\.C\.|CE|AD|C\.E\.|A\.D\.)$/i);
   if (bceMatch) {
     const num = Number(bceMatch[1]);
     const suffix = bceMatch[2].toUpperCase().replace(/\./g, "");
-    const signed = suffix.startsWith("B") ? -num : num;
-    return {
-      kind: "year",
-      value: signed,
-      displayLabel: s,
-    };
+    return { kind: "year", value: suffix.startsWith("B") ? -num : num, displayLabel: s };
   }
   const adPrefix = s.match(/^(AD|CE|A\.D\.|C\.E\.)\s*(\d+(?:\.\d+)?)$/i);
   if (adPrefix) {
-    return {
-      kind: "year",
-      value: Number(adPrefix[2]),
-      displayLabel: s,
-    };
+    return { kind: "year", value: Number(adPrefix[2]), displayLabel: s };
   }
 
-  // 4. Compact fantasy era: "1E 450", "4E 201", "3A 3019", "2E-120", "4E.201"
+  // 4. Compact fantasy era: "1E 450", "4E 201", "3A 3019"
   const compactEra = s.match(/^(\d{1,2})([EAea])[\s\-.,:]+(-?\d+(?:\.\d+)?)$/);
   if (compactEra) {
     const eraRank = Number(compactEra[1]);
-    const eraTag = `${eraRank}${compactEra[2].toUpperCase()}`;
     return {
       kind: "fantasy_era",
       eraRank,
-      eraLabel: eraTag,
+      eraLabel: `${eraRank}${compactEra[2].toUpperCase()}`,
       value: Number(compactEra[3]),
       displayLabel: s,
     };
   }
 
-  // 5. Named/numbered fantasy era: "Third Age 3019", "Age 2, Year 14", "Era 3: 102", "Act 2 · Scene 4"
+  // 5. Named/numbered fantasy era: "Third Age 3019", "Age 2, Year 14", "Act 2 · Scene 4"
   const wordEra = s.match(
     /^(zero|zeroth|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivx]+)\s+(age|era|epoch|cycle|act|book|part|arc)[\s,\-·:]+(?:(?:year|yr|y|day|scene|chapter|ch)\.?\s*)?(-?\d+(?:\.\d+)?)$/i,
   );
@@ -239,13 +246,7 @@ export function parseChronicleAxisValue(raw: unknown): ParsedChroniclePoint | nu
     const rank = ORDINAL_WORDS[wordEra[1].toLowerCase()];
     if (rank !== undefined) {
       const eraLabel = `${wordEra[1][0].toUpperCase()}${wordEra[1].slice(1)} ${wordEra[2][0].toUpperCase()}${wordEra[2].slice(1)}`;
-      return {
-        kind: "fantasy_era",
-        eraRank: rank,
-        eraLabel,
-        value: Number(wordEra[3]),
-        displayLabel: s,
-      };
+      return { kind: "fantasy_era", eraRank: rank, eraLabel, value: Number(wordEra[3]), displayLabel: s };
     }
   }
   const numEra = s.match(
@@ -254,51 +255,27 @@ export function parseChronicleAxisValue(raw: unknown): ParsedChroniclePoint | nu
   if (numEra) {
     const eraRank = Number(numEra[2]);
     const eraWord = numEra[1][0].toUpperCase() + numEra[1].slice(1).toLowerCase();
-    return {
-      kind: "fantasy_era",
-      eraRank,
-      eraLabel: `${eraWord} ${eraRank}`,
-      value: Number(numEra[3]),
-      displayLabel: s,
-    };
+    return { kind: "fantasy_era", eraRank, eraLabel: `${eraWord} ${eraRank}`, value: Number(numEra[3]), displayLabel: s };
   }
 
-  // 6. Plain signed number: "-500", "1969", "42.5"
+  // 6. Plain signed number
   if (/^-?\d+(?:\.\d+)?$/.test(s)) {
     const num = Number(s);
-    if (Number.isFinite(num)) {
-      return {
-        kind: "number",
-        value: num,
-        displayLabel: s,
-      };
-    }
+    if (Number.isFinite(num)) return { kind: "number", value: num, displayLabel: s };
   }
 
-  // 7. Natural English date: "Jul 20, 1969", "October 4, 1957"
+  // 7. Natural English date: "Jul 20, 1969"
   if (/^[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{3,4}$/.test(s)) {
     const ms = Date.parse(s + " UTC");
-    if (Number.isFinite(ms)) {
-      return {
-        kind: "date",
-        value: ms,
-        displayLabel: formatIsoDatePretty(ms, "day"),
-      };
-    }
+    if (Number.isFinite(ms)) return { kind: "date", value: ms, displayLabel: formatIsoDatePretty(ms, "day") };
   }
 
-  // 8. Prefixed number: "Year 1240", "Session 14", "Day 7", "Chapter 3", "Stardate 41153.7"
+  // 8. Prefixed number: "Session 14", "Day 7", "Year 1240"
   const prefixed = s.match(/^([A-Za-z][A-Za-z\s#.-]{0,18}?)\s*[:#\-]?\s*(-?\d+(?:\.\d+)?)$/);
   if (prefixed) {
-    const prefix = prefixed[1].trim();
     const num = Number(prefixed[2]);
     if (Number.isFinite(num)) {
-      return {
-        kind: "number",
-        value: num,
-        prefix,
-        displayLabel: s,
-      };
+      return { kind: "number", value: num, prefix: prefixed[1].trim(), displayLabel: s };
     }
   }
 
@@ -330,7 +307,6 @@ export function extractChronicleExcerpt(
       continue;
     }
     if (inFence || !t) continue;
-    // Skip leading heading that merely repeats the page title
     if (parts.length === 0 && t.startsWith("#")) {
       const heading = t.replace(/^#+\s*/, "").trim();
       if (heading.toLowerCase() === (node.title || "").trim().toLowerCase()) continue;
@@ -373,79 +349,75 @@ function formatNumericTick(val: number, kind: ChronicleAxisKind, prefix: string)
   return numStr;
 }
 
+/** Generate only the date ticks overlapping [winMinPx, winMaxPx] (O(visible) instead of O(zoom)). */
 function generateDateTicks(
   minMs: number,
   maxMs: number,
   coordToPx: (c: number) => number,
+  pxToCoord: (px: number) => number,
   minMajorPx: number,
+  winMinPx?: number,
+  winMaxPx?: number,
 ): ChronicleTick[] {
   const ticks: ChronicleTick[] = [];
   const pxPerMs = (coordToPx(maxMs) - coordToPx(minMs)) / Math.max(1, maxMs - minMs);
   const pxPerDay = pxPerMs * MS_PER_DAY;
   const pxPerYear = pxPerDay * 365.25;
 
-  const startD = new Date(minMs);
-  const endD = new Date(maxMs);
+  const visMinMs = winMinPx !== undefined ? Math.max(minMs, pxToCoord(winMinPx)) : minMs;
+  const visMaxMs = winMaxPx !== undefined ? Math.min(maxMs, pxToCoord(winMaxPx)) : maxMs;
+  if (visMaxMs < visMinMs) return ticks;
 
-  // Choose unit based on pixels per unit
+  const startD = new Date(visMinMs);
+  const endD = new Date(visMaxMs);
+
   if (pxPerYear < minMajorPx * 0.9) {
-    // Multi-year / decade / century ticks
     const yearsPerTick = niceStep(minMajorPx / Math.max(pxPerYear, 1e-9));
     const minorYears = yearsPerTick >= 10 ? yearsPerTick / 5 : Math.max(1, yearsPerTick / 2);
     const firstYear = Math.floor(startD.getUTCFullYear() / minorYears) * minorYears;
     const lastYear = endD.getUTCFullYear() + yearsPerTick;
     let guard = 0;
-    for (let y = firstYear; y <= lastYear && guard < 600; y += minorYears, guard++) {
+    for (let y = firstYear; y <= lastYear && guard < 240; y += minorYears, guard++) {
       const d = new Date(Date.UTC(Math.round(y), 0, 1));
       if (y >= 0 && y < 100) d.setUTCFullYear(Math.round(y));
       const ms = d.getTime();
       if (ms < minMs - yearsPerTick * 365 * MS_PER_DAY || ms > maxMs + yearsPerTick * 365 * MS_PER_DAY) continue;
       const isMajor = Math.abs(y / yearsPerTick - Math.round(y / yearsPerTick)) < 1e-6;
-      ticks.push({
-        px: coordToPx(ms),
-        label: isMajor ? String(Math.round(y)) : "",
-        major: isMajor,
-      });
+      ticks.push({ px: coordToPx(ms), label: isMajor ? String(Math.round(y)) : "", major: isMajor });
     }
     return ticks;
   }
 
   if (pxPerDay * 30 < minMajorPx * 0.9) {
-    // Year major, quarter/month minor
     const stepMonths = pxPerDay * 90 >= minMajorPx * 0.6 ? 3 : 6;
     const firstYear = startD.getUTCFullYear();
     const lastYear = endD.getUTCFullYear() + 1;
     let guard = 0;
-    for (let y = firstYear; y <= lastYear && guard < 500; y++) {
+    for (let y = firstYear; y <= lastYear && guard < 240; y++) {
       for (let m = 0; m < 12; m += stepMonths) {
         guard++;
         const d = new Date(Date.UTC(y, m, 1));
         if (y >= 0 && y < 100) d.setUTCFullYear(y);
         const ms = d.getTime();
-        if (ms < minMs - 90 * MS_PER_DAY || ms > maxMs + 90 * MS_PER_DAY) continue;
+        if (ms < visMinMs - 95 * MS_PER_DAY || ms > visMaxMs + 95 * MS_PER_DAY) continue;
         const isMajor = m === 0;
-        ticks.push({
-          px: coordToPx(ms),
-          label: isMajor ? String(y) : "",
-          major: isMajor,
-        });
+        ticks.push({ px: coordToPx(ms), label: isMajor ? String(y) : "", major: isMajor });
       }
     }
     return ticks;
   }
 
   if (pxPerDay * 7 < minMajorPx * 0.9) {
-    // Month major, week-ish minor
     let y = startD.getUTCFullYear();
     let m = startD.getUTCMonth();
     let guard = 0;
-    while (guard < 500) {
+    while (guard < 240) {
       guard++;
       const d = new Date(Date.UTC(y, m, 1));
       if (y >= 0 && y < 100) d.setUTCFullYear(y);
       const ms = d.getTime();
-      if (ms > maxMs + 32 * MS_PER_DAY) break;
-      if (ms >= minMs - 32 * MS_PER_DAY) {
+      if (ms > visMaxMs + 32 * MS_PER_DAY) break;
+      if (ms >= visMinMs - 32 * MS_PER_DAY) {
         ticks.push({
           px: coordToPx(ms),
           label: m === 0 ? `${SHORT_MONTHS[m]} ${y}` : SHORT_MONTHS[m],
@@ -456,63 +428,39 @@ function generateDateTicks(
         ticks.push({ px: coordToPx(mid.getTime()), label: "", major: false });
       }
       m++;
-      if (m >= 12) {
-        m = 0;
-        y++;
-      }
+      if (m >= 12) { m = 0; y++; }
     }
     return ticks;
   }
 
-  // Day-level ticks
   const dayStep = Math.max(1, Math.round(niceStep(minMajorPx / Math.max(pxPerDay, 1e-6))));
-  const startDayMs = Math.floor(minMs / MS_PER_DAY) * MS_PER_DAY;
+  const startDayMs = Math.floor(visMinMs / MS_PER_DAY) * MS_PER_DAY;
   let guard = 0;
-  for (let ms = startDayMs; ms <= maxMs + dayStep * MS_PER_DAY && guard < 600; ms += MS_PER_DAY, guard++) {
-    const dayIdx = Math.round((ms - startDayMs) / MS_PER_DAY);
-    const isMajor = dayIdx % dayStep === 0;
+  for (let ms = startDayMs; ms <= visMaxMs + dayStep * MS_PER_DAY && guard < 240; ms += MS_PER_DAY, guard++) {
+    const dayIdx = Math.round((ms - Math.floor(minMs / MS_PER_DAY) * MS_PER_DAY) / MS_PER_DAY);
+    const isMajor = ((dayIdx % dayStep) + dayStep) % dayStep === 0;
     if (!isMajor && pxPerDay < 10) continue;
-    ticks.push({
-      px: coordToPx(ms),
-      label: isMajor ? formatIsoDatePretty(ms, "day") : "",
-      major: isMajor,
-    });
+    ticks.push({ px: coordToPx(ms), label: isMajor ? formatIsoDatePretty(ms, "day") : "", major: isMajor });
   }
   return ticks;
 }
 
-export interface ChronicleLayoutOptions {
+export interface PrepareChronicleOptions {
   nodes: TrackrNode[];
   dateField?: string;
   labelField?: string;
   eraField?: string;
   summaryField?: string;
   scale: ChronicleScale;
-  orientation: ChronicleOrientation;
-  zoom: number;
-  viewportSpan: number;
-  /** Optional custom value accessor (handles computed/formula fields & built-in fields). */
   readField?: (node: TrackrNode, field: string) => unknown;
 }
 
-export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleLayout {
-  const {
-    nodes,
-    dateField,
-    labelField,
-    eraField,
-    summaryField,
-    scale,
-    orientation,
-    zoom,
-    viewportSpan,
-    readField,
-  } = opts;
-
-  const isH = orientation === "horizontal";
-  const clampedZoom = Math.max(0.15, Math.min(25, zoom));
-  const startPad = Math.max(200, Math.round(viewportSpan * 0.5));
-  const endPad = startPad;
+/**
+ * Stage 1 (cached across zoom/scroll/resize): parses dates/fantasy eras, resolves multi-era offsets,
+ * sorts chronologically, and precomputes zoom=1 base offsets. Never runs markdown regexes on bodies.
+ */
+export function prepareChronicleData(opts: PrepareChronicleOptions): PreparedChronicleData {
+  const { nodes, dateField, labelField, eraField, summaryField, scale, readField } = opts;
 
   const getVal = (n: TrackrNode, field: string): unknown => {
     if (!field) return undefined;
@@ -522,14 +470,7 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     return n.props?.[field];
   };
 
-  const parsedRows: {
-    node: TrackrNode;
-    parsed: ParsedChroniclePoint | null;
-    rawAxisStr: string;
-    explicitLabel: string;
-    explicitEra: string;
-    originalIndex: number;
-  }[] = nodes.map((node, originalIndex) => {
+  const parsedRows = nodes.map((node, originalIndex) => {
     const rawAxis = dateField ? getVal(node, dateField) : undefined;
     const rawAxisStr =
       rawAxis !== undefined && rawAxis !== null && rawAxis !== "" ? String(rawAxis).trim() : "";
@@ -543,7 +484,6 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     return { node, parsed, rawAxisStr, explicitLabel, explicitEra, originalIndex };
   });
 
-  // Determine dominant axis kind among parseable rows
   const counts: Record<ChronicleAxisKind, number> = {
     date: 0,
     year: 0,
@@ -568,15 +508,15 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     else axisKind = "number";
   }
 
-  // Handle multi-era fantasy offsets so "2E 40" lands cleanly after "1E 500"
-  const eraMeta = new Map<number, { min: number; max: number; label: string; offset: number }>();
+  const eraMetaMap = new Map<number, PreparedEraMeta>();
   if (axisKind === "fantasy_era") {
     for (const r of parsedRows) {
       if (r.parsed && r.parsed.kind === "fantasy_era" && r.parsed.eraRank !== undefined) {
         const rank = r.parsed.eraRank;
-        const cur = eraMeta.get(rank);
+        const cur = eraMetaMap.get(rank);
         if (!cur) {
-          eraMeta.set(rank, {
+          eraMetaMap.set(rank, {
+            rank,
             min: r.parsed.value,
             max: r.parsed.value,
             label: r.parsed.eraLabel || `Era ${rank}`,
@@ -588,14 +528,13 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
         }
       }
     }
-    const ranks = [...eraMeta.keys()].sort((a, b) => a - b);
+    const ranks = [...eraMetaMap.keys()].sort((a, b) => a - b);
     let cursor = 0;
-    for (let i = 0; i < ranks.length; i++) {
-      const m = eraMeta.get(ranks[i])!;
+    for (const rk of ranks) {
+      const m = eraMetaMap.get(rk)!;
       const span = Math.max(10, m.max - m.min);
       m.offset = cursor - m.min;
-      const gap = Math.max(15, Math.round(span * 0.25));
-      cursor += span + gap;
+      cursor += span + Math.max(15, Math.round(span * 0.25));
     }
   }
 
@@ -604,43 +543,34 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     coord: number;
     dateLabel: string;
     era: string;
-    excerpt: string;
     originalIndex: number;
     hasAxisValue: boolean;
   }[] = [];
   const unscheduled: TrackrNode[] = [];
 
   for (const r of parsedRows) {
-    const excerpt = extractChronicleExcerpt(r.node, summaryField);
     if (axisKind === "ordinal" || !dateField) {
       scheduled.push({
         node: r.node,
         coord: r.originalIndex,
         dateLabel: r.explicitLabel || r.rawAxisStr || `#${r.originalIndex + 1}`,
         era: r.explicitEra,
-        excerpt,
         originalIndex: r.originalIndex,
         hasAxisValue: Boolean(r.rawAxisStr || r.explicitLabel),
       });
       continue;
     }
-
     if (!r.parsed) {
-      // Unparseable / empty axis value: if we're in even mode and it has a text label, keep it in order;
-      // otherwise put in unscheduled tray so it doesn't distort the proportional scale.
-      if (scale === "even" || r.rawAxisStr) {
-        if (r.rawAxisStr && scale === "even") {
-          scheduled.push({
-            node: r.node,
-            coord: r.originalIndex,
-            dateLabel: r.explicitLabel || r.rawAxisStr,
-            era: r.explicitEra,
-            excerpt,
-            originalIndex: r.originalIndex,
-            hasAxisValue: true,
-          });
-          continue;
-        }
+      if (r.rawAxisStr && scale === "even") {
+        scheduled.push({
+          node: r.node,
+          coord: r.originalIndex,
+          dateLabel: r.explicitLabel || r.rawAxisStr,
+          era: r.explicitEra,
+          originalIndex: r.originalIndex,
+          hasAxisValue: true,
+        });
+        continue;
       }
       unscheduled.push(r.node);
       continue;
@@ -650,14 +580,13 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     let parsedEra = "";
     if (axisKind === "fantasy_era") {
       if (r.parsed.kind === "fantasy_era" && r.parsed.eraRank !== undefined) {
-        const m = eraMeta.get(r.parsed.eraRank);
+        const m = eraMetaMap.get(r.parsed.eraRank);
         if (m) {
           coord = r.parsed.value + m.offset;
           parsedEra = m.label;
         }
       }
     } else if (axisKind === "date" && r.parsed.kind !== "date") {
-      // Allow plain year numbers mixed into a date collection
       const y = Math.round(r.parsed.value);
       const d = new Date(Date.UTC(y, 0, 1));
       if (y >= 0 && y < 100) d.setUTCFullYear(y);
@@ -671,13 +600,11 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
       coord,
       dateLabel: r.explicitLabel || r.parsed.displayLabel || r.rawAxisStr,
       era: r.explicitEra || parsedEra,
-      excerpt,
       originalIndex: r.originalIndex,
       hasAxisValue: true,
     });
   }
 
-  // If proportional axis had zero scheduled items (e.g., none have dates yet), fall back to all nodes evenly
   const effectiveScale: ChronicleScale =
     scheduled.length === 0 || axisKind === "ordinal" ? "even" : scale;
   if (scheduled.length === 0 && unscheduled.length > 0) {
@@ -687,7 +614,6 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
         coord: idx,
         dateLabel: `#${idx + 1}`,
         era: eraField ? String(getVal(node, eraField) ?? "").trim() : "",
-        excerpt: extractChronicleExcerpt(node, summaryField),
         originalIndex: idx,
         hasAxisValue: false,
       });
@@ -695,58 +621,112 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     unscheduled.length = 0;
   }
 
-  // Sort chronologically (stable tie-breaker by originalIndex)
   scheduled.sort((a, b) => (a.coord !== b.coord ? a.coord - b.coord : a.originalIndex - b.originalIndex));
 
-  // Compute coordinate span and base pixel density so zoom=1.0 frames nicely at any scale
-  const baseStep = isH ? 190 : 148;
   let minCoord = 0;
   let maxCoord = Math.max(1, scheduled.length - 1);
-  let pxPerUnit = baseStep * clampedZoom;
+  let basePxPerUnitH = 190;
+  let basePxPerUnitV = 148;
 
   if (effectiveScale === "proportional" && scheduled.length >= 2) {
     minCoord = scheduled[0].coord;
     maxCoord = scheduled[scheduled.length - 1].coord;
     const rawSpan = maxCoord - minCoord;
     if (rawSpan > 0) {
-      // At zoom = 1.0, target an intuitive documentary spread proportional to item count (clamped cleanly)
-      const targetBaseTrack = Math.max(
-        isH ? 520 : 420,
-        Math.min(isH ? 2400 : 1900, scheduled.length * (isH ? 175 : 135)),
-      );
-      pxPerUnit = (targetBaseTrack / rawSpan) * clampedZoom;
+      const targetH = Math.max(520, Math.min(2400, scheduled.length * 175));
+      const targetV = Math.max(420, Math.min(1900, scheduled.length * 135));
+      basePxPerUnitH = targetH / rawSpan;
+      basePxPerUnitV = targetV / rawSpan;
     } else {
-      // All events share the exact same date/coord — center them at one point so they form one clean stack!
-      pxPerUnit = 1;
+      basePxPerUnitH = 1;
+      basePxPerUnitV = 1;
     }
   } else if (effectiveScale === "proportional" && scheduled.length === 1) {
     minCoord = scheduled[0].coord;
     maxCoord = scheduled[0].coord;
-    pxPerUnit = 1;
+    basePxPerUnitH = 1;
+    basePxPerUnitV = 1;
   }
 
-  const coordToPx = (coord: number): number => {
-    if (effectiveScale === "even") {
-      return startPad + coord * pxPerUnit;
-    }
-    return startPad + (coord - minCoord) * pxPerUnit;
-  };
-
-  const items: ChronicleItem[] = scheduled.map((s, index) => {
-    const px = effectiveScale === "even" ? startPad + index * pxPerUnit : coordToPx(s.coord);
+  const entries: PreparedChronicleEntry[] = scheduled.map((s, index) => {
+    const coord = effectiveScale === "even" ? index : s.coord;
+    const delta = effectiveScale === "even" ? index : s.coord - minCoord;
     return {
       node: s.node,
-      coord: effectiveScale === "even" ? index : s.coord,
+      coord,
+      baseOffsetH: delta * basePxPerUnitH,
+      baseOffsetV: delta * basePxPerUnitV,
       dateLabel: s.dateLabel,
       era: s.era,
-      excerpt: s.excerpt,
-      px,
       index,
       hasAxisValue: s.hasAxisValue,
     };
   });
 
-  // Build automatic minimized stacks when items collide within minGapPx
+  const eraMetas = [...eraMetaMap.values()].sort((a, b) => a.rank - b.rank);
+
+  return {
+    axisKind,
+    axisPrefix,
+    effectiveScale,
+    entries,
+    unscheduled,
+    minCoord,
+    maxCoord,
+    basePxPerUnitH,
+    basePxPerUnitV,
+    eraMetas,
+    summaryField,
+  };
+}
+
+export interface ViewportLayoutOptions {
+  orientation: ChronicleOrientation;
+  zoom: number;
+  viewportSpan: number;
+  /** Optional visible scroll window for O(visible) tick generation. */
+  winMinPx?: number;
+  winMaxPx?: number;
+  /** Set true to eagerly populate item.excerpt (default false for fast zooming). */
+  eagerExcerpts?: boolean;
+}
+
+/**
+ * Stage 2 (ultra-fast pure arithmetic per zoom/orientation): computes pixel coordinates, clusters,
+ * era bands, and windowed ticks from PreparedChronicleData without re-parsing dates or markdown.
+ */
+export function layoutChronicleViewport(
+  data: PreparedChronicleData,
+  opts: ViewportLayoutOptions,
+): ChronicleLayout {
+  const { orientation, zoom, viewportSpan, winMinPx, winMaxPx, eagerExcerpts } = opts;
+  const isH = orientation === "horizontal";
+  const clampedZoom = Math.max(0.15, Math.min(25, zoom));
+  const startPad = Math.max(200, Math.round(viewportSpan * 0.5));
+  const endPad = startPad;
+  const pxPerUnit = (isH ? data.basePxPerUnitH : data.basePxPerUnitV) * clampedZoom;
+
+  const coordToPx = (coord: number): number =>
+    data.effectiveScale === "even"
+      ? startPad + coord * pxPerUnit
+      : startPad + (coord - data.minCoord) * pxPerUnit;
+
+  const pxToCoord = (px: number): number =>
+    data.effectiveScale === "even"
+      ? (px - startPad) / Math.max(pxPerUnit, 1e-9)
+      : data.minCoord + (px - startPad) / Math.max(pxPerUnit, 1e-9);
+
+  const items: ChronicleItem[] = data.entries.map((e) => ({
+    node: e.node,
+    coord: e.coord,
+    dateLabel: e.dateLabel,
+    era: e.era,
+    excerpt: eagerExcerpts ? extractChronicleExcerpt(e.node, data.summaryField) : "",
+    px: startPad + (isH ? e.baseOffsetH : e.baseOffsetV) * clampedZoom,
+    index: e.index,
+    hasAxisValue: e.hasAxisValue,
+  }));
+
   const minGapPx = isH ? 96 : 74;
   const clusters: ChronicleCluster[] = [];
   for (const item of items) {
@@ -766,7 +746,6 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     }
   }
 
-  // Finalize cluster centroids and range labels
   for (const c of clusters) {
     if (c.items.length > 1) {
       let sum = 0;
@@ -779,35 +758,32 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     }
   }
 
-  // Generate graduated axis ticks
+  // Generate ticks only inside the visible scroll window when provided
   let ticks: ChronicleTick[] = [];
-  const contentSpanPx =
-    items.length >= 2 ? items[items.length - 1].px - items[0].px : 0;
+  const contentSpanPx = items.length >= 2 ? items[items.length - 1].px - items[0].px : 0;
 
-  if (effectiveScale === "proportional" && contentSpanPx > 10 && maxCoord > minCoord) {
+  if (data.effectiveScale === "proportional" && contentSpanPx > 10 && data.maxCoord > data.minCoord) {
     const minMajorPx = isH ? 90 : 72;
-    if (axisKind === "date") {
-      ticks = generateDateTicks(minCoord, maxCoord, coordToPx, minMajorPx);
-    } else if (axisKind === "fantasy_era" && eraMeta.size > 0) {
-      const ranks = [...eraMeta.keys()].sort((a, b) => a - b);
-      for (const rank of ranks) {
-        const m = eraMeta.get(rank)!;
-        const eraStartCoord = m.min + m.offset;
-        const eraEndCoord = m.max + m.offset;
-        const eraPxSpan = (eraEndCoord - eraStartCoord) * pxPerUnit;
+    if (data.axisKind === "date") {
+      ticks = generateDateTicks(data.minCoord, data.maxCoord, coordToPx, pxToCoord, minMajorPx, winMinPx, winMaxPx);
+    } else if (data.axisKind === "fantasy_era" && data.eraMetas.length > 0) {
+      for (const m of data.eraMetas) {
+        const eraStartPx = coordToPx(m.min + m.offset);
+        const eraEndPx = coordToPx(m.max + m.offset);
+        if (winMinPx !== undefined && eraEndPx < winMinPx) continue;
+        if (winMaxPx !== undefined && eraStartPx > winMaxPx) continue;
+        const eraPxSpan = eraEndPx - eraStartPx;
         if (eraPxSpan < 20) {
-          ticks.push({
-            px: coordToPx(eraStartCoord),
-            label: `${m.label} ${Math.round(m.min)}`,
-            major: true,
-          });
+          ticks.push({ px: eraStartPx, label: `${m.label} ${Math.round(m.min)}`, major: true });
           continue;
         }
         const majorStep = niceStep(minMajorPx / Math.max(pxPerUnit, 1e-9));
         const minorStep = majorStep / 2;
-        const startVal = Math.floor(m.min / minorStep) * minorStep;
+        const visMinV = winMinPx !== undefined ? Math.max(m.min, pxToCoord(winMinPx) - m.offset) : m.min;
+        const visMaxV = winMaxPx !== undefined ? Math.min(m.max, pxToCoord(winMaxPx) - m.offset) : m.max;
+        const startVal = Math.floor(visMinV / minorStep) * minorStep;
         let guard = 0;
-        for (let v = startVal; v <= m.max + majorStep * 0.5 && guard < 200; v += minorStep, guard++) {
+        for (let v = startVal; v <= visMaxV + majorStep * 0.5 && guard < 180; v += minorStep, guard++) {
           const isMaj = Math.abs(v / majorStep - Math.round(v / majorStep)) < 1e-6;
           ticks.push({
             px: coordToPx(v + m.offset),
@@ -819,27 +795,27 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     } else {
       const majorStep = niceStep(minMajorPx / Math.max(pxPerUnit, 1e-9));
       const minorStep = majorStep / 2;
-      const first = Math.floor(minCoord / minorStep) * minorStep;
-      const last = maxCoord + majorStep * 0.5;
+      const visMinC = winMinPx !== undefined ? Math.max(data.minCoord, pxToCoord(winMinPx)) : data.minCoord;
+      const visMaxC = winMaxPx !== undefined ? Math.min(data.maxCoord, pxToCoord(winMaxPx)) : data.maxCoord;
+      const first = Math.floor(visMinC / minorStep) * minorStep;
       let guard = 0;
-      for (let v = first; v <= last && guard < 500; v += minorStep, guard++) {
+      for (let v = first; v <= visMaxC + majorStep * 0.5 && guard < 240; v += minorStep, guard++) {
         const isMaj = Math.abs(v / majorStep - Math.round(v / majorStep)) < 1e-6;
         ticks.push({
           px: coordToPx(v),
-          label: isMaj ? formatNumericTick(v, axisKind, axisPrefix) : "",
+          label: isMaj ? formatNumericTick(v, data.axisKind, data.axisPrefix) : "",
           major: isMaj,
         });
       }
     }
-  } else if (effectiveScale === "even" && items.length > 0) {
-    ticks = items.map((it) => ({
-      px: it.px,
-      label: "",
-      major: false,
-    }));
+  } else if (data.effectiveScale === "even" && items.length > 0) {
+    for (const it of items) {
+      if (winMinPx !== undefined && it.px < winMinPx) continue;
+      if (winMaxPx !== undefined && it.px > winMaxPx) break;
+      ticks.push({ px: it.px, label: "", major: false });
+    }
   }
 
-  // Compute contiguous Era bands
   const eraBands: ChronicleEraBand[] = [];
   const seenEras = new Map<string, number>();
   for (const it of items) {
@@ -861,7 +837,6 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
       });
     }
   }
-  // Prevent adjacent era bands from overlapping visually
   for (let i = 1; i < eraBands.length; i++) {
     if (eraBands[i].startPx < eraBands[i - 1].endPx + 8) {
       const mid = (eraBands[i - 1].endPx + eraBands[i].startPx) / 2;
@@ -874,8 +849,8 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
   const trackLength = Math.max(viewportSpan + 120, Math.ceil(lastPx + endPad));
 
   return {
-    axisKind,
-    axisPrefix,
+    axisKind: data.axisKind,
+    axisPrefix: data.axisPrefix,
     items,
     clusters,
     ticks,
@@ -883,8 +858,43 @@ export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleL
     trackLength,
     startPad,
     pxPerUnit,
-    minCoord,
-    maxCoord,
-    unscheduled,
+    minCoord: data.minCoord,
+    maxCoord: data.maxCoord,
+    unscheduled: data.unscheduled,
   };
+}
+
+/** Binary search for the cluster closest to targetPx (O(log N) for smooth 120Hz scrolling). */
+export function findNearestCluster(clusters: ChronicleCluster[], targetPx: number): ChronicleCluster | null {
+  const n = clusters.length;
+  if (n === 0) return null;
+  if (n === 1) return clusters[0];
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (clusters[mid].px < targetPx) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(clusters[lo - 1].px - targetPx) <= Math.abs(clusters[lo].px - targetPx)) {
+    return clusters[lo - 1];
+  }
+  return clusters[lo];
+}
+
+export interface ChronicleLayoutOptions extends PrepareChronicleOptions {
+  orientation: ChronicleOrientation;
+  zoom: number;
+  viewportSpan: number;
+}
+
+/** Convenience wrapper combining Stage 1 + Stage 2 (used by unit tests & simple callers). */
+export function computeChronicleLayout(opts: ChronicleLayoutOptions): ChronicleLayout {
+  const prepared = prepareChronicleData(opts);
+  return layoutChronicleViewport(prepared, {
+    orientation: opts.orientation,
+    zoom: opts.zoom,
+    viewportSpan: opts.viewportSpan,
+    eagerExcerpts: true,
+  });
 }

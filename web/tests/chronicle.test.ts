@@ -3,7 +3,10 @@ import type { TrackrNode } from "../src/api/types";
 import {
   computeChronicleLayout,
   extractChronicleExcerpt,
+  findNearestCluster,
+  layoutChronicleViewport,
   parseChronicleAxisValue,
+  prepareChronicleData,
 } from "../src/chronicleEngine";
 
 function makeNode(
@@ -161,5 +164,34 @@ describe("chronicleEngine", () => {
       "Summary",
     );
     expect(customSummary).toBe("Short chronicle blurb.");
+  });
+
+  test("prepareChronicleData + windowed layoutChronicleViewport + O(log N) findNearestCluster", () => {
+    const nodes = Array.from({ length: 100 }, (_, i) =>
+      makeNode(i + 1, `Year ${1900 + i * 2}`, { Year: 1900 + i * 2 }),
+    );
+    const prepared = prepareChronicleData({
+      nodes,
+      dateField: "Year",
+      scale: "proportional",
+    });
+    const full = layoutChronicleViewport(prepared, {
+      orientation: "horizontal",
+      zoom: 8,
+      viewportSpan: 800,
+    });
+    const windowed = layoutChronicleViewport(prepared, {
+      orientation: "horizontal",
+      zoom: 8,
+      viewportSpan: 800,
+      winMinPx: 2000,
+      winMaxPx: 3200,
+    });
+    expect(windowed.ticks.length).toBeLessThan(full.ticks.length);
+    expect(windowed.ticks.length).toBeGreaterThan(0);
+    // Binary search matches exact nearest cluster
+    const target = full.clusters[42];
+    const hit = findNearestCluster(full.clusters, target.px + 2);
+    expect(hit?.id).toBe(target.id);
   });
 });

@@ -2259,27 +2259,35 @@
 
   /* Chronicle View mobile layout: single left-anchored spine with full-width spotlight cards */
   .chr-toolbar {
-    padding: 8px 10px;
+    padding: 7px 10px;
     gap: 6px;
+    flex-wrap: nowrap;
+  }
+  .chr-tb-left {
+    flex: 1;
+    min-width: 0;
   }
   .chr-tb-right {
     margin-left: 0;
-    width: 100%;
-    justify-content: space-between;
+    flex-shrink: 0;
   }
   .chr-search-wrap {
     flex: 1;
+    min-width: 0;
   }
   .chr-search-input {
     width: 100% !important;
   }
   .chr-search-dropdown {
     left: 0;
-    right: 0;
-    width: auto;
+    width: min(300px, calc(100vw - 24px));
   }
   .chr-stage.vert {
     height: 540px;
+  }
+  :is(.expanded-block, .notion-db-block.fullpage) .chr-stage.vert {
+    height: auto;
+    min-height: 360px;
   }
   .chr-stage.vert .chr-spine-v,
   .chr-stage.vert .chr-tick-v {

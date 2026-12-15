@@ -15,13 +15,18 @@ import type {
   TrackrNode,
 } from "./api";
 import {
-  computeChronicleLayout,
+  extractChronicleExcerpt,
+  findNearestCluster,
+  layoutChronicleViewport,
+  prepareChronicleData,
   type ChronicleCluster,
   type ChronicleItem,
 } from "./chronicleEngine";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 25;
+const WINDOW_OVERSCAN_PX = 480;
+const WINDOW_RECENTER_THRESHOLD_PX = 180;
 
 const ERA_PALETTE = [
   "#3b82f6",
@@ -62,7 +67,7 @@ export interface ChronicleViewProps {
   eraField?: string;
   /** Optional summary / description property name (falls back to page body_md). */
   summaryField?: string;
-  /** Available column names for quick axis picker in toolbar. */
+  /** Available column names for quick axis picker in options popover. */
   allColumns: string[];
   /** Currently visible columns from the collection's Properties popover. */
   visibleCols: string[];
@@ -81,7 +86,7 @@ export interface ChronicleViewProps {
   readField?: (node: TrackrNode, field: string) => unknown;
   /** Render a live property chip/cell inside the spotlight card. */
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
-  /** Render a compact badge for inactive/stacked preview. */
+  /** Render a compact badge for inactive preview. */
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   onOpenNode: (node: TrackrNode) => void;
   onQuickCreate?: (title: string) => Promise<void>;
@@ -98,7 +103,7 @@ export function ChronicleView(props: ChronicleViewProps) {
   let searchInputRef: HTMLInputElement | undefined;
 
   const [viewportWidth, setViewportWidth] = createSignal(720);
-  const [viewportHeight, setViewportHeight] = createSignal(460);
+  const [viewportHeight, setViewportHeight] = createSignal(480);
   const [userOverrodeMobileOrient, setUserOverrodeMobileOrient] = createSignal(false);
 
   // Mobile defaults cleanly to vertical unless the user explicitly toggles orientation
@@ -113,12 +118,16 @@ export function ChronicleView(props: ChronicleViewProps) {
 
   // Diagram-style continuous zoom (0.15x .. 25x)
   const [zoom, setZoom] = createSignal(1);
-  // Active spotlighted single event (or explicitly expanded item inside a stack)
+  // Windowed scroll anchor (updates coarsely every >= 180px so virtualization stays cheap)
+  const [windowAnchorPx, setWindowAnchorPx] = createSignal(0);
+  // Active spotlighted single event (or currently tracked event)
   const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
   // When a minimized stack is explicitly expanded/selected (by click, search, or stepping)
   const [expandedStackNodeId, setExpandedStackNodeId] = createSignal<number | null>(null);
   // Stack dropdown popover open for a cluster id
   const [openStackPickerId, setOpenStackPickerId] = createSignal<string | null>(null);
+  // Tucked-away display options popover (Horizontal/Vertical, Scale/Even, Axis field)
+  const [optionsOpen, setOptionsOpen] = createSignal(false);
   // Inline jump-search
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchOpen, setSearchOpen] = createSignal(false);
@@ -132,22 +141,42 @@ export function ChronicleView(props: ChronicleViewProps) {
   let suppressTimer: ReturnType<typeof setTimeout> | null = null;
   let didInitialCenter = false;
 
+  // RAF coalescing for smooth 60–120fps scroll & diagram wheel zoom
+  let scrollRafId = 0;
+  let wheelRafId = 0;
+  let pendingWheelFactor = 1;
+  let pendingWheelX = 0;
+  let pendingWheelY = 0;
+
   const viewportSpan = createMemo(() =>
     isHorizontal() ? viewportWidth() : viewportHeight(),
   );
 
-  const layout = createMemo(() =>
-    computeChronicleLayout({
+  // Stage 1 (cached across zoom/scroll/resize): parses dates/fantasy eras & sorts ONCE
+  const prepared = createMemo(() =>
+    prepareChronicleData({
       nodes: props.nodes,
       dateField: props.dateField,
       labelField: props.labelField,
       eraField: props.eraField,
       summaryField: props.summaryField,
       scale: props.scale,
+      readField: props.readField,
+    }),
+  );
+
+  const visibleWinMin = () => Math.max(0, windowAnchorPx() - WINDOW_OVERSCAN_PX);
+  const visibleWinMax = () => windowAnchorPx() + viewportSpan() + WINDOW_OVERSCAN_PX;
+
+  // Stage 2 (pure arithmetic + windowed ticks): microsecond updates during zoom
+  const layout = createMemo(() =>
+    layoutChronicleViewport(prepared(), {
       orientation: effectiveOrientation(),
       zoom: zoom(),
       viewportSpan: viewportSpan(),
-      readField: props.readField,
+      winMinPx: visibleWinMin(),
+      winMaxPx: visibleWinMax(),
+      eagerExcerpts: false,
     }),
   );
 
@@ -165,6 +194,37 @@ export function ChronicleView(props: ChronicleViewProps) {
     return map;
   });
 
+  // Virtualized branches: only mount clusters inside the visible scroll window (+ active/open cluster)
+  const visibleClusters = createMemo(() => {
+    const all = layout().clusters;
+    if (all.length <= 24) return all;
+    const minPx = visibleWinMin();
+    const maxPx = visibleWinMax();
+    const activeId = focusedNodeId();
+    const expId = expandedStackNodeId();
+    const pickerId = openStackPickerId();
+    const out: ChronicleCluster[] = [];
+    for (const c of all) {
+      if (
+        (c.px >= minPx && c.px <= maxPx) ||
+        c.id === pickerId ||
+        (activeId !== null && c.items.some((it) => it.node.id === activeId)) ||
+        (expId !== null && c.items.some((it) => it.node.id === expId))
+      ) {
+        out.push(c);
+      }
+    }
+    return out;
+  });
+
+  const visibleEraBands = createMemo(() => {
+    const all = layout().eraBands;
+    if (all.length <= 16) return all;
+    const minPx = visibleWinMin();
+    const maxPx = visibleWinMax();
+    return all.filter((b) => b.endPx >= minPx && b.startPx <= maxPx);
+  });
+
   const activeItem = createMemo<ChronicleItem | null>(() => {
     const id = focusedNodeId();
     if (id !== null) {
@@ -173,6 +233,19 @@ export function ChronicleView(props: ChronicleViewProps) {
     }
     return layout().items[0] ?? null;
   });
+
+  // Lazy excerpt: only strips markdown for the SINGLE currently spotlighted node!
+  const excerptCache = new Map<string, string>();
+  function getExcerptForNode(node: TrackrNode): string {
+    if (!props.showExcerpt) return "";
+    const key = `${node.id}|${node.updated_at}|${props.summaryField ?? ""}`;
+    const hit = excerptCache.get(key);
+    if (hit !== undefined) return hit;
+    const val = extractChronicleExcerpt(node, props.summaryField);
+    if (excerptCache.size > 120) excerptCache.clear();
+    excerptCache.set(key, val);
+    return val;
+  }
 
   // Columns shown inside the spotlight card (respecting Properties popover, skipping the axis/summary fields)
   const spotlightCols = createMemo(() => {
@@ -183,19 +256,18 @@ export function ChronicleView(props: ChronicleViewProps) {
     return props.visibleCols.filter((c) => !skip.has(c));
   });
 
-  // Search matches across all scheduled items
+  // Search matches across all scheduled items (only computed while search dropdown is open)
   const searchMatches = createMemo(() => {
+    if (!searchOpen()) return [];
     const q = searchQuery().trim().toLowerCase();
     const items = layout().items;
-    if (!q) return items.slice(0, 12);
+    if (!q) return items.slice(0, 14);
     const out: ChronicleItem[] = [];
     for (const it of items) {
       const title = (it.node.title || "").toLowerCase();
       const date = it.dateLabel.toLowerCase();
       const era = it.era.toLowerCase();
-      const excerpt = it.excerpt.toLowerCase();
-      let matched =
-        title.includes(q) || date.includes(q) || era.includes(q) || excerpt.includes(q);
+      let matched = title.includes(q) || date.includes(q) || era.includes(q);
       if (!matched) {
         for (const col of props.visibleCols) {
           const v = it.node.props?.[col];
@@ -204,6 +276,9 @@ export function ChronicleView(props: ChronicleViewProps) {
             break;
           }
         }
+      }
+      if (!matched && it.node.body_md && it.node.body_md.toLowerCase().includes(q)) {
+        matched = true;
       }
       if (matched) {
         out.push(it);
@@ -230,6 +305,9 @@ export function ChronicleView(props: ChronicleViewProps) {
     const el = scrollerRef;
     if (!el) return;
     const clamped = Math.max(0, pos);
+    if (Math.abs(clamped - windowAnchorPx()) >= WINDOW_RECENTER_THRESHOLD_PX) {
+      setWindowAnchorPx(clamped);
+    }
     if (isHorizontal()) {
       el.scrollTo({ left: clamped, behavior: smooth ? "smooth" : "instant" });
     } else {
@@ -252,14 +330,12 @@ export function ChronicleView(props: ChronicleViewProps) {
     }, ms);
   }
 
-  /** Center the timeline on a specific pixel position along the spine. */
   function centerOnPx(px: number, smooth = true) {
     const span = viewportSpan();
-    suppressSyncTemporarily(smooth ? 340 : 60);
+    suppressSyncTemporarily(smooth ? 320 : 50);
     setScrollPos(px - span / 2, smooth);
   }
 
-  /** Focus and spotlight a specific node (popping it out if it lives inside a minimized stack). */
   function selectAndFocusNode(nodeId: number, smooth = true, expandIfStacked = true) {
     const cluster = clusterByNodeId().get(nodeId);
     const item = itemByNodeId().get(nodeId);
@@ -271,6 +347,7 @@ export function ChronicleView(props: ChronicleViewProps) {
       setExpandedStackNodeId(null);
     }
     setOpenStackPickerId(null);
+    setOptionsOpen(false);
     centerOnPx(cluster.px, smooth);
   }
 
@@ -289,14 +366,16 @@ export function ChronicleView(props: ChronicleViewProps) {
       localAnchor = isHorizontal() ? clientX - rect.left : clientY - rect.top;
     }
 
-    // Exact spine coordinate before zoom (relative to startPad, linear in zoom!)
     const worldBefore = (curScroll + localAnchor - lay.startPad) / oldZ;
-    suppressSyncTemporarily(90);
+    const targetScroll = Math.max(0, lay.startPad + worldBefore * nextZ - localAnchor);
+    suppressSyncTemporarily(80);
+    setWindowAnchorPx(targetScroll);
     setZoom(nextZ);
-    requestAnimationFrame(() => {
-      const newStartPad = layout().startPad;
-      const targetScroll = newStartPad + worldBefore * nextZ - localAnchor;
-      setScrollPos(targetScroll, false);
+    // Apply scroll synchronously in next microtask/frame after track width/height updates
+    queueMicrotask(() => {
+      if (!scrollerRef) return;
+      if (isHorizontal()) scrollerRef.scrollLeft = targetScroll;
+      else scrollerRef.scrollTop = targetScroll;
     });
   }
 
@@ -316,7 +395,7 @@ export function ChronicleView(props: ChronicleViewProps) {
     const baseSpanAt1 = spanPx / zoom();
     const targetSpan = Math.max(240, viewportSpan() - 160);
     const fitZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, +(targetSpan / baseSpanAt1).toFixed(3)));
-    suppressSyncTemporarily(180);
+    suppressSyncTemporarily(140);
     setZoom(fitZ);
     requestAnimationFrame(() => {
       const updated = layout();
@@ -352,15 +431,27 @@ export function ChronicleView(props: ChronicleViewProps) {
   onSettled(() => {
     const el = stageRef;
     if (!el) return;
+    let roRaf = 0;
     const update = () => {
       const r = el.getBoundingClientRect();
-      if (r.width > 0) setViewportWidth(Math.round(r.width));
-      if (r.height > 0) setViewportHeight(Math.round(r.height));
+      const w = Math.round(r.width);
+      const h = Math.round(r.height);
+      if (w > 0 && w !== viewportWidth()) setViewportWidth(w);
+      if (h > 0 && h !== viewportHeight()) setViewportHeight(h);
     };
     update();
-    const ro = new ResizeObserver(update);
+    const ro = new ResizeObserver(() => {
+      if (roRaf) return;
+      roRaf = requestAnimationFrame(() => {
+        roRaf = 0;
+        update();
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (roRaf) cancelAnimationFrame(roRaf);
+      ro.disconnect();
+    };
   });
 
   // Initial focus on first/middle event once items & viewport are ready
@@ -400,56 +491,56 @@ export function ChronicleView(props: ChronicleViewProps) {
     },
   );
 
-  // Scroll sync: automatically spotlights whichever single event enters center focus;
-  // minimized stacks remain compact unless explicitly selected/expanded.
+  // RAF-throttled scroll sync with O(log N) binary search
   function handleScroll() {
-    if (suppressScrollSync) return;
-    const clusters = layout().clusters;
-    if (clusters.length === 0) return;
-    const centerPx = getScrollPos() + viewportSpan() / 2;
-    let best: ChronicleCluster | null = null;
-    let bestDist = Infinity;
-    for (const c of clusters) {
-      const d = Math.abs(c.px - centerPx);
-      if (d < bestDist) {
-        bestDist = d;
-        best = c;
+    if (scrollRafId) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = 0;
+      const pos = getScrollPos();
+      if (Math.abs(pos - windowAnchorPx()) >= WINDOW_RECENTER_THRESHOLD_PX) {
+        setWindowAnchorPx(pos);
       }
-    }
-    if (!best) return;
-    if (best.items.length === 1) {
-      const nextId = best.items[0].node.id;
-      if (focusedNodeId() !== nextId) {
-        setFocusedNodeId(nextId);
-        setExpandedStackNodeId(null);
+      if (suppressScrollSync) return;
+      const best = findNearestCluster(layout().clusters, pos + viewportSpan() / 2);
+      if (!best) return;
+      if (best.items.length === 1) {
+        const nextId = best.items[0].node.id;
+        if (focusedNodeId() !== nextId) {
+          setFocusedNodeId(nextId);
+          setExpandedStackNodeId(null);
+        }
+      } else {
+        const expId = expandedStackNodeId();
+        if (expId !== null && !best.items.some((it) => it.node.id === expId)) {
+          setExpandedStackNodeId(null);
+        }
+        const alreadyInBest = best.items.some((it) => it.node.id === focusedNodeId());
+        if (!alreadyInBest) {
+          setFocusedNodeId(best.items[0].node.id);
+        }
       }
-    } else {
-      // If user scrolled away from an expanded stack, collapse it back into a minimized stack
-      const expId = expandedStackNodeId();
-      if (expId !== null && !best.items.some((it) => it.node.id === expId)) {
-        setExpandedStackNodeId(null);
-      }
-      // Keep focusedNodeId tracking the nearest cluster's top item for status bar/stepper,
-      // while leaving the stack visually minimized until clicked or searched.
-      const alreadyInBest = best.items.some((it) => it.node.id === focusedNodeId());
-      if (!alreadyInBest) {
-        setFocusedNodeId(best.items[0].node.id);
-      }
-    }
+    });
   }
 
-  // Diagram-style wheel handler: Ctrl/⌘+wheel (and trackpad pinch) zooms around cursor;
-  // normal wheel pans horizontally in horizontal mode (or vertically in vertical mode).
+  // Diagram-style RAF-coalesced wheel handler
   function handleWheel(e: WheelEvent) {
-    if (openStackPickerId() || searchOpen()) return;
+    if (openStackPickerId() || searchOpen() || optionsOpen()) return;
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      const factor = Math.exp(-e.deltaY * 0.0045);
-      zoomByFactor(factor, e.clientX, e.clientY);
+      pendingWheelFactor *= Math.exp(-e.deltaY * 0.0045);
+      pendingWheelX = e.clientX;
+      pendingWheelY = e.clientY;
+      if (!wheelRafId) {
+        wheelRafId = requestAnimationFrame(() => {
+          wheelRafId = 0;
+          const f = pendingWheelFactor;
+          pendingWheelFactor = 1;
+          zoomByFactor(f, pendingWheelX, pendingWheelY);
+        });
+      }
       return;
     }
     if (isHorizontal() && scrollerRef) {
-      // Translate vertical wheel into smooth horizontal scrolling along the spine
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
         e.preventDefault();
         scrollerRef.scrollLeft += e.deltaY;
@@ -499,13 +590,18 @@ export function ChronicleView(props: ChronicleViewProps) {
   // Click-and-drag background panning (diagram-style)
   function handlePointerDown(e: PointerEvent) {
     if (e.button !== 0 && e.button !== 1) return;
-    if (e.pointerType === "touch") return; // native touch scroll + 2-finger pinch handles touch
+    if (e.pointerType === "touch") return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest(".chr-card, .chr-stack-deck, .chr-stack-picker, .chr-zoom-pill, button, input, select, a")) {
+    if (
+      target?.closest(
+        ".chr-card, .chr-stack-deck, .chr-stack-picker, .chr-zoom-pill, .chr-options-pop, button, input, select, a",
+      )
+    ) {
       return;
     }
     if (openStackPickerId()) setOpenStackPickerId(null);
     if (searchOpen()) setSearchOpen(false);
+    if (optionsOpen()) setOptionsOpen(false);
     const el = scrollerRef;
     if (!el) return;
 
@@ -521,7 +617,8 @@ export function ChronicleView(props: ChronicleViewProps) {
         setIsDragging(true);
       }
       if (moved) {
-        setScrollPos(startScroll - delta, false);
+        if (isHorizontal()) el.scrollLeft = Math.max(0, startScroll - delta);
+        else el.scrollTop = Math.max(0, startScroll - delta);
       }
     };
     const onUp = () => {
@@ -582,7 +679,9 @@ export function ChronicleView(props: ChronicleViewProps) {
           setSearchOpen(true);
           requestAnimationFrame(() => searchInputRef?.focus());
         } else if (e.key === "Escape") {
-          if (openStackPickerId()) {
+          if (optionsOpen()) {
+            setOptionsOpen(false);
+          } else if (openStackPickerId()) {
             setOpenStackPickerId(null);
           } else if (expandedStackNodeId() !== null) {
             setExpandedStackNodeId(null);
@@ -602,11 +701,14 @@ export function ChronicleView(props: ChronicleViewProps) {
     () => {
       setOpenStackPickerId(null);
       setSearchOpen(false);
+      setOptionsOpen(false);
     },
   );
 
   onCleanup(() => {
     if (suppressTimer) clearTimeout(suppressTimer);
+    if (scrollRafId) cancelAnimationFrame(scrollRafId);
+    if (wheelRafId) cancelAnimationFrame(wheelRafId);
   });
 
   const isClusterSpotlighted = (c: ChronicleCluster): boolean => {
@@ -625,71 +727,9 @@ export function ChronicleView(props: ChronicleViewProps) {
 
   return (
     <div class="chr-root" data-orientation={effectiveOrientation()}>
-      {/* Top documentary controls bar */}
+      {/* Clean, minimal top strip — layout/scale/axis tucked into the Display popover */}
       <div class="chr-toolbar">
-        <div class="chr-tb-group">
-          <div class="segmented chr-orient-seg" role="group" aria-label="Timeline orientation">
-            <button
-              type="button"
-              class={isHorizontal() ? "active" : ""}
-              onClick={() => {
-                setUserOverrodeMobileOrient(true);
-                props.onChangeOrientation("horizontal");
-              }}
-              title="Horizontal documentary spine"
-            >
-              Horizontal
-            </button>
-            <button
-              type="button"
-              class={!isHorizontal() ? "active" : ""}
-              onClick={() => {
-                setUserOverrodeMobileOrient(true);
-                props.onChangeOrientation("vertical");
-              }}
-              title="Vertical documentary spine"
-            >
-              Vertical
-            </button>
-          </div>
-
-          <div class="segmented chr-scale-seg" role="group" aria-label="Timeline spacing">
-            <button
-              type="button"
-              class={props.scale === "proportional" ? "active" : ""}
-              onClick={() => props.onChangeScale("proportional")}
-              title="Proportional spacing along dates or numbers"
-            >
-              Scale
-            </button>
-            <button
-              type="button"
-              class={props.scale === "even" ? "active" : ""}
-              onClick={() => props.onChangeScale("even")}
-              title="Even spacing between milestones"
-            >
-              Even
-            </button>
-          </div>
-
-          <label class="chr-axis-select-wrap" title="Axis property (date, year, number, or fantasy era)">
-            <span class="chr-axis-lbl">by</span>
-            <select
-              class="input compact chr-axis-select"
-              value={props.dateField || ""}
-              onChange={(e) => props.onChangeDateField(e.currentTarget.value)}
-            >
-              <option value="">Order</option>
-              <For each={props.allColumns.filter((c) => c !== "page")}>
-                {(c) => <option value={c}>{c}</option>}
-              </For>
-              <option value="updated_at">updated_at</option>
-            </select>
-          </label>
-        </div>
-
-        <div class="chr-tb-group chr-tb-right">
-          {/* Inline jump-search to locate & pop stacked events */}
+        <div class="chr-tb-group chr-tb-left">
           <div class="chr-search-wrap">
             <input
               ref={searchInputRef}
@@ -699,6 +739,7 @@ export function ChronicleView(props: ChronicleViewProps) {
               value={searchQuery()}
               onFocus={() => {
                 setSearchOpen(true);
+                setOptionsOpen(false);
                 setSearchCursor(0);
               }}
               onInput={(e) => {
@@ -757,6 +798,19 @@ export function ChronicleView(props: ChronicleViewProps) {
             </Show>
           </div>
 
+          <Show when={layout().unscheduled.length > 0}>
+            <button
+              type="button"
+              class={`btn compact chr-unsched-btn${showUnscheduled() ? " active" : ""}`}
+              onClick={() => setShowUnscheduled((v) => !v)}
+              title="Items without a value for the current axis field"
+            >
+              {layout().unscheduled.length} unplaced
+            </button>
+          </Show>
+        </div>
+
+        <div class="chr-tb-group chr-tb-right">
           <Show when={layout().items.length > 0}>
             <div class="chr-stepper">
               <button
@@ -781,16 +835,86 @@ export function ChronicleView(props: ChronicleViewProps) {
             </div>
           </Show>
 
-          <Show when={layout().unscheduled.length > 0}>
+          {/* Tucked-away Chronicle Display Options popover */}
+          <div class="chr-options-anchor">
             <button
               type="button"
-              class={`btn compact chr-unsched-btn${showUnscheduled() ? " active" : ""}`}
-              onClick={() => setShowUnscheduled((v) => !v)}
-              title="Items without a value for the current axis field"
+              class={`btn compact chr-options-btn${optionsOpen() ? " active" : ""}`}
+              aria-label="Chronicle display options"
+              aria-expanded={optionsOpen() ? "true" : "false"}
+              onClick={() => {
+                setOptionsOpen((v) => !v);
+                setSearchOpen(false);
+              }}
+              title="Layout, spacing & axis options"
             >
-              {layout().unscheduled.length} unplaced
+              ⚙
             </button>
-          </Show>
+            <Show when={optionsOpen()}>
+              <div class="chr-options-pop" onClick={(e) => e.stopPropagation()}>
+                <div class="chr-opt-row">
+                  <span class="chr-opt-label">Layout</span>
+                  <div class="segmented chr-orient-seg" role="group" aria-label="Timeline orientation">
+                    <button
+                      type="button"
+                      class={isHorizontal() ? "active" : ""}
+                      onClick={() => {
+                        setUserOverrodeMobileOrient(true);
+                        props.onChangeOrientation("horizontal");
+                      }}
+                    >
+                      Horizontal
+                    </button>
+                    <button
+                      type="button"
+                      class={!isHorizontal() ? "active" : ""}
+                      onClick={() => {
+                        setUserOverrodeMobileOrient(true);
+                        props.onChangeOrientation("vertical");
+                      }}
+                    >
+                      Vertical
+                    </button>
+                  </div>
+                </div>
+
+                <div class="chr-opt-row">
+                  <span class="chr-opt-label">Spacing</span>
+                  <div class="segmented chr-scale-seg" role="group" aria-label="Timeline spacing">
+                    <button
+                      type="button"
+                      class={props.scale === "proportional" ? "active" : ""}
+                      onClick={() => props.onChangeScale("proportional")}
+                    >
+                      Scale
+                    </button>
+                    <button
+                      type="button"
+                      class={props.scale === "even" ? "active" : ""}
+                      onClick={() => props.onChangeScale("even")}
+                    >
+                      Even
+                    </button>
+                  </div>
+                </div>
+
+                <div class="chr-opt-row">
+                  <span class="chr-opt-label">Axis</span>
+                  <select
+                    class="input compact chr-axis-select"
+                    value={props.dateField || ""}
+                    onChange={(e) => props.onChangeDateField(e.currentTarget.value)}
+                  >
+                    <option value="">Collection order</option>
+                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <option value="updated_at">updated_at</option>
+                  </select>
+                </div>
+              </div>
+            </Show>
+          </div>
         </div>
       </div>
 
@@ -859,8 +983,8 @@ export function ChronicleView(props: ChronicleViewProps) {
               {/* Central spine rule */}
               <div class={isHorizontal() ? "chr-spine-h" : "chr-spine-v"} />
 
-              {/* Era bands */}
-              <For each={layout().eraBands}>
+              {/* Windowed Era bands */}
+              <For each={visibleEraBands()}>
                 {(band) => {
                   const col = eraAccentColor(band.label, band.colorIndex);
                   return (
@@ -869,13 +993,13 @@ export function ChronicleView(props: ChronicleViewProps) {
                       style={
                         isHorizontal()
                           ? {
-                              left: `${band.startPx}px`,
-                              width: `${Math.max(44, band.endPx - band.startPx)}px`,
+                              transform: `translate3d(${Math.round(band.startPx)}px, 0, 0)`,
+                              width: `${Math.max(44, Math.round(band.endPx - band.startPx))}px`,
                               "border-top-color": col,
                             }
                           : {
-                              top: `${band.startPx}px`,
-                              height: `${Math.max(44, band.endPx - band.startPx)}px`,
+                              transform: `translate3d(0, ${Math.round(band.startPx)}px, 0)`,
+                              height: `${Math.max(44, Math.round(band.endPx - band.startPx))}px`,
                               "border-left-color": col,
                             }
                       }
@@ -886,18 +1010,26 @@ export function ChronicleView(props: ChronicleViewProps) {
                 }}
               </For>
 
-              {/* Graduated axis ticks */}
+              {/* Windowed Graduated axis ticks */}
               <For each={layout().ticks}>
                 {(tick) => (
                   <>
                     <div
                       class={`${isHorizontal() ? "chr-tick-h" : "chr-tick-v"} ${tick.major ? "major" : "minor"}`}
-                      style={isHorizontal() ? { left: `${tick.px}px` } : { top: `${tick.px}px` }}
+                      style={
+                        isHorizontal()
+                          ? { transform: `translate3d(${Math.round(tick.px)}px, -50%, 0)` }
+                          : { transform: `translate3d(-50%, ${Math.round(tick.px)}px, 0)` }
+                      }
                     />
                     <Show when={tick.major && tick.label}>
                       <div
                         class={isHorizontal() ? "chr-tick-lbl-h" : "chr-tick-lbl-v"}
-                        style={isHorizontal() ? { left: `${tick.px}px` } : { top: `${tick.px}px` }}
+                        style={
+                          isHorizontal()
+                            ? { transform: `translate3d(${Math.round(tick.px)}px, 0, 0) translateX(-50%)` }
+                            : { transform: `translate3d(0, ${Math.round(tick.px)}px, 0) translateY(-50%)` }
+                        }
                       >
                         {tick.label}
                       </div>
@@ -906,8 +1038,8 @@ export function ChronicleView(props: ChronicleViewProps) {
                 )}
               </For>
 
-              {/* Milestone branches (single events & minimized stacks) */}
-              <For each={layout().clusters}>
+              {/* Virtualized milestone branches (single events & minimized stacks) */}
+              <For each={visibleClusters()}>
                 {(cluster) => {
                   const isStack = () => cluster.items.length > 1;
                   const spotlight = () => isClusterSpotlighted(cluster);
@@ -932,8 +1064,14 @@ export function ChronicleView(props: ChronicleViewProps) {
                       class={`chr-branch ${isHorizontal() ? "horiz" : "vert"} ${sideClass()}${spotlight() ? " active" : ""}${isStack() && !spotlight() ? " is-stack" : ""}`}
                       style={
                         isHorizontal()
-                          ? { left: `${cluster.px}px`, "--chr-accent": accent() }
-                          : { top: `${cluster.px}px`, "--chr-accent": accent() }
+                          ? {
+                              transform: `translate3d(${Math.round(cluster.px)}px, 0, 0)`,
+                              "--chr-accent": accent(),
+                            }
+                          : {
+                              transform: `translate3d(0, ${Math.round(cluster.px)}px, 0)`,
+                              "--chr-accent": accent(),
+                            }
                       }
                       data-cluster-id={cluster.id}
                       data-node-id={currentItem().node.id}
@@ -980,11 +1118,10 @@ export function ChronicleView(props: ChronicleViewProps) {
                         {spotlight() ? currentItem().dateLabel : cluster.label}
                       </button>
 
-                      {/* MINIMIZED STACK DECK (when multiple events share space and none is explicitly expanded) */}
+                      {/* MINIMIZED STACK DECK vs SINGLE/SPOTLIGHT CARD */}
                       <Show
                         when={isStack() && !spotlight()}
                         fallback={
-                          /* SINGLE EVENT CARD OR EXPANDED STACK SPOTLIGHT CARD */
                           <div
                             class="chr-card"
                             onClick={(e) => {
@@ -996,7 +1133,6 @@ export function ChronicleView(props: ChronicleViewProps) {
                               }
                             }}
                           >
-                            {/* Stack navigation header when popped out of a multi-event stack */}
                             <Show when={isStack() && spotlight()}>
                               <div class="chr-stack-bar">
                                 <span class="chr-stack-bar-label">
@@ -1062,20 +1198,16 @@ export function ChronicleView(props: ChronicleViewProps) {
                               {currentItem().node.title || "Untitled"}
                             </div>
 
-                            {/* Compact single-badge preview when inactive */}
-                            <Show when={!spotlight() && spotlightCols().length > 0 && props.renderPropBadge}>
-                              <div class="chr-card-compact-props">
-                                <For each={spotlightCols().slice(0, 2)}>
-                                  {(col) => props.renderPropBadge?.(currentItem().node, col)}
-                                </For>
-                              </div>
-                            </Show>
-
-                            {/* Spotlight detail body: excerpt + all selected visible properties + Open Page */}
+                            {/* Spotlight detail body: lazy excerpt + all selected visible properties + Open Page */}
                             <Show when={spotlight()}>
-                              <Show when={props.showExcerpt && currentItem().excerpt}>
-                                <div class="chr-card-excerpt">{currentItem().excerpt}</div>
-                              </Show>
+                              {(() => {
+                                const ex = getExcerptForNode(currentItem().node);
+                                return (
+                                  <Show when={ex}>
+                                    <div class="chr-card-excerpt">{ex}</div>
+                                  </Show>
+                                );
+                              })()}
 
                               <Show when={spotlightCols().length > 0}>
                                 <div class="chr-card-props">
@@ -1209,7 +1341,11 @@ export function ChronicleView(props: ChronicleViewProps) {
               onClick={() => {
                 setZoom(1);
                 const cur = activeItem();
-                if (cur) requestAnimationFrame(() => centerOnPx(clusterByNodeId().get(cur.node.id)?.px ?? cur.px, true));
+                if (cur) {
+                  requestAnimationFrame(() =>
+                    centerOnPx(clusterByNodeId().get(cur.node.id)?.px ?? cur.px, true),
+                  );
+                }
               }}
               title="Reset zoom to 100%"
             >
