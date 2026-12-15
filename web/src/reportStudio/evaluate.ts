@@ -212,7 +212,7 @@ function resolveReportSourceRows(
     }
   }
 
-  // 2. Field Equality Filter (e.g. Customer == {{customer}})
+  // 2. Field Equality Filter (legacy single-field match, e.g. Customer == {{customer}})
   if (src.filterField?.trim()) {
     const ff = src.filterField.trim();
     const expectedRaw = src.filterParam
@@ -223,6 +223,50 @@ function resolveReportSourceRows(
       rows = rows.filter((n) => {
         const actual = String(readNodeField(n, ff, fieldCtx) ?? "").trim().toLowerCase();
         return actual === expected;
+      });
+    }
+  }
+
+  // 2b. Visual Filter Rules (is / is_not / contains / not_contains / gt / lt / is_empty / is_not_empty)
+  if (Array.isArray(src.filterRules) && src.filterRules.length > 0) {
+    for (const rule of src.filterRules) {
+      const rf = (rule.field || "").trim();
+      if (!rf) continue;
+      if (rule.op === "is_empty") {
+        rows = rows.filter((n) => String(readNodeField(n, rf, fieldCtx) ?? "").trim() === "");
+        continue;
+      }
+      if (rule.op === "is_not_empty") {
+        rows = rows.filter((n) => String(readNodeField(n, rf, fieldCtx) ?? "").trim() !== "");
+        continue;
+      }
+      const expectedRaw = rule.param
+        ? (params[rule.param] ?? "").trim()
+        : (rule.value ?? "").trim();
+      const expectedLow = expectedRaw.toLowerCase();
+      if (rule.param && (!expectedLow || expectedLow === "all" || expectedLow === "*")) {
+        continue;
+      }
+      if (!rule.param && expectedRaw === "") {
+        continue;
+      }
+      rows = rows.filter((n) => {
+        const actualRaw = String(readNodeField(n, rf, fieldCtx) ?? "").trim();
+        const actualLow = actualRaw.toLowerCase();
+        if (rule.op === "is") return actualLow === expectedLow;
+        if (rule.op === "is_not") return actualLow !== expectedLow;
+        if (rule.op === "contains") return actualLow.includes(expectedLow);
+        if (rule.op === "not_contains") return !actualLow.includes(expectedLow);
+        if (rule.op === "gt" || rule.op === "lt") {
+          if (!actualRaw) return false;
+          const an = toNumber(actualRaw);
+          const en = toNumber(expectedRaw);
+          if (Number.isFinite(an) && Number.isFinite(en)) {
+            return rule.op === "gt" ? an > en : an < en;
+          }
+          return rule.op === "gt" ? actualRaw > expectedRaw : actualRaw < expectedRaw;
+        }
+        return true;
       });
     }
   }

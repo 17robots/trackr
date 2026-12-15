@@ -1041,9 +1041,18 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
           const exprTa = studio.querySelector('.studio-col-row textarea.expr-textarea');
           const exprW = exprTa ? exprTa.getBoundingClientRect().width : 0;
           const exprChipCount = studio.querySelectorAll('.studio-col-row .expr-chip').length;
-          return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter, exprW, exprChipCount };
+          // Switch to Data tab and add a visual filter rule (+ Rule)
+          const dataTabBtn = Array.from(studio.querySelectorAll('.studio-tabs button, .studio-sidebar button')).find(b => b.textContent?.trim().startsWith('Data'));
+          dataTabBtn?.click();
+          await sleep(120);
+          const hasInlineAlias = Boolean(studio.querySelector('.studio-alias-inline'));
+          const addRuleBtn = Array.from(studio.querySelectorAll('.studio-filter-add-row button')).find(b => b.textContent?.includes('Rule'));
+          addRuleBtn?.click();
+          await sleep(100);
+          const filterCardsAfter = studio.querySelectorAll('.studio-filter-card').length;
+          return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter, exprW, exprChipCount, hasInlineAlias, filterCardsAfter };
         }
-        return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter, exprW: 0, exprChipCount: 0 };
+        return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter, exprW: 0, exprChipCount: 0, hasInlineAlias: false, filterCardsAfter: 0 };
       })()`)) as {
         step: string;
         zWiz?: number;
@@ -1057,6 +1066,8 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         dtAfter?: string[];
         exprW?: number;
         exprChipCount?: number;
+        hasInlineAlias?: boolean;
+        filterCardsAfter?: number;
       };
       assert(
         qrRes.step === "done" &&
@@ -1072,8 +1083,10 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
           qrRes.dtAfter?.[0] === qrRes.dtBefore?.[1] &&
           qrRes.dtAfter?.[1] === qrRes.dtBefore?.[0] &&
           (qrRes.exprW ?? 0) >= 260 &&
-          (qrRes.exprChipCount ?? 0) >= 4,
-        `Quick Report Wizard & Data Table column reorder / expr UI failed: ${JSON.stringify(qrRes)}`,
+          (qrRes.exprChipCount ?? 0) >= 4 &&
+          qrRes.hasInlineAlias &&
+          (qrRes.filterCardsAfter ?? 0) >= 1,
+        `Quick Report Wizard & Data Table / Data Tab flow failed: ${JSON.stringify(qrRes)}`,
       );
     } finally {
       await cdp.send("Emulation.clearDeviceMetricsOverride");

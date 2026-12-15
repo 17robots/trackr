@@ -14,6 +14,8 @@ export {
   type ReportParamDef,
   type ReportParamType,
   type ReportRuntimeParams,
+  type ReportSourceFilterOp,
+  type ReportSourceFilterRule,
   type ReportTableAgg,
   type ReportTableColumn,
   type ReportValueFormat,

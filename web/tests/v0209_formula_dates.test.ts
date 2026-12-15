@@ -6,6 +6,7 @@ import {
   parseDateRange,
   type TrackrNode,
 } from "../src/api";
+import { evaluateStudioSpec, type ReportDocSpec } from "../src/reportStudio";
 
 function mkNode(props: Record<string, string | number | boolean>): TrackrNode {
   return {
@@ -115,5 +116,55 @@ describe("v0.20.9 formula date math & multi-word field references", () => {
     expect(evaluateExpr("hours(SameDayShift)", env)).toEqual({ ok: true, value: 8.5 });
     expect(evaluateExpr("round(days(SameDayShift) * 24, 2)", env)).toEqual({ ok: true, value: 8.5 });
     expect(evaluateExpr("days(MultiDayTrip) * Rate * 2", env)).toEqual({ ok: true, value: 500 });
+  });
+
+  it("evaluates visual ReportDataSource filterRules (is_not, contains, gt, param)", () => {
+    const page: TrackrNode = {
+      id: 1,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "My Day",
+      body_md: "",
+      view_mode: "text",
+      models: [],
+      props: {},
+      updated_at: "2026-12-15T12:00:00Z",
+    };
+    const rows: TrackrNode[] = [
+      { ...page, id: 10, parent_id: 1, title: "PTO", props: { hours: 8, client: "Internal" } },
+      { ...page, id: 11, parent_id: 1, title: "Client Sync", props: { hours: 2, client: "Acme" } },
+      { ...page, id: 12, parent_id: 1, title: "Deep Work", props: { hours: 6, client: "Acme" } },
+      { ...page, id: 13, parent_id: 1, title: "Admin", props: { hours: 1, client: "Beta" } },
+    ];
+    const spec: ReportDocSpec = {
+      version: 2,
+      params: [{ id: "p1", key: "client_filter", label: "Client", type: "text", defaultValue: "Acme" }],
+      sources: [
+        {
+          id: "s1",
+          name: "work",
+          filterRules: [
+            { id: "r1", field: "title", op: "is_not", value: "PTO" },
+            { id: "r2", field: "hours", op: "gt", value: "3" },
+            { id: "r3", field: "client", op: "is", param: "client_filter" },
+          ],
+        },
+      ],
+      blocks: [],
+      style: {
+        pageSize: "letter",
+        orientation: "portrait",
+        margins: "normal",
+        theme: "clean",
+        fontFamily: "sans",
+        fontSize: 10,
+        accentColor: "#2563eb",
+        currencySymbol: "$",
+        showPageNumbers: true,
+      },
+    };
+    const res = evaluateStudioSpec(spec, "Test", page, [page, ...rows], []);
+    expect(res.sourcesById.s1.map((n) => n.title)).toEqual(["Deep Work"]);
   });
 });

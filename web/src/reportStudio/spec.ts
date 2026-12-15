@@ -16,6 +16,25 @@ export interface ReportParamDef {
   choices?: string;
 }
 
+export type ReportSourceFilterOp =
+  | "is"
+  | "is_not"
+  | "contains"
+  | "not_contains"
+  | "gt"
+  | "lt"
+  | "is_empty"
+  | "is_not_empty";
+
+export interface ReportSourceFilterRule {
+  id: string;
+  field: string;
+  op: ReportSourceFilterOp;
+  value?: string;
+  /** Optional report param key whose runtime value supplies the comparison target. */
+  param?: string;
+}
+
 export interface ReportDataSource {
   id: string;
   name: string; // e.g. "work", "items"
@@ -27,6 +46,7 @@ export interface ReportDataSource {
   filterField?: string;
   filterParam?: string; // param key, e.g. "customer"
   filterValue?: string; // static fallback when filterParam is not set
+  filterRules?: ReportSourceFilterRule[];
   filterScript?: string;
   sortField?: string;
   sortDir?: "asc" | "desc";

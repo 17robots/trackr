@@ -1118,6 +1118,114 @@ pre.blueprint {
   border-bottom: 1px solid var(--border);
 }
 
+/* Slim Data Sources Tab */
+.studio-src-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.studio-alias-inline {
+  flex: 1;
+  min-width: 0;
+  max-width: 170px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.studio-alias-inline:hover {
+  border-color: var(--border);
+  background: var(--subtle-bg);
+}
+
+.studio-alias-inline:focus {
+  outline: none;
+  border-color: var(--accent-border);
+  background: var(--surface);
+}
+
+.studio-src-head .tool-badge {
+  margin-left: auto;
+}
+
+.studio-src-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.studio-kv-row {
+  display: grid;
+  grid-template-columns: 74px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-kv-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
+.studio-kv-control {
+  width: 100%;
+  min-width: 0;
+}
+
+.studio-sort-seg {
+  flex-shrink: 0;
+}
+
+.studio-sort-seg button {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.studio-filters-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.studio-filter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: var(--subtle-bg);
+  border: 1px solid var(--border);
+}
+
+.studio-filter-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.studio-filter-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
 .studio-live-val {
   font-family: var(--mono);
   font-size: 11px;
