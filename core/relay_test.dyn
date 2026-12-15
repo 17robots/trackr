@@ -1,4 +1,3 @@
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/fs"
@@ -76,9 +75,9 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     testing.expect(false, "relay_create_vault failed")
     return
   }
-  testing.expect(!bytes.contains(rv.name_enc, "Personal Notes"), "relay hides vault name")
+  testing.expect(!strings.contains(rv.name_enc, "Personal Notes"), "relay hides vault name")
   dec_name := open_meta_b64(arena, &keys1, rv.uid, rv.name_enc) catch ""
-  testing.expect(bytes.equal(dec_name, "Personal Notes"), "client decrypts vault name")
+  testing.expect(dec_name == "Personal Notes", "client decrypts vault name")
   configure_relay_sync(arena, dev1, RelaySyncConfig{
     enabled: 1,
     relay_url: "http://127.0.0.1:7332",
@@ -112,10 +111,10 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
   // Verify ZERO KNOWLEDGE: Relay DB & blob file contain NO plaintext!
   pulled_raw := relay_pull_deltas(arena, relay, acc.id, rv.uid, 0, 50) catch { break RelayDeltaPage{} }
   testing.expect(pulled_raw.deltas.len == 1, "relay has 1 delta")
-  testing.expect(!bytes.contains(pulled_raw.deltas[0].envelope_b64, "Secret Roadmap"), "relay delta hides title")
-  testing.expect(!bytes.contains(pulled_raw.deltas[0].envelope_b64, "Zero knowledge"), "relay delta hides body")
+  testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Secret Roadmap"), "relay delta hides title")
+  testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Zero knowledge"), "relay delta hides body")
   raw_disk_blob := relay_get_blob(arena, relay, acc.id, rv.uid, bid) catch []
-  testing.expect(!bytes.contains(raw_disk_blob, "RAW_SECRET_PNG_BYTES"), "relay blob hides binary plaintext")
+  testing.expect(!strings.contains(#cast(str, raw_disk_blob), "RAW_SECRET_PNG_BYTES"), "relay blob hides binary plaintext")
 
   // 3. Device 2 joins the same Relay vault with the passphrase, pulls & decrypts everything!
   dev2 := open_sqlite(arena, dev2_db) catch {
@@ -158,7 +157,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
 
   // Download & decrypt missing blob on Device 2.
   miss := missing_blobs(arena, dev2, 10)
-  testing.expect(miss.len == 1 && bytes.equal(miss[0], blob1.hash), "dev2 detects 1 missing blob")
+  testing.expect(miss.len == 1 && miss[0] == blob1.hash, "dev2 detects 1 missing blob")
   got_enc := relay_get_blob(arena, relay, acc.id, rv.uid, blind_blob_id(arena, &keys2, miss[0])) catch []
   got_plain := open_blob(arena, &keys2, rv.uid, miss[0], got_enc) catch []
   store_blob_bytes(arena, dev2, miss[0], got_plain) catch {
@@ -176,7 +175,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     scope: .Global,
     limit: NoLimit,
   }) catch []
-  testing.expect(dev2_nodes.len == 1 && bytes.equal(dev2_nodes[0].title, "Secret Roadmap"), "dev2 decrypted Secret Roadmap")
+  testing.expect(dev2_nodes.len == 1 && dev2_nodes[0].title == "Secret Roadmap", "dev2 decrypted Secret Roadmap")
 
   // 4. Device 2 creates a new note (in device 2's disjoint ID span!) & pushes back to Device 1.
   note2 := create_node(arena, dev2, CreateNode{
@@ -257,7 +256,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
   testing.expect(!verify_stripe_signature(arena, stripe_sec, hdr, stripe_body, 1700000500), "expired stripe signature fails replay check")
   testing.expect(!verify_stripe_signature(arena, "wrong_secret", hdr, stripe_body, 1700000050), "wrong stripe secret fails")
   sr := apply_stripe_webhook_event(arena, relay, stripe_body) catch { break StripeWebhookResult{} }
-  testing.expect(sr.updated && bytes.equal(sr.plan, "pro"), "checkout.session.completed upgrades account to pro")
+  testing.expect(sr.updated && sr.plan == "pro", "checkout.session.completed upgrades account to pro")
 
   // 9. AWS SigV4 (S3 / Cloudflare R2) request signing produces valid AWS4-HMAC-SHA256 headers.
   s3_cfg := RelayS3Config{
@@ -270,8 +269,8 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
   }
   uri := s3_object_uri(arena, &s3_cfg, rv.uid, bid)
   signed := s3_sign_request(arena, &s3_cfg, "PUT", uri, "CIPHERTEXT", "20261214T000000Z") catch { break S3SignedRequest{} }
-  testing.expect(bytes.starts_with(signed.authorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261214/auto/s3/aws4_request"), "SigV4 authorization header formatted correctly")
-  testing.expect(bytes.contains(signed.url, "/trackr-sync/blobs/"), "S3/R2 URL includes bucket & prefix")
+  testing.expect(strings.starts_with(signed.authorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261214/auto/s3/aws4_request"), "SigV4 authorization header formatted correctly")
+  testing.expect(strings.contains(signed.url, "/trackr-sync/blobs/"), "S3/R2 URL includes bucket & prefix")
 
   // 10. Quota enforcement rejects oversized delta when storage limit is exceeded.
   relay_set_account_plan(arena, relay, "alice@example.com", "tiny", 10) catch {}

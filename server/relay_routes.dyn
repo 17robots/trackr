@@ -9,7 +9,6 @@
 // - Optional S3 / Cloudflare R2 SigV4 blob storage
 // - Optional Stripe billing webhook (HMAC-SHA256 verified)
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use json "heap/encoding/json"
@@ -49,7 +48,7 @@ fn rate_key_hash(s: str) u64 {
   for i in 0..s.len {
     c := s[i]
     if c >= 'A' && c <= 'Z' { c += 32 }
-    h ^= #cast(u64, c)
+    h ^= c
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   if h == 0 { return 1 }
@@ -104,7 +103,7 @@ fn relay_send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
     http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, Stripe-Signature" },
     http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, OPTIONS" },
   ]
-  try http.respond(res, body, http.ResponseOptions{
+  try http.respond_str(res, body, http.ResponseOptions{
     status: status,
     content_type: "application/json",
     headers: headers[..],
@@ -126,8 +125,8 @@ fn relay_send_bytes(res: *http.Response, status: u16, body: []const u8) !io.IoEr
 
 fn relay_bearer(req: *const http.Request) str {
   head := req.raw[..req.header_length]
-  auth := bytes.trim(http.header(head, "Authorization") catch "")
-  if bytes.starts_with(auth, "Bearer ") { return bytes.trim(auth[7..]) }
+  auth := strings.trim(http.header(head, "Authorization") catch "")
+  if strings.starts_with(auth, "Bearer ") { return strings.trim(auth[7..]) }
   return ""
 }
 
@@ -196,8 +195,8 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
     try relay_send_json(res, 403, "{\"error\":\"relay signup is closed; ask the admin or start with --allow-signup\"}")
     return
   }
-  doc := json.parse(arena, req.body) catch &json.Nil
-  email := bytes.trim(json.get<str>(doc, "email") catch "")
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  email := strings.trim(json.get<str>(doc, "email") catch "")
   pw := json.get<str>(doc, "password") catch ""
   if !relay_check_rate_limit(app, strings.format(arena, "reg:{}", email)) {
     try relay_send_json(res, 429, "{\"error\":\"too many signup attempts; try again in a minute\"}")
@@ -233,8 +232,8 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
 
 fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
   arena := evented.arena(res)
-  doc := json.parse(arena, req.body) catch &json.Nil
-  email := bytes.trim(json.get<str>(doc, "email") catch "")
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  email := strings.trim(json.get<str>(doc, "email") catch "")
   pw := json.get<str>(doc, "password") catch ""
   if !relay_check_rate_limit(app, strings.format(arena, "login:{}", email)) {
     try relay_send_json(res, 429, "{\"error\":\"too many login attempts; wait 60 seconds\"}")
@@ -277,7 +276,7 @@ fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *Rel
 fn handle_relay_change_password(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
-  doc := json.parse(arena, req.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   cur_pw := json.get<str>(doc, "current_password") catch ""
   new_pw := json.get<str>(doc, "new_password") catch ""
   tok: str = ""
@@ -303,12 +302,12 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
 fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
-  doc := json.parse(arena, req.body) catch &json.Nil
-  uid := bytes.trim(json.get<str>(doc, "uid") catch "")
-  salt_hex := bytes.trim(json.get<str>(doc, "salt_hex") catch "")
-  key_check_hex := bytes.trim(json.get<str>(doc, "key_check_hex") catch "")
-  name_enc := bytes.trim(json.get<str>(doc, "name_enc") catch "")
-  device_name := bytes.trim(json.get<str>(doc, "device_name") catch "")
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  uid := strings.trim(json.get<str>(doc, "uid") catch "")
+  salt_hex := strings.trim(json.get<str>(doc, "salt_hex") catch "")
+  key_check_hex := strings.trim(json.get<str>(doc, "key_check_hex") catch "")
+  name_enc := strings.trim(json.get<str>(doc, "name_enc") catch "")
+  device_name := strings.trim(json.get<str>(doc, "device_name") catch "")
   v: core.RelayVault
   {
     sync.lock(&app.lock)
@@ -358,8 +357,8 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
   uid := http.param(req, "uid") catch ""
-  doc := json.parse(arena, req.body) catch &json.Nil
-  device_name := bytes.trim(json.get<str>(doc, "device_name") catch "")
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  device_name := strings.trim(json.get<str>(doc, "device_name") catch "")
   joined: core.RelayDeviceJoin
   {
     sync.lock(&app.lock)
@@ -457,10 +456,10 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
   uid := http.param(req, "uid") catch ""
-  doc := json.parse(arena, req.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   device_id := json.get<i64>(doc, "device_id") catch 0
   through_seq := json.get<i64>(doc, "through_seq") catch 0
-  env := bytes.trim(json.get<str>(doc, "envelope_b64") catch "")
+  env := strings.trim(json.get<str>(doc, "envelope_b64") catch "")
   pruned: i64 = 0
   {
     sync.lock(&app.lock)
@@ -514,9 +513,9 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
   arena := evented.arena(res)
   acc := relay_require_account(arena, res, req, app) catch { return }
   uid := http.param(req, "uid") catch ""
-  doc := json.parse(arena, req.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   device_id := json.get<i64>(doc, "device_id") catch 0
-  env := bytes.trim(json.get<str>(doc, "envelope_b64") catch "")
+  env := strings.trim(json.get<str>(doc, "envelope_b64") catch "")
   seq: i64 = 0
   {
     sync.lock(&app.lock)
@@ -652,7 +651,8 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
   head := req.raw[..req.header_length]
   sig := http.header(head, "Stripe-Signature") catch ""
   now := time.realtime_now().seconds
-  if !core.verify_stripe_signature(arena, app.stripe_secret, sig, req.body, now) {
+  body_str := http.request_body_str(req)
+  if !core.verify_stripe_signature(arena, app.stripe_secret, sig, body_str, now) {
     try relay_send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
     return
   }
@@ -660,7 +660,7 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
-    outcome = core.apply_stripe_webhook_event(arena, app.store, req.body) catch {
+    outcome = core.apply_stripe_webhook_event(arena, app.store, body_str) catch {
       try relay_send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
       return
     }
@@ -675,7 +675,7 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
 }
 
 fn handle_relay_fallback(res: *http.Response, req: *const http.Request, _app: *RelayApp) !io.IoErr {
-  if bytes.starts_with(req.path, "/relay/") || (!bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD")) {
+  if strings.starts_with(req.path, "/relay/") || (req.method != "GET" && req.method != "HEAD") {
     try relay_send_json(res, 404, "{\"error\":\"relay route not found\"}")
     return
   }
@@ -684,15 +684,15 @@ fn handle_relay_fallback(res: *http.Response, req: *const http.Request, _app: *R
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   path := req.path
-  if path.len == 0 || bytes.equal(path, "/") { path = "/index.html" }
-  immutable := bytes.starts_with(path, "/assets/")
+  if path.len == 0 || path == "/" { path = "/index.html" }
+  immutable := strings.starts_with(path, "/assets/")
   if try try_serve_embedded_ui(res, req, arena, path, immutable) { return }
   if try try_serve_embedded_ui(res, req, arena, "/index.html", false) { return }
   try relay_send_json(res, 404, "{\"error\":\"relay route not found\"}")
 }
 
 fn relay_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<RelayApp>) !io.IoErr {
-  if bytes.equal(req.method, "OPTIONS") {
+  if req.method == "OPTIONS" {
     try relay_send_json(res, 204, "")
     return
   }
@@ -736,7 +736,7 @@ pub fn serve_relay_http(
   defer mem.arena_release(arena)
 
   s3 := core.load_relay_s3_config(arena)
-  stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  stripe_sec := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
 
   app := RelayApp{
     store: store,

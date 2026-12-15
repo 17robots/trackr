@@ -4,7 +4,6 @@
 // constant time with a 5-minute replay tolerance, then updates the matching
 // relay account's plan and storage quota (`pro` = 10 GiB, `free` = 500 MiB).
 
-use "core/bytes"
 use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
 use "core/io"
@@ -28,7 +27,7 @@ pub fn compute_stripe_v1_sig(arena: *mem.Arena, secret: str, timestamp_str: str,
   signed_payload := strings.format(arena, "{}.{}", timestamp_str, body)
   mac: [32]u8
   _ = hmac.sha256(mac[..], secret, signed_payload)
-  return hex.encode(arena, mac[..])
+  return hex.encode_str(arena, mac[..])
 }
 
 // Verifies Stripe-Signature header (`t=...,v1=...`) in constant time.
@@ -39,19 +38,19 @@ pub fn verify_stripe_signature(
   body: str,
   now_seconds: i64,
 ) bool {
-  sec := bytes.trim(secret)
-  hdr := bytes.trim(sig_header)
+  sec := strings.trim(secret)
+  hdr := strings.trim(sig_header)
   if sec.len == 0 || hdr.len == 0 { return false }
 
   ts_str: str = ""
   v1_sig: str = ""
   parts := strings.split(arena, hdr, ",")
   for part in parts {
-    p := bytes.trim(part)
-    if bytes.starts_with(p, "t=") {
-      ts_str = bytes.trim(p[2..])
-    } else if bytes.starts_with(p, "v1=") && v1_sig.len == 0 {
-      v1_sig = bytes.trim(p[3..])
+    p := strings.trim(part)
+    if strings.starts_with(p, "t=") {
+      ts_str = strings.trim(p[2..])
+    } else if strings.starts_with(p, "v1=") && v1_sig.len == 0 {
+      v1_sig = strings.trim(p[3..])
     }
   }
   if ts_str.len == 0 || v1_sig.len != 64 { return false }
@@ -65,15 +64,15 @@ pub fn verify_stripe_signature(
 }
 
 fn extract_stripe_email(obj: *const json.Value) str {
-  e := bytes.trim(json.get<str>(obj, "customer_email") catch "")
+  e := strings.trim(json.get<str>(obj, "customer_email") catch "")
   if e.len > 0 { return e }
   cd := json.object_get(obj, "customer_details")
-  e = bytes.trim(json.get<str>(cd, "email") catch "")
+  e = strings.trim(json.get<str>(cd, "email") catch "")
   if e.len > 0 { return e }
   meta := json.object_get(obj, "metadata")
-  e = bytes.trim(json.get<str>(meta, "email") catch "")
+  e = strings.trim(json.get<str>(meta, "email") catch "")
   if e.len > 0 { return e }
-  return bytes.trim(json.get<str>(obj, "email") catch "")
+  return strings.trim(json.get<str>(obj, "email") catch "")
 }
 
 pub fn apply_stripe_webhook_event(
@@ -81,8 +80,8 @@ pub fn apply_stripe_webhook_event(
   st: *RelayStore,
   body: str,
 ) StripeWebhookResult!io.IoErr {
-  doc := json.parse(arena, body) catch { fail .InvalidInput }
-  ev_type := bytes.trim(json.get<str>(doc, "type") catch "")
+  doc := json.parse_borrowed(arena, body) catch { fail .InvalidInput }
+  ev_type := strings.trim(json.get<str>(doc, "type") catch "")
   data := json.object_get(doc, "data")
   obj := json.object_get(data, "object")
   email := strings.ascii_lower(arena, extract_stripe_email(obj))
@@ -94,25 +93,25 @@ pub fn apply_stripe_webhook_event(
   target_plan := extract_stripe_plan_and_seats(arena, obj, &seats)
   target_quota := plan_spec(target_plan).quota_bytes
 
-  if bytes.equal(ev_type, "checkout.session.completed") {
+  if ev_type == "checkout.session.completed" {
     try relay_set_account_plan(arena, st, email, target_plan, target_quota)
     res.plan = target_plan
     res.updated = true
     return res
   }
-  if bytes.equal(ev_type, "customer.subscription.deleted") {
+  if ev_type == "customer.subscription.deleted" {
     try relay_set_account_plan(arena, st, email, "free", DefaultRelayQuotaBytes)
     res.plan = "free"
     res.updated = true
     return res
   }
-  if bytes.equal(ev_type, "customer.subscription.updated") {
-    status := bytes.trim(json.get<str>(obj, "status") catch "")
-    if bytes.equal(status, "active") || bytes.equal(status, "trialing") {
+  if ev_type == "customer.subscription.updated" {
+    status := strings.trim(json.get<str>(obj, "status") catch "")
+    if status == "active" || status == "trialing" {
       try relay_set_account_plan(arena, st, email, target_plan, target_quota)
       res.plan = target_plan
       res.updated = true
-    } else if bytes.equal(status, "canceled") || bytes.equal(status, "unpaid") || bytes.equal(status, "past_due") {
+    } else if status == "canceled" || status == "unpaid" || status == "past_due" {
       try relay_set_account_plan(arena, st, email, "free", DefaultRelayQuotaBytes)
       res.plan = "free"
       res.updated = true

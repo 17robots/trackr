@@ -5,10 +5,10 @@
 //   - Enforced SSO (`sso_only`) server policy
 //   - Self-hosted Enterprise License parsing (`TRACKR_ENTERPRISE_LICENSE`)
 
-use "core/bytes"
 use "core/crypto/hmac"
 use "core/io"
 use "core/parse"
+use "heap/encoding/hex"
 use "heap/mem"
 use "heap/strings"
 use "std/process"
@@ -67,7 +67,7 @@ struct InviteOrgRow {
 // --- Organizations (Trackr Teams) ---
 
 pub fn valid_org_role(role: str) bool {
-  return bytes.equal(role, "owner") || bytes.equal(role, "admin") || bytes.equal(role, "member")
+  return role == "owner" || role == "admin" || role == "member"
 }
 
 pub fn valid_org_slug(slug: str) bool {
@@ -80,7 +80,7 @@ pub fn valid_org_slug(slug: str) bool {
 }
 
 pub fn slugify_org_name(arena: *mem.Arena, raw: str) str {
-  s := bytes.trim(raw)
+  s := strings.trim(raw)
   buf := mem.push_bytes(arena, s.len + 4)
   n: usize = 0
   prev_dash := true
@@ -100,7 +100,7 @@ pub fn slugify_org_name(arena: *mem.Arena, raw: str) str {
   }
   for n > 0 && buf[n - 1] == '-' { n -= 1 }
   if n < 2 { return "team" }
-  return buf[..n]
+  return #cast(str, buf[..n])
 }
 
 pub fn create_org(
@@ -111,9 +111,9 @@ pub fn create_org(
   slug_in: str,
   seats_in: i64,
 ) Org!io.IoErr {
-  name := bytes.trim(name_in)
+  name := strings.trim(name_in)
   if name.len == 0 || name.len > 80 { fail .InvalidInput }
-  slug: str = strings.ascii_lower(arena, bytes.trim(slug_in))
+  slug: str = strings.ascii_lower(arena, strings.trim(slug_in))
   if slug.len == 0 { slug = slugify_org_name(arena, name) }
   if !valid_org_slug(slug) { fail .InvalidInput }
   seats := seats_in
@@ -142,7 +142,7 @@ pub fn create_org(
 }
 
 pub fn get_org_by_slug(arena: *mem.Arena, acc: *Accounts, slug_in: str) Org!io.IoErr {
-  slug: str = strings.ascii_lower(arena, bytes.trim(slug_in))
+  slug: str = strings.ascii_lower(arena, strings.trim(slug_in))
   rows := try orm.query_sql<Org>(
     arena,
     &acc.db,
@@ -177,7 +177,7 @@ pub fn update_org(
   seats_in: i64,
   sso_only: bool,
 ) !io.IoErr {
-  name := bytes.trim(name_in)
+  name := strings.trim(name_in)
   if name.len == 0 || name.len > 80 { fail .InvalidInput }
   seats := seats_in
   if seats <= 0 { seats = 5 }
@@ -266,7 +266,7 @@ pub fn list_org_vaults(arena: *mem.Arena, acc: *Accounts, org_id: i64) []str {
 }
 
 pub fn attach_vault_to_org(arena: *mem.Arena, acc: *Accounts, org_id: i64, vault: str) !io.IoErr {
-  v := bytes.trim(vault)
+  v := strings.trim(vault)
   if v.len == 0 { fail .InvalidInput }
   _ = try orm.exec_sql(
     arena,
@@ -284,7 +284,7 @@ pub fn detach_vault_from_org(arena: *mem.Arena, acc: *Accounts, org_id: i64, vau
     &acc.db,
     "DELETE FROM org_vaults WHERE org_id = {} AND vault = {}",
     org_id,
-    bytes.trim(vault),
+    strings.trim(vault),
   )
 }
 
@@ -298,18 +298,18 @@ pub fn org_vault_role(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i6
     user_id,
   ) catch []
   if rows.len == 0 { return "" }
-  if bytes.equal(rows[0].role, "owner") || bytes.equal(rows[0].role, "admin") { return "owner" }
+  if rows[0].role == "owner" || rows[0].role == "admin" { return "owner" }
   return "editor"
 }
 
 pub fn set_invite_org(arena: *mem.Arena, acc: *Accounts, code: str, org_slug: str) !io.IoErr {
-  s := strings.ascii_lower(arena, bytes.trim(org_slug))
+  s := strings.ascii_lower(arena, strings.trim(org_slug))
   if s.len == 0 { return }
   _ = try orm.exec_sql(
     arena,
     &acc.db,
     "INSERT OR REPLACE INTO invite_orgs (code, org_slug) VALUES ({}, {})",
-    bytes.trim(code),
+    strings.trim(code),
     s,
   )
 }
@@ -319,7 +319,7 @@ pub fn invite_org_slug(arena: *mem.Arena, acc: *Accounts, code: str) str {
     arena,
     &acc.db,
     "SELECT org_slug FROM invite_orgs WHERE code = {}",
-    bytes.trim(code),
+    strings.trim(code),
   ) catch []
   if rows.len == 0 { return "" }
   return rows[0].org_slug
@@ -360,7 +360,7 @@ pub fn list_audit_log(
   limit := limit_in
   if limit <= 0 { limit = 100 }
   if limit > 1000 { limit = 1000 }
-  af := bytes.trim(action_filter_in)
+  af := strings.trim(action_filter_in)
   if af.len > 0 {
     pat := strings.format(arena, "{}%", af)
     return try orm.query_sql<AuditEntry>(
@@ -388,7 +388,7 @@ pub fn sso_only_enabled(arena: *mem.Arena, acc: *Accounts) bool {
     "SELECT value FROM server_settings WHERE key = 'sso_only'",
   ) catch []
   if rows.len == 0 { return false }
-  return bytes.equal(rows[0].value, "1")
+  return rows[0].value == "1"
 }
 
 pub fn set_sso_only(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoErr {
@@ -432,8 +432,8 @@ pub fn consume_password_reset(
   raw_token: str,
   new_password: str,
 ) User!io.IoErr {
-  t := bytes.trim(raw_token)
-  if !bytes.starts_with(t, ResetPrefix) || !valid_password(new_password) {
+  t := strings.trim(raw_token)
+  if !strings.starts_with(t, ResetPrefix) || !valid_password(new_password) {
     fail .InvalidInput
   }
   h := token_hash(arena, t)
@@ -455,36 +455,25 @@ pub fn consume_password_reset(
 // Format: trlic_<customer>|<seats>|<YYYY-MM-DD>|<hmac_sha256_hex>
 // Signed with TRACKR_LICENSE_SIGNING_KEY when configured (or structural check in self-hosted mode).
 
-fn license_hex_encode(arena: *mem.Arena, raw: []const u8) str {
-  const digits := "0123456789abcdef"
-  out := mem.push_bytes(arena, raw.len * 2)
-  for i in 0..raw.len {
-    b := raw[i]
-    out[i * 2] = digits[b >> 4]
-    out[i * 2 + 1] = digits[b & 0x0f]
-  }
-  return out
-}
-
 pub fn parse_enterprise_license(arena: *mem.Arena, raw_in: str, signing_key: str) EnterpriseLicense {
-  raw := bytes.trim(raw_in)
+  raw := strings.trim(raw_in)
   if raw.len == 0 {
     return EnterpriseLicense{ active: false, reason: "no license configured" }
   }
-  if !bytes.starts_with(raw, "trlic_") {
+  if !strings.starts_with(raw, "trlic_") {
     return EnterpriseLicense{ active: false, reason: "invalid license prefix" }
   }
   body := raw[6..]
-  p1 := bytes.find_byte(body, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
+  p1 := strings.find_byte(body, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
   rest1 := body[p1 + 1..]
-  p2 := bytes.find_byte(rest1, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
+  p2 := strings.find_byte(rest1, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
   rest2 := rest1[p2 + 1..]
-  p3 := bytes.find_byte(rest2, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
+  p3 := strings.find_byte(rest2, '|') catch { return EnterpriseLicense{ active: false, reason: "malformed license" } }
 
-  customer := bytes.trim(body[..p1])
-  seats_str := bytes.trim(rest1[..p2])
-  expires := bytes.trim(rest2[..p3])
-  sig := bytes.trim(rest2[p3 + 1..])
+  customer := strings.trim(body[..p1])
+  seats_str := strings.trim(rest1[..p2])
+  expires := strings.trim(rest2[..p3])
+  sig := strings.trim(rest2[p3 + 1..])
 
   if customer.len == 0 || expires.len != 10 || sig.len < 16 {
     return EnterpriseLicense{ active: false, reason: "incomplete license fields" }
@@ -498,15 +487,15 @@ pub fn parse_enterprise_license(arena: *mem.Arena, raw_in: str, signing_key: str
   if signing_key.len > 0 {
     mac: [32]u8
     _ = hmac.sha256(mac[..], signing_key, payload)
-    expected := license_hex_encode(arena, mac[..])
-    if !bytes.equal(strings.ascii_lower(arena, sig), expected) {
+    expected := hex.encode_str(arena, mac[..])
+    if strings.ascii_lower(arena, sig) != expected {
       return EnterpriseLicense{ active: false, customer: customer, seats: seats, expires_at: expires, reason: "invalid signature" }
     }
   }
 
   // Compare YYYY-MM-DD lexicographically against today's UTC date prefix of now_iso.
   today := now_iso(arena)
-  if today.len >= 10 && bytes.compare(expires, today[..10]) < 0 {
+  if today.len >= 10 && strings.compare(expires, today[..10]) < 0 {
     return EnterpriseLicense{ active: false, customer: customer, seats: seats, expires_at: expires, tier: "enterprise", reason: "license expired" }
   }
 

@@ -2,7 +2,6 @@
 // (server/json.dyn) and the report step (core/report_step.dyn) share them, so
 // the report renderer reads exactly what the web app reads.
 
-use "core/bytes"
 use json "heap/encoding/json"
 
 // Exact encoded size of a JSON string (plus quotes and separator headroom).
@@ -53,9 +52,9 @@ fn lower_bound_props(rows: []const NodeProp, node_id: i64) usize {
 
 pub fn write_prop_entry(w: *json.Writer, p: NodeProp) {
   json.key(w, p.key)
-  if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
+  if p.val_type == "bool" && p.val_bool.valid {
     json.boolean(w, p.val_bool.value != 0)
-  } else if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid {
+  } else if (p.val_type == "int" || p.val_type == "float") && p.val_num.valid {
     json.float(w, p.val_num.value)
   } else {
     json.text(w, p.val_text)

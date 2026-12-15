@@ -1,7 +1,6 @@
 // Dialect-aware SQL compilers for SELECT, COUNT, INSERT, UPDATE, DELETE,
 // and CREATE TABLE. Every value is bound via placeholders — never interpolated.
 
-use "core/bytes"
 use "heap/container/array"
 use "heap/mem"
 use "heap/strings"
@@ -112,7 +111,7 @@ pub fn compile_select<T>(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
     strings.push_format(&b, " OFFSET {}", q.offset)
   }
 
-  return Compiled{ sql: strings.bytes(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params.items }
 }
 
 pub fn compile_count(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
@@ -136,7 +135,7 @@ pub fn compile_count(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, q.where)
   }
-  return Compiled{ sql: strings.bytes(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params.items }
 }
 
 pub fn compile_insert<T>(arena: *mem.Arena, dialect: Dialect, table: str, row: *const T, skip_zero_id: bool) Compiled {
@@ -158,7 +157,7 @@ pub fn compile_insert<T>(arena: *mem.Arena, dialect: Dialect, table: str, row: *
     append_placeholder(&b, dialect, i + 1)
   }
   strings.push_byte(&b, ')')
-  return Compiled{ sql: strings.bytes(&b), params: vals.items }
+  return Compiled{ sql: strings.text(&b), params: vals.items }
 }
 
 pub fn compile_update(arena: *mem.Arena, dialect: Dialect, u: Update) Compiled {
@@ -178,7 +177,7 @@ pub fn compile_update(arena: *mem.Arena, dialect: Dialect, u: Update) Compiled {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, u.where)
   }
-  return Compiled{ sql: strings.bytes(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params.items }
 }
 
 pub fn compile_delete(arena: *mem.Arena, dialect: Dialect, d: Delete) Compiled {
@@ -190,19 +189,19 @@ pub fn compile_delete(arena: *mem.Arena, dialect: Dialect, d: Delete) Compiled {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, d.where)
   }
-  return Compiled{ sql: strings.bytes(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params.items }
 }
 
 pub fn compile_raw(arena: *mem.Arena, dialect: Dialect, expr: Expr) Compiled {
   b := strings.make_builder(arena, 64)
   params := array.make_borrowing<Value>(arena)
   append_expr_sql(&b, &params, dialect, expr)
-  return Compiled{ sql: strings.bytes(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params.items }
 }
 
 fn find_col_override(defs: []const ColumnDef, name: str) ColumnDef {
   for d in defs {
-    if bytes.equal(d.name, name) { return d }
+    if d.name == name { return d }
   }
   return ColumnDef{}
 }
@@ -223,11 +222,12 @@ pub fn compile_create_table<T>(arena: *mem.Arena, dialect: Dialect, table: Table
   for i in 0..info.fields.len {
     if i != 0 { strings.push(&b, ", ") }
     member := info.fields[i]
-    ov := find_col_override(table.columns, member.name)
+    member_name := #cast(str, member.name)
+    ov := find_col_override(table.columns, member_name)
     minfo := type_info_for(member.type_id)
     nullable := is_null_wrapper(minfo)
 
-    append_ident(&b, dialect, member.name)
+    append_ident(&b, dialect, member_name)
     strings.push_byte(&b, ' ')
 
     if ov.primary_key && ov.auto_increment {
@@ -259,5 +259,5 @@ pub fn compile_create_table<T>(arena: *mem.Arena, dialect: Dialect, table: Table
     }
   }
   strings.push_byte(&b, ')')
-  return strings.bytes(&b)
+  return strings.text(&b)
 }

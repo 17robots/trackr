@@ -1,6 +1,5 @@
 // JSON encoding & decoding helpers for Trackr /api/v1.
 
-use "core/bytes"
 use "heap/container/array"
 use json "heap/encoding/json"
 use "heap/mem"
@@ -21,11 +20,11 @@ fn jsize(s: str) usize {
 // Room for one member's key, separators and a number or literal value.
 const MemberSize: usize = 64
 
-fn finish_or_fail(w: *const json.Writer) []const u8 {
+fn finish_or_fail(w: *const json.Writer) str {
   return json.finish(w) catch EncodeFailed
 }
 
-pub fn encode_error(arena: *mem.Arena, msg: str) []const u8 {
+pub fn encode_error(arena: *mem.Arena, msg: str) str {
   w := json.writer(mem.push_bytes(arena, jsize(msg) + MemberSize))
   json.object_begin(&w)
   json.field(&w, "error", msg)
@@ -37,7 +36,7 @@ fn workspace_size(ws: core.Workspace) usize {
   return 6 * MemberSize + jsize(ws.slug) + jsize(ws.name) + jsize(ws.settings_dcf) + jsize(ws.created_at)
 }
 
-pub fn encode_meta(arena: *mem.Arena, version: str, workspaces: []const core.Workspace) []const u8 {
+pub fn encode_meta(arena: *mem.Arena, version: str, workspaces: []const core.Workspace) str {
   size: usize = 8 * MemberSize + jsize(version)
   for ws in workspaces {
     size += workspace_size(ws)
@@ -68,13 +67,13 @@ fn write_workspace(w: *json.Writer, ws: core.Workspace) {
   json.object_end(w)
 }
 
-pub fn encode_workspace(arena: *mem.Arena, ws: core.Workspace) []const u8 {
+pub fn encode_workspace(arena: *mem.Arena, ws: core.Workspace) str {
   w := json.writer(mem.push_bytes(arena, workspace_size(ws)))
   write_workspace(&w, ws)
   return finish_or_fail(&w)
 }
 
-pub fn encode_workspaces(arena: *mem.Arena, workspaces: []const core.Workspace) []const u8 {
+pub fn encode_workspaces(arena: *mem.Arena, workspaces: []const core.Workspace) str {
   size: usize = 2 * MemberSize
   for ws in workspaces {
     size += workspace_size(ws)
@@ -91,13 +90,13 @@ pub fn encode_workspaces(arena: *mem.Arena, workspaces: []const core.Workspace) 
   return finish_or_fail(&w)
 }
 
-pub fn encode_model(arena: *mem.Arena, m: core.Model) []const u8 {
+pub fn encode_model(arena: *mem.Arena, m: core.Model) str {
   w := json.writer(mem.push_bytes(arena, core.model_json_size(m)))
   core.write_model(&w, m)
   return finish_or_fail(&w)
 }
 
-pub fn encode_models(arena: *mem.Arena, models: []const core.Model) []const u8 {
+pub fn encode_models(arena: *mem.Arena, models: []const core.Model) str {
   size: usize = 2 * MemberSize
   for m in models {
     size += core.model_json_size(m)
@@ -114,13 +113,13 @@ pub fn encode_models(arena: *mem.Arena, models: []const core.Model) []const u8 {
   return finish_or_fail(&w)
 }
 
-pub fn encode_model_form(arena: *mem.Arena, form: core.ModelForm) []const u8 {
+pub fn encode_model_form(arena: *mem.Arena, form: core.ModelForm) str {
   w := json.writer(mem.push_bytes(arena, core.model_form_json_size(form)))
   core.write_model_form(&w, form)
   return finish_or_fail(&w)
 }
 
-pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) []const u8 {
+pub fn encode_node(arena: *mem.Arena, eng: *const core.Engine, n: core.Node) str {
   mnames := core.list_node_models(arena, eng, n.id) catch []
   props := core.list_props(arena, eng, n.id) catch []
   size := core.node_json_size(n)
@@ -155,7 +154,7 @@ pub fn encode_nodes_preloaded_opts(
   all_models: []const core.NodeModelRow,
   all_props: []const core.NodeProp,
   max_body_bytes: i64,
-) []const u8 {
+) str {
   if nodes.len == 0 {
     return "{\"nodes\":[]}"
   }
@@ -183,7 +182,7 @@ pub fn encode_nodes_preloaded_opts(
   return finish_or_fail(&w)
 }
 
-pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node, max_body_bytes: i64) []const u8 {
+pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node, max_body_bytes: i64) str {
   if nodes.len == 0 {
     return "{\"nodes\":[]}"
   }
@@ -193,7 +192,7 @@ pub fn encode_nodes_opts(arena: *mem.Arena, eng: *const core.Engine, nodes: []co
   return encode_nodes_preloaded_opts(arena, nodes, all_models, all_props, max_body_bytes)
 }
 
-pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node) []const u8 {
+pub fn encode_nodes(arena: *mem.Arena, eng: *const core.Engine, nodes: []const core.Node) str {
   return encode_nodes_opts(arena, eng, nodes, -1)
 }
 
@@ -211,7 +210,7 @@ pub fn encode_bootstrap_preloaded(
   blocks: []const core.ContainerBlock,
   event_seq: i64,
   max_body_bytes: i64,
-) []const u8 {
+) str {
   all_included := true
   size: usize = 16 * MemberSize + jsize(version)
   for ws in workspaces {
@@ -303,7 +302,7 @@ pub fn encode_bootstrap(
   blocks: []const core.ContainerBlock,
   event_seq: i64,
   max_body_bytes: i64,
-) []const u8 {
+) str {
   all_models: []const core.NodeModelRow
   all_props: []const core.NodeProp
   if ws_id > 0 && nodes.len > 0 {
@@ -327,13 +326,13 @@ pub fn encode_bootstrap(
   )
 }
 
-pub fn encode_block(arena: *mem.Arena, b: core.ContainerBlock) []const u8 {
+pub fn encode_block(arena: *mem.Arena, b: core.ContainerBlock) str {
   w := json.writer(mem.push_bytes(arena, core.block_json_size(b)))
   core.write_block(&w, b)
   return finish_or_fail(&w)
 }
 
-pub fn encode_blocks(arena: *mem.Arena, blocks: []const core.ContainerBlock) []const u8 {
+pub fn encode_blocks(arena: *mem.Arena, blocks: []const core.ContainerBlock) str {
   size: usize = 2 * MemberSize
   for b in blocks {
     size += core.block_json_size(b)
@@ -352,14 +351,14 @@ pub fn encode_blocks(arena: *mem.Arena, blocks: []const core.ContainerBlock) []c
 
 // The array inside a one-member object encode_nodes or encode_blocks wrote
 // ({"nodes":[..]} -> [..]).
-pub fn member_array(text: []const u8) []const u8 {
+pub fn member_array(text: str) str {
   for i in 0..text.len {
     if text[i] == '[' { return text[i..text.len - 1] }
   }
   return "[]"
 }
 
-pub fn encode_events(arena: *mem.Arena, events: []const core.EventRecord) []const u8 {
+pub fn encode_events(arena: *mem.Arena, events: []const core.EventRecord) str {
   size: usize = 2 * MemberSize
   for e in events {
     size += 8 * MemberSize + jsize(e.event_type) + jsize(e.actor) + jsize(e.created_at)
@@ -486,7 +485,7 @@ fn write_attachment(arena: *mem.Arena, w: *json.Writer, a: core.Attachment) {
   json.object_end(w)
 }
 
-pub fn encode_attachment(arena: *mem.Arena, a: core.Attachment) []const u8 {
+pub fn encode_attachment(arena: *mem.Arena, a: core.Attachment) str {
   w := json.writer(mem.push_bytes(arena, 2 * MemberSize + attachment_size(a)))
   json.object_begin(&w)
   json.key(&w, "attachment")
@@ -495,7 +494,7 @@ pub fn encode_attachment(arena: *mem.Arena, a: core.Attachment) []const u8 {
   return finish_or_fail(&w)
 }
 
-pub fn encode_attachments(arena: *mem.Arena, list: []const core.Attachment) []const u8 {
+pub fn encode_attachments(arena: *mem.Arena, list: []const core.Attachment) str {
   size: usize = 2 * MemberSize
   for a in list {
     size += attachment_size(a)
@@ -526,7 +525,7 @@ fn write_backup(w: *json.Writer, b: core.BackupInfo) {
   json.object_end(w)
 }
 
-pub fn encode_backup(arena: *mem.Arena, b: core.BackupInfo) []const u8 {
+pub fn encode_backup(arena: *mem.Arena, b: core.BackupInfo) str {
   w := json.writer(mem.push_bytes(arena, 2 * MemberSize + backup_size(b)))
   json.object_begin(&w)
   json.key(&w, "backup")
@@ -535,7 +534,7 @@ pub fn encode_backup(arena: *mem.Arena, b: core.BackupInfo) []const u8 {
   return finish_or_fail(&w)
 }
 
-pub fn encode_backups(arena: *mem.Arena, dir: str, list: []const core.BackupInfo) []const u8 {
+pub fn encode_backups(arena: *mem.Arena, dir: str, list: []const core.BackupInfo) str {
   size: usize = 4 * MemberSize + jsize(dir)
   for b in list {
     size += backup_size(b)

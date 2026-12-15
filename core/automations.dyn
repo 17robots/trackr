@@ -83,7 +83,6 @@
 // loop; items_match looks at pages as they are, but runs once per page per
 // match. Only a vault's home runs automations (runs_automations).
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/container/array"
@@ -409,10 +408,10 @@ pub struct AutomationDef {
 // Parses a version-2 automation block. Older blocks fail with InvalidInput
 // until the web app migrates them.
 pub fn parse_automation(arena: *mem.Arena, blk: ContainerBlock) AutomationDef!io.IoErr {
-  if !bytes.equal(blk.kind, "automation") { fail .InvalidInput }
+  if blk.kind != "automation" { fail .InvalidInput }
   cfg := dcf.parse_value(arena, blk.config_dcf) catch { fail .InvalidInput }
   raw := dcf.text(dcf.get(cfg, "automation_json"))
-  doc := json.parse(arena, raw) catch { fail .InvalidInput }
+  doc := json.parse_borrowed(arena, raw) catch { fail .InvalidInput }
   version := json.get<i64>(doc, "version") catch 0
   if version != 2 { fail .InvalidInput }
   enabled := json.get<bool>(doc, "enabled") catch true
@@ -444,11 +443,11 @@ pub fn list_automations(arena: *mem.Arena, eng: *const Engine, workspace_id: i64
 // Whether a caller may start this automation. Form and webhook triggers that
 // name a secret need its value as the token; everything else needs none.
 pub fn trigger_token_ok(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, def: *const AutomationDef, sent: str) bool {
-  if !bytes.equal(def.trigger_kind, "webhook") && !bytes.equal(def.trigger_kind, "form") { return true }
-  name := bytes.trim(json.get<str>(def.trigger, "secret") catch "")
+  if def.trigger_kind != "webhook" && def.trigger_kind != "form" { return true }
+  name := strings.trim(json.get<str>(def.trigger, "secret") catch "")
   if name.len == 0 { return true }
   expected := secret_value(arena, eng, workspace_id, name)
-  return expected.len > 0 && constant_time_equal(bytes.trim(sent), expected)
+  return expected.len > 0 && constant_time_equal(strings.trim(sent), expected)
 }
 
 fn constant_time_equal(a: str, b: str) bool {
@@ -478,9 +477,9 @@ pub fn json_value_text(arena: *mem.Arena, v: *const json.Value) str {
 // Follows a dotted path ("user.login", "items.0.id") from v.
 pub fn json_path(v: *const json.Value, path: str) *const json.Value {
   cur := v
-  rest := bytes.trim(path)
+  rest := strings.trim(path)
   for rest.len > 0 {
-    dot := bytes.find_byte(rest, '.') catch rest.len
+    dot := strings.find_byte(rest, '.') catch rest.len
     part := rest[..dot]
     if json.is_array(cur) {
       idx := parse.value<usize>(part) catch { return json.object_get(cur, part) }
@@ -523,36 +522,36 @@ pub struct TemplateScope {
 
 fn item_field(arena: *mem.Arena, item: *const ItemView, field: str) str {
   if !item.valid { return "" }
-  if bytes.equal(field, "id") { return strings.format(arena, "{}", item.id) }
-  if bytes.equal(field, "title") { return item.title }
-  if bytes.equal(field, "body") { return item.body }
+  if field == "id" { return strings.format(arena, "{}", item.id) }
+  if field == "title" { return item.title }
+  if field == "body" { return item.body }
   for p in item.props {
-    if bytes.equal(p.key, field) { return p.val_text }
+    if p.key == field { return p.val_text }
   }
   return ""
 }
 
 fn file_field(arena: *mem.Arena, file: *const FileView, field: str) str {
-  if bytes.equal(field, "file_url") { return file.url }
-  if bytes.equal(field, "filename") { return file.filename }
-  if bytes.equal(field, "text") { return file.text }
-  if bytes.equal(field, "file_id") { return strings.format(arena, "{}", file.id) }
+  if field == "file_url" { return file.url }
+  if field == "filename" { return file.filename }
+  if field == "text" { return file.text }
+  if field == "file_id" { return strings.format(arena, "{}", file.id) }
   return ""
 }
 
 fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str {
-  if bytes.equal(expr, "automation") { return scope.automation }
-  if bytes.equal(expr, "today") { return scope.today }
-  if bytes.equal(expr, "now") { return scope.now }
-  if bytes.starts_with(expr, "input.") { return json_value_text(arena, json.object_get(scope.inputs, expr[6..])) }
-  if bytes.starts_with(expr, "item.") { return item_field(arena, &scope.item, expr[5..]) }
-  if bytes.starts_with(expr, "created.") { return item_field(arena, &scope.created, expr[8..]) }
-  if bytes.equal(expr, "change.key") { return scope.change_key }
-  if bytes.equal(expr, "change.from") { return scope.change_from }
-  if bytes.equal(expr, "change.to") { return scope.change_to }
-  if bytes.starts_with(expr, "steps.") {
+  if expr == "automation" { return scope.automation }
+  if expr == "today" { return scope.today }
+  if expr == "now" { return scope.now }
+  if strings.starts_with(expr, "input.") { return json_value_text(arena, json.object_get(scope.inputs, expr[6..])) }
+  if strings.starts_with(expr, "item.") { return item_field(arena, &scope.item, expr[5..]) }
+  if strings.starts_with(expr, "created.") { return item_field(arena, &scope.created, expr[8..]) }
+  if expr == "change.key" { return scope.change_key }
+  if expr == "change.from" { return scope.change_from }
+  if expr == "change.to" { return scope.change_to }
+  if strings.starts_with(expr, "steps.") {
     rest := expr[6..]
-    dot := bytes.find_byte(rest, '.') catch rest.len
+    dot := strings.find_byte(rest, '.') catch rest.len
     if dot >= rest.len { return "" }
     n := parse.value<usize>(rest[..dot]) catch 0
     field := rest[dot + 1..]
@@ -562,10 +561,10 @@ fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str
     if n == 0 || n > scope.steps.len { return "" }
     return item_field(arena, &scope.steps[n - 1], field)
   }
-  if bytes.starts_with(expr, "secret.") && scope.allow_secrets {
+  if strings.starts_with(expr, "secret.") && scope.allow_secrets {
     name := expr[7..]
     for s in scope.secrets {
-      if bytes.equal(s.name, name) { return s.value }
+      if s.name == name { return s.value }
     }
   }
   return ""
@@ -575,9 +574,9 @@ fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str
 pub fn has_secret_ref(tpl: str) bool {
   rest := tpl
   for rest.len > 0 {
-    open := bytes.find(rest, "{{") catch { return false }
-    inner := bytes.trim(rest[open + 2..])
-    if bytes.starts_with(inner, "secret.") { return true }
+    open := strings.find(rest, "{{") catch { return false }
+    inner := strings.trim(rest[open + 2..])
+    if strings.starts_with(inner, "secret.") { return true }
     rest = rest[open + 2..]
   }
   return false
@@ -586,7 +585,7 @@ pub fn has_secret_ref(tpl: str) bool {
 // Expands {{...}} in tpl. With json_escape, each inserted value is escaped
 // for use inside a JSON string ("title": "{{item.title}}").
 pub fn render_template(arena: *mem.Arena, tpl: str, scope: *const TemplateScope, json_escape: bool) str {
-  if !bytes.contains(tpl, "{{") { return tpl }
+  if !strings.contains(tpl, "{{") { return tpl }
   b := strings.make_builder(arena, tpl.len + 64)
   i: usize = 0
   for i < tpl.len {
@@ -601,7 +600,7 @@ pub fn render_template(arena: *mem.Arena, tpl: str, scope: *const TemplateScope,
         j += 1
       }
       if found {
-        value := template_value(arena, scope, bytes.trim(tpl[i + 2..j]))
+        value := template_value(arena, scope, strings.trim(tpl[i + 2..j]))
         if json_escape {
           quoted := json.write_string(arena, value)
           if quoted.len >= 2 { strings.push(&b, quoted[1..quoted.len - 1]) }
@@ -615,14 +614,14 @@ pub fn render_template(arena: *mem.Arena, tpl: str, scope: *const TemplateScope,
     strings.push_byte(&b, tpl[i])
     i += 1
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // A property value typed from its text: true/false, plain numbers, or text.
 pub fn prop_from_text(key: str, text: str) PropInput {
-  t := bytes.trim(text)
-  if bytes.equal(t, "true") || bytes.equal(t, "false") {
-    return PropInput{ key: key, val_type: .Bool, val_text: t, val_bool: orm.some<bool>(bytes.equal(t, "true")), val_dcf: t }
+  t := strings.trim(text)
+  if t == "true" || t == "false" {
+    return PropInput{ key: key, val_type: .Bool, val_text: t, val_bool: orm.some<bool>(t == "true"), val_dcf: t }
   }
   if looks_numeric(t) {
     num := parse.value<f64>(t) catch {
@@ -667,7 +666,7 @@ fn item_view(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) 
 
 fn prop_text(props: []NodeProp, key: str) str {
   for p in props {
-    if bytes.equal(p.key, key) { return p.val_text }
+    if p.key == key { return p.val_text }
   }
   return ""
 }
@@ -698,17 +697,17 @@ pub fn item_in_scope(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, t
       return false
     }
   }
-  collection := bytes.trim(json.get<str>(trigger, "collection") catch "")
+  collection := strings.trim(json.get<str>(trigger, "collection") catch "")
   if collection.len > 0 {
     props := list_props(arena, eng, node_id) catch []
-    if !bytes.equal(prop_text(props, "_collection"), collection) { return false }
+    if prop_text(props, "_collection") != collection { return false }
   }
-  model := bytes.trim(json.get<str>(trigger, "model") catch "")
+  model := strings.trim(json.get<str>(trigger, "model") catch "")
   if model.len > 0 {
     names := list_node_models(arena, eng, node_id) catch []
     has := false
     for n in names {
-      if bytes.equal(n, model) { has = true }
+      if n == model { has = true }
     }
     if !has { return false }
   }
@@ -718,8 +717,8 @@ pub fn item_in_scope(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, t
 // --- Schedules ---
 
 fn parse_hhmm(text: str) [2]u8 {
-  t := bytes.trim(text)
-  colon := bytes.find_byte(t, ':') catch t.len
+  t := strings.trim(text)
+  colon := strings.find_byte(t, ':') catch t.len
   h := parse.value<u8>(t[..colon]) catch 9
   m: u8 = 0
   if colon < t.len { m = parse.value<u8>(t[colon + 1..]) catch 0 }
@@ -734,7 +733,7 @@ const day_keys: [7]str = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 // have run, or -1 when it has none (for example a week schedule with no days).
 pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, now_unix: i64, last_run: i64) i64 {
   every := json.get<str>(trigger, "every") catch "day"
-  if bytes.equal(every, "minutes") {
+  if every == "minutes" {
     interval := json.get<i64>(trigger, "interval") catch 60
     if interval < 5 { interval = 5 }
     slot := last_run + interval * 60
@@ -743,10 +742,10 @@ pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, no
   }
   hm := parse_hhmm(json.get<str>(trigger, "at") catch "09:00")
   local_now := zone.local(tz, time.Instant{ seconds: now_unix })
-  if bytes.equal(every, "hour") {
+  if every == "hour" {
     // "at" is the minute past each hour: "45" or ":45".
-    at := bytes.trim(json.get<str>(trigger, "at") catch "0")
-    colon := bytes.find_byte(at, ':') catch at.len
+    at := strings.trim(json.get<str>(trigger, "at") catch "0")
+    colon := strings.find_byte(at, ':') catch at.len
     if colon < at.len { at = at[colon + 1..] }
     minute := parse.value<u8>(at) catch 0
     if minute > 59 { minute = 0 }
@@ -765,9 +764,9 @@ pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, no
     day.minute = hm[1]
     day.second = 0
     day.nanosecond = 0
-    if bytes.equal(every, "week") {
+    if every == "week" {
       wd := #cast(usize, time.weekday(&day))
-      if !bytes.contains(days, day_keys[wd]) { continue }
+      if !strings.contains(days, day_keys[wd]) { continue }
     }
     slot := zone.instant_of_local(tz, &day).seconds
     if slot <= now_unix { return slot }
@@ -868,7 +867,7 @@ fn rendered_props(r: *Runner, step: *const json.Value) []PropInput {
   if !json.is_object(obj) { return out.items }
   ch := obj.first
   for ch != nil {
-    key := bytes.trim(ch.key)
+    key := strings.trim(ch.key)
     if key.len > 0 {
       array.push(&out, prop_from_text(key, tpl(r, json_value_text(r.arena, ch))))
     }
@@ -896,7 +895,7 @@ fn step_collection_block(r: *Runner, step: *const json.Value, tag: str) i64 {
     r.req.workspace_id,
   ) catch []
   for b in rows {
-    if bytes.equal(bytes.trim(config_text(r.arena, b.config_dcf, "collection_tag")), tag) { return b.id }
+    if strings.trim(config_text(r.arena, b.config_dcf, "collection_tag")) == tag { return b.id }
   }
   return 0
 }
@@ -926,7 +925,7 @@ fn create_parent(r: *Runner, step: *const json.Value, has_collection: bool) i64 
 }
 
 fn step_create_item(r: *Runner, step: *const json.Value) {
-  title := bytes.trim(tpl(r, json.get<str>(step, "title") catch ""))
+  title := strings.trim(tpl(r, json.get<str>(step, "title") catch ""))
   if title.len == 0 { title = "New item" }
   body := tpl(r, json.get<str>(step, "body") catch "")
   view := normalize_view(json.get<str>(step, "view") catch "")
@@ -934,9 +933,9 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
   for p in rendered_props(r, step) {
     if p.val_text.len > 0 { array.push(&props, p) }
   }
-  collection := bytes.trim(json.get<str>(step, "collection") catch "")
+  collection := strings.trim(json.get<str>(step, "collection") catch "")
   models := array.make_in<str>(r.arena)
-  model := bytes.trim(json.get<str>(step, "model") catch "")
+  model := strings.trim(json.get<str>(step, "model") catch "")
   if model.len > 0 { array.push(&models, model) }
 
   sync.lock(r.lock)
@@ -987,7 +986,7 @@ struct Targets {
 fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
   target := json.get<str>(step, "target") catch "item"
   if target.len == 0 { target = "item" }
-  if bytes.equal(target, "matches") {
+  if target == "matches" {
     spec := json.object_get(step, "match")
     limit := json.get<i64>(spec, "limit") catch TargetLimitDefault
     if limit <= 0 { limit = TargetLimitDefault }
@@ -1007,13 +1006,13 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
     return Targets{ ok: true, ids: picked.ids }
   }
   view := ItemView{}
-  if bytes.equal(target, "created") {
+  if target == "created" {
     view = r.scope.created
     if !view.valid {
       log_step(r, kind, false, "No page to act on: no earlier step created one")
       return Targets{}
     }
-  } else if bytes.equal(target, "step") {
+  } else if target == "step" {
     n := json.get<i64>(step, "targetStep") catch 0
     if n <= 0 || n > #cast(i64, r.step_index) || !r.step_items.items[#cast(usize, n - 1)].valid {
       log_step(r, kind, false, strings.format(r.arena, "No page to act on: step {} did not create one before this step", n))
@@ -1049,10 +1048,10 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
   props := rendered_props(r, step)
   for i in 0..props.len {
     resolved := resolve_date_value(r.arena, &r.clock, props[i].val_text)
-    if !bytes.equal(resolved, props[i].val_text) { props[i] = prop_from_text(props[i].key, resolved) }
+    if resolved != props[i].val_text { props[i] = prop_from_text(props[i].key, resolved) }
   }
   new_title := ""
-  if bytes.trim(title_tpl).len > 0 { new_title = bytes.trim(tpl(r, title_tpl)) }
+  if strings.trim(title_tpl).len > 0 { new_title = strings.trim(tpl(r, title_tpl)) }
 
   changed := 0
   failed_what: str = ""
@@ -1094,8 +1093,8 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
     last_title = fresh.title
     if failed_what.len > 0 && failed_title.len == 0 { failed_title = fresh.title }
     array.push(&touched, id)
-    if bytes.equal(targets.single, "created") { r.scope.created = fresh }
-    if bytes.equal(targets.single, "item") { r.scope.item = fresh }
+    if targets.single == "created" { r.scope.created = fresh }
+    if targets.single == "item" { r.scope.item = fresh }
     if failed_what.len > 0 { break }
   }
   if failed_what.len > 0 {
@@ -1160,13 +1159,13 @@ fn step_move_item(r: *Runner, step: *const json.Value) {
   where: str = ""
   if to.collection_block > 0 {
     blk := get_block(r.arena, r.eng, r.req.workspace_id, to.collection_block) catch { break ContainerBlock{} }
-    where = bytes.trim(config_text(r.arena, blk.config_dcf, "title"))
+    where = strings.trim(config_text(r.arena, blk.config_dcf, "title"))
     if where.len == 0 { where = "the collection" }
   } else {
     n := get_node(r.arena, r.eng, r.req.workspace_id, to.page) catch { break Node{} }
     where = n.title
   }
-  if bytes.equal(targets.single, "item") { r.scope.item = item_view(r.arena, r.eng, r.req.workspace_id, targets.ids[0]) }
+  if targets.single == "item" { r.scope.item = item_view(r.arena, r.eng, r.req.workspace_id, targets.ids[0]) }
   sync.unlock(r.lock)
   log_items_step(r, "move_item", true, strings.format(r.arena, "Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
@@ -1179,33 +1178,33 @@ fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http
   if json.is_array(hs) {
     for i in 0..json.count(hs) {
       h := json.at(hs, i)
-      name := bytes.trim(json.get<str>(h, "name") catch "")
+      name := strings.trim(json.get<str>(h, "name") catch "")
       if name.len == 0 { continue }
-      array.push(&out, http.Header{ name: name, value: bytes.trim(tpl_secret(r, json.get<str>(h, "value") catch "")) })
+      array.push(&out, http.Header{ name: name, value: strings.trim(tpl_secret(r, json.get<str>(h, "value") catch "")) })
     }
   }
   return out.items
 }
 
 fn step_send_webhook(r: *Runner, step: *const json.Value) {
-  url := bytes.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
+  url := strings.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
     log_step(r, "send_webhook", false, "No URL set")
     return
   }
   preset := json.get<str>(step, "preset") catch "generic"
   body: str = ""
-  if bytes.equal(preset, "slack") || bytes.equal(preset, "discord") {
+  if preset == "slack" || preset == "discord" {
     msg := tpl(r, json.get<str>(step, "message") catch "")
-    if bytes.trim(msg).len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
+    if strings.trim(msg).len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
     w := json.writer(mem.push_bytes(r.arena, msg.len * 2 + 64))
     json.object_begin(&w)
-    if bytes.equal(preset, "slack") { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
+    if preset == "slack" { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
     json.object_end(&w)
     body = json.finish(&w) catch "{}"
   } else {
     raw := json.get<str>(step, "body") catch ""
-    if bytes.trim(raw).len == 0 {
+    if strings.trim(raw).len == 0 {
       raw = "{\"automation\": \"{{automation}}\", \"item\": {\"id\": \"{{item.id}}\", \"title\": \"{{item.title}}\"}, \"created\": {\"id\": \"{{created.id}}\", \"title\": \"{{created.title}}\"}}"
     }
     body = tpl_json(r, raw)
@@ -1230,7 +1229,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) {
 // logs never show full URLs or credentials (they often hold tokens).
 pub fn host_of(url: str) str {
   rest := url
-  scheme := bytes.find(url, "://") catch url.len
+  scheme := strings.find(url, "://") catch url.len
   if scheme < url.len { rest = url[scheme + 3..] }
   end: usize = 0
   for end < rest.len && rest[end] != '/' && rest[end] != '?' && rest[end] != '#' { end += 1 }
@@ -1260,7 +1259,7 @@ fn existing_imported(r: *Runner, container_id: i64, key: str) i64 {
 }
 
 fn step_import_url(r: *Runner, step: *const json.Value) {
-  url := bytes.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
+  url := strings.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
     log_step(r, "import_url", false, "No URL set")
     return
@@ -1274,7 +1273,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
     log_step(r, "import_url", false, strings.format(r.arena, "{} answered {}", host_of(url), resp.status))
     return
   }
-  doc := json.parse(r.arena, resp.body) catch {
+  doc := json.parse_borrowed_bytes(r.arena, resp.body) catch {
     log_step(r, "import_url", false, "The response is not JSON")
     return
   }
@@ -1285,8 +1284,8 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
   }
   title_field := json.get<str>(step, "titleField") catch "title"
   key_field := json.get<str>(step, "keyField") catch "id"
-  collection := bytes.trim(json.get<str>(step, "collection") catch "")
-  model := bytes.trim(json.get<str>(step, "model") catch "")
+  collection := strings.trim(json.get<str>(step, "collection") catch "")
+  model := strings.trim(json.get<str>(step, "model") catch "")
   limit := json.get<i64>(step, "limit") catch ImportLimitDefault
   if limit <= 0 || limit > ImportLimitMax { limit = ImportLimitDefault }
   container_id := step_container(r, step)
@@ -1304,17 +1303,17 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
   for i in 0..n {
     if #cast(i64, i) >= limit { break }
     rec := json.at(items, i)
-    title := bytes.trim(json_value_text(r.arena, json_path(rec, title_field)))
+    title := strings.trim(json_value_text(r.arena, json_path(rec, title_field)))
     if title.len == 0 {
       skipped += 1
       continue
     }
-    key := bytes.trim(json_value_text(r.arena, json_path(rec, key_field)))
+    key := strings.trim(json_value_text(r.arena, json_path(rec, key_field)))
     props := array.make_borrowing<PropInput>(r.arena)
     if json.is_object(mapping) {
       ch := mapping.first
       for ch != nil {
-        prop := bytes.trim(ch.key)
+        prop := strings.trim(ch.key)
         field := json_value_text(r.arena, ch)
         if prop.len > 0 && field.len > 0 {
           val := json_value_text(r.arena, json_path(rec, field))
@@ -1386,7 +1385,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
 }
 
 fn step_notify(r: *Runner, step: *const json.Value) {
-  msg := bytes.trim(tpl(r, json.get<str>(step, "message") catch ""))
+  msg := strings.trim(tpl(r, json.get<str>(step, "message") catch ""))
   if msg.len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
   array.push(&r.notices, msg)
   log_step(r, "notify", true, msg)
@@ -1395,7 +1394,7 @@ fn step_notify(r: *Runner, step: *const json.Value) {
 fn local_today_and_now(arena: *mem.Arena, clock: *const Clock) [2]str {
   today := format_moment(arena, clock, Moment{ valid: true, date_only: true, day: today_of(clock) })
   utc := time.date_time(time.Instant{ seconds: clock.now }, 0)
-  return [today, time.format_iso8601(arena, &utc)]
+  return [today, #cast(str, time.format_iso8601(arena, &utc))]
 }
 
 fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
@@ -1480,15 +1479,17 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
       r.step_index = i
       step := json.at(steps, i)
       kind := json.get<str>(step, "kind") catch ""
-      if bytes.equal(kind, "create_item") { step_create_item(&r, step) }
-      else if bytes.equal(kind, "update_item") { step_update_item(&r, step) }
-      else if bytes.equal(kind, "trash_item") { step_trash_item(&r, step) }
-      else if bytes.equal(kind, "move_item") { step_move_item(&r, step) }
-      else if bytes.equal(kind, "send_webhook") { step_send_webhook(&r, step) }
-      else if bytes.equal(kind, "import_url") { step_import_url(&r, step) }
-      else if bytes.equal(kind, "notify") { step_notify(&r, step) }
-      else if bytes.equal(kind, "generate_report") { step_generate_report(&r, step) }
-      else { log_step(&r, kind, false, strings.format(arena, "Unknown step \"{}\"", kind)) }
+      case kind {
+        "create_item" => step_create_item(&r, step)
+        "update_item" => step_update_item(&r, step)
+        "trash_item" => step_trash_item(&r, step)
+        "move_item" => step_move_item(&r, step)
+        "send_webhook" => step_send_webhook(&r, step)
+        "import_url" => step_import_url(&r, step)
+        "notify" => step_notify(&r, step)
+        "generate_report" => step_generate_report(&r, step)
+        _ => log_step(&r, kind, false, strings.format(arena, "Unknown step \"{}\"", kind))
+      }
     }
   }
 
@@ -1541,7 +1542,7 @@ struct ChangePayload {
 }
 
 fn parse_change(arena: *mem.Arena, payload: str) ChangePayload {
-  doc := json.parse(arena, payload) catch { return ChangePayload{} }
+  doc := json.parse_borrowed(arena, payload) catch { return ChangePayload{} }
   return ChangePayload{
     key: json.get<str>(doc, "key") catch "",
     from: json.get<str>(doc, "from") catch "",
@@ -1571,23 +1572,23 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
   changed := false
   for ev in events {
     last = ev.seq
-    if bytes.starts_with(ev.actor, "automation") || !ev.node_id.valid { continue }
+    if strings.starts_with(ev.actor, "automation") || !ev.node_id.valid { continue }
     changed = true
-    is_created := bytes.equal(ev.event_type, "node.created")
-    is_prop := bytes.equal(ev.event_type, "prop.updated")
+    is_created := ev.event_type == "node.created"
+    is_prop := ev.event_type == "prop.updated"
     if !is_created && !is_prop { continue }
     change := ChangePayload{}
     if is_prop { change = parse_change(arena, ev.payload_json) }
     for def in autos {
       if !def.enabled { continue }
-      if is_created && !bytes.equal(def.trigger_kind, "item_created") { continue }
+      if is_created && def.trigger_kind != "item_created" { continue }
       if is_prop {
-        if !bytes.equal(def.trigger_kind, "prop_changed") { continue }
-        want_key := bytes.trim(json.get<str>(def.trigger, "prop") catch "")
-        if want_key.len > 0 && !bytes.equal(want_key, change.key) { continue }
-        want_to := bytes.trim(json.get<str>(def.trigger, "to") catch "")
-        if want_to.len > 0 && !bytes.equal_ascii_fold(want_to, bytes.trim(change.to)) { continue }
-        if bytes.equal(change.from, change.to) { continue }
+        if def.trigger_kind != "prop_changed" { continue }
+        want_key := strings.trim(json.get<str>(def.trigger, "prop") catch "")
+        if want_key.len > 0 && want_key != change.key { continue }
+        want_to := strings.trim(json.get<str>(def.trigger, "to") catch "")
+        if want_to.len > 0 && !strings.equal_ascii_fold(want_to, strings.trim(change.to)) { continue }
+        if change.from == change.to { continue }
       }
       sync.lock(lock)
       in_scope := item_in_scope(arena, eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds(arena, eng, workspace_id, &def, ev.node_id.value, &clock)
@@ -1623,7 +1624,7 @@ pub fn dispatch_schedules(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, wo
   sync.unlock(lock)
   runs: i64 = 0
   for def in autos {
-    if !def.enabled || !bytes.equal(def.trigger_kind, "schedule") { continue }
+    if !def.enabled || def.trigger_kind != "schedule" { continue }
     sync.lock(lock)
     last := schedule_last_run(arena, eng, def.block_id)
     if last < 0 { set_schedule_last_run(arena, eng, def.block_id, now_unix) }

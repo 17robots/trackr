@@ -9,7 +9,6 @@
 // document in the block instead and drops the old fields, so readers know
 // only docSpec.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/mem"
@@ -56,7 +55,7 @@ fn index_key_less(a: IndexKey, b: IndexKey) bool {
 // The formats a document report is made in; any other kind is not a report
 // the client shows.
 fn is_document_kind(kind: str) bool {
-  return bytes.equal(kind, "pdf") || bytes.equal(kind, "html") || bytes.equal(kind, "markdown") || bytes.equal(kind, "csv") || bytes.equal(kind, "json")
+  return kind == "pdf" || kind == "html" || kind == "markdown" || kind == "csv" || kind == "json"
 }
 
 // Whether doc already holds a version-2 Studio document.
@@ -70,9 +69,9 @@ fn has_doc_spec(doc: *const json.Value) bool {
 
 // Property keys the client keeps to itself (isInternalPropKey in web/src/api).
 fn is_internal_prop_key(key: str) bool {
-  k := bytes.trim(key)
+  k := strings.trim(key)
   if k.len == 0 || k[0] == '_' { return true }
-  return bytes.equal(k, "full_width") || bytes.equal(k, "icon") || bytes.equal(k, "description") || bytes.equal(k, "completed_dates") || bytes.equal(k, "source_format")
+  return k == "full_width" || k == "icon" || k == "description" || k == "completed_dates" || k == "source_format"
 }
 
 // Whether key is an array index (0 to 2^32 - 2, no leading zero), and its value.
@@ -81,7 +80,7 @@ fn array_index(key: str) IndexKey {
   if key.len > 1 && key[0] == '0' { return IndexKey{} }
   n: u64 = 0
   for c in key {
-    n = n * 10 + #cast(u64, c - '0')
+    n = n * 10 + (c - '0')
   }
   if n > 4294967294 { return IndexKey{} }
   return IndexKey{ n: n + 1, key: key }
@@ -90,14 +89,14 @@ fn array_index(key: str) IndexKey {
 // A prop's value as the client sees it: a string, unless it is a stored bool
 // or number (write_prop_entry).
 fn prop_is_string(p: ChildPropRow) bool {
-  if bytes.equal(p.val_type, "bool") && p.val_bool.valid { return false }
-  if (bytes.equal(p.val_type, "int") || bytes.equal(p.val_type, "float")) && p.val_num.valid { return false }
+  if p.val_type == "bool" && p.val_bool.valid { return false }
+  if (p.val_type == "int" || p.val_type == "float") && p.val_num.valid { return false }
   return true
 }
 
 // A prop's value as String() writes it in the client.
 fn prop_string(p: ChildPropRow) str {
-  if bytes.equal(p.val_type, "bool") && p.val_bool.valid {
+  if p.val_type == "bool" && p.val_bool.valid {
     if p.val_bool.value != 0 { return "true" }
     return "false"
   }
@@ -107,7 +106,7 @@ fn prop_string(p: ChildPropRow) str {
 fn add_key(seen: *array.Array<str>, key: str) {
   if is_internal_prop_key(key) { return }
   for k in seen.items {
-    if bytes.equal(k, key) { return }
+    if k == key { return }
   }
   array.push(seen, key)
 }
@@ -125,13 +124,13 @@ fn v1_table_keys(arena: *mem.Arena, eng: *Engine, page_id: i64, tag: str) []str!
     is_row := false
     row_tag: str = ""
     for p in props {
-      if p.node_id != child.id || !bytes.equal(p.key, "_collection") { continue }
+      if p.node_id != child.id || p.key != "_collection" { continue }
       row_tag = prop_string(p)
-      is_row = prop_is_string(p) && bytes.trim(p.val_text).len > 0
+      is_row = prop_is_string(p) && strings.trim(p.val_text).len > 0
     }
-    shows_collection := bytes.equal(bytes.trim(child.view_mode), "collection")
+    shows_collection := strings.trim(child.view_mode) == "collection"
     if !is_row && shows_collection { continue }
-    if tag.len > 0 && !bytes.equal(row_tag, tag) { continue }
+    if tag.len > 0 && row_tag != tag { continue }
     indexes := array.make_borrowing<IndexKey>(arena)
     for p in props {
       if p.node_id != child.id { continue }
@@ -153,8 +152,8 @@ fn v1_table_keys(arena: *mem.Arena, eng: *Engine, page_id: i64, tag: str) []str!
 fn push_items_source(arena: *mem.Arena, b: *strings.Builder, doc: *const json.Value, tag: str) {
   strings.push_format(b, "{{\"id\":\"{}\",\"name\":\"items\"", V1Source)
   if tag.len > 0 { strings.push_format(b, ",\"collectionTag\":{}", json.write_string(arena, tag)) }
-  field := bytes.trim(v1_str(doc, "filterField"))
-  equals := bytes.trim(v1_str(doc, "filterEquals"))
+  field := strings.trim(v1_str(doc, "filterField"))
+  equals := strings.trim(v1_str(doc, "filterEquals"))
   if field.len > 0 && equals.len > 0 {
     strings.push_format(b, ",\"filterField\":{},\"filterValue\":{}", json.write_string(arena, field), json.write_string(arena, equals))
   } else if field.len > 0 {
@@ -174,18 +173,18 @@ fn push_field_column(arena: *mem.Arena, b: *strings.Builder, id: str, label: str
 // footer. `keys` are the table columns when the report chose no properties
 // (v1_table_keys).
 fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) str {
-  tag := bytes.trim(v1_str(doc, "sourceCollectionTag"))
+  tag := strings.trim(v1_str(doc, "sourceCollectionTag"))
   chosen := v1_chosen_props(arena, doc)
   include_body := true
   body := json.object_get(doc, "includeBody")
   if json.kind(body) == .Bool && !body.boolean { include_body = false }
   layout := v1_str(doc, "layout")
-  if !bytes.equal(layout, "cards") && !bytes.equal(layout, "document") { layout = "table" }
+  if layout != "cards" && layout != "document" { layout = "table" }
   page_size: str = "letter"
-  if bytes.equal(v1_str(doc, "pageSize"), "a4") { page_size = "a4" }
-  footer := bytes.trim(v1_str(doc, "footerText"))
+  if v1_str(doc, "pageSize") == "a4" { page_size = "a4" }
+  footer := strings.trim(v1_str(doc, "footerText"))
   if footer.len == 0 { footer = V1DefaultFooter }
-  header := bytes.trim(v1_str(doc, "headerText"))
+  header := strings.trim(v1_str(doc, "headerText"))
 
   b := strings.make_builder(arena, 1024)
   strings.push(&b, "{\"version\":2,\"params\":[],\"sources\":[")
@@ -199,7 +198,7 @@ fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) 
   if header.len > 0 {
     strings.push_format(&b, ",{{\"id\":\"b_intro\",\"kind\":\"text\",\"markdown\":{}}}", json.write_string(arena, header))
   }
-  if bytes.equal(layout, "table") {
+  if layout == "table" {
     columns: []const str = chosen
     if columns.len == 0 { columns = keys }
     strings.push_format(&b, ",{{\"id\":\"b_table\",\"kind\":\"table\",\"sourceId\":\"{}\",\"striped\":true,\"columns\":[", V1Source)
@@ -216,11 +215,11 @@ fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) 
     fields: str = "*"
     if chosen.len > 0 { fields = strings.join(arena, chosen, ", ") }
     items_layout: str = "sections"
-    if bytes.equal(layout, "cards") { items_layout = "cards" }
+    if layout == "cards" { items_layout = "cards" }
     strings.push_format(&b, ",{{\"id\":\"b_items\",\"kind\":\"items\",\"sourceId\":\"{}\",\"fields\":{},\"showBody\":{},\"layout\":\"{}\",\"emptyText\":\"{}\"}}", V1Source, json.write_string(arena, fields), include_body, items_layout, V1EmptyText)
   }
   strings.push(&b, "]}")
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // The properties a v1 report chose (includeProps, comma-separated), trimmed,
@@ -230,7 +229,7 @@ fn v1_chosen_props(arena: *mem.Arena, doc: *const json.Value) []str {
   raw := v1_str(doc, "includeProps")
   if raw.len == 0 { return out.items }
   for part in strings.split(arena, raw, ",") {
-    p := bytes.trim(part)
+    p := strings.trim(part)
     if p.len > 0 { array.push(&out, p) }
   }
   return out.items
@@ -252,7 +251,7 @@ pub fn upgrade_v1_reports(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   for blk in found {
     raw := config_text(arena, blk.config_dcf, "report_json")
     if raw.len == 0 { continue }
-    doc := json.parse(arena, raw) catch { continue }
+    doc := json.parse_borrowed(arena, raw) catch { continue }
     if !json.is_object(doc) { continue }
     kind := v1_str(doc, "kind")
     if !is_document_kind(kind) || has_doc_spec(doc) { continue }
@@ -260,10 +259,10 @@ pub fn upgrade_v1_reports(arena: *mem.Arena, eng: *Engine) !io.IoErr {
     if name.len == 0 { name = config_text(arena, blk.config_dcf, "title") }
     if name.len == 0 { name = "Untitled report" }
     layout := v1_str(doc, "layout")
-    is_table := !bytes.equal(layout, "cards") && !bytes.equal(layout, "document")
+    is_table := layout != "cards" && layout != "document"
     keys: []str
     if is_table && v1_chosen_props(arena, doc).len == 0 {
-      keys = try v1_table_keys(arena, eng, blk.container_id, bytes.trim(v1_str(doc, "sourceCollectionTag")))
+      keys = try v1_table_keys(arena, eng, blk.container_id, strings.trim(v1_str(doc, "sourceCollectionTag")))
     }
     spec := v1_report_spec(arena, doc, keys)
     stored := strings.format(arena, "{{\"name\":{},\"kind\":{},\"docSpec\":{}}}", json.write_string(arena, name), json.write_string(arena, kind), spec)

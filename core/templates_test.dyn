@@ -2,7 +2,6 @@
 // templates become template pages, and the built-in "container" and "kind"
 // columns become "page" and "view".
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/testing"
@@ -33,13 +32,13 @@ fn seed_raw_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kin
 }
 
 fn contains_text(text: str, needle: str) bool {
-  _ = bytes.find(text, needle) catch { return false }
+  _ = strings.find(text, needle) catch { return false }
   return true
 }
 
 fn block_of(blocks: []const ContainerBlock, kind: str, needle: str) ContainerBlock {
   for b in blocks {
-    if bytes.equal(b.kind, kind) && contains_text(b.config_dcf, needle) { return b }
+    if b.kind == kind && contains_text(b.config_dcf, needle) { return b }
   }
   return ContainerBlock{}
 }
@@ -71,12 +70,12 @@ fn test_block_templates_become_template_pages() {
     &eng.db,
     "SELECT n.id, n.title, n.body_md FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_page_template' AND p.val_text = 'true'",
   ) catch []
-  testing.expect(pages.len == 1 && bytes.equal(pages[0].title, "Sprint"), "it is a template page with the template's name")
+  testing.expect(pages.len == 1 && pages[0].title == "Sprint", "it is a template page with the template's name")
   if pages.len != 1 { return }
   page := get_node(arena, eng, ws.id, pages[0].id) catch { break Node{} }
   testing.expect(!page.parent_id.valid && page.view_mode.len == 0, "a top-level text page")
   about := current_prop_text(arena, eng, page.id, "description")
-  testing.expect(bytes.equal(about, "Two weeks"), "its description is a property")
+  testing.expect(about == "Two weeks", "its description is a property")
 
   blocks := list_blocks(arena, eng, ws.id, page.id) catch []
   testing.expect(blocks.len == 5, "every spec is a block on the page")
@@ -86,17 +85,17 @@ fn test_block_templates_become_template_pages() {
   linked := block_of(blocks, "page", "Linked")
   all := block_of(blocks, "collection", "All")
   want := strings.format(arena, ":::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n", tasks.id, notes.id, links.id, all.id)
-  testing.expect(bytes.equal(page.body_md, want), "its body places the blocks in rows by their grid, the section's tile inside it")
+  testing.expect(page.body_md == want, "its body places the blocks in rows by their grid, the section's tile inside it")
 
   kids := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(page.id), limit: NoLimit }) catch []
-  testing.expect(kids.len == 1 && bytes.equal(kids[0].title, "Notes") && bytes.equal(kids[0].body_md, "Hello"), "a tile saved as a copy gets its own page under the template")
+  testing.expect(kids.len == 1 && kids[0].title == "Notes" && kids[0].body_md == "Hello", "a tile saved as a copy gets its own page under the template")
   if kids.len == 1 {
     testing.expect(config_int(notes.config_dcf, "node_id") == kids[0].id, "the tile shows that page")
   }
   testing.expect(config_int(linked.config_dcf, "node_id") == 999, "a tile of a page elsewhere keeps linking to it")
   testing.expect(config_int(linked.config_dcf, "section_id") == links.id, "the tile's section is the copy")
-  testing.expect(bytes.equal(config_text(arena, all.config_dcf, "source_collections"), strings.format(arena, "{}", tasks.id)), "the union reads the copied collection")
-  testing.expect(bytes.equal(config_text(arena, tasks.config_dcf, "collection_tag"), strings.format(arena, "col_tpl_{}", tasks.id)), "the collection gets its own tag")
+  testing.expect(config_text(arena, all.config_dcf, "source_collections") == strings.format(arena, "{}", tasks.id), "the union reads the copied collection")
+  testing.expect(config_text(arena, tasks.config_dcf, "collection_tag") == strings.format(arena, "col_tpl_{}", tasks.id), "the collection gets its own tag")
 
   // A second open finds nothing left to fold.
   fold_block_templates(arena, eng) catch { testing.expect(false, "the second sweep failed") }
@@ -135,22 +134,22 @@ fn test_container_and_kind_columns_become_page_and_view() {
   c := get_block(arena, eng, ws.id, col) catch { break ContainerBlock{} }
   got_views := config_text(arena, c.config_dcf, "views_json")
   want_views := strings.replace(arena, "[{'id':'default','name':'container view','type':'table','filters':[{'field':'page','op':'eq','value':'container'}],'filterScript':'page == \\'Home\\' and prop(\\'page\\') != \\'container\\'','sortField':'page','sortDir':'asc','sorts':[{'field':'page','dir':'desc'}],'groupBy':'view','hiddenCols':['view','page'],'colWidths':{'page':120,'containers':80}}]", "'", "\"")
-  testing.expect(bytes.equal(got_views, want_views), "views name the page and view columns; names, values and other columns stay")
-  testing.expect(bytes.equal(config_text(arena, c.config_dcf, "title"), "All") && bytes.equal(config_text(arena, c.config_dcf, "source_collections"), "1,2"), "the rest of the config stays")
+  testing.expect(got_views == want_views, "views name the page and view columns; names, values and other columns stay")
+  testing.expect(config_text(arena, c.config_dcf, "title") == "All" && config_text(arena, c.config_dcf, "source_collections") == "1,2", "the rest of the config stays")
   got_fields := config_text(arena, c.config_dcf, "fields_json")
   want_fields := strings.replace(arena, "[{'name':'Where','type':'text','doc':'@formula(upper(page) + `page` + \\'container\\')'}]", "'", "\"")
-  testing.expect(bytes.equal(got_fields, want_fields), "a field's formula names the page column")
+  testing.expect(got_fields == want_fields, "a field's formula names the page column")
   r := get_block(arena, eng, ws.id, rep) catch { break ContainerBlock{} }
   want_report := strings.replace(arena, "{'sources':[{'id':'s','sortField':'page','filterScript':'container_name == 1'}],'blocks':[{'kind':'table','columns':[{'mode':'formula','formula':'page'}],'fields':'title, page'}]}", "'", "\"")
-  testing.expect(bytes.equal(config_text(arena, r.config_dcf, "report_json"), want_report), "a report's sources, formulas and field lists name the page column")
+  testing.expect(config_text(arena, r.config_dcf, "report_json") == want_report, "a report's sources, formulas and field lists name the page column")
   s := get_block(arena, eng, ws.id, section) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(s.config_dcf, "title = The container\nbody = \"container\""), "text blocks are not touched")
+  testing.expect(s.config_dcf == "title = The container\nbody = \"container\"", "text blocks are not touched")
   schemas := orm.query_sql<ModelSchemaRow>(arena, &eng.db, "SELECT id, schema_dcf FROM models WHERE name = 'Task'") catch []
-  testing.expect(schemas.len == 1 && bytes.equal(schemas[0].schema_dcf, "fields {\n  where = string @formula(page)\n  container_note = string\n}"), "a model formula names the page column")
+  testing.expect(schemas.len == 1 && schemas[0].schema_dcf == "fields {\n  where = string @formula(page)\n  container_note = string\n}", "a model formula names the page column")
 
   // The sweep runs once: a column named container made later is left alone.
   _ = orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", col_cfg, col) catch 0
   rename_builtin_columns(arena, eng) catch { testing.expect(false, "the second sweep failed") }
   c2 := get_block(arena, eng, ws.id, col) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(c2.config_dcf, col_cfg), "the sweep runs once")
+  testing.expect(c2.config_dcf == col_cfg, "the sweep runs once")
 }

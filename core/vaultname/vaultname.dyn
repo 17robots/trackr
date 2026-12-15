@@ -9,8 +9,8 @@
 // would be the same vault: the one already in lowercase is opened, else the
 // first in byte order, and the other is left alone with a message (wins).
 
-use "core/bytes"
 use "heap/mem"
+use "heap/strings"
 
 pub const MaxLength: usize = 48
 pub const Extension: str = ".trackr"
@@ -35,14 +35,15 @@ pub fn canonical(arena: *mem.Arena, stem: str) str {
     if c >= 'A' && c <= 'Z' { c = c + 32 }
     out[i] = c
   }
-  if !valid(out) { return "" }
-  return out
+  res := #cast(str, out)
+  if !valid(res) { return "" }
+  return res
 }
 
 // The file stem of a vault file name ("Personal.trackr" -> "Personal"), or
 // "" when it isn't one.
 pub fn stem_of(file_name: str) str {
-  if !bytes.ends_with(file_name, Extension) { return "" }
+  if !strings.ends_with(file_name, Extension) { return "" }
   return file_name[..file_name.len - Extension.len]
 }
 
@@ -56,7 +57,7 @@ pub fn of_file(arena: *mem.Arena, file_name: str) str {
 pub fn wins(stem: str, other: str) bool {
   if valid(stem) { return true }
   if valid(other) { return false }
-  return bytes.compare(stem, other) <= 0
+  return strings.compare(stem, other) <= 0
 }
 
 // "My Work Notes" -> "my-work-notes": the name a new vault gets from its
@@ -84,7 +85,7 @@ pub fn from_title(arena: *mem.Arena, title: str) str {
       dash = true
     }
   }
-  return out[..n]
+  return #cast(str, out[..n])
 }
 
 // For each vault file in names (directory entries), the vault name it opens
@@ -98,7 +99,7 @@ pub fn pick_files(arena: *mem.Arena, names: []const str) []str {
   for i in 0..names.len {
     if out[i].len == 0 { continue }
     for j in 0..names.len {
-      if i == j || !bytes.equal(of_file(arena, names[j]), out[i]) { continue }
+      if i == j || of_file(arena, names[j]) != out[i] { continue }
       if !wins(stem_of(names[i]), stem_of(names[j])) {
         out[i] = ""
         break

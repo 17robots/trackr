@@ -4,7 +4,6 @@
 // Uses SQLite `VACUUM INTO` for atomic, WAL-safe, consistent standalone copies
 // without locking readers.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/mem"
@@ -43,8 +42,8 @@ fn backup_kind_name(kind: BackupKind) str {
 
 // The YYYYMMDD-HHMMSS part of a backup filename, for sorting across kinds.
 fn backup_stamp(name: str) str {
-  if bytes.starts_with(name, DailyPrefix) { return name[DailyPrefix.len..] }
-  if bytes.starts_with(name, ManualPrefix) { return name[ManualPrefix.len..] }
+  if strings.starts_with(name, DailyPrefix) { return name[DailyPrefix.len..] }
+  if strings.starts_with(name, ManualPrefix) { return name[ManualPrefix.len..] }
   return name
 }
 
@@ -60,8 +59,8 @@ fn backup_date_prefix(arena: *mem.Arena) str {
     "{}{}{}{}-",
     DailyPrefix,
     dt.year,
-    format_two(arena, #cast(i64, dt.month)),
-    format_two(arena, #cast(i64, dt.day)),
+    format_two(arena, dt.month),
+    format_two(arena, dt.day),
   )
 }
 
@@ -72,11 +71,11 @@ fn backup_timestamp_name(arena: *mem.Arena, kind: BackupKind) str {
     "{}{}{}{}-{}{}{}.trackr",
     backup_prefix(kind),
     dt.year,
-    format_two(arena, #cast(i64, dt.month)),
-    format_two(arena, #cast(i64, dt.day)),
-    format_two(arena, #cast(i64, dt.hour)),
-    format_two(arena, #cast(i64, dt.minute)),
-    format_two(arena, #cast(i64, dt.second)),
+    format_two(arena, dt.month),
+    format_two(arena, dt.day),
+    format_two(arena, dt.hour),
+    format_two(arena, dt.minute),
+    format_two(arena, dt.second),
   )
 }
 
@@ -89,7 +88,7 @@ fn sql_escape_single(arena: *mem.Arena, s: str) str {
       strings.push_byte(&b, s[i])
     }
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 fn compare_desc(a: str, b: str) bool {
@@ -109,19 +108,19 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
   for entry in entries {
     name := entry.name
     kind: str = ""
-    if bytes.starts_with(name, DailyPrefix) {
+    if strings.starts_with(name, DailyPrefix) {
       kind = "daily"
-    } else if bytes.starts_with(name, ManualPrefix) {
+    } else if strings.starts_with(name, ManualPrefix) {
       kind = "manual"
     }
-    if kind.len == 0 || !bytes.ends_with(name, ".trackr") {
+    if kind.len == 0 || !strings.ends_with(name, ".trackr") {
       continue
     }
     full := strings.format(arena, "{}/{}", bdir, name)
     info := fs.metadata(full) catch { continue }
     if !fs.is_file(info) { continue }
     dt := time.date_time(time.Instant{ seconds: info.modified_seconds, nanoseconds: info.modified_nanoseconds }, 0)
-    ts := time.format_iso8601(arena, &dt)
+    ts := #cast(str, time.format_iso8601(arena, &dt))
     array.push(&out, BackupInfo{
       filename: name,
       path: full,
@@ -174,7 +173,7 @@ pub fn create_backup_kind(arena: *mem.Arena, eng: *Engine, kind: BackupKind, max
     existing := list_backups(arena, eng) catch []
     kept: usize = 0
     for b in existing {
-      if !bytes.equal(b.kind, kind_name) { continue }
+      if b.kind != kind_name { continue }
       kept += 1
       if kept > max_keep {
         _ = fs.remove(b.path) catch {}
@@ -198,7 +197,7 @@ pub fn ensure_daily_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) boo
   prefix := backup_date_prefix(arena)
   existing := list_backups(arena, eng) catch []
   for b in existing {
-    if bytes.starts_with(b.filename, prefix) { return false }
+    if strings.starts_with(b.filename, prefix) { return false }
   }
   _ = create_backup_kind(arena, eng, .Daily, max_keep) catch { return false }
   return true

@@ -27,7 +27,6 @@
 // it at does it stay out of the text, where the reader shows blocks the
 // text doesn't name (at the end).
 
-use "core/bytes"
 use "heap/container/array"
 use "heap/mem"
 use "heap/strings"

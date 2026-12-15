@@ -98,8 +98,8 @@ fn one_column(arena: *mem.Arena, w: i64, item: RowItem) []RowColumn {
 
 // The row a header line starts, as written.
 fn parse_header(arena: *mem.Arena, text: str) RowHeader {
-  t := bytes.trim(text)
-  if bytes.starts_with(t, EmbedPrefix) && bytes.ends_with(t, MarkerEnd) && t.len >= EmbedPrefix.len + MarkerEnd.len + 2 {
+  t := strings.trim(text)
+  if strings.starts_with(t, EmbedPrefix) && strings.ends_with(t, MarkerEnd) && t.len >= EmbedPrefix.len + MarkerEnd.len + 2 {
     mid := t[EmbedPrefix.len..t.len - MarkerEnd.len]
     lead: usize = 0
     for lead < mid.len && bytes.ascii_is_whitespace(mid[lead]) { lead += 1 }
@@ -110,27 +110,27 @@ fn parse_header(arena: *mem.Arena, text: str) RowHeader {
     }
     return RowHeader{}
   }
-  if !bytes.starts_with(t, RowPrefix) { return RowHeader{} }
+  if !strings.starts_with(t, RowPrefix) { return RowHeader{} }
   rest := t[RowPrefix.len..]
   if rest.len > 0 && is_word_byte(rest[0]) { return RowHeader{} }
-  closed := bytes.ends_with(rest, MarkerEnd)
+  closed := strings.ends_with(rest, MarkerEnd)
   if closed { rest = rest[..rest.len - MarkerEnd.len] }
   cols := array.make_borrowing<RowColumn>(arena)
   has_text := false
-  toks := bytes.fields(rest)
-  for bytes.next_field(&toks) {
+  toks := strings.fields(rest)
+  for strings.next_field(&toks) {
     tok := toks.item
     w_raw: str = ""
     id_part := tok
-    colon := bytes.find_byte(tok, ':') catch tok.len
+    colon := strings.find_byte(tok, ':') catch tok.len
     if colon < tok.len {
       w_raw = tok[..colon]
       id_part = tok[colon + 1..]
     }
     items := array.make_borrowing<RowItem>(arena)
     for p in strings.split(arena, id_part, ",") {
-      s := bytes.trim(p)
-      if bytes.equal(s, TextToken) {
+      s := strings.trim(p)
+      if s == TextToken {
         array.push(&items, text_item(""))
         has_text = true
         continue
@@ -150,7 +150,7 @@ fn parse_header(arena: *mem.Arena, text: str) RowHeader {
 
 // A line that only means something to rows: a header or a cell separator.
 fn is_block_marker_line(arena: *mem.Arena, text: str) bool {
-  return parse_header(arena, text).found || bytes.equal(bytes.trim(text), TextSeparator)
+  return parse_header(arena, text).found || strings.trim(text) == TextSeparator
 }
 
 // An open code fence: its character and length, or found false.
@@ -173,30 +173,30 @@ fn fence_of(text: str) Fence {
   if n < 3 { return Fence{} }
   info := text[i + n..]
   // The rest of the line can't hold a line break.
-  if bytes.contains(info, "\r") { return Fence{} }
+  if strings.contains(info, "\r") { return Fence{} }
   return Fence{ found: true, ch: ch, len: n, info: info }
 }
 
 fn fence_opens(text: str) Fence {
   f := fence_of(text)
   // A backtick fence's info string can't hold a backtick (that is inline code).
-  if f.found && f.ch == '`' && bytes.contains(f.info, "`") { return Fence{} }
+  if f.found && f.ch == '`' && strings.contains(f.info, "`") { return Fence{} }
   return f
 }
 
 fn fence_closes(open: Fence, text: str) bool {
   f := fence_of(text)
-  return f.found && f.ch == open.ch && f.len >= open.len && bytes.trim(f.info).len == 0
+  return f.found && f.ch == open.ch && f.len >= open.len && strings.trim(f.info).len == 0
 }
 
 fn is_blank(text: str) bool {
-  return bytes.trim(text).len == 0
+  return strings.trim(text).len == 0
 }
 
 // A line that rows read: a closing line, a cell separator or a row header.
 fn is_row_line(arena: *mem.Arena, text: str) bool {
-  t := bytes.trim(text)
-  return bytes.equal(t, RowClose) || bytes.equal(t, TextSeparator) || parse_header(arena, text).found
+  t := strings.trim(text)
+  return t == RowClose || t == TextSeparator || parse_header(arena, text).found
 }
 
 // A cell line that is a row line behind its leading spaces and `slashes`
@@ -214,7 +214,7 @@ fn escapable(arena: *mem.Arena, text: str) Escapable {
   n: usize = 0
   for lead + n < text.len && text[lead + n] == '\\' { n += 1 }
   rest := text[lead + n..]
-  if !bytes.starts_with(rest, MarkerEnd) || !is_row_line(arena, rest) { return Escapable{} }
+  if !strings.starts_with(rest, MarkerEnd) || !is_row_line(arena, rest) { return Escapable{} }
   return Escapable{ found: true, lead: lead, slashes: n }
 }
 
@@ -246,7 +246,7 @@ fn escape_cell(arena: *mem.Arena, text: str) str {
     strings.push_byte(&b, '\\')
     strings.push(&b, line[e.lead..])
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // A cell's lines `from`..`to` (exclusive) as read: escaped row lines taken
@@ -287,12 +287,12 @@ fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool, 
       k += 1
       continue
     }
-    t := bytes.trim(text)
-    if bytes.equal(t, RowClose) {
+    t := strings.trim(text)
+    if t == RowClose {
       array.push(&texts, cell_text(arena, lines, start, k))
       return Cells{ texts: texts.items, end: k, sound: !crossed || texts.items.len >= count }
     }
-    if bytes.equal(t, TextSeparator) {
+    if t == TextSeparator {
       array.push(&texts, cell_text(arena, lines, start, k))
       start = k + 1
       k += 1
@@ -557,7 +557,7 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
   }
   if !has_text {
     strings.push(&b, MarkerEnd)
-    return strings.bytes(&b)
+    return strings.text(&b)
   }
   first := true
   for c in cols {
@@ -578,7 +578,7 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
   }
   strings.push_byte(&b, '\n')
   strings.push(&b, RowClose)
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // A body's lines and rows written back, each row the clean way.
@@ -635,7 +635,7 @@ fn describe_body(arena: *mem.Arena, parts: []const BodyPart) str {
       }
     }
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // A block with its old grid place, which only the sweeps below read.
@@ -705,12 +705,12 @@ fn rows_from_grid(arena: *mem.Arena, blocks: []const GridBlock) [][]RowColumn {
 fn body_blocks(arena: *mem.Arena, blocks: []const GridBlock) []GridBlock {
   sections := map.make_in<i64, bool>(arena)
   for b in blocks {
-    if bytes.equal(b.kind, "section") { map.insert(&sections, b.id, true) }
+    if b.kind == "section" { map.insert(&sections, b.id, true) }
   }
   out := array.make_borrowing<GridBlock>(arena)
   for b in blocks {
     if !was_body_block_kind(b.kind) { continue }
-    if !bytes.equal(b.kind, "section") {
+    if b.kind != "section" {
       sid := config_int(b.config_dcf, "section_id")
       if sid > 0 && map.contains(&sections, sid) { continue }
     }
@@ -722,7 +722,7 @@ fn body_blocks(arena: *mem.Arena, blocks: []const GridBlock) []GridBlock {
 fn was_body_block_kind(kind: str) bool {
   kinds: [6]str = ["collection", "hoist", "page", "section", "button", "columns"]
   for k in kinds {
-    if bytes.equal(kind, k) { return true }
+    if kind == k { return true }
   }
   return false
 }
@@ -731,17 +731,17 @@ fn was_body_block_kind(kind: str) bool {
 fn config_int(config_dcf: str, key: str) i64 {
   rest := config_dcf
   for rest.len > 0 {
-    end := bytes.find_byte(rest, '\n') catch rest.len
-    line := bytes.trim(rest[..end])
+    end := strings.find_byte(rest, '\n') catch rest.len
+    line := strings.trim(rest[..end])
     if end < rest.len {
       rest = rest[end + 1..]
     } else {
       rest = rest[rest.len..]
     }
-    if !bytes.starts_with(line, key) { continue }
-    after := bytes.trim(line[key.len..])
+    if !strings.starts_with(line, key) { continue }
+    after := strings.trim(line[key.len..])
     if after.len == 0 || after[0] != '=' { continue }
-    v := bytes.trim(after[1..])
+    v := strings.trim(after[1..])
     if v.len >= 2 && v[0] == '"' && v[v.len - 1] == '"' { v = v[1..v.len - 1] }
     if !all_digits(v) { return 0 }
     return parse.value<i64>(v) catch 0
@@ -783,7 +783,7 @@ fn strip_block_markers(arena: *mem.Arena, body: str) str {
     }
     strings.push_byte(&b, c)
   }
-  return bytes.trim(strings.bytes(&b))
+  return strings.trim(strings.text(&b))
 }
 
 struct NormalizedBody {
@@ -990,7 +990,7 @@ fn write_entries(arena: *mem.Arena, entries: []BodyEntry, original: str) str {
     for line in strings.split(arena, format_block_row(arena, e.cols), "\n") { array.push(&out, line) }
   }
   text := strings.join(arena, out.items, "\n")
-  if !bytes.starts_with(original, "\n") {
+  if !strings.starts_with(original, "\n") {
     start: usize = 0
     for start < text.len && text[start] == '\n' { start += 1 }
     text = text[start..]
@@ -1032,7 +1032,7 @@ pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
   for p in pages {
-    layout := bytes.equal(p.view_mode, "layout")
+    layout := p.view_mode == "layout"
     blocks := body_blocks(arena, try list_grid_blocks(arena, eng, p.workspace_id, p.id))
     source := p.body_md
     if layout {
@@ -1079,11 +1079,11 @@ fn cols_json_of(arena: *mem.Arena, config_dcf: str) str {
 // empty ones when it holds none, as the block showed.
 fn columns_of(arena: *mem.Arena, config_dcf: str) []ColumnText {
   out := array.make_borrowing<ColumnText>(arena)
-  doc := json.parse(arena, cols_json_of(arena, config_dcf)) catch &json.Nil
+  doc := json.parse_borrowed(arena, cols_json_of(arena, config_dcf)) catch &json.Nil
   if json.is_array(doc) {
     for i in 0..json.count(doc) {
       col := json.at(doc, i)
-      title := bytes.trim(json.get<str>(col, "title") catch "")
+      title := strings.trim(json.get<str>(col, "title") catch "")
       if title.len == 0 { title = strings.format(arena, "Column {}", i + 1) }
       array.push(&out, ColumnText{ title: title, body: json.get<str>(col, "body") catch "" })
     }

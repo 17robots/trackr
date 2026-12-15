@@ -11,7 +11,6 @@
 //
 // When unset, `trackr relay` stores encrypted blobs on local disk (<relay.db>.blobs/).
 
-use "core/bytes"
 use "core/crypto/hmac"
 use "core/crypto/sha256"
 use "core/io"
@@ -40,36 +39,36 @@ pub struct S3SignedRequest {
 }
 
 pub fn load_relay_s3_config(arena: *mem.Arena) RelayS3Config {
-  ep := bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_ENDPOINT", ""))
+  ep := strings.trim(process.environment_or(arena, "TRACKR_RELAY_S3_ENDPOINT", ""))
   for ep.len > 0 && ep[ep.len - 1] == '/' { ep = ep[..ep.len - 1] }
-  reg := bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_REGION", "auto"))
+  reg := strings.trim(process.environment_or(arena, "TRACKR_RELAY_S3_REGION", "auto"))
   if reg.len == 0 { reg = "auto" }
   return RelayS3Config{
     endpoint: ep,
-    bucket: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_BUCKET", "")),
+    bucket: strings.trim(process.environment_or(arena, "TRACKR_RELAY_S3_BUCKET", "")),
     region: reg,
-    access_key: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_ACCESS_KEY", "")),
-    secret_key: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_SECRET_KEY", "")),
-    prefix: bytes.trim(process.environment_or(arena, "TRACKR_RELAY_S3_PREFIX", "")),
+    access_key: strings.trim(process.environment_or(arena, "TRACKR_RELAY_S3_ACCESS_KEY", "")),
+    secret_key: strings.trim(process.environment_or(arena, "TRACKR_RELAY_S3_SECRET_KEY", "")),
+    prefix: strings.trim(process.environment_or(arena, "TRACKR_RELAY_S3_PREFIX", "")),
   }
 }
 
 pub fn load_backup_s3_config(arena: *mem.Arena) RelayS3Config {
-  ep := bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_ENDPOINT", ""))
+  ep := strings.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_ENDPOINT", ""))
   if ep.len == 0 {
     return load_relay_s3_config(arena)
   }
   for ep.len > 0 && ep[ep.len - 1] == '/' {
     ep = ep[..ep.len - 1]
   }
-  reg := bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_REGION", "auto"))
+  reg := strings.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_REGION", "auto"))
   if reg.len == 0 { reg = "auto" }
   return RelayS3Config{
     endpoint: ep,
-    bucket: bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_BUCKET", "")),
+    bucket: strings.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_BUCKET", "")),
     region: reg,
-    access_key: bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_ACCESS_KEY", "")),
-    secret_key: bytes.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_SECRET_KEY", "")),
+    access_key: strings.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_ACCESS_KEY", "")),
+    secret_key: strings.trim(process.environment_or(arena, "TRACKR_BACKUP_S3_SECRET_KEY", "")),
   }
 }
 
@@ -79,8 +78,8 @@ pub fn relay_s3_enabled(cfg: *const RelayS3Config) bool {
 
 fn s3_host_from_endpoint(endpoint: str) str {
   s := endpoint
-  if bytes.starts_with(s, "https://") { s = s[8..] }
-  else if bytes.starts_with(s, "http://") { s = s[7..] }
+  if strings.starts_with(s, "https://") { s = s[8..] }
+  else if strings.starts_with(s, "http://") { s = s[7..] }
   for i in 0..s.len {
     if s[i] == '/' { return s[..i] }
   }
@@ -90,7 +89,7 @@ fn s3_host_from_endpoint(endpoint: str) str {
 fn s3_sha256_hex(arena: *mem.Arena, data: []const u8) str {
   d: [32]u8
   _ = sha256.sum(d[..], data)
-  return hex.encode(arena, d[..])
+  return hex.encode_str(arena, d[..])
 }
 
 fn s3_hmac(out: []u8, key: []const u8, msg: []const u8) {
@@ -191,7 +190,7 @@ pub fn s3_sign_request(
   s3_hmac(k_service[..], k_region[..], "s3")
   s3_hmac(k_signing[..], k_service[..], "aws4_request")
   s3_hmac(sig[..], k_signing[..], string_to_sign)
-  sig_hex := hex.encode(arena, sig[..])
+  sig_hex := hex.encode_str(arena, sig[..])
 
   auth := strings.format(
     arena,

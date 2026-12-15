@@ -1,7 +1,6 @@
 // Regression tests for search escaping, PATCH atomicity, sync export names,
 // backup rotations and blob type handling.
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/fs"
@@ -12,7 +11,7 @@ fn count_events(arena: *mem.Arena, eng: *const Engine, ws_id: i64, event_type: s
   events := list_events(arena, eng, ws_id, 0, 1000) catch []
   n: i64 = 0
   for e in events {
-    if bytes.equal(e.event_type, event_type) { n += 1 }
+    if e.event_type == event_type { n += 1 }
   }
   return n
 }
@@ -37,9 +36,9 @@ fn test_search_treats_like_wildcards_literally() {
     }
   }
   pct := search_nodes(arena, eng, ws.id, "%", 50) catch []
-  testing.expect(pct.len == 1 && bytes.equal(pct[0].title, "100% done"), "searching % matches only text containing %")
+  testing.expect(pct.len == 1 && pct[0].title == "100% done", "searching % matches only text containing %")
   under := search_nodes(arena, eng, ws.id, "_", 50) catch []
-  testing.expect(under.len == 1 && bytes.equal(under[0].title, "snake_case"), "searching _ matches only text containing _")
+  testing.expect(under.len == 1 && under[0].title == "snake_case", "searching _ matches only text containing _")
   slash := search_nodes(arena, eng, ws.id, "\\", 50) catch []
   testing.expect(slash.len == 0, "searching a backslash matches nothing")
 }
@@ -83,7 +82,7 @@ fn test_patch_node_is_all_or_nothing() {
   }) catch { break Node{} }
   testing.expect(last_error(eng).len > 0, "invalid prop reports an error")
   after_bad := get_node(arena, eng, ws.id, node.id) catch { break Node{} }
-  testing.expect(bytes.equal(after_bad.title, "Original"), "failed PATCH leaves the title unchanged")
+  testing.expect(after_bad.title == "Original", "failed PATCH leaves the title unchanged")
 
   // A props-only PATCH does not touch the node row or emit node.updated.
   updates_before := count_events(arena, eng, ws.id, "node.updated")
@@ -95,12 +94,12 @@ fn test_patch_node_is_all_or_nothing() {
     testing.expect(false, "props-only patch failed")
     return
   }
-  testing.expect(bytes.equal(patched.updated_at, node.updated_at), "props-only PATCH keeps updated_at")
+  testing.expect(patched.updated_at == node.updated_at, "props-only PATCH keeps updated_at")
   testing.expect(count_events(arena, eng, ws.id, "node.updated") == updates_before, "props-only PATCH emits no node.updated")
   props := list_props(arena, eng, node.id) catch []
   found := false
   for p in props {
-    if bytes.equal(p.key, "priority") && bytes.equal(p.val_text, "high") { found = true }
+    if p.key == "priority" && p.val_text == "high" { found = true }
   }
   testing.expect(found, "props-only PATCH stores the prop")
 
@@ -113,7 +112,7 @@ fn test_patch_node_is_all_or_nothing() {
     testing.expect(false, "rename patch failed")
     return
   }
-  testing.expect(bytes.equal(renamed.title, "Renamed"), "PATCH renames")
+  testing.expect(renamed.title == "Renamed", "PATCH renames")
   testing.expect(count_events(arena, eng, ws.id, "node.updated") == updates_before + 1, "field change emits node.updated")
 
   // An unknown model fails before anything is written.
@@ -124,7 +123,7 @@ fn test_patch_node_is_all_or_nothing() {
     models: unknown[..],
   }) catch { break Node{} }
   after_unknown := get_node(arena, eng, ws.id, node.id) catch { break Node{} }
-  testing.expect(bytes.equal(after_unknown.title, "Renamed"), "unknown model leaves the node unchanged")
+  testing.expect(after_unknown.title == "Renamed", "unknown model leaves the node unchanged")
 }
 
 fn test_sync_export_names_are_safe_unique_and_round_trip() {
@@ -202,21 +201,21 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
     return
   }
   inner2 := get_node(arena, eng, ws.id, inner.id) catch { break Node{} }
-  testing.expect(bytes.equal(inner2.title, "Inside"), "doc inside the container named models is imported")
+  testing.expect(inner2.title == "Inside", "doc inside the container named models is imported")
   first2 := get_node(arena, eng, ws.id, first.id) catch { break Node{} }
   second2 := get_node(arena, eng, ws.id, second.id) catch { break Node{} }
-  testing.expect(bytes.equal(first2.body_md, "one\n") && bytes.equal(second2.body_md, "two\n"), "both Dup docs are imported")
+  testing.expect(first2.body_md == "one\n" && second2.body_md == "two\n", "both Dup docs are imported")
   weird2 := get_node(arena, eng, ws.id, weird.id) catch { break Node{} }
-  testing.expect(bytes.equal(weird2.title, "Weird \"title\""), "quoted title round-trips")
-  testing.expect(bytes.equal(weird2.body_md, "body text\n"), "body survives the frontmatter")
+  testing.expect(weird2.title == "Weird \"title\"", "quoted title round-trips")
+  testing.expect(weird2.body_md == "body text\n", "body survives the frontmatter")
   props := list_props(arena, eng, weird.id) catch []
   ok_notes := false
   ok_flag := false
   ok_padded := false
   for p in props {
-    if bytes.equal(p.key, "notes") && bytes.equal(p.val_text, "line one\n---\nline: three") { ok_notes = true }
-    if bytes.equal(p.key, "flag") && bytes.equal(p.val_text, "true") && bytes.equal(p.val_type, "string") { ok_flag = true }
-    if bytes.equal(p.key, "padded") && bytes.equal(p.val_text, "  spaced  ") { ok_padded = true }
+    if p.key == "notes" && p.val_text == "line one\n---\nline: three" { ok_notes = true }
+    if p.key == "flag" && p.val_text == "true" && p.val_type == "string" { ok_flag = true }
+    if p.key == "padded" && p.val_text == "  spaced  " { ok_padded = true }
   }
   testing.expect(ok_notes, "multi-line prop with --- round-trips")
   testing.expect(ok_flag, "string \"true\" stays a string")
@@ -225,9 +224,9 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
   ok_colon_key := false
   ok_hash_key := false
   for p in props {
-    if bytes.equal(p.key, "title") && bytes.equal(p.val_text, "a prop, not the title") { ok_title_prop = true }
-    if bytes.equal(p.key, "Cost: \"net\"") && bytes.equal(p.val_text, "12 USD") { ok_colon_key = true }
-    if bytes.equal(p.key, "#tag") && bytes.equal(p.val_text, "x") { ok_hash_key = true }
+    if p.key == "title" && p.val_text == "a prop, not the title" { ok_title_prop = true }
+    if p.key == "Cost: \"net\"" && p.val_text == "12 USD" { ok_colon_key = true }
+    if p.key == "#tag" && p.val_text == "x" { ok_hash_key = true }
   }
   testing.expect(ok_title_prop, "a prop named title stays a prop")
   testing.expect(ok_colon_key, "a key with a colon and quotes round-trips")
@@ -235,15 +234,15 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
 
   // Folder names are lossy; hidden .trackr/folders.dcf keeps the real title and id.
   meta := read_folder_meta(arena, dir, "models")
-  testing.expect(meta.found && meta.id == models_box.id && bytes.equal(meta.title, "models"), ".trackr/folders.dcf is read back for models")
+  testing.expect(meta.found && meta.id == models_box.id && meta.title == "models", ".trackr/folders.dcf is read back for models")
   dots_meta := read_folder_meta(arena, dir, "Untitled")
-  testing.expect(bytes.equal(dots_meta.title, ".."), ".trackr/folders.dcf keeps the .. title")
+  testing.expect(dots_meta.title == "..", ".trackr/folders.dcf keeps the .. title")
 }
 
 fn count_kind(list: []const BackupInfo, kind: str) usize {
   n: usize = 0
   for b in list {
-    if bytes.equal(b.kind, kind) { n += 1 }
+    if b.kind == kind { n += 1 }
   }
   return n
 }
@@ -278,7 +277,7 @@ fn test_manual_and_daily_backups_rotate_separately() {
   listed := list_backups(arena, eng) catch []
   testing.expect(count_kind(listed, "daily") == 8, "a manual backup never prunes daily ones")
   testing.expect(count_kind(listed, "manual") == 1, "manual backup listed")
-  testing.expect(bytes.equal(listed[0].kind, "manual"), "list is newest first across kinds")
+  testing.expect(listed[0].kind == "manual", "list is newest first across kinds")
 
   testing.expect(ensure_daily_backup(arena, eng, 7), "today's daily backup is taken")
   listed2 := list_backups(arena, eng) catch []
@@ -290,11 +289,11 @@ fn test_manual_and_daily_backups_rotate_separately() {
 fn test_blob_types_are_normalized_and_classified() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  testing.expect(bytes.equal(normalize_mime_type(arena, " TEXT/HTML; charset=utf-8"), "text/html"), "type lowercased without params")
+  testing.expect(normalize_mime_type(arena, " TEXT/HTML; charset=utf-8") == "text/html", "type lowercased without params")
   testing.expect(normalize_mime_type(arena, "not a type").len == 0, "malformed type rejected")
   testing.expect(normalize_mime_type(arena, "text/html\r\nX: y").len == 0, "type with control bytes rejected")
-  testing.expect(bytes.equal(infer_mime_type(arena, "a.png", "IMAGE/PNG"), "image/png"), "header type normalized")
-  testing.expect(bytes.equal(infer_mime_type(arena, "a.svg", "bogus"), "image/svg+xml"), "bad header falls back to the filename")
+  testing.expect(infer_mime_type(arena, "a.png", "IMAGE/PNG") == "image/png", "header type normalized")
+  testing.expect(infer_mime_type(arena, "a.svg", "bogus") == "image/svg+xml", "bad header falls back to the filename")
   testing.expect(blob_inline_safe("image/png") && blob_inline_safe("video/mp4") && blob_inline_safe("application/pdf"), "media is inline-safe")
   testing.expect(!blob_inline_safe("text/html") && !blob_inline_safe("image/svg+xml") && !blob_inline_safe("application/xhtml+xml"), "markup is not inline-safe")
   testing.expect(blob_active("application/xhtml+xml") && blob_active("image/svg+xml") && blob_active("text/javascript") && blob_active("text/xml"), "script-capable types are active")
@@ -343,7 +342,7 @@ fn test_sync_import_ignores_ids_from_another_database() {
     return
   }
   kept := get_node(arena, dst, dst_ws.id, mine.id) catch { break Node{} }
-  testing.expect(bytes.equal(kept.title, "Mine") && bytes.equal(kept.body_md, "keep"), "an unrelated node with the same id is left alone")
+  testing.expect(kept.title == "Mine" && kept.body_md == "keep", "an unrelated node with the same id is left alone")
   testing.expect(report.nodes_created == 1 && report.nodes_updated == 0, "the foreign note is created as a new node")
 }
 
@@ -360,11 +359,11 @@ fn test_page_views() {
   // Every node is a page; the retired layout view means the default, a text page.
   hub := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Hub", view_mode: "layout" }) catch { break Node{} }
   testing.expect(hub.view_mode.len == 0, "layout is no view any more")
-  testing.expect(bytes.equal(hub.kind, "page"), "every node is a page")
+  testing.expect(hub.kind == "page", "every node is a page")
   doc := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Doc", view_mode: "grid" }) catch { break Node{} }
   testing.expect(doc.view_mode.len == 0, "the old grid default means the default view")
   db := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Db", view_mode: "collection" }) catch { break Node{} }
-  testing.expect(bytes.equal(db.view_mode, "collection"), "collection is a view")
+  testing.expect(db.view_mode == "collection", "collection is a view")
   old := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Old", view_mode: "database" }) catch { break Node{} }
   testing.expect(old.view_mode.len == 0, "the old database spelling is no view")
 
@@ -373,13 +372,13 @@ fn test_page_views() {
   laid := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Laid out", props: surface[..] }) catch { break Node{} }
   testing.expect(laid.view_mode.len == 0, "a _surface prop leaves the default view")
   to_text := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("text") } }) catch { break Node{} }
-  testing.expect(bytes.equal(to_text.view_mode, "text"), "patching the view sets it")
+  testing.expect(to_text.view_mode == "text", "patching the view sets it")
   back := patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("") } }) catch { break Node{} }
   testing.expect(back.view_mode.len == 0, "an empty view goes back to the default")
 }
 
 fn has_text(text: str, needle: str) bool {
-  _ = bytes.find(text, needle) catch { return false }
+  _ = strings.find(text, needle) catch { return false }
   return true
 }
 
@@ -407,13 +406,13 @@ fn test_page_collections_become_pages() {
   moved := get_block(arena, eng, ws.id, blk.id) catch { break ContainerBlock{} }
   testing.expect(moved.container_id != main.id, "the block moves onto its own page")
   page := get_node(arena, eng, ws.id, moved.container_id) catch { break Node{} }
-  testing.expect(bytes.equal(page.title, "My Day") && bytes.equal(page.view_mode, "collection"), "the new page is a collection page named for the block")
+  testing.expect(page.title == "My Day" && page.view_mode == "collection", "the new page is a collection page named for the block")
   testing.expect(page.parent_id.valid && page.parent_id.value == main.id, "the page lives where the block did")
   testing.expect(!has_text(moved.config_dcf, "display") && has_text(moved.config_dcf, "calendar"), "the block keeps its config except display")
   testing.expect(((get_node(arena, eng, ws.id, row.id) catch { break Node{} }).parent_id.value) == page.id, "the block's rows move under the page")
   testing.expect(((get_node(arena, eng, ws.id, other.id) catch { break Node{} }).parent_id.value) == main.id, "other pages stay on the host")
   links := list_blocks(arena, eng, ws.id, main.id) catch []
-  testing.expect(links.len == 1 && bytes.equal(links[0].kind, "page"), "a page tile takes the block's place on the host")
+  testing.expect(links.len == 1 && links[0].kind == "page", "a page tile takes the block's place on the host")
   testing.expect(has_text(links[0].config_dcf, strings.format(arena, "node_id = {}", page.id)), "the tile points at the page")
   testing.expect(!has_text(links[0].config_dcf, "container_id"), "the tile names its page with node_id only")
   parents_after := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
@@ -458,15 +457,15 @@ fn test_page_tiles_become_one_kind() {
   }
 
   d := get_block(arena, eng, ws.id, doc.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(d.kind, "page") && bytes.equal(d.config_dcf, "title = Notes\nnode_id = 7\ndisplay = inline"), "a doc tile becomes a page tile and keeps its config")
+  testing.expect(d.kind == "page" && d.config_dcf == "title = Notes\nnode_id = 7\ndisplay = inline", "a doc tile becomes a page tile and keeps its config")
   n := get_block(arena, eng, ws.id, node.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(n.kind, "page") && bytes.equal(n.config_dcf, "title = Diagram\nnode_id = 8\ninline = true"), "a node tile becomes a page tile and keeps its config")
+  testing.expect(n.kind == "page" && n.config_dcf == "title = Diagram\nnode_id = 8\ninline = true", "a node tile becomes a page tile and keeps its config")
   l := get_block(arena, eng, ws.id, link.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(l.kind, "page") && bytes.equal(l.config_dcf, "title = Projects\nnode_id = 9\ninline = false"), "a page link names its page with node_id")
+  testing.expect(l.kind == "page" && l.config_dcf == "title = Projects\nnode_id = 9\ninline = false", "a page link names its page with node_id")
   e := get_block(arena, eng, ws.id, last.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(e.kind, "page") && bytes.equal(e.config_dcf, "title = Last\nnode_id = 10"), "a last-line container_id is renamed too")
+  testing.expect(e.kind == "page" && e.config_dcf == "title = Last\nnode_id = 10", "a last-line container_id is renamed too")
   c := get_block(arena, eng, ws.id, col.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(c.kind, "collection") && bytes.equal(c.config_dcf, "title = Tasks\nsource_containers = 9"), "other blocks are left alone")
+  testing.expect(c.kind == "collection" && c.config_dcf == "title = Tasks\nsource_containers = 9", "other blocks are left alone")
 }
 
 struct SchemaRow {
@@ -509,15 +508,15 @@ fn test_old_names_are_rewritten_once() {
   }
 
   p := get_block(arena, eng, ws.id, pages.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(p.kind, "collection") && bytes.equal(p.config_dcf, "title = Pages\nitem_surface = collection"), "a containers block becomes a collection of collection pages")
+  testing.expect(p.kind == "collection" && p.config_dcf == "title = Pages\nitem_surface = collection", "a containers block becomes a collection of collection pages")
   k := get_block(arena, eng, ws.id, kinded.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(k.config_dcf, "title = Subs\nscope = local\nitem_surface = collection"), "item_kind container becomes the collection row view")
+  testing.expect(k.config_dcf == "title = Subs\nscope = local\nitem_surface = collection", "item_kind container becomes the collection row view")
   r := get_block(arena, eng, ws.id, rows.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(r.config_dcf, "title = Rows\nitem_surface = text"), "item_surface doc is text and item_kind is gone")
+  testing.expect(r.config_dcf == "title = Rows\nitem_surface = text", "item_surface doc is text and item_kind is gone")
   g := get_block(arena, eng, ws.id, grid.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(g.config_dcf, "item_surface = text"), "item_surface grid is text")
+  testing.expect(g.config_dcf == "item_surface = text", "item_surface grid is text")
   b := get_block(arena, eng, ws.id, button.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(b.config_dcf, "label = \"+ New\"\nmodel = task"), "a button no longer names a kind")
+  testing.expect(b.config_dcf == "label = \"+ New\"\nmodel = task", "a button no longer names a kind")
   rp := get_block(arena, eng, ws.id, report.id) catch { break ContainerBlock{} }
   testing.expect(has_text(rp.config_dcf, "{{page}} · {{report}} · {{today}}") && !has_text(rp.config_dcf, "{{container}}"), "report templates say page and report")
   t := get_block(arena, eng, ws.id, tpl.id) catch { break ContainerBlock{} }
@@ -527,9 +526,9 @@ fn test_old_names_are_rewritten_once() {
   schemas := orm.query_sql<SchemaRow>(arena, &eng.db, "SELECT schema_dcf FROM models WHERE name = 'Link'") catch []
   testing.expect(schemas.len == 1 && has_text(schemas[0].schema_dcf, "@relation(page)"), "a relation picks from pages")
   d := get_node(arena, eng, ws.id, drawn.id) catch { break Node{} }
-  testing.expect(bytes.equal(d.view_mode, "canvas"), "page_view canvas becomes the page's view")
+  testing.expect(d.view_mode == "canvas", "page_view canvas becomes the page's view")
   left := list_props(arena, eng, drawn.id) catch []
-  testing.expect(left.len == 1 && bytes.equal(left[0].key, "icon"), "the view, unfiled and layout lock props are gone")
+  testing.expect(left.len == 1 && left[0].key == "icon", "the view, unfiled and layout lock props are gone")
 }
 
 fn test_has_children_filter() {
@@ -588,13 +587,13 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
   }
   testing.expect(fs.exists(strings.format(arena, "{}/Notes", dir)) && fs.exists(strings.format(arena, "{}/Notes.md", dir)), "a text page with children gets Notes/ and Notes.md beside it")
   testing.expect(!fs.exists(strings.format(arena, "{}/Notes/_container.dcf", dir)) && !fs.exists(strings.format(arena, "{}/Notes/_page.md", dir)), "no visible _container.dcf or _page.md plumbing inside Notes/")
-  page_md := fs.read_all(arena, strings.format(arena, "{}/Notes.md", dir), 1 * mem.MiB) catch {
+  page_md := fs.read_text_bounded(arena, strings.format(arena, "{}/Notes.md", dir), 1 * mem.MiB) catch {
     testing.expect(false, "read Notes.md failed")
     return
   }
   testing.expect(has_text(page_md, "Notes body") && has_text(page_md, "mood: calm"), "Notes.md keeps the folder page's body and properties")
   meta := read_folder_meta(arena, dir, "Notes")
-  testing.expect(meta.id == notes.id && bytes.equal(meta.view, notes.view_mode), ".trackr/folders.dcf keeps the id and the view")
+  testing.expect(meta.id == notes.id && meta.view == notes.view_mode, ".trackr/folders.dcf keeps the id and the view")
   testing.expect(fs.exists(strings.format(arena, "{}/Notes/Child.md", dir)), "the child is a file in the folder")
   testing.expect(fs.exists(strings.format(arena, "{}/Board.md", dir)) && !fs.exists(strings.format(arena, "{}/Board", dir)), "a layout page without children is a file")
 
@@ -605,7 +604,7 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
     return
   }
   back := get_node(arena, eng, ws.id, notes.id) catch { break Node{} }
-  testing.expect(bytes.equal(back.body_md, "Notes body\n") && bytes.equal(back.view_mode, notes.view_mode), "the folder page reads back from Notes.md and keeps its view")
+  testing.expect(back.body_md == "Notes body\n" && back.view_mode == notes.view_mode, "the folder page reads back from Notes.md and keeps its view")
   kids := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(notes.id), limit: NoLimit }) catch []
   testing.expect(kids.len == 1 && kids[0].id == child.id, "Notes.md is not imported as a duplicate child page")
 
@@ -623,11 +622,11 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
   roots := query_collection(arena, other, CollectionQuery{ workspace_id: ows.id, scope: .Local, limit: NoLimit }) catch []
   made := Node{}
   for n in roots {
-    if bytes.equal(n.title, "Notes") { made = n }
+    if n.title == "Notes" { made = n }
   }
-  testing.expect(made.id > 0 && !bytes.equal(made.view_mode, "layout") && bytes.equal(made.body_md, "Notes body\n"), "the imported folder is a text page with its body, not a layout")
+  testing.expect(made.id > 0 && made.view_mode != "layout" && made.body_md == "Notes body\n", "the imported folder is a text page with its body, not a layout")
   under := query_collection(arena, other, CollectionQuery{ workspace_id: ows.id, scope: .Local, container_id: orm.some<i64>(made.id), limit: NoLimit }) catch []
-  testing.expect(under.len == 1 && bytes.equal(under[0].title, "Child"), "the child lands under it")
+  testing.expect(under.len == 1 && under[0].title == "Child", "the child lands under it")
 }
 
 fn test_retired_block_kinds_are_refused() {

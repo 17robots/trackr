@@ -105,7 +105,7 @@ jobs:
       - name: Install Dyn SDK for Windows
         shell: pwsh
         run: |
-          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.72/dyn-0.1.0-preview.72-windows-x86_64.zip"
+          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.76/dyn-0.1.0-preview.76-windows-x86_64.zip"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
           Expand-Archive -Path dyn-sdk.zip -DestinationPath dyn-sdk -Force
           $bin = (Get-ChildItem -Path dyn-sdk -Filter dyn.exe -Recurse | Select-Object -First 1).Directory.FullName

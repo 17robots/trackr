@@ -21,7 +21,6 @@
 //        whose editor is gone) made on its text as it is now, by a three-way
 //        merge (core/merge3.dyn); 409 when the text changed there since
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/container/map"
@@ -54,7 +53,7 @@ fn ids_json(arena: *mem.Arena, ids: []const i64) str {
     strings.push_format(&b, "{}", ids[i])
   }
   strings.push(&b, "]")
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 fn push_nodes(arena: *mem.Arena, eng: *const core.Engine, ws_id: i64, ids: []const i64, seen: *map.Map<i64, bool>, out: *array.Array<core.Node>) {
@@ -106,7 +105,7 @@ fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -141,7 +140,7 @@ fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app:
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -200,7 +199,7 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
     )
   }
   strings.push(&b, "]}")
-  try send_json(res, 200, strings.bytes(&b))
+  try send_json(res, 200, strings.text(&b))
 }
 
 // Deletes for good pages and blocks that are in Trash (nothing else).
@@ -211,7 +210,7 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -231,7 +230,7 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -303,7 +302,7 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
     try send_json(res, 400, encode_error(arena, "invalid node id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -321,7 +320,7 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
     return
   }
   back := core.place_block_back(arena, before, after, node.body_md, block_id)
-  if !bytes.equal(back, node.body_md) {
+  if back != node.body_md {
     node = core.patch_node(arena, app.engine, core.PatchNode{
       update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
     }) catch {
@@ -346,7 +345,7 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
     try send_json(res, 400, encode_error(arena, "invalid node id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -363,7 +362,7 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
     try send_json(res, 409, encode_error(arena, "the text changed since"))
     return
   }
-  if !bytes.equal(merged.text, node.body_md) {
+  if merged.text != node.body_md {
     node = core.patch_node(arena, app.engine, core.PatchNode{
       update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(merged.text), actor: request_actor(req) },
     }) catch {

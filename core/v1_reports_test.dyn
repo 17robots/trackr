@@ -3,7 +3,6 @@
 // properties, cards, documents, "is set" and "equals" filters), drop their
 // v1 fields, and the sweep runs once.
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/testing"
@@ -34,8 +33,8 @@ fn v1r_config(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64) str {
 fn v1r_expect(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64, want: str, what: str) {
   got := config_text(arena, v1r_config(arena, eng, ws, id), "report_json")
   w := strings.replace(arena, want, "'", "\"")
-  testing.expect(bytes.equal(got, w), what)
-  if !bytes.equal(got, w) {
+  testing.expect(got == w, what)
+  if got != w {
     testing.expect(false, got)
   }
 }
@@ -122,8 +121,8 @@ fn test_v1_reports_become_studio_documents() {
   want = strings.format(arena, "{{'name':'Untitled report','kind':'json','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items'}}],{},'blocks':[{},{{'id':'b_items','kind':'items','sourceId':'src_items','fields':'owner','showBody':false,'layout':'sections','emptyText':'No entries matched this report.'}}]}}}}", v1r_style(arena, "letter", "Generated from {{page}} · {{today}}"), V1rHeader)
   v1r_expect(arena, eng, ws.id, document, want, "a document lists its chosen props in sections")
 
-  testing.expect(bytes.equal(v1r_config(arena, eng, ws.id, studio), studio_cfg), "a report with a Studio document is left alone")
-  testing.expect(bytes.equal(v1r_config(arena, eng, ws.id, hook), hook_cfg), "a report of no document kind is left alone")
+  testing.expect(v1r_config(arena, eng, ws.id, studio) == studio_cfg, "a report with a Studio document is left alone")
+  testing.expect(v1r_config(arena, eng, ws.id, hook) == hook_cfg, "a report of no document kind is left alone")
   pending := orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'") catch []
   testing.expect(pending.len == 0, "the sweep is done")
 
@@ -134,10 +133,10 @@ fn test_v1_reports_become_studio_documents() {
   late := v1r_report(arena, eng, ws.id, hub, "Late", late_doc)
   late_cfg := v1r_config(arena, eng, ws.id, late)
   upgrade_v1_reports(arena, eng) catch { testing.expect(false, "the second sweep failed") }
-  testing.expect(bytes.equal(v1r_config(arena, eng, ws.id, late), late_cfg), "the sweep runs once")
+  testing.expect(v1r_config(arena, eng, ws.id, late) == late_cfg, "the sweep runs once")
   _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_reports')") catch 0
   upgrade_v1_reports(arena, eng) catch { testing.expect(false, "the third sweep failed") }
-  testing.expect(bytes.equal(v1r_config(arena, eng, ws.id, tagged), converted), "a converted report converts no further")
+  testing.expect(v1r_config(arena, eng, ws.id, tagged) == converted, "a converted report converts no further")
 }
 
 fn test_a_new_vault_runs_the_v1_report_sweep_at_open() {

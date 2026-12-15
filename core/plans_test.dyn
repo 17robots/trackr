@@ -1,6 +1,5 @@
 // Unit tests for Cloud/Team/Enterprise plans, quotas, and Stripe provisioning.
 
-use "core/bytes"
 use "heap/mem"
 use "std/testing"
 
@@ -26,7 +25,7 @@ fn test_cloud_plans_and_stripe_webhooks() {
   // Default plan is free and enforce_plans starts OFF for self-hosters.
   testing.expect(!enforce_plans_enabled(arena, acc), "enforce_plans defaults off")
   p0 := get_account_plan(arena, acc, bob.id)
-  testing.expect(bytes.equal(p0.plan, "free") && p0.max_vaults == 2 && p0.max_members == 3, "free defaults")
+  testing.expect(p0.plan == "free" && p0.max_vaults == 2 && p0.max_members == 3, "free defaults")
 
   // Toggle enforce_plans on & off.
   set_enforce_plans(arena, acc, true) catch { testing.expect(false, "set_enforce_plans") }
@@ -37,13 +36,13 @@ fn test_cloud_plans_and_stripe_webhooks() {
     testing.expect(false, "set team plan")
     return
   }
-  testing.expect(bytes.equal(team.plan, "team") && team.seats == 40 && team.max_members == 40 && team.max_vaults == 50, "team seat scaling")
+  testing.expect(team.plan == "team" && team.seats == 40 && team.max_members == 40 && team.max_vaults == 50, "team seat scaling")
 
   // Vault inherits highest-tier owner plan.
   set_member(arena, acc, "acme", alice.id, "owner") catch { testing.expect(false, "add alice") }
   set_member(arena, acc, "acme", bob.id, "owner") catch { testing.expect(false, "add bob") }
   vp := vault_owner_plan(arena, acc, "acme")
-  testing.expect(bytes.equal(vp.plan, "team") && vp.max_members == 40, "vault inherits highest owner plan")
+  testing.expect(vp.plan == "team" && vp.max_members == 40, "vault inherits highest owner plan")
 
   // Stripe webhook upgrades bob to Enterprise (unlimited vaults & members) then downgrades on cancel.
   ent_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"customer_email\":\"bob@acme.io\",\"customer\":\"cus_ent\",\"subscription\":\"sub_ent\",\"quantity\":100,\"metadata\":{\"plan\":\"enterprise\",\"seats\":\"100\"}}}}"
@@ -51,16 +50,16 @@ fn test_cloud_plans_and_stripe_webhooks() {
     testing.expect(false, "stripe enterprise webhook")
     return
   }
-  testing.expect(r1.updated && bytes.equal(r1.plan, "enterprise"), "stripe upgraded to enterprise")
+  testing.expect(r1.updated && r1.plan == "enterprise", "stripe upgraded to enterprise")
   ent := get_account_plan(arena, acc, bob.id)
-  testing.expect(bytes.equal(ent.plan, "enterprise") && ent.max_vaults == 0 && ent.max_members == 0 && ent.seats == 100, "enterprise unlimited caps")
+  testing.expect(ent.plan == "enterprise" && ent.max_vaults == 0 && ent.max_members == 0 && ent.seats == 100, "enterprise unlimited caps")
 
   cancel_body := "{\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"customer_email\":\"bob@acme.io\",\"customer\":\"cus_ent\",\"id\":\"sub_ent\"}}}"
   r2 := apply_cloud_stripe_webhook(arena, acc, cancel_body) catch {
     testing.expect(false, "stripe cancel webhook")
     return
   }
-  testing.expect(r2.updated && bytes.equal(r2.plan, "free"), "stripe cancel downgrades to free")
+  testing.expect(r2.updated && r2.plan == "free", "stripe cancel downgrades to free")
   after := get_account_plan(arena, acc, bob.id)
-  testing.expect(bytes.equal(after.plan, "free") && after.max_vaults == 2, "downgraded plan caps")
+  testing.expect(after.plan == "free" && after.max_vaults == 2, "downgraded plan caps")
 }

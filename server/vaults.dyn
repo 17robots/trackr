@@ -17,7 +17,6 @@
 // An offline copy is a synced device vault (core/replica.dyn) like any
 // other DIR/NAME.trackr; each runs its own sync worker.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use json "heap/encoding/json"
@@ -128,7 +127,7 @@ fn find_vault(name: str) *VaultSlot {
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
   for i in 0..vault_host.count {
-    if !vault_host.slots[i].removed && bytes.equal(vault_host.slots[i].name, name) { return vault_host.slots[i] }
+    if !vault_host.slots[i].removed && vault_host.slots[i].name == name { return vault_host.slots[i] }
   }
   return nil
 }
@@ -147,7 +146,7 @@ fn vault_names_locked(arena: *mem.Arena) []str {
 
 // The server and the vaults this request's account may open: all of them
 // while the server has no accounts.
-fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) []const u8 {
+fn encode_vaults(arena: *mem.Arena, req: *const http.Request, meta: bool) str {
   active := accounts_active(arena)
   reg_mode := registration_mode(arena)
   sso_only := false
@@ -286,8 +285,8 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
     return
   }
-  body := json.parse(arena, req.body) catch &json.Nil
-  title := bytes.trim(json.get<str>(body, "name") catch "")
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  title := strings.trim(json.get<str>(body, "name") catch "")
   name := vaultname.from_title(arena, title)
   if title.len == 0 || title.len > 120 || !vaultname.valid(name) {
     try send_json(res, 400, "{\"error\":\"give the vault a name with letters or digits\"}")
@@ -295,7 +294,7 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
   }
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
-    if !vault_host.slots[i].removed && bytes.equal(vault_host.slots[i].name, name) {
+    if !vault_host.slots[i].removed && vault_host.slots[i].name == name {
       sync.unlock(&vault_host.lock)
       try send_json(res, 409, "{\"error\":\"a vault with that name already exists\"}")
       return
@@ -333,7 +332,7 @@ fn sync_vault_title_for_app(app: *ServerApp, ws_slug: str, new_title: str) {
     slot := vault_host.slots[i]
     if slot.removed { continue }
     if &slot.app == app {
-      if bytes.equal(ws_slug, "default") || slot.title.len == 0 {
+      if ws_slug == "default" || slot.title.len == 0 {
         slot.title = strings.format(slot.arena, "{}", new_title)
       }
       return
@@ -362,7 +361,7 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, arena: *me
       sync.lock(&accounts_lock)
       role := core.vault_role(arena, accounts, slot.name, user.id)
       sync.unlock(&accounts_lock)
-      allowed = bytes.equal(role, "owner")
+      allowed = role == "owner"
     }
     if !allowed {
       try send_json(res, 403, "{\"error\":\"only a vault owner or admin can rename a vault\"}")
@@ -372,10 +371,10 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, arena: *me
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
     return
   }
-  body := json.parse(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   raw_title := json.get<str>(body, "title") catch ""
   if raw_title.len == 0 { raw_title = json.get<str>(body, "name") catch "" }
-  new_title := bytes.trim(raw_title)
+  new_title := strings.trim(raw_title)
   if new_title.len == 0 || new_title.len > 120 {
     try send_json(res, 400, "{\"error\":\"give the vault a name (1-120 characters)\"}")
     return
@@ -383,7 +382,7 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, arena: *me
   {
     sync.lock(&slot.app.lock)
     defer sync.unlock(&slot.app.lock)
-    if core.is_device(slot.app.engine) && bytes.equal(core.sync_access(&slot.app.sync), "viewer") {
+    if core.is_device(slot.app.engine) && core.sync_access(&slot.app.sync) == "viewer" {
       try send_json(res, 403, "{\"error\":\"this offline copy is view only\"}")
       return
     }
@@ -400,7 +399,7 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, arena: *me
     } else {
       target_id: i64 = list[0].id
       for w in list {
-        if bytes.equal(w.slug, "default") {
+        if w.slug == "default" {
           target_id = w.id
           break
         }
@@ -446,7 +445,7 @@ fn handle_archive_vault(res: *http.Response, req: *const http.Request, arena: *m
       sync.lock(&accounts_lock)
       role := core.vault_role(arena, accounts, slot.name, user.id)
       sync.unlock(&accounts_lock)
-      allowed = bytes.equal(role, "owner")
+      allowed = role == "owner"
     }
     if !allowed {
       try send_json(res, 403, "{\"error\":\"only a vault owner or admin can archive a vault\"}")
@@ -570,10 +569,10 @@ fn handle_download_vault(res: *http.Response, req: *const http.Request, arena: *
 // This computer's name for a device it joins as: its host name, in the
 // letters a device name may use, or "this-computer".
 fn device_label(arena: *mem.Arena) str {
-  raw := fs.read_all(arena, "/etc/hostname", 256) catch { return "this-computer" }
+  raw := fs.read_text_bounded(arena, "/etc/hostname", 256) catch { return "this-computer" }
   out := mem.push_bytes(arena, 48)
   n: usize = 0
-  for ch in bytes.trim(raw) {
+  for ch in strings.trim(raw) {
     if n >= out.len { break }
     ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.'
     if ok {
@@ -581,12 +580,13 @@ fn device_label(arena: *mem.Arena) str {
       n += 1
     }
   }
-  if n == 0 || !core.valid_token_name(out[..n]) { return "this-computer" }
-  return out[..n]
+  label := #cast(str, out[..n])
+  if n == 0 || !core.valid_token_name(label) { return "this-computer" }
+  return label
 }
 
 fn trimmed_url(url: str) str {
-  u := bytes.trim(url)
+  u := strings.trim(url)
   for u.len > 0 && u[u.len - 1] == '/' { u = u[..u.len - 1] }
   return u
 }
@@ -617,10 +617,10 @@ vault_file_suffixes: [3]str = ["", "-wal", "-shm"]
 // way trackr sync join does, keeps it as DIR/<free name>.trackr and starts
 // its sync worker.
 fn make_copy(res: *http.Response, req: *const http.Request, arena: *mem.Arena, creator: core.User) !io.IoErr {
-  body := json.parse(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   url := trimmed_url(json.get<str>(body, "url") catch "")
-  token := bytes.trim(json.get<str>(body, "token") catch "")
-  title := bytes.trim(json.get<str>(body, "title") catch "")
+  token := strings.trim(json.get<str>(body, "token") catch "")
+  title := strings.trim(json.get<str>(body, "title") catch "")
   if !core.valid_vault_url(url) {
     try send_json(res, 400, "{\"error\":\"give the vault's address, like https://host/v/name\"}")
     return
@@ -629,7 +629,7 @@ fn make_copy(res: *http.Response, req: *const http.Request, arena: *mem.Arena, c
     try send_json(res, 400, "{\"error\":\"sign in to the vault's server first\"}")
     return
   }
-  host := bytes.trim(http.header(req.raw[..req.header_length], "Host") catch "")
+  host := strings.trim(http.header(req.raw[..req.header_length], "Host") catch "")
   authority := strip_scheme(url)
   slash: usize = 0
   for slash < authority.len && authority[slash] != '/' { slash += 1 }
@@ -719,7 +719,7 @@ fn remove_copy(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
     try send_json(res, 400, "{\"error\":\"that vault lives here, it is not an offline copy\"}")
     return
   }
-  force := json.get<bool>(json.parse(arena, req.body) catch &json.Nil, "force") catch false
+  force := json.get<bool>(json.parse_borrowed_bytes(arena, req.body) catch &json.Nil, "force") catch false
   if !stop_sync_worker(&slot.app) {
     try send_json(res, 503, "{\"error\":\"the copy is busy syncing; try again in a moment\"}")
     return
@@ -780,11 +780,11 @@ fn handle_copies(res: *http.Response, req: *const http.Request, arena: *mem.Aren
     return
   }
   path := req.path
-  if bytes.equal(path, "/api/v1/copies") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/copies" && req.method == "POST" {
     try make_copy(res, req, arena, user)
     return
   }
-  if path.len > 15 && bytes.equal(req.method, "DELETE") {
+  if path.len > 15 && req.method == "DELETE" {
     try remove_copy(res, req, arena, path[15..])
     return
   }
@@ -801,7 +801,7 @@ fn send_redirect(res: *http.Response, location: str) !io.IoErr {
 fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHost) !io.IoErr {
   _ = host
   path := req.path
-  if bytes.starts_with(path, "/v/") {
+  if strings.starts_with(path, "/v/") {
     rest := path[3..]
     end: usize = 0
     for end < rest.len && rest[end] != '/' { end += 1 }
@@ -809,8 +809,8 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     if slot == nil {
       // /v/Personal/ is the vault personal: pages go to its address.
       same := find_vault(vaultname.canonical(evented.arena(res), rest[..end]))
-      reads := bytes.equal(req.method, "GET") || bytes.equal(req.method, "HEAD")
-      if same != nil && reads && !bytes.starts_with(rest[end..], "/api/") {
+      reads := req.method == "GET" || req.method == "HEAD"
+      if same != nil && reads && !strings.starts_with(rest[end..], "/api/") {
         try send_redirect(res, strings.format(evented.arena(res), "/v/{}{}", same.name, rest[end..]))
         return
       }
@@ -825,14 +825,14 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       try send_redirect(res, strings.format(arena, "/v/{}/", slot.name))
       return
     }
-    if bytes.starts_with(sub, "/api/") {
-      if !accept_origin(req, sub, false) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+    if strings.starts_with(sub, "/api/") {
+      if !accept_origin(req, sub, false) && req.method != "GET" && req.method != "HEAD" {
         cors_origin = ""
         try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
         return
       }
       ok := try check_vault_access(res, req, slot, sub)
-      if ok && bytes.equal(req.method, "POST") && bytes.ends_with(sub, "/blobs") {
+      if ok && req.method == "POST" && strings.ends_with(sub, "/blobs") {
         q_ok := try check_blob_storage_quota(res, evented.arena(res), slot, #cast(i64, req.body.len))
         if !q_ok {
           cors_origin = ""
@@ -861,53 +861,53 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   defer cors_origin = ""
   defer req_accepts_gzip = false
   defer current_req = nil
-  if !accept_origin(req, path, true) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+  if !accept_origin(req, path, true) && req.method != "GET" && req.method != "HEAD" {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
   }
-  if bytes.equal(req.method, "OPTIONS") {
+  if req.method == "OPTIONS" {
     try send_json(res, 204, "")
     return
   }
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  if bytes.equal(path, "/api/v1/meta") {
+  if path == "/api/v1/meta" {
     try send_json(res, 200, encode_vaults(arena, req, true))
     return
   }
-  if bytes.equal(path, "/api/v1/vaults") {
-    if bytes.equal(req.method, "POST") {
+  if path == "/api/v1/vaults" {
+    if req.method == "POST" {
       try handle_create_vault(res, req)
       return
     }
     try send_json(res, 200, encode_vaults(arena, req, false))
     return
   }
-  if bytes.starts_with(path, "/api/v1/vaults/") {
+  if strings.starts_with(path, "/api/v1/vaults/") {
     rest := path[15..]
-    if bytes.equal(req.method, "PATCH") && rest.len > 0 && !bytes.contains(rest, "/") {
+    if req.method == "PATCH" && rest.len > 0 && !strings.contains(rest, "/") {
       try handle_rename_vault(res, req, arena, rest)
       return
     }
-    if bytes.equal(req.method, "DELETE") && rest.len > 0 && !bytes.contains(rest, "/") {
+    if req.method == "DELETE" && rest.len > 0 && !strings.contains(rest, "/") {
       try handle_archive_vault(res, req, arena, rest)
       return
     }
-    if bytes.equal(req.method, "GET") && bytes.ends_with(rest, "/download") {
+    if req.method == "GET" && strings.ends_with(rest, "/download") {
       vname := rest[..rest.len - 9]
-      if vname.len > 0 && !bytes.contains(vname, "/") {
+      if vname.len > 0 && !strings.contains(vname, "/") {
         try handle_download_vault(res, req, arena, vname)
         return
       }
     }
   }
-  if bytes.equal(path, "/api/v1/copies") || bytes.starts_with(path, "/api/v1/copies/") {
+  if path == "/api/v1/copies" || strings.starts_with(path, "/api/v1/copies/") {
     try handle_copies(res, req, arena)
     return
   }
   if try desktop_routes(res, req, arena) { return }
   if try account_routes(res, req, arena) { return }
-  if bytes.equal(path, "/") || bytes.equal(path, "/index.html") {
+  if path == "/" || path == "/index.html" {
     first: str = ""
     active := accounts_active(arena)
     user := core.User{}
@@ -927,7 +927,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     try send_redirect(res, desktop_root_redirect(arena, first))
     return
   }
-  if bytes.starts_with(path, "/api/") {
+  if strings.starts_with(path, "/api/") {
     try send_json(res, 404, "{\"error\":\"vault API calls go to /v/NAME/api/...\"}")
     return
   }
@@ -1045,8 +1045,8 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   // Accounts guard the vaults here, not each vault's own access tokens.
   exposed = require_login
   require_login = false
-  ep_env := bytes.trim(process.environment_or(arena, "TRACKR_ENFORCE_PLANS", ""))
-  if bytes.equal(ep_env, "1") || bytes.equal(ep_env, "true") {
+  ep_env := strings.trim(process.environment_or(arena, "TRACKR_ENFORCE_PLANS", ""))
+  if ep_env == "1" || ep_env == "true" {
     enforce_plans_flag = true
   }
 

@@ -2,7 +2,6 @@
 // Zero hidden allocation, dialect-aware SQL compilation (SQLite, PostgreSQL,
 // MySQL, DuckDB), and #typeof(T) reflection for scanning, inserts, and DDL.
 
-use "core/bytes"
 use "heap/container/array"
 use "heap/mem"
 use "heap/strings"
@@ -56,8 +55,9 @@ pub fn val(v: any) Value {
     f64(x) => { return .Float(x) }
     f32(x) => { return .Float(x) }
     bool(x) => { return .Bool(x) }
-    []const u8(x) => { return .Text(x) }
-    []u8(x) => { return .Text(x) }
+    str(x) => { return .Text(x) }
+    []const u8(x) => { return .Text(#cast(str, x)) }
+    []u8(x) => { return .Text(#cast(str, x)) }
     _ => { return .Null }
   }
 }
@@ -166,7 +166,7 @@ pub fn in_ints(arena: *mem.Arena, c: Col, values: []const i64) Expr {
     params[i] = .Int(values[i])
   }
   strings.push_byte(&b, ')')
-  return Expr{ sql: strings.bytes(&b), params: params }
+  return Expr{ sql: strings.text(&b), params: params }
 }
 
 pub fn in_texts(arena: *mem.Arena, c: Col, values: []const str) Expr {
@@ -183,7 +183,7 @@ pub fn in_texts(arena: *mem.Arena, c: Col, values: []const str) Expr {
     params[i] = .Text(values[i])
   }
   strings.push_byte(&b, ')')
-  return Expr{ sql: strings.bytes(&b), params: params }
+  return Expr{ sql: strings.text(&b), params: params }
 }
 
 pub fn sql(arena: *mem.Arena, template: str, args: ...any) Expr {
@@ -221,7 +221,7 @@ fn combine_exprs(arena: *mem.Arena, op: str, exprs: []const Expr) Expr {
     }
     written += 1
   }
-  return Expr{ sql: strings.bytes(&b), params: params }
+  return Expr{ sql: strings.text(&b), params: params }
 }
 
 pub fn and_expr(arena: *mem.Arena, a: Expr, b: Expr) Expr {
@@ -367,7 +367,7 @@ pub fn value_to_text(arena: *mem.Arena, v: Value) str {
       return "false"
     }
     .Text(x) => { return x }
-    .Blob(x) => { return x }
+    .Blob(x) => { return #cast(str, x) }
   }
 }
 
@@ -440,7 +440,6 @@ fn append_expr_sql(b: *strings.Builder, params: *array.Array<Value>, dialect: Di
   }
 }
 
-// Avoid unused import warning for bytes in orm.dyn.
 fn is_empty_text(s: str) bool {
-  return bytes.trim(s).len == 0
+  return strings.trim(s).len == 0
 }

@@ -38,7 +38,6 @@
 // computer reaches the others as the props, block columns and page text it
 // changed.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/container/map"
@@ -88,7 +87,7 @@ fn pad_ms(arena: *mem.Arena, ms: i64) str {
 // `ms` (since 1970) as an ISO time with milliseconds, as browsers write one.
 fn iso_ms(arena: *mem.Arena, ms: i64) str {
   dt := time.date_time(time.Instant{ seconds: ms / 1000, nanoseconds: 0 }, 0)
-  base := time.format_iso8601(arena, &dt)
+  base := #cast(str, time.format_iso8601(arena, &dt))
   if base.len == 0 || base[base.len - 1] != 'Z' { return base }
   return strings.format(arena, "{}.{}Z", base[..base.len - 1], pad_ms(arena, ms % 1000))
 }
@@ -283,7 +282,7 @@ pub fn trash_items(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_ids:
     if !map.contains(&node_set, blk.container_id) {
       text := host_body(arena, eng, workspace_id, blk.container_id)
       next := remove_block_from_body(arena, text, blk.id)
-      if !bytes.equal(next, text) {
+      if next != text {
         before = text
         after = next
         try set_host_body(arena, eng, workspace_id, blk.container_id, next, actor)
@@ -362,7 +361,7 @@ fn restore_step(arena: *mem.Arena, eng: *Engine, workspace_id: i64, stamp: str, 
   blocks := array.make_borrowing<TrashBlockRow>(arena)
   for b in all_blocks {
     if root_block > 0 && b.id != root_block && config_int(b.config_dcf, "section_id") != root_block { continue }
-    if root > 0 && !(bytes.equal(b.kind, "page") && map.contains(&node_set, config_int(b.config_dcf, "node_id"))) { continue }
+    if root > 0 && !(b.kind == "page" && map.contains(&node_set, config_int(b.config_dcf, "node_id"))) { continue }
     array.push(&blocks, b)
   }
 
@@ -383,7 +382,7 @@ fn restore_step(arena: *mem.Arena, eng: *Engine, workspace_id: i64, stamp: str, 
     if b.trash_before.len > 0 || b.trash_after.len > 0 {
       now := host_body(arena, eng, workspace_id, b.container_id)
       back := place_block_back(arena, b.trash_before, b.trash_after, now, b.id)
-      if !bytes.equal(back, now) {
+      if back != now {
         try set_host_body(arena, eng, workspace_id, b.container_id, back, actor)
         push_unique(&hosts, &host_set, b.container_id)
       }
@@ -393,7 +392,7 @@ fn restore_step(arena: *mem.Arena, eng: *Engine, workspace_id: i64, stamp: str, 
   // A section put in Trash before sections folded into rows folds now, on
   // its way back (unify.dyn).
   for b in blocks.items {
-    if !bytes.equal(b.kind, "section") { continue }
+    if b.kind != "section" { continue }
     try fold_sections_on_page(arena, eng, workspace_id, b.container_id)
     push_unique(&hosts, &host_set, b.container_id)
   }
@@ -440,7 +439,7 @@ fn drop_tiles_showing(arena: *mem.Arena, eng: *Engine, workspace_id: i64, gone: 
     if t.trash_before.len == 0 {
       text := host_body(arena, eng, workspace_id, t.container_id)
       next := remove_block_from_body(arena, text, t.id)
-      if !bytes.equal(next, text) { try set_host_body(arena, eng, workspace_id, t.container_id, next, actor) }
+      if next != text { try set_host_body(arena, eng, workspace_id, t.container_id, next, actor) }
     }
     _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", t.id)
     try emit_event(arena, eng, workspace_id, "block.deleted", orm.some<i64>(t.container_id), actor, "{}")
@@ -517,9 +516,9 @@ pub fn list_trashed_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: 
   )
   out := array.make_borrowing<TrashedBlock>(arena)
   for r in rows {
-    if bytes.equal(r.kind, "page") {
+    if r.kind == "page" {
       shown := config_int(r.config_dcf, "node_id")
-      if shown > 0 && bytes.equal(trash_stamp_of(arena, eng, workspace_id, shown), r.trashed) { continue }
+      if shown > 0 && trash_stamp_of(arena, eng, workspace_id, shown) == r.trashed { continue }
     }
     section := config_int(r.config_dcf, "section_id")
     if section > 0 && block_in_step(arena, eng, section, r.trashed) { continue }
@@ -558,7 +557,7 @@ pub fn purge_trash(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_ids:
     )
     if rows.len == 0 { continue }
     blk := rows[0]
-    if bytes.equal(blk.kind, "section") {
+    if blk.kind == "section" {
       inner := try orm.query_sql<TrashedBlockRow>(
         arena,
         &eng.db,

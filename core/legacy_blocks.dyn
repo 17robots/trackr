@@ -62,7 +62,7 @@ fn clean_secret_name(arena: *mem.Arena, base: str) str {
     strings.push(&b, lower[i..i + 1])
   }
   if gap { strings.push(&b, "_") }
-  out := strings.bytes(&b)
+  out := strings.text(&b)
   for out.len > 0 && out[0] == '_' { out = out[1..] }
   for out.len > 0 && out[out.len - 1] == '_' { out = out[..out.len - 1] }
   if out.len > 48 { out = out[..48] }
@@ -75,7 +75,7 @@ fn clean_secret_name(arena: *mem.Arena, base: str) str {
 // base_2, base_3... that is free or already holds it. Never replaces one.
 fn move_secret(m: *SecretMover, base: str, value: str) str!io.IoErr {
   for s in m.moved.items {
-    if s.workspace_id == m.workspace_id && bytes.equal(s.value, value) { return s.name }
+    if s.workspace_id == m.workspace_id && s.value == value { return s.name }
   }
   clean := clean_secret_name(m.arena, base)
   for i in 1..50 {
@@ -110,11 +110,11 @@ fn input_automation(arena: *mem.Arena, blk: LegacyBlockRow, p: *const json.Value
   n: usize = 0
   for i in 0..json.count(fields) {
     id := v1_input_id(arena, json.at(fields, i), i)
-    if bytes.equal(id, title_field) {
+    if id == title_field {
       has_title = true
       continue
     }
-    if bytes.equal(id, body_field) {
+    if id == body_field {
       has_body = true
       continue
     }
@@ -128,7 +128,7 @@ fn input_automation(arena: *mem.Arena, blk: LegacyBlockRow, p: *const json.Value
     lead = strings.format(arena, "{{\"id\":{},\"label\":\"Title\",\"type\":\"text\",\"required\":true}}", js(arena, title_field))
   }
   trigger: str = "form"
-  if bytes.equal(v1_str(p, "kind"), "webhook_in") { trigger = "webhook" }
+  if v1_str(p, "kind") == "webhook_in" { trigger = "webhook" }
   b := strings.make_builder(arena, 512)
   strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":{},\"enabled\":{},\"trigger\":{{\"kind\":\"{}\"}},\"inputs\":", js(arena, or_text(v1_str(p, "name"), "Form")), js(arena, v1_str(p, "description")), json.get<bool>(p, "enabled") catch true, trigger)
   push_v1_inputs(arena, &b, fields, lead)
@@ -139,31 +139,31 @@ fn input_automation(arena: *mem.Arena, blk: LegacyBlockRow, p: *const json.Value
   if model.len > 0 { strings.push_format(&b, ",\"model\":{}", js(arena, model)) }
   body: str = ""
   if has_body { body = strings.format(arena, "{{{{input.{}}}}}", body_field) }
-  strings.push_format(&b, ",\"title\":{},\"body\":{},\"props\":{}}}]}}", js(arena, strings.format(arena, "{{{{input.{}}}}}", title_field)), js(arena, body), strings.bytes(&props))
-  return strings.bytes(&b)
+  strings.push_format(&b, ",\"title\":{},\"body\":{},\"props\":{}}}]}}", js(arena, strings.format(arena, "{{{{input.{}}}}}", title_field)), js(arena, body), strings.text(&props))
+  return strings.text(&b)
 }
 
 // An old output's auth field as the old sender used it: "Name: value" set
 // that header; anything else was the Authorization header, with "Bearer "
 // added unless it was there. The value moves into a secret.
 fn push_output_auth(m: *SecretMover, b: *strings.Builder, raw: str, base: str) !io.IoErr {
-  h := bytes.trim(raw)
+  h := strings.trim(raw)
   if h.len == 0 { return }
-  colon := bytes.find_byte(h, ':') catch h.len
+  colon := strings.find_byte(h, ':') catch h.len
   if colon > 0 && colon < h.len {
-    name := try move_secret(m, base, bytes.trim(h[colon + 1..]))
-    strings.push_format(b, "{{\"name\":{},\"value\":{}}}", js(m.arena, bytes.trim(h[..colon])), js(m.arena, strings.format(m.arena, "{{{{secret.{}}}}}", name)))
+    name := try move_secret(m, base, strings.trim(h[colon + 1..]))
+    strings.push_format(b, "{{\"name\":{},\"value\":{}}}", js(m.arena, strings.trim(h[..colon])), js(m.arena, strings.format(m.arena, "{{{{secret.{}}}}}", name)))
     return
   }
   token := h
-  if bytes.starts_with(h, "Bearer ") { token = h[7..] }
+  if strings.starts_with(h, "Bearer ") { token = h[7..] }
   name := try move_secret(m, base, token)
   strings.push_format(b, "{{\"name\":\"Authorization\",\"value\":{}}}", js(m.arena, strings.format(m.arena, "Bearer {{{{secret.{}}}}}", name)))
 }
 
 fn is_webhook_output(p: *const json.Value) bool {
   kind := v1_str(p, "kind")
-  return bytes.equal(kind, "webhook") || bytes.equal(kind, "slack") || bytes.equal(kind, "discord")
+  return kind == "webhook" || kind == "slack" || kind == "discord"
 }
 
 // A webhook output as an automation: sent when a page is made (or a property
@@ -176,12 +176,12 @@ fn output_automation(m: *SecretMover, blk: LegacyBlockRow, p: *const json.Value)
   kind := v1_str(p, "kind")
   event := v1_str(p, "event")
   trigger: str = "{\"kind\":\"manual\"}"
-  if event.len == 0 || bytes.equal(event, "node.created") {
+  if event.len == 0 || event == "node.created" {
     trigger = strings.format(arena, "{{\"kind\":\"item_created\",\"containerId\":{},\"directChildren\":true", blk.container_id)
     collection := v1_str(p, "sourceCollectionTag")
     if collection.len > 0 { trigger = strings.format(arena, "{},\"collection\":{}", trigger, js(arena, collection)) }
     trigger = strings.format(arena, "{}}}", trigger)
-  } else if bytes.equal(event, "prop.changed") {
+  } else if event == "prop.changed" {
     trigger = strings.format(arena, "{{\"kind\":\"prop_changed\",\"containerId\":{},\"directChildren\":true,\"prop\":{}", blk.container_id, js(arena, v1_str(p, "filterField")))
     to := v1_str(p, "filterEquals")
     if to.len > 0 { trigger = strings.format(arena, "{},\"to\":{}", trigger, js(arena, to)) }
@@ -189,32 +189,32 @@ fn output_automation(m: *SecretMover, blk: LegacyBlockRow, p: *const json.Value)
   }
   payload := v1_str(p, "payloadTemplate")
   preset: str = "generic"
-  if (bytes.equal(kind, "slack") || bytes.equal(kind, "discord")) && bytes.trim(payload).len == 0 { preset = kind }
+  if (kind == "slack" || kind == "discord") && strings.trim(payload).len == 0 { preset = kind }
   url := v1_str(p, "url")
-  if url.len > 0 && !bytes.equal(kind, "webhook") {
+  if url.len > 0 && kind != "webhook" {
     url = strings.format(arena, "{{{{secret.{}}}}}", try move_secret(m, strings.format(arena, "{}_url", name), url))
   }
   headers := strings.make_builder(arena, 64)
   try push_output_auth(m, &headers, v1_str(p, "authHeader"), strings.format(arena, "{}_auth", name))
   b := strings.make_builder(arena, 512)
-  strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":\"\",\"enabled\":{},\"trigger\":{},\"inputs\":[],\"steps\":[{{\"kind\":\"send_webhook\",\"preset\":\"{}\",\"url\":{},\"headers\":[{}]", js(arena, name), json.get<bool>(p, "enabled") catch true, trigger, preset, js(arena, url), strings.bytes(&headers))
-  if bytes.equal(preset, "generic") {
+  strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":\"\",\"enabled\":{},\"trigger\":{},\"inputs\":[],\"steps\":[{{\"kind\":\"send_webhook\",\"preset\":\"{}\",\"url\":{},\"headers\":[{}]", js(arena, name), json.get<bool>(p, "enabled") catch true, trigger, preset, js(arena, url), strings.text(&headers))
+  if preset == "generic" {
     // trigger.X is item.X now; step and container values are gone.
     strings.push_format(&b, ",\"body\":{}}}]}}", js(arena, rewrite_v1_template(arena, payload, [])))
   } else {
     strings.push(&b, ",\"message\":\"{{item.title}}\"}]}")
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // An old integration token: sent as is when it started with "Bearer " or
 // "token ", else as "Bearer <token>". The token moves into a secret.
 fn push_integration_auth(m: *SecretMover, b: *strings.Builder, raw: str, base: str) !io.IoErr {
-  tok := bytes.trim(raw)
+  tok := strings.trim(raw)
   if tok.len == 0 { return }
   scheme: str = "Bearer "
-  if bytes.starts_with(tok, "token ") { scheme = "token " }
-  if bytes.starts_with(tok, scheme) { tok = tok[scheme.len..] }
+  if strings.starts_with(tok, "token ") { scheme = "token " }
+  if strings.starts_with(tok, scheme) { tok = tok[scheme.len..] }
   name := try move_secret(m, base, tok)
   strings.push_format(b, "{{\"name\":\"Authorization\",\"value\":{}}}", js(m.arena, strings.format(m.arena, "{}{{{{secret.{}}}}}", scheme, name)))
 }
@@ -231,17 +231,17 @@ fn integration_automation(m: *SecretMover, blk: LegacyBlockRow, p: *const json.V
   try push_integration_auth(m, &headers, v1_str(p, "authToken"), strings.format(arena, "{}_token", name))
   enabled := json.get<bool>(p, "enabled") catch true
   b := strings.make_builder(arena, 512)
-  if bytes.equal(provider, "slack") || bytes.equal(provider, "discord") {
+  if provider == "slack" || provider == "discord" {
     url := try move_secret(m, strings.format(arena, "{}_url", name), endpoint)
-    strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":\"\",\"enabled\":{},\"trigger\":{{\"kind\":\"manual\"}},\"inputs\":[],\"steps\":[{{\"kind\":\"send_webhook\",\"preset\":\"{}\",\"url\":{},\"headers\":[{}],\"message\":\"Hello from Trackr\"}}]}}", js(arena, name), enabled, provider, js(arena, strings.format(arena, "{{{{secret.{}}}}}", url)), strings.bytes(&headers))
-    return strings.bytes(&b)
+    strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":\"\",\"enabled\":{},\"trigger\":{{\"kind\":\"manual\"}},\"inputs\":[],\"steps\":[{{\"kind\":\"send_webhook\",\"preset\":\"{}\",\"url\":{},\"headers\":[{}],\"message\":\"Hello from Trackr\"}}]}}", js(arena, name), enabled, provider, js(arena, strings.format(arena, "{{{{secret.{}}}}}", url)), strings.text(&headers))
+    return strings.text(&b)
   }
   description: str = ""
-  if bytes.equal(provider, "linear") { description = "Upgraded: Linear's GraphQL API is not supported; point this at a JSON list URL." }
-  github := bytes.equal(provider, "github")
+  if provider == "linear" { description = "Upgraded: Linear's GraphQL API is not supported; point this at a JSON list URL." }
+  github := provider == "github"
   preset: str = "generic"
   if github { preset = "github" }
-  strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":{},\"enabled\":{},\"trigger\":{{\"kind\":\"manual\"}},\"inputs\":[],\"steps\":[{{\"kind\":\"import_url\",\"preset\":\"{}\",\"url\":{},\"headers\":[{}],\"containerId\":{}", js(arena, name), js(arena, description), enabled, preset, js(arena, endpoint), strings.bytes(&headers), blk.container_id)
+  strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":{},\"enabled\":{},\"trigger\":{{\"kind\":\"manual\"}},\"inputs\":[],\"steps\":[{{\"kind\":\"import_url\",\"preset\":\"{}\",\"url\":{},\"headers\":[{}],\"containerId\":{}", js(arena, name), js(arena, description), enabled, preset, js(arena, endpoint), strings.text(&headers), blk.container_id)
   collection := v1_str(p, "targetCollectionTag")
   if collection.len > 0 { strings.push_format(&b, ",\"collection\":{}", js(arena, collection)) }
   model := v1_str(p, "targetModel")
@@ -249,14 +249,14 @@ fn integration_automation(m: *SecretMover, blk: LegacyBlockRow, p: *const json.V
   props: str = "{}"
   if github { props = "{\"url\":\"html_url\",\"state\":\"state\"}" }
   strings.push_format(&b, ",\"titleField\":\"title\",\"keyField\":\"id\",\"props\":{},\"limit\":100}}]}}", props)
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // The automation that already replaced block `id` in an earlier client
 // upgrade, or 0.
 fn replaced_by(arena: *mem.Arena, autos: []const LegacyBlockRow, id: i64) i64 {
   for a in autos {
-    doc := json.parse(arena, config_text(arena, a.config_dcf, "automation_json")) catch { continue }
+    doc := json.parse_borrowed(arena, config_text(arena, a.config_dcf, "automation_json")) catch { continue }
     if !json.is_object(doc) { continue }
     if (json.get<i64>(doc, "migratedFrom") catch 0) == id { return a.id }
   }
@@ -268,10 +268,10 @@ fn replaced_by(arena: *mem.Arena, autos: []const LegacyBlockRow, id: i64) i64 {
 fn repoint_buttons(arena: *mem.Arena, eng: *Engine, workspace_id: i64, from: i64, to: i64) !io.IoErr {
   buttons := try orm.query_sql<LegacyBlockRow>(arena, &eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'button'", workspace_id)
   for btn in buttons {
-    action := bytes.trim(config_text(arena, btn.config_dcf, "action"))
+    action := strings.trim(config_text(arena, btn.config_dcf, "action"))
     key: str = ""
-    if bytes.equal(action, "integration") { key = "integration_id" }
-    if bytes.equal(action, "report") { key = "report_id" }
+    if action == "integration" { key = "integration_id" }
+    if action == "report" { key = "report_id" }
     if key.len == 0 { continue }
     if config_int(btn.config_dcf, key) != from { continue }
     next := config_with(arena, btn.config_dcf, "action", "automation")
@@ -298,7 +298,7 @@ fn give_inline_tiles_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       tile.workspace_id,
       tile.container_id,
       PageKind,
-      or_text(bytes.trim(config_text(arena, tile.config_dcf, "title")), "Notes"),
+      or_text(strings.trim(config_text(arena, tile.config_dcf, "title")), "Notes"),
       config_text(arena, tile.config_dcf, "body"),
       now,
     )
@@ -323,22 +323,22 @@ pub fn upgrade_legacy_blocks(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   moved := array.make_borrowing<MovedSecret>(arena)
   for blk in found {
     key := strings.format(arena, "{}_json", blk.kind)
-    p := json.parse(arena, config_text(arena, blk.config_dcf, key)) catch { continue }
+    p := json.parse_borrowed(arena, config_text(arena, blk.config_dcf, key)) catch { continue }
     if !json.is_object(p) { continue }
-    if bytes.equal(blk.kind, "report") && !is_webhook_output(p) { continue }
+    if blk.kind == "report" && !is_webhook_output(p) { continue }
     target := replaced_by(arena, autos, blk.id)
     if target == 0 {
       m := SecretMover{ arena: arena, eng: eng, workspace_id: blk.workspace_id, moved: &moved }
       doc: str = ""
-      if bytes.equal(blk.kind, "input") {
+      if blk.kind == "input" {
         doc = input_automation(arena, blk, p)
-      } else if bytes.equal(blk.kind, "integration") {
+      } else if blk.kind == "integration" {
         doc = try integration_automation(&m, blk, p)
       } else {
         doc = try output_automation(&m, blk, p)
       }
       if doc.len > 0 {
-        name := json.get<str>(json.parse(arena, doc) catch &json.Nil, "name") catch "Automation"
+        name := json.get<str>(json.parse_borrowed(arena, doc) catch &json.Nil, "name") catch "Automation"
         target = try next_id(arena, eng, "container_blocks")
         cfg := strings.format(arena, "title = {}\nautomation_json = {}", dcf_str_lit(arena, name), dcf_str_lit(arena, doc))
         _ = try orm.exec_sql(

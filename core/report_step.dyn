@@ -30,7 +30,6 @@
 // PDF base64-encoded ("encoding": "base64"). With no browser it sends the
 // print-ready HTML page and a "note" that the run log shows.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use base64 "heap/encoding/base64"
@@ -76,7 +75,7 @@ fn find_bun(arena: *mem.Arena) BunLookup {
     if fs.is_executable(report_bun_path) { return BunLookup{ path: report_bun_path } }
     return BunLookup{ problem: strings.format(arena, "bun was not found at {}", report_bun_path) }
   }
-  env := bytes.trim(process.environment_or(arena, "TRACKR_BUN", ""))
+  env := strings.trim(process.environment_or(arena, "TRACKR_BUN", ""))
   if env.len > 0 {
     if fs.is_executable(env) { return BunLookup{ path: env } }
     return BunLookup{ problem: strings.format(arena, "TRACKR_BUN is {}, which is not a program", env) }
@@ -93,9 +92,9 @@ fn find_bun(arena: *mem.Arena) BunLookup {
 
 // The child gets a small environment: what bun needs to start and the
 // time zone, so {{today}} in a report matches the server's.
-fn child_environment(arena: *mem.Arena) [][]const u8 {
+fn child_environment(arena: *mem.Arena) []str {
   names: [7]str = ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "TRACKR_CHROME"]
-  out := array.make_in<[]const u8>(arena)
+  out := array.make_in<str>(arena)
   for name in names {
     value := process.environment(arena, name) catch { continue }
     array.push(&out, strings.format(arena, "{}={}", name, value))
@@ -105,14 +104,14 @@ fn child_environment(arena: *mem.Arena) [][]const u8 {
 }
 
 fn temp_dir(arena: *mem.Arena) str {
-  dir := bytes.trim(process.environment_or(arena, "TMPDIR", ""))
+  dir := strings.trim(process.environment_or(arena, "TMPDIR", ""))
   for dir.len > 1 && dir[dir.len - 1] == '/' { dir = dir[..dir.len - 1] }
   if dir.len == 0 { return "/tmp" }
   return dir
 }
 
 // Writes data to a new private temp file and returns its path, or "".
-fn write_temp_input(arena: *mem.Arena, data: []const u8) str {
+fn write_temp_input(arena: *mem.Arena, data: str) str {
   dir := temp_dir(arena)
   now := time.realtime_now()
   for attempt in 0..8 {
@@ -130,7 +129,7 @@ fn write_temp_input(arena: *mem.Arena, data: []const u8) str {
 
 // The renderer's input: the report to render, the param values, every node
 // and block of the workspace, and each model with its form.
-fn report_input_json(arena: *mem.Arena, eng: *Engine, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) []const u8!io.IoErr {
+fn report_input_json(arena: *mem.Arena, eng: *Engine, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) str!io.IoErr {
   nodes := try query_collection(arena, eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
@@ -198,7 +197,7 @@ pub struct RenderedReport {
   error: str,
   filename: str,
   mime: str,
-  content: str,
+  content: []const u8,
   item_count: i64,
   // Something the run log should add, such as a PDF made as its HTML page.
   note: str,
@@ -210,7 +209,7 @@ fn render_failed(msg: str) RenderedReport {
 
 // The last line of a program's error output, shortened, for the run log.
 fn last_error_line(text: str) str {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   cut := t.len
   for cut > 0 {
     nl := t.len
@@ -222,8 +221,8 @@ fn last_error_line(text: str) str {
         break
       }
     }
-    line := bytes.trim(t[nl + 1..cut])
-    if nl == t.len { line = bytes.trim(t[..cut]) }
+    line := strings.trim(t[nl + 1..cut])
+    if nl == t.len { line = strings.trim(t[..cut]) }
     if line.len > 0 {
       if line.len > 300 { return line[..300] }
       return line
@@ -236,7 +235,7 @@ fn last_error_line(text: str) str {
 
 // Runs the renderer on input (already JSON). Never fails: problems come back
 // as ok false with a message for the run log.
-pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport {
+pub fn run_report_renderer(arena: *mem.Arena, input: str) RenderedReport {
   bun := find_bun(arena)
   if bun.path.len == 0 { return render_failed(bun.problem) }
   if !fs.exists(ReportScript) {
@@ -247,8 +246,8 @@ pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport 
   defer {
     _ = fs.remove(path) catch {}
   }
-  args: [3][]const u8 = [bun.path, ReportScript, path]
-  captured := process.capture(arena, bun.path, args[..], process.Options{
+  args: [3]str = [bun.path, ReportScript, path]
+  captured := process.capture_text(arena, bun.path, args[..], process.Options{
     environment: child_environment(arena),
   }, process.CaptureOptions{
     timeout: ReportTimeout,
@@ -259,7 +258,7 @@ pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport 
   }
   if captured.timed_out { return render_failed("rendering took longer than 60 seconds and was stopped") }
   if captured.limit_reached { return render_failed("the report is too large (over 16 MiB)") }
-  doc := json.parse(arena, captured.output) catch {
+  doc := json.parse_borrowed(arena, captured.output) catch {
     detail := last_error_line(captured.errors)
     if detail.len == 0 { detail = strings.format(arena, "exit code {}", captured.exit.code) }
     return render_failed(strings.format(arena, "the renderer failed: {}", detail))
@@ -268,9 +267,10 @@ pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport 
     msg := json.get<str>(doc, "error") catch "unknown error"
     return render_failed(strings.format(arena, "the renderer failed: {}", msg))
   }
-  content := json.get<str>(doc, "content") catch ""
-  if bytes.equal(json.get<str>(doc, "encoding") catch "", "base64") {
-    content = base64.decode(arena, content) catch {
+  content_str := json.get<str>(doc, "content") catch ""
+  content: []const u8 = content_str
+  if (json.get<str>(doc, "encoding") catch "") == "base64" {
+    content = base64.decode_str(arena, content_str) catch {
       return render_failed("the renderer sent a file that is not valid base64")
     }
   }
@@ -287,13 +287,14 @@ pub fn run_report_renderer(arena: *mem.Arena, input: []const u8) RenderedReport 
 
 // Text a later step may insert: Markdown, CSV and JSON, cut at a UTF-8
 // boundary when longer than ReportTextLimit.
-fn report_text(arena: *mem.Arena, mime: str, content: str) str {
-  textual := bytes.starts_with(mime, "text/markdown") || bytes.starts_with(mime, "text/csv") || bytes.starts_with(mime, "application/json")
+fn report_text(arena: *mem.Arena, mime: str, content: []const u8) str {
+  textual := strings.starts_with(mime, "text/markdown") || strings.starts_with(mime, "text/csv") || strings.starts_with(mime, "application/json")
   if !textual { return "" }
-  if content.len <= ReportTextLimit { return strings.clone(arena, content) }
+  text := #cast(str, content)
+  if text.len <= ReportTextLimit { return strings.clone(arena, text) }
   end := ReportTextLimit
-  for end > 0 && (content[end] & 0xC0) == 0x80 { end -= 1 }
-  return strings.clone(arena, content[..end])
+  for end > 0 && (text[end] & 0xC0) == 0x80 { end -= 1 }
+  return strings.clone(arena, text[..end])
 }
 
 fn step_generate_report(r: *Runner, step: *const json.Value) {
@@ -317,13 +318,13 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
   if json.is_object(params) {
     ch := params.first
     for ch != nil {
-      key := bytes.trim(ch.key)
+      key := strings.trim(ch.key)
       raw := json_value_text(r.arena, ch)
       if has_secret_ref(raw) {
         log_step(r, "generate_report", false, strings.format(r.arena, "The value for \"{}\" can't use {{{{secret...}}}}: report files may be shared", key))
         return
       }
-      if key.len > 0 && bytes.trim(raw).len > 0 {
+      if key.len > 0 && strings.trim(raw).len > 0 {
         value := render_template(r.arena, raw, &r.scope, false)
         array.push(&keys, key)
         array.push(&values, value)
@@ -336,18 +337,18 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
   json.object_begin(&pw)
   for i in 0..keys.items.len { json.field(&pw, keys.items[i], values.items[i]) }
   json.object_end(&pw)
-  param_values := json.parse(r.arena, json.finish(&pw) catch "{}") catch &json.Nil
-  filename := bytes.trim(render_template(r.arena, filename_tpl, &r.scope, false))
+  param_values := json.parse_borrowed(r.arena, json.finish(&pw) catch "{}") catch &json.Nil
+  filename := strings.trim(render_template(r.arena, filename_tpl, &r.scope, false))
 
   save_to := json.get<str>(step, "saveTo") catch "download"
   target: i64 = 0
-  if bytes.equal(save_to, "item") {
+  if save_to == "item" {
     if !r.scope.item.valid {
       log_step(r, "generate_report", false, "No item to attach the file to: this run was not started by an item")
       return
     }
     target = r.scope.item.id
-  } else if bytes.equal(save_to, "page") {
+  } else if save_to == "page" {
     target = json.get<i64>(step, "pageId") catch 0
     if target <= 0 {
       log_step(r, "generate_report", false, "No page chosen to attach the file to")
@@ -370,7 +371,7 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
     }
     target_title = strings.clone(r.arena, page.title)
   }
-  input: []const u8 = ""
+  input: str = ""
   if blk.id > 0 && is_report_block(blk) && target_ok {
     report_name = strings.clone(r.arena, report_block_name(scratch, blk))
     input = report_input_json(scratch, r.eng, r.req.workspace_id, report_id, param_values, filename) catch ""
@@ -431,17 +432,17 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
 
 // Whether blk is a report.
 pub fn is_report_block(blk: ContainerBlock) bool {
-  return bytes.equal(blk.kind, "report")
+  return blk.kind == "report"
 }
 
 // A report block's name: its report_json name, else its title.
 fn report_block_name(arena: *mem.Arena, blk: ContainerBlock) str {
   cfg := dcf.parse_value(arena, blk.config_dcf) catch { return "report" }
   raw := dcf.text(dcf.get(cfg, "report_json"))
-  doc := json.parse(arena, raw) catch &json.Nil
-  name := bytes.trim(json.get<str>(doc, "name") catch "")
+  doc := json.parse_borrowed(arena, raw) catch &json.Nil
+  name := strings.trim(json.get<str>(doc, "name") catch "")
   if name.len > 0 { return name }
-  title := bytes.trim(dcf.text(dcf.get(cfg, "title")))
+  title := strings.trim(dcf.text(dcf.get(cfg, "title")))
   if title.len > 0 { return title }
   return "report"
 }

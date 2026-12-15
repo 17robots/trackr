@@ -1,7 +1,6 @@
 // Tests for the one filter evaluator (core/filters.dyn). The web app
 // (web/tests/filters.test.ts) runs the same vectors.
 
-use "core/bytes"
 use "heap/container/array"
 use json "heap/encoding/json"
 use "heap/mem"
@@ -49,7 +48,7 @@ fn vector_facts(arena: *mem.Arena, v: *const json.Value) ItemFacts {
 fn test_filter_vectors_match_as_the_web_app_does() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  doc := json.parse(arena, #load("testdata/filter_vectors.json")) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, #load("testdata/filter_vectors.json")) catch &json.Nil
   clocks := json.object_get(doc, "clocks")
   cases := json.object_get(doc, "cases")
   testing.expect(json.is_array(cases) && json.count(cases) >= 50, "the vectors load")
@@ -68,7 +67,7 @@ fn test_filter_vectors_match_as_the_web_app_does() {
 fn test_date_expression_vectors_resolve_as_the_web_app_does() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  doc := json.parse(arena, #load("testdata/filter_vectors.json")) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, #load("testdata/filter_vectors.json")) catch &json.Nil
   clocks := json.object_get(doc, "clocks")
   dates := json.object_get(doc, "dates")
   testing.expect(json.is_array(dates) && json.count(dates) >= 15, "the date vectors load")
@@ -78,7 +77,7 @@ fn test_date_expression_vectors_resolve_as_the_web_app_does() {
     expr := json.get<str>(d, "expr") catch ""
     want := json.get<str>(d, "value") catch ""
     got := resolve_date_value(arena, &clock, expr)
-    testing.expect(bytes.equal(got, want), strings.format(arena, "{} -> {} (want {})", expr, got, want))
+    testing.expect(got == want, strings.format(arena, "{} -> {} (want {})", expr, got, want))
   }
 }
 
@@ -91,10 +90,10 @@ fn test_relative_dates_across_daylight_saving() {
   tz.* = zone.parse_posix(arena, "EST5EDT,M3.2.0,M11.1.0") catch zone.utc()
   // 2026-03-08 12:00 EDT (16:00 UTC): clocks went forward at 02:00 that morning.
   clock := Clock{ now: 1772985600, tz: tz }
-  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "now"), "2026-03-08T12:00"), resolve_date_value(arena, &clock, "now"))
-  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "now - 1 day"), "2026-03-07T12:00"), "a day back keeps noon across the change")
-  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "now - 24 hours"), "2026-03-07T11:00"), "24 hours back is 11:00 the day before")
-  testing.expect(bytes.equal(resolve_date_value(arena, &clock, "today"), "2026-03-08"), "today is the local day")
+  testing.expect(resolve_date_value(arena, &clock, "now") == "2026-03-08T12:00", resolve_date_value(arena, &clock, "now"))
+  testing.expect(resolve_date_value(arena, &clock, "now - 1 day") == "2026-03-07T12:00", "a day back keeps noon across the change")
+  testing.expect(resolve_date_value(arena, &clock, "now - 24 hours") == "2026-03-07T11:00", "24 hours back is 11:00 the day before")
+  testing.expect(resolve_date_value(arena, &clock, "today") == "2026-03-08", "today is the local day")
 
   // Yesterday 12:00 local is 23 hours ago: more than 1 day ago by the calendar, not by 24 hours.
   facts := ItemFacts{ title: "x", updated_at: "2026-03-07T12:00" }

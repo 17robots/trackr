@@ -6,7 +6,6 @@
 //   - Immutable Audit Log JSON & CSV export (/api/v1/audit, /api/v1/audit/export.csv)
 //   - Storage usage accounting across a user's owned vaults
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use json "heap/encoding/json"
@@ -36,34 +35,34 @@ fn url_encode_form(arena: *mem.Arena, s: str) str {
       n += 3
     }
   }
-  return out[..n]
+  return #cast(str, out[..n])
 }
 
 fn body_str(body: *const json.Value, key: str) str {
-  return bytes.trim(json.get<str>(body, key) catch "")
+  return strings.trim(json.get<str>(body, key) catch "")
 }
 
 fn request_client_ip(req: *const http.Request) str {
   hdr := req.raw[..req.header_length]
-  cf := bytes.trim(http.header(hdr, "CF-Connecting-IP") catch "")
+  cf := strings.trim(http.header(hdr, "CF-Connecting-IP") catch "")
   if cf.len > 0 { return cf }
-  xff := bytes.trim(http.header(hdr, "X-Forwarded-For") catch "")
+  xff := strings.trim(http.header(hdr, "X-Forwarded-For") catch "")
   if xff.len > 0 {
-    comma := bytes.find_byte(xff, ',') catch xff.len
-    return bytes.trim(xff[..comma])
+    comma := strings.find_byte(xff, ',') catch xff.len
+    return strings.trim(xff[..comma])
   }
   return ""
 }
 
 fn email_delivery_enabled(arena: *mem.Arena) bool {
-  return bytes.trim(process.environment_or(arena, "TRACKR_RESEND_API_KEY", "")).len > 0
+  return strings.trim(process.environment_or(arena, "TRACKR_RESEND_API_KEY", "")).len > 0
 }
 
 fn send_resend_email(arena: *mem.Arena, to_email: str, subject: str, html_body: str) bool {
-  api_key := bytes.trim(process.environment_or(arena, "TRACKR_RESEND_API_KEY", ""))
-  to := bytes.trim(to_email)
-  if api_key.len == 0 || to.len == 0 || !bytes.contains(to, "@") { return false }
-  from_addr := bytes.trim(process.environment_or(arena, "TRACKR_EMAIL_FROM", ""))
+  api_key := strings.trim(process.environment_or(arena, "TRACKR_RESEND_API_KEY", ""))
+  to := strings.trim(to_email)
+  if api_key.len == 0 || to.len == 0 || !strings.contains(to, "@") { return false }
+  from_addr := strings.trim(process.environment_or(arena, "TRACKR_EMAIL_FROM", ""))
   if from_addr.len == 0 { from_addr = "Trackr <noreply@trackr.app>" }
 
   w := json.writer(mem.push_bytes(arena, to.len + subject.len + html_body.len * 2 + 512))
@@ -107,7 +106,7 @@ fn user_storage_used_bytes(arena: *mem.Arena, user_id: i64) i64 {
   owned_only := mem.push_array<str>(arena, owned.len)
   owned_n: usize = 0
   for v in owned {
-    if bytes.equal(core.vault_role(arena, accounts, v, user_id), "owner") {
+    if core.vault_role(arena, accounts, v, user_id) == "owner" {
       owned_only[owned_n] = v
       owned_n += 1
     }
@@ -121,7 +120,7 @@ fn user_storage_used_bytes(arena: *mem.Arena, user_id: i64) i64 {
     if slot.removed { continue }
     mine := false
     for j in 0..owned_n {
-      if bytes.equal(owned_only[j], slot.name) {
+      if owned_only[j] == slot.name {
         mine = true
         break
       }
@@ -185,7 +184,7 @@ fn handle_update_account_email(
 ) !io.IoErr {
   body := body_json(arena, req)
   email := strings.ascii_lower(arena, body_str(body, "email"))
-  if email.len > 0 && (!bytes.contains(email, "@") || email.len > 160) {
+  if email.len > 0 && (!strings.contains(email, "@") || email.len > 160) {
     try send_json(res, 400, "{\"error\":\"enter a valid email address\"}")
     return
   }
@@ -226,29 +225,29 @@ fn handle_billing_checkout(
   arena: *mem.Arena,
   user: core.User,
 ) !io.IoErr {
-  stripe_key := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
+  stripe_key := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
   if stripe_key.len == 0 {
     try send_json(res, 503, "{\"error\":\"Stripe checkout is not configured on this server (set TRACKR_STRIPE_SECRET_KEY)\"}")
     return
   }
   body := body_json(arena, req)
   plan_id := strings.ascii_lower(arena, body_str(body, "plan"))
-  if !bytes.equal(plan_id, "pro") && !bytes.equal(plan_id, "team") {
+  if plan_id != "pro" && plan_id != "team" {
     try send_json(res, 400, "{\"error\":\"choose plan 'pro' or 'team'\"}")
     return
   }
   price_id: str = ""
-  if bytes.equal(plan_id, "pro") {
-    price_id = bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_PRICE_PRO", ""))
+  if plan_id == "pro" {
+    price_id = strings.trim(process.environment_or(arena, "TRACKR_STRIPE_PRICE_PRO", ""))
   } else {
-    price_id = bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_PRICE_TEAM", ""))
+    price_id = strings.trim(process.environment_or(arena, "TRACKR_STRIPE_PRICE_TEAM", ""))
   }
   if price_id.len == 0 {
     try send_json(res, 503, "{\"error\":\"Stripe price ID is not configured for this plan\"}")
     return
   }
   seats := json.get<i64>(body, "seats") catch 1
-  if bytes.equal(plan_id, "pro") || seats < 1 { seats = 1 }
+  if plan_id == "pro" || seats < 1 { seats = 1 }
   if seats > 500 { seats = 500 }
 
   origin := request_public_origin(arena, req)
@@ -293,7 +292,7 @@ fn handle_billing_checkout(
     try send_json(res, 502, "{\"error\":\"could not reach Stripe API\"}")
     return
   }
-  doc := json.parse(arena, reply.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
   checkout_url := json.get<str>(doc, "url") catch ""
   if reply.status < 200 || reply.status >= 300 || checkout_url.len == 0 {
     try send_json(res, 502, "{\"error\":\"Stripe rejected the checkout session\"}")
@@ -312,7 +311,7 @@ fn handle_billing_portal(
   arena: *mem.Arena,
   user: core.User,
 ) !io.IoErr {
-  stripe_key := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
+  stripe_key := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
   if stripe_key.len == 0 {
     try send_json(res, 503, "{\"error\":\"Stripe billing portal is not configured on this server\"}")
     return
@@ -348,7 +347,7 @@ fn handle_billing_portal(
     try send_json(res, 502, "{\"error\":\"could not reach Stripe API\"}")
     return
   }
-  doc := json.parse(arena, reply.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
   portal_url := json.get<str>(doc, "url") catch ""
   if reply.status < 200 || reply.status >= 300 || portal_url.len == 0 {
     try send_json(res, 502, "{\"error\":\"Stripe rejected the billing portal request\"}")
@@ -380,7 +379,7 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request, arena: 
     if found.id > 0 && found.disabled == 0 {
       pl := core.get_account_plan(arena, accounts, found.id)
       if pl.billing_email.len > 0 { to_email = pl.billing_email }
-      if to_email.len == 0 && bytes.contains(found.username, "@") { to_email = found.username }
+      if to_email.len == 0 && strings.contains(found.username, "@") { to_email = found.username }
       if to_email.len > 0 {
         token = core.create_password_reset(arena, accounts, found.id, 3600) catch ""
       }
@@ -485,7 +484,7 @@ fn write_org(
 }
 
 fn can_manage_org(user: core.User, role: str) bool {
-  return user.is_admin != 0 || bytes.equal(role, "owner") || bytes.equal(role, "admin")
+  return user.is_admin != 0 || role == "owner" || role == "admin"
 }
 
 fn handle_orgs(
@@ -497,7 +496,7 @@ fn handle_orgs(
 ) !io.IoErr {
   // Collection: /api/v1/orgs
   if rest.len == 0 {
-    if bytes.equal(req.method, "GET") {
+    if req.method == "GET" {
       sync.lock(&accounts_lock)
       orgs := core.list_orgs_for_user(arena, accounts, user.id, user.is_admin != 0) catch []
       w := json.writer(mem.push_bytes(arena, 2048 + orgs.len * 512))
@@ -517,7 +516,7 @@ fn handle_orgs(
       try send_json(res, 200, json.finish(&w) catch EncodeFailed)
       return
     }
-    if bytes.equal(req.method, "POST") {
+    if req.method == "POST" {
       if user.is_admin == 0 && user.can_create_vaults == 0 {
         try send_json(res, 403, "{\"error\":\"your account cannot create teams\"}")
         return
@@ -553,8 +552,8 @@ fn handle_orgs(
 
   // Sub-paths: /<slug>[/members[/:uid] | /vaults[/:vault]]
   tail := rest
-  if bytes.starts_with(tail, "/") { tail = tail[1..] }
-  slash := bytes.find_byte(tail, '/') catch tail.len
+  if strings.starts_with(tail, "/") { tail = tail[1..] }
+  slash := strings.find_byte(tail, '/') catch tail.len
   slug := tail[..slash]
   sub: str = ""
   if slash < tail.len { sub = tail[slash..] }
@@ -574,7 +573,7 @@ fn handle_orgs(
 
   // GET / PATCH / DELETE /api/v1/orgs/:slug
   if sub.len == 0 {
-    if bytes.equal(req.method, "GET") {
+    if req.method == "GET" {
       members := core.list_org_members(arena, accounts, org.id) catch []
       vaults := core.list_org_vaults(arena, accounts, org.id)
       w := json.writer(mem.push_bytes(arena, 2048 + members.len * 192 + vaults.len * 64))
@@ -602,7 +601,7 @@ fn handle_orgs(
       try send_json(res, 403, "{\"error\":\"only team admins can update this team\"}")
       return
     }
-    if bytes.equal(req.method, "PATCH") {
+    if req.method == "PATCH" {
       body := body_json(arena, req)
       next_name := body_str(body, "name")
       if next_name.len == 0 { next_name = org.name }
@@ -622,7 +621,7 @@ fn handle_orgs(
       try send_json(res, 200, "{\"ok\":true}")
       return
     }
-    if bytes.equal(req.method, "DELETE") {
+    if req.method == "DELETE" {
       core.delete_org(arena, accounts, org.id) catch {
         sync.unlock(&accounts_lock)
         try send_json(res, 500, "{\"error\":\"could not delete team\"}")
@@ -645,7 +644,7 @@ fn handle_orgs(
   }
 
   // /invites: Team owners/admins can create invite links scoped strictly to their team.
-  if bytes.equal(sub, "/invites") && bytes.equal(req.method, "POST") {
+  if sub == "/invites" && req.method == "POST" {
     body := body_json(arena, req)
     invite_email := body_str(body, "email")
     max_uses := json.get<i64>(body, "max_uses") catch 5
@@ -684,7 +683,7 @@ fn handle_orgs(
   }
 
   // /members and /members/:uid
-  if bytes.equal(sub, "/members") && bytes.equal(req.method, "POST") {
+  if sub == "/members" && req.method == "POST" {
     body := body_json(arena, req)
     uname := strings.ascii_lower(arena, body_str(body, "username"))
     role := body_str(body, "role")
@@ -713,7 +712,7 @@ fn handle_orgs(
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
-  if bytes.starts_with(sub, "/members/") && bytes.equal(req.method, "DELETE") {
+  if strings.starts_with(sub, "/members/") && req.method == "DELETE" {
     uid := parse.value<i64>(sub[9..]) catch 0
     if uid <= 0 {
       sync.unlock(&accounts_lock)
@@ -728,7 +727,7 @@ fn handle_orgs(
   }
 
   // /vaults and /vaults/:vault
-  if bytes.equal(sub, "/vaults") && bytes.equal(req.method, "POST") {
+  if sub == "/vaults" && req.method == "POST" {
     body := body_json(arena, req)
     vname := body_str(body, "vault")
     if vname.len == 0 {
@@ -736,7 +735,7 @@ fn handle_orgs(
       try send_json(res, 400, "{\"error\":\"vault name is required\"}")
       return
     }
-    if user.is_admin == 0 && !bytes.equal(core.vault_role(arena, accounts, vname, user.id), "owner") {
+    if user.is_admin == 0 && core.vault_role(arena, accounts, vname, user.id) != "owner" {
       sync.unlock(&accounts_lock)
       try send_json(res, 403, "{\"error\":\"only a vault owner can attach a vault to a team\"}")
       return
@@ -751,7 +750,7 @@ fn handle_orgs(
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
-  if bytes.starts_with(sub, "/vaults/") && bytes.equal(req.method, "DELETE") {
+  if strings.starts_with(sub, "/vaults/") && req.method == "DELETE" {
     vname := sub[8..]
     _ = core.detach_vault_from_org(arena, accounts, org.id, vname) catch {}
     core.record_audit(arena, accounts, user.id, user.username, "org.vault_detached", org.slug, vname, request_client_ip(req))
@@ -769,10 +768,10 @@ fn handle_orgs(
 fn query_param_simple(query: str, name: str) str {
   rest := query
   for rest.len > 0 {
-    amp := bytes.find_byte(rest, '&') catch rest.len
+    amp := strings.find_byte(rest, '&') catch rest.len
     part := rest[..amp]
-    eq := bytes.find_byte(part, '=') catch part.len
-    if eq < part.len && bytes.equal(part[..eq], name) {
+    eq := strings.find_byte(part, '=') catch part.len
+    if eq < part.len && part[..eq] == name {
       return part[eq + 1..]
     }
     if amp >= rest.len { break }
@@ -782,7 +781,7 @@ fn query_param_simple(query: str, name: str) str {
 }
 
 fn csv_escape_field(arena: *mem.Arena, s: str) str {
-  needs := bytes.contains(s, ",") || bytes.contains(s, "\"") || bytes.contains(s, "\n") || bytes.contains(s, "\r")
+  needs := strings.contains(s, ",") || strings.contains(s, "\"") || strings.contains(s, "\n") || strings.contains(s, "\r")
   if !needs { return s }
   out := mem.push_bytes(arena, s.len * 2 + 2)
   out[0] = '"'
@@ -798,7 +797,7 @@ fn csv_escape_field(arena: *mem.Arena, s: str) str {
     }
   }
   out[n] = '"'
-  return out[..n + 1]
+  return #cast(str, out[..n + 1])
 }
 
 fn handle_audit(
@@ -812,7 +811,7 @@ fn handle_audit(
     try send_json(res, 403, "{\"error\":\"only admins can view audit logs\"}")
     return
   }
-  if !bytes.equal(req.method, "GET") {
+  if req.method != "GET" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
@@ -823,31 +822,28 @@ fn handle_audit(
   entries := core.list_audit_log(arena, accounts, action_filter, limit) catch []
   sync.unlock(&accounts_lock)
 
-  if bytes.equal(rest, "/export.csv") {
+  if rest == "/export.csv" {
     sb := strings.make_builder(arena, 256 + entries.len * 160)
     strings.push(&sb, "id,created_at,actor_id,actor_name,action,target,detail,ip\n")
     for e in entries {
-      strings.push(
+      strings.push_format(
         &sb,
-        strings.format(
-          arena,
-          "{},{},{},{},{},{},{},{}\n",
-          e.id,
-          csv_escape_field(arena, e.created_at),
-          e.actor_id,
-          csv_escape_field(arena, e.actor_name),
-          csv_escape_field(arena, e.action),
-          csv_escape_field(arena, e.target),
-          csv_escape_field(arena, e.detail),
-          csv_escape_field(arena, e.ip),
-        ),
+        "{},{},{},{},{},{},{},{}\n",
+        e.id,
+        csv_escape_field(arena, e.created_at),
+        e.actor_id,
+        csv_escape_field(arena, e.actor_name),
+        csv_escape_field(arena, e.action),
+        csv_escape_field(arena, e.target),
+        csv_escape_field(arena, e.detail),
+        csv_escape_field(arena, e.ip),
       )
     }
     headers: [5]http.Header
     headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
     headers[1] = http.Header{ name: "Content-Disposition", value: "attachment; filename=\"trackr-audit-log.csv\"" }
     n := add_cors_headers(headers[..], 2)
-    try http.respond(res, strings.bytes(&sb), http.ResponseOptions{
+    try http.respond_str(res, strings.text(&sb), http.ResponseOptions{
       status: 200,
       content_type: "text/csv; charset=utf-8",
       headers: headers[..n],

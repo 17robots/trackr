@@ -8,7 +8,6 @@
 //     path_len: u32, path UTF-8 bytes (starting with "/")
 //     body_len: u32, raw body bytes
 
-use "core/bytes"
 use "core/io"
 use "heap/compress/gzip"
 use "heap/mem"
@@ -42,7 +41,7 @@ fn ensure_ui_index() {
   sync.lock(&ui_index_lock)
   defer sync.unlock(&ui_index_lock)
   if ui_index_ready { return }
-  if EmbeddedUiBundle.len >= 8 && bytes.equal(EmbeddedUiBundle[0..4], "TKUI") {
+  if EmbeddedUiBundle.len >= 8 && #cast(str, EmbeddedUiBundle[0..4]) == "TKUI" {
     count := #cast(usize, read_u32_le(EmbeddedUiBundle, 4))
     off: usize = 8
     n: usize = 0
@@ -51,7 +50,7 @@ fn ensure_ui_index() {
       plen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
       off += 4
       if off + plen + 4 > EmbeddedUiBundle.len { break }
-      epath := EmbeddedUiBundle[off..off + plen]
+      epath := #cast(str, EmbeddedUiBundle[off..off + plen])
       off += plen
       blen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
       off += 4
@@ -76,7 +75,7 @@ pub fn has_embedded_ui() bool {
 fn find_embedded_ui(path: str) []const u8 {
   ensure_ui_index()
   for i in 0..ui_entry_count {
-    if bytes.equal(ui_entries[i].path, path) {
+    if ui_entries[i].path == path {
       return ui_entries[i].body
     }
   }
@@ -89,8 +88,8 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *
   if immutable { cache = "public, max-age=31536000, immutable" }
   head := req.raw[..req.header_length]
   etag := strings.format(arena, "W/\"{}-{}\"", Version, ui_entry_count)
-  inm := bytes.trim(http.header(head, "If-None-Match") catch "")
-  if inm.len > 0 && bytes.equal(inm, etag) {
+  inm := strings.trim(http.header(head, "If-None-Match") catch "")
+  if inm.len > 0 && inm == etag {
     // Confirm the asset exists before returning 304.
     exists := find_embedded_ui(path).len > 0 || find_embedded_ui(strings.format(arena, "{}.gz", path)).len > 0
     if exists {
@@ -109,7 +108,7 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *
   }
 
   accept_enc := http.header(head, "Accept-Encoding") catch ""
-  wants_gzip := bytes.contains(accept_enc, "gzip")
+  wants_gzip := strings.contains(accept_enc, "gzip")
   if wants_gzip {
     gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
     if gz.len > 0 {

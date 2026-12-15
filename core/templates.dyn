@@ -13,7 +13,6 @@
 // row presets in its config (item_templates_json); the sweep fold_row_presets
 // turns each into such a page, once, when migration 8 asks for it.
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/container/array"
@@ -37,9 +36,9 @@ struct NewSpecBlock {
 
 // Whether a config line sets `key`.
 fn is_config_line(line: str, key: str) bool {
-  t := bytes.trim(line)
-  if !bytes.starts_with(t, key) { return false }
-  rest := bytes.trim(t[key.len..])
+  t := strings.trim(line)
+  if !strings.starts_with(t, key) { return false }
+  rest := strings.trim(t[key.len..])
   return rest.len > 0 && rest[0] == '='
 }
 
@@ -65,7 +64,7 @@ fn config_text(arena: *mem.Arena, config_dcf: str, key: str) str {
 fn config_raw(config_dcf: str, key: str) str {
   rest := config_dcf
   for rest.len > 0 {
-    end := bytes.find_byte(rest, '\n') catch rest.len
+    end := strings.find_byte(rest, '\n') catch rest.len
     line := rest[..end]
     if end < rest.len {
       rest = rest[end + 1..]
@@ -73,10 +72,10 @@ fn config_raw(config_dcf: str, key: str) str {
       rest = rest[rest.len..]
     }
     if !is_config_line(line, key) { continue }
-    t := bytes.trim(line)
-    eq := bytes.find_byte(t, '=') catch t.len
+    t := strings.trim(line)
+    eq := strings.find_byte(t, '=') catch t.len
     if eq >= t.len { return "" }
-    v := bytes.trim(t[eq + 1..])
+    v := strings.trim(t[eq + 1..])
     if v.len >= 2 && v[0] == '"' && v[v.len - 1] == '"' { v = v[1..v.len - 1] }
     return v
   }
@@ -96,7 +95,7 @@ fn remap_spec_refs(arena: *mem.Arena, config_dcf: str, ids: *const map.Map<i64, 
     parts := array.make_borrowing<str>(arena)
     changed := false
     for raw in strings.split(arena, sources, ",") {
-      s := bytes.trim(raw)
+      s := strings.trim(raw)
       if s.len == 0 { continue }
       if all_digits(s) {
         old := parse.value<i64>(s) catch 0
@@ -134,9 +133,9 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
   for tpl in found {
-    doc := json.parse(arena, config_text(arena, tpl.config_dcf, "template_json")) catch &json.Nil
-    name := bytes.trim(json.get<str>(doc, "name") catch "")
-    if name.len == 0 { name = bytes.trim(config_text(arena, tpl.config_dcf, "title")) }
+    doc := json.parse_borrowed(arena, config_text(arena, tpl.config_dcf, "template_json")) catch &json.Nil
+    name := strings.trim(json.get<str>(doc, "name") catch "")
+    if name.len == 0 { name = strings.trim(config_text(arena, tpl.config_dcf, "title")) }
     if name.len == 0 { name = "Untitled Template" }
     page_id := try next_id(arena, eng, "nodes")
     _ = try orm.exec_sql(
@@ -150,7 +149,7 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       now,
     )
     try upsert_prop_in_tx(arena, eng, tpl.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
-    about := bytes.trim(json.get<str>(doc, "description") catch "")
+    about := strings.trim(json.get<str>(doc, "description") catch "")
     if about.len > 0 {
       try upsert_prop_in_tx(arena, eng, tpl.workspace_id, page_id, PropInput{ key: "description", val_type: .String, val_text: about })
     }
@@ -160,19 +159,19 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
     made := array.make_borrowing<NewSpecBlock>(arena)
     for i in 0..json.count(specs) {
       spec := json.at(specs, i)
-      kind := bytes.trim(json.get<str>(spec, "kind") catch "")
+      kind := strings.trim(json.get<str>(spec, "kind") catch "")
       // Columns, section and hoist blocks take their one shape in the sweeps
       // after this one (unify.dyn, split_columns_blocks).
-      if kind.len == 0 || bytes.equal(kind, "template") { continue }
-      older := bytes.equal(kind, "columns") || bytes.equal(kind, "section") || bytes.equal(kind, "hoist")
+      if kind.len == 0 || kind == "template" { continue }
+      older := kind == "columns" || kind == "section" || kind == "hoist"
       if is_retired_block_kind(kind) && !older { continue }
       cfg := json.get<str>(spec, "config_dcf") catch ""
       block_id := try next_id(arena, eng, "container_blocks")
       // A tile saved as a copy (no page id) gets its own page under the
       // template; one with a page id keeps linking to it.
-      if bytes.equal(kind, "page") && config_int(cfg, "node_id") == 0 {
-        title := bytes.trim(json.get<str>(spec, "doc_title") catch "")
-        if title.len == 0 { title = bytes.trim(config_text(arena, cfg, "title")) }
+      if kind == "page" && config_int(cfg, "node_id") == 0 {
+        title := strings.trim(json.get<str>(spec, "doc_title") catch "")
+        if title.len == 0 { title = strings.trim(config_text(arena, cfg, "title")) }
         if title.len == 0 { title = "Page" }
         body := json.get<str>(spec, "doc_body") catch ""
         child := try next_id(arena, eng, "nodes")
@@ -193,9 +192,9 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       }
       // A collection of its own rows gets its own tag, so the template
       // page doesn't list the saved page's rows.
-      if bytes.equal(kind, "collection") {
-        scope := bytes.trim(config_text(arena, cfg, "scope"))
-        if config_text(arena, cfg, "collection_tag").len > 0 && !bytes.equal(scope, "global") {
+      if kind == "collection" {
+        scope := strings.trim(config_text(arena, cfg, "scope"))
+        if config_text(arena, cfg, "collection_tag").len > 0 && scope != "global" {
           cfg = config_with(arena, cfg, "collection_tag", strings.format(arena, "col_tpl_{}", block_id))
         }
       }
@@ -221,7 +220,7 @@ pub fn fold_block_templates(arena: *mem.Arena, eng: *Engine) !io.IoErr {
     for nb in made.items {
       blk := try get_block(arena, eng, tpl.workspace_id, nb.id)
       next := remap_spec_refs(arena, blk.config_dcf, &ids)
-      if !bytes.equal(next, blk.config_dcf) {
+      if next != blk.config_dcf {
         _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, nb.id)
       }
     }
@@ -254,7 +253,7 @@ fn config_without(arena: *mem.Arena, config_dcf: str, key: str) str {
 
 // Props a template page keeps for itself, never copied from a preset.
 fn is_template_marker(key: str) bool {
-  return bytes.equal(key, "_collection") || bytes.equal(key, "_page_template") || bytes.equal(key, "_template_collection") || bytes.equal(key, "_collection_template")
+  return key == "_collection" || key == "_page_template" || key == "_template_collection" || key == "_collection_template"
 }
 
 // Turns each collection's fixed row presets (item_templates_json) into
@@ -275,13 +274,13 @@ pub fn fold_row_presets(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   tx := try orm.begin(arena, &eng.db)
   defer orm.rollback_if_open(arena, &tx)
   for blk in found {
-    presets := json.parse(arena, config_text(arena, blk.config_dcf, "item_templates_json")) catch &json.Nil
-    default_id := bytes.trim(config_text(arena, blk.config_dcf, "default_template_id"))
+    presets := json.parse_borrowed(arena, config_text(arena, blk.config_dcf, "item_templates_json")) catch &json.Nil
+    default_id := strings.trim(config_text(arena, blk.config_dcf, "default_template_id"))
     new_default: str = ""
     scope := strings.format(arena, "{}", blk.id)
     for i in 0..json.count(presets) {
       preset := json.at(presets, i)
-      name := bytes.trim(json.get<str>(preset, "name") catch "")
+      name := strings.trim(json.get<str>(preset, "name") catch "")
       if name.len == 0 { continue }
       page_id := try next_id(arena, eng, "nodes")
       _ = try orm.exec_sql(
@@ -300,7 +299,7 @@ pub fn fold_row_presets(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       props := json.object_get(preset, "props")
       member := props.first
       for json.is_object(props) && member != nil {
-        key := bytes.trim(member.key)
+        key := strings.trim(member.key)
         if key.len > 0 && !is_template_marker(key) {
           text := json_value_text(arena, member)
           p := PropInput{ key: key, val_type: .String, val_text: text }
@@ -309,21 +308,21 @@ pub fn fold_row_presets(arena: *mem.Arena, eng: *Engine) !io.IoErr {
         }
         member = member.next
       }
-      icon := bytes.trim(json.get<str>(preset, "icon") catch "")
+      icon := strings.trim(json.get<str>(preset, "icon") catch "")
       if icon.len > 0 {
         try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, PropInput{ key: "icon", val_type: .String, val_text: icon })
       }
       try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
       try upsert_prop_in_tx(arena, eng, blk.workspace_id, page_id, PropInput{ key: "_template_collection", val_type: .String, val_text: scope })
-      preset_id := bytes.trim(json.get<str>(preset, "id") catch "")
-      if preset_id.len > 0 && bytes.equal(preset_id, default_id) {
+      preset_id := strings.trim(json.get<str>(preset, "id") catch "")
+      if preset_id.len > 0 && preset_id == default_id {
         new_default = strings.format(arena, "node_{}", page_id)
       }
     }
     next := config_without(arena, blk.config_dcf, "item_templates_json")
     if new_default.len > 0 {
       next = config_with(arena, next, "default_template_id", new_default)
-    } else if default_id.len > 0 && !bytes.starts_with(default_id, "node_") {
+    } else if default_id.len > 0 && !strings.starts_with(default_id, "node_") {
       // A default naming a preset that is gone falls back to a blank row.
       next = config_without(arena, next, "default_template_id")
     }

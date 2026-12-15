@@ -23,7 +23,6 @@
 // unless the trigger asks to (runExisting). Passes run on new events and on
 // a tick (dispatch_matches), so time passing alone fires a trigger.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/container/map"
@@ -128,9 +127,9 @@ pub fn load_graph(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) Grap
     gn := &g.nodes[at]
     gn.props = props[start..pi]
     for p in gn.props {
-      if bytes.equal(p.key, "_trashed") && (bytes.equal(p.val_text, "true") || bytes.equal(p.val_text, "1")) { gn.trashed = true }
-      if bytes.equal(p.key, "_page_template") && bytes.equal(p.val_text, "true") { gn.template = true }
-      if bytes.equal(p.key, "_collection") { gn.tag = bytes.trim(p.val_text) }
+      if p.key == "_trashed" && (p.val_text == "true" || p.val_text == "1") { gn.trashed = true }
+      if p.key == "_page_template" && p.val_text == "true" { gn.template = true }
+      if p.key == "_collection" { gn.tag = strings.trim(p.val_text) }
     }
   }
   mi: usize = 0
@@ -160,7 +159,7 @@ pub fn load_graph(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) Grap
     if at < rows.len && c.at.len > 0 { g.nodes[at].created_at = c.at }
   }
   for b in blocks {
-    if !bytes.equal(b.kind, "page") { continue }
+    if b.kind != "page" { continue }
     at := map.get_or(&g.index, config_int(b.config_dcf, "node_id"), rows.len)
     if at < rows.len { g.nodes[at].tiled = true }
   }
@@ -237,7 +236,7 @@ fn parse_int(s: str) i64 {
   v: i64 = 0
   for c in s {
     if c < '0' || c > '9' { return 0 }
-    v = v * 10 + #cast(i64, c - '0')
+    v = v * 10 + (c - '0')
   }
   return v
 }
@@ -253,8 +252,8 @@ fn find_block(g: *const Graph, id: i64) *const ContainerBlock {
 // a collection page only when the collection makes its rows collections).
 fn lists_untagged(gn: *const GraphNode, row_view: str) bool {
   page_view := normalize_view(gn.node.view_mode)
-  if bytes.equal(row_view, "collection") && bytes.equal(page_view, "collection") { return true }
-  return gn.tag.len > 0 || !bytes.equal(page_view, "collection")
+  if row_view == "collection" && page_view == "collection" { return true }
+  return gn.tag.len > 0 || page_view != "collection"
 }
 
 fn add_members(arena: *mem.Arena, g: *const Graph, blk: *const ContainerBlock, visited: *map.Map<i64, bool>, out: *map.Map<i64, bool>) {
@@ -271,14 +270,14 @@ fn add_members(arena: *mem.Arena, g: *const Graph, blk: *const ContainerBlock, v
     add_members(arena, g, src, &branch, out)
   }
   explicit := ids_of_csv(arena, config_raw(cfg, "source_containers"))
-  scope := bytes.trim(config_text(arena, cfg, "scope"))
+  scope := strings.trim(config_text(arena, cfg, "scope"))
   if scope.len == 0 { scope = "local" }
-  own := linked.len == 0 || explicit.len > 0 || !bytes.equal(scope, "none")
+  own := linked.len == 0 || explicit.len > 0 || scope != "none"
   if !own { return }
-  if linked.len > 0 && bytes.equal(bytes.trim(config_raw(cfg, "include_own")), "false") { return }
-  subtrees := bytes.equal(bytes.trim(config_raw(cfg, "include_subtrees")), "true")
+  if linked.len > 0 && strings.trim(config_raw(cfg, "include_own")) == "false" { return }
+  subtrees := strings.trim(config_raw(cfg, "include_subtrees")) == "true"
   models := block_models(arena, cfg)
-  tag := bytes.trim(config_text(arena, cfg, "collection_tag"))
+  tag := strings.trim(config_text(arena, cfg, "collection_tag"))
   row_view := normalize_view(config_text(arena, cfg, "item_surface"))
   for i in 0..g.nodes.len {
     gn := &g.nodes[i]
@@ -291,9 +290,9 @@ fn add_members(arena: *mem.Arena, g: *const Graph, blk: *const ContainerBlock, v
           picked = true
         }
       }
-    } else if bytes.equal(scope, "global") {
+    } else if scope == "global" {
       picked = true
-    } else if bytes.equal(scope, "subtree") {
+    } else if scope == "subtree" {
       picked = gn.node.id != blk.container_id && under(g, gn, blk.container_id)
     } else {
       picked = child_of(gn, blk.container_id)
@@ -307,7 +306,7 @@ fn add_members(arena: *mem.Arena, g: *const Graph, blk: *const ContainerBlock, v
       }
       if !has { continue }
     }
-    if tag.len > 0 && bytes.equal(scope, "local") && explicit.len == 0 && !bytes.equal(gn.tag, tag) { continue }
+    if tag.len > 0 && scope == "local" && explicit.len == 0 && gn.tag != tag { continue }
     map.insert(out, gn.node.id, true)
   }
 }
@@ -327,7 +326,7 @@ pub fn collection_members(arena: *mem.Arena, g: *const Graph, block_id: i64) map
 // resolveCollectionNodes; both run core/testdata/collection_vectors.json).
 pub fn collection_rows(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, block_id: i64) []Node!io.IoErr {
   blk := try get_block(arena, eng, workspace_id, block_id)
-  if !bytes.equal(blk.kind, "collection") { fail .NotFound }
+  if blk.kind != "collection" { fail .NotFound }
   g := try load_graph(arena, eng, workspace_id)
   members := collection_members(arena, &g, block_id)
   out := array.make_borrowing<Node>(arena)
@@ -353,8 +352,8 @@ pub fn read_scope(arena: *mem.Arena, g: *const Graph, v: *const json.Value) Pick
     collection_block: json.get<i64>(v, "collectionBlock") catch 0,
     container_id: json.get<i64>(v, "containerId") catch 0,
     direct: json.get<bool>(v, "directChildren") catch false,
-    tag: bytes.trim(json.get<str>(v, "collection") catch ""),
-    model: bytes.trim(json.get<str>(v, "model") catch ""),
+    tag: strings.trim(json.get<str>(v, "collection") catch ""),
+    model: strings.trim(json.get<str>(v, "model") catch ""),
   }
   if s.collection_block > 0 { s.members = collection_members(arena, g, s.collection_block) }
   return #take(&s)
@@ -370,7 +369,7 @@ pub fn in_scope(g: *const Graph, s: *const PickScope, gn: *const GraphNode) bool
       return false
     }
   }
-  if s.tag.len > 0 && !bytes.equal(gn.tag, s.tag) { return false }
+  if s.tag.len > 0 && gn.tag != s.tag { return false }
   if s.model.len > 0 && !has_name(gn.models, s.model) { return false }
   return true
 }
@@ -465,7 +464,7 @@ fn rule_text(arena: *mem.Arena, trigger: *const json.Value) str {
   json.object_begin(&w)
   ch := trigger.first
   for ch != nil {
-    if !bytes.equal(ch.key, "runExisting") {
+    if ch.key != "runExisting" {
       json.key(&w, ch.key)
       json.raw(&w, json.encode(arena, ch))
     }
@@ -484,7 +483,7 @@ pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, work
   autos := list_automations(arena, eng, workspace_id)
   wanted := false
   for def in autos {
-    if !bytes.equal(def.trigger_kind, "items_match") { continue }
+    if def.trigger_kind != "items_match" { continue }
     if def.enabled {
       wanted = true
     } else {
@@ -504,14 +503,14 @@ pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, work
 
   runs: i64 = 0
   for def in autos {
-    if !def.enabled || !bytes.equal(def.trigger_kind, "items_match") { continue }
+    if !def.enabled || def.trigger_kind != "items_match" { continue }
     rule := rule_text(arena, def.trigger)
     rows := parse_filters(arena, json.object_get(def.trigger, "filters"))
     scope := read_scope(arena, &g, def.trigger)
     fires := array.make_borrowing<i64>(arena)
 
     sync.lock(lock)
-    first := !bytes.equal(stored_rule(arena, eng, def.block_id), rule)
+    first := stored_rule(arena, eng, def.block_id) != rule
     run_existing := json.get<bool>(def.trigger, "runExisting") catch false
     noted := map.make_in<i64, bool>(arena)
     for id in noted_matches(arena, eng, def.block_id) { map.insert(&noted, id, true) }
@@ -567,7 +566,7 @@ pub fn dispatch_matches(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, work
 // run: the page that started it must match; a run no page started needs
 // one page in the trigger's scope to match. No filters always hold.
 pub fn only_if_holds(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, def: *const AutomationDef, item_id: i64, clock: *const Clock) bool {
-  if bytes.equal(def.trigger_kind, "items_match") { return true }
+  if def.trigger_kind == "items_match" { return true }
   rows := parse_filters(arena, json.object_get(def.trigger, "filters"))
   if rows.len == 0 { return true }
   if item_id > 0 {
@@ -602,7 +601,7 @@ pub fn preview_matches(arena: *mem.Arena, eng: *const Engine, workspace_id: i64,
   rows := array.make_borrowing<FilterRow>(arena)
   templated: i64 = 0
   for r in all {
-    if bytes.contains(r.value, "{{") {
+    if strings.contains(r.value, "{{") {
       templated += 1
       continue
     }

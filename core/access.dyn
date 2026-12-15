@@ -5,7 +5,6 @@
 // Synced devices (see replica.dyn) get their own tokens, kept the same way in
 // sync_devices; token_owner accepts both.
 
-use "core/bytes"
 use "core/crypto/sha256"
 use "core/io"
 use "heap/encoding/hex"
@@ -32,14 +31,14 @@ pub fn ensure_access_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
 // The hex SHA-256 of a token, as stored.
 pub fn token_hash(arena: *mem.Arena, token: str) str {
   digest: [32]u8
-  return hex.encode(arena, sha256.sum(digest[..], token))
+  return hex.encode_str(arena, sha256.sum(digest[..], token))
 }
 
 // A fresh random token: "trk_" and 64 hex digits.
 pub fn random_token(arena: *mem.Arena) str!io.IoErr {
   raw: [32]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return strings.format(arena, "{}{}", TokenPrefix, hex.encode(arena, raw[..]))
+  return strings.format(arena, "{}{}", TokenPrefix, hex.encode_str(arena, raw[..]))
 }
 
 pub fn valid_token_name(name: str) bool {
@@ -86,8 +85,8 @@ pub fn has_access_tokens(arena: *mem.Arena, eng: *const Engine) bool {
 // Who a token belongs to: "token:<name>" for an access token, "device:<n>"
 // for a synced device, or "" when it is no valid token.
 pub fn token_owner(arena: *mem.Arena, eng: *const Engine, token: str) str {
-  t := bytes.trim(token)
-  if !bytes.starts_with(t, TokenPrefix) || t.len > 128 { return "" }
+  t := strings.trim(token)
+  if !strings.starts_with(t, TokenPrefix) || t.len > 128 { return "" }
   hash := token_hash(arena, t)
   names := orm.query_sql<NameRow>(arena, &eng.db, "SELECT name FROM access_tokens WHERE hash = {}", hash) catch []
   if names.len > 0 { return strings.format(arena, "token:{}", names[0].name) }

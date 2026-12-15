@@ -1,6 +1,5 @@
 // Syncing a device's vault with home: ids, merges, conflicts and deletes.
 
-use "core/bytes"
 use json "heap/encoding/json"
 use "heap/mem"
 use "heap/strings"
@@ -60,7 +59,7 @@ fn count_titled(arena: *mem.Arena, eng: *const Engine, prefix: str) i64 {
   rows := orm.query_sql<TitleRow>(arena, &eng.db, "SELECT title FROM nodes") catch []
   n: i64 = 0
   for r in rows {
-    if bytes.starts_with(r.title, prefix) { n += 1 }
+    if strings.starts_with(r.title, prefix) { n += 1 }
   }
   return n
 }
@@ -103,7 +102,7 @@ fn test_replica_device_syncs_with_home() {
     return
   }
   testing.expect(joined.device == 1, "the first device is 1")
-  testing.expect(bytes.equal(token_owner(arena, home, joined.token), "device:1"), "the device token is accepted")
+  testing.expect(token_owner(arena, home, joined.token) == "device:1", "the device token is accepted")
   testing.expect(token_owner(arena, home, "trk_nope").len == 0, "a wrong token is refused")
   write_snapshot(arena, home, dev_path) catch {
     testing.expect(false, "write_snapshot failed")
@@ -118,7 +117,7 @@ fn test_replica_device_syncs_with_home() {
     testing.expect(false, "become_device failed")
     return
   }
-  testing.expect(bytes.equal(body_of(arena, dev, ws.id, doc.id), "a\nb\nc\nd\ne\n"), "the snapshot has the doc")
+  testing.expect(body_of(arena, dev, ws.id, doc.id) == "a\nb\nc\nd\ne\n", "the snapshot has the doc")
 
   // Apart: the device edits line 1 and makes a page; home edits line 5 and
   // the title. The device deletes a page home left alone.
@@ -136,13 +135,13 @@ fn test_replica_device_syncs_with_home() {
 
   conflicts := sync_round(arena, home, dev)
   testing.expect(conflicts == 0, "edits to different lines do not conflict")
-  testing.expect(bytes.equal(body_of(arena, home, ws.id, doc.id), "A\nb\nc\nd\nE\n"), "home merges both edits")
-  testing.expect(bytes.equal(body_of(arena, dev, ws.id, doc.id), "A\nb\nc\nd\nE\n"), "the device gets the merge")
+  testing.expect(body_of(arena, home, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "home merges both edits")
+  testing.expect(body_of(arena, dev, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "the device gets the merge")
   dev_doc := get_node(arena, dev, ws.id, doc.id) catch { break Node{} }
-  testing.expect(bytes.equal(dev_doc.title, "Plan v2"), "the device gets home's title")
-  testing.expect(bytes.equal(body_of(arena, home, ws.id, fresh.id), "hi"), "home gets the device's page with its id")
-  testing.expect(bytes.equal(body_of(arena, dev, ws.id, home_page.id), ""), "the device gets home's page")
-  testing.expect(bytes.equal(body_of(arena, home, ws.id, gone.id), "<missing>"), "the device's delete reaches home")
+  testing.expect(dev_doc.title == "Plan v2", "the device gets home's title")
+  testing.expect(body_of(arena, home, ws.id, fresh.id) == "hi", "home gets the device's page with its id")
+  testing.expect(body_of(arena, dev, ws.id, home_page.id) == "", "the device gets home's page")
+  testing.expect(body_of(arena, home, ws.id, gone.id) == "<missing>", "the device's delete reaches home")
   testing.expect(pending_count(arena, dev) == 0, "nothing is left to push")
 
   // Both change the same line: the newer text wins, the other is kept as a
@@ -151,7 +150,7 @@ fn test_replica_device_syncs_with_home() {
   edit_body(arena, dev, ws.id, doc.id, "A\nlaptop\nc\nd\nE\n")
   conflicts = sync_round(arena, home, dev)
   testing.expect(conflicts == 1, "the same line changed two ways conflicts")
-  testing.expect(bytes.equal(body_of(arena, home, ws.id, doc.id), "A\nlaptop\nc\nd\nE\n"), "the newer edit wins")
+  testing.expect(body_of(arena, home, ws.id, doc.id) == "A\nlaptop\nc\nd\nE\n", "the newer edit wins")
   testing.expect(count_titled(arena, home, "Plan v2 (conflicted copy from home)") == 1, "home keeps its text as a copy")
   testing.expect(count_titled(arena, dev, "Plan v2 (conflicted copy from home)") == 1, "the device gets the copy")
 
@@ -160,8 +159,8 @@ fn test_replica_device_syncs_with_home() {
   _ = delete_for_good(arena, dev, ws.id, home_page.id)
   edit_body(arena, home, ws.id, home_page.id, "kept")
   _ = sync_round(arena, home, dev)
-  testing.expect(bytes.equal(body_of(arena, home, ws.id, home_page.id), "kept"), "an edit beats a delete")
-  testing.expect(bytes.equal(body_of(arena, dev, ws.id, home_page.id), "kept"), "the device gets the page back")
+  testing.expect(body_of(arena, home, ws.id, home_page.id) == "kept", "an edit beats a delete")
+  testing.expect(body_of(arena, dev, ws.id, home_page.id) == "kept", "the device gets the page back")
   testing.expect(pending_count(arena, dev) == 0, "nothing is left to push after the round")
 }
 
@@ -220,16 +219,16 @@ fn test_replica_pulled_changes_are_events_on_the_device() {
   // The device's own change comes back from home unchanged: no event.
   edit_body(arena, dev, ws.id, doc.id, "a\nfrom laptop\n")
   _ = sync_round(arena, home, dev)
-  testing.expect(bytes.equal(body_of(arena, home, ws.id, doc.id), "a\nfrom laptop\n"), "home has the device's edit")
+  testing.expect(body_of(arena, home, ws.id, doc.id) == "a\nfrom laptop\n", "home has the device's edit")
   testing.expect(pulled_events(arena, dev) == 0, "a round that changes nothing here records no event")
 
   // Home's change does.
   edit_body(arena, home, ws.id, doc.id, "a\nfrom laptop\nfrom home\n")
   _ = sync_round(arena, home, dev)
-  testing.expect(bytes.equal(body_of(arena, dev, ws.id, doc.id), "a\nfrom laptop\nfrom home\n"), "the device has home's edit")
+  testing.expect(body_of(arena, dev, ws.id, doc.id) == "a\nfrom laptop\nfrom home\n", "the device has home's edit")
   testing.expect(pulled_events(arena, dev) == 1, "the pull is one event in the workspace")
   events := list_events(arena, dev, ws.id, 0, 500) catch []
-  testing.expect(events.len > 0 && bytes.equal(events[events.len - 1].event_type, PulledEvent), "the open page's event poll sees it")
+  testing.expect(events.len > 0 && events[events.len - 1].event_type == PulledEvent, "the open page's event poll sees it")
 
   // It stays here: the next push doesn't carry it.
   edit_body(arena, dev, ws.id, doc.id, "b\nfrom laptop\nfrom home\n")
@@ -237,7 +236,7 @@ fn test_replica_pulled_changes_are_events_on_the_device() {
     testing.expect(false, "push_batch failed")
     return
   }
-  testing.expect(!bytes.contains(batch.json, PulledEvent), "the event is not sent home")
+  testing.expect(!strings.contains(batch.json, PulledEvent), "the event is not sent home")
   _ = sync_round(arena, home, dev)
   testing.expect(pulled_events(arena, home) == 0, "home never gets one")
 }

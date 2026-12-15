@@ -1,6 +1,5 @@
 // Vault names (vaultname/): what a file is called at /v/NAME/, case and all.
 
-use "core/bytes"
 use "heap/mem"
 use "std/testing"
 use vaultname "./vaultname"
@@ -8,14 +7,14 @@ use vaultname "./vaultname"
 fn test_vault_names_from_files_ignore_case() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  testing.expect(bytes.equal(vaultname.of_file(arena, "Personal.trackr"), "personal"), "Personal.trackr is the vault personal")
-  testing.expect(bytes.equal(vaultname.of_file(arena, "work-2_old.trackr"), "work-2_old"), "a lowercase file keeps its name")
+  testing.expect(vaultname.of_file(arena, "Personal.trackr") == "personal", "Personal.trackr is the vault personal")
+  testing.expect(vaultname.of_file(arena, "work-2_old.trackr") == "work-2_old", "a lowercase file keeps its name")
   testing.expect(vaultname.of_file(arena, "My Notes.trackr").len == 0, "a space can't be in a vault name")
   testing.expect(vaultname.of_file(arena, "notes.db").len == 0, "only .trackr files are vaults")
   testing.expect(vaultname.of_file(arena, ".trackr").len == 0, "a name can't be empty")
-  testing.expect(bytes.equal(vaultname.canonical(arena, "Personal"), "personal"), "a URL segment in capitals means the same vault")
+  testing.expect(vaultname.canonical(arena, "Personal") == "personal", "a URL segment in capitals means the same vault")
   testing.expect(vaultname.valid("personal") && !vaultname.valid("Personal"), "URL and new file names are lowercase")
-  testing.expect(bytes.equal(vaultname.from_title(arena, "My Work Notes"), "my-work-notes"), "a new vault's name is lowercase")
+  testing.expect(vaultname.from_title(arena, "My Work Notes") == "my-work-notes", "a new vault's name is lowercase")
 }
 
 fn test_vault_files_that_differ_only_in_case_open_one() {
@@ -23,10 +22,10 @@ fn test_vault_files_that_differ_only_in_case_open_one() {
   defer mem.arena_release(arena)
   files: [6]str = ["Personal.trackr", "PERSONAL.trackr", "personal.trackr", "Work.trackr", "WORK.trackr", "notes.txt"]
   picked := vaultname.pick_files(arena, files[..])
-  testing.expect(picked[2].len > 0 && bytes.equal(picked[2], "personal"), "the lowercase file wins")
+  testing.expect(picked[2].len > 0 && picked[2] == "personal", "the lowercase file wins")
   testing.expect(picked[0].len == 0 && picked[1].len == 0, "the others with its name are left alone")
-  testing.expect(bytes.equal(picked[4], "work") && picked[3].len == 0, "without a lowercase one, the first in byte order wins")
+  testing.expect(picked[4] == "work" && picked[3].len == 0, "without a lowercase one, the first in byte order wins")
   testing.expect(picked[5].len == 0, "other files are not vaults")
   alone: [1]str = ["Personal.trackr"]
-  testing.expect(bytes.equal(vaultname.pick_files(arena, alone[..])[0], "personal"), "a capitalised file on its own opens")
+  testing.expect(vaultname.pick_files(arena, alone[..])[0] == "personal", "a capitalised file on its own opens")
 }

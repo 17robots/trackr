@@ -5,7 +5,6 @@
 // touching lines, the merge is clean only if they made the same change;
 // otherwise it reports a conflict and the caller picks a winner.
 
-use "core/bytes"
 use "heap/container/array"
 use "heap/mem"
 use "heap/strings"
@@ -38,9 +37,9 @@ fn shift(line: usize, delta: i64) usize {
 
 // Merges ours and theirs, which both started from base.
 pub fn merge_text(arena: *mem.Arena, base: str, ours: str, theirs: str) TextMerge {
-  if bytes.equal(ours, theirs) { return TextMerge{ text: ours, clean: true } }
-  if bytes.equal(base, ours) { return TextMerge{ text: theirs, clean: true } }
-  if bytes.equal(base, theirs) { return TextMerge{ text: ours, clean: true } }
+  if ours == theirs { return TextMerge{ text: ours, clean: true } }
+  if base == ours { return TextMerge{ text: theirs, clean: true } }
+  if base == theirs { return TextMerge{ text: ours, clean: true } }
   scratch := mem.arena_alloc(0)
   defer mem.arena_release(scratch)
   da := linediff.lines(arena, scratch, base, ours, MergeMaxEdits)
@@ -90,7 +89,7 @@ pub fn merge_text(arena: *mem.Arena, base: str, ours: str, theirs: str) TextMerg
       strings.push(&out, a_text)
     } else if ia == a_first {
       strings.push(&out, b_text)
-    } else if bytes.equal(a_text, b_text) {
+    } else if a_text == b_text {
       strings.push(&out, a_text)
     } else {
       return TextMerge{ text: "", clean: false }
@@ -100,5 +99,5 @@ pub fn merge_text(arena: *mem.Arena, base: str, ours: str, theirs: str) TextMerg
     pos = hi
   }
   strings.push(&out, base[bs[pos]..])
-  return TextMerge{ text: strings.bytes(&out), clean: true }
+  return TextMerge{ text: strings.text(&out), clean: true }
 }

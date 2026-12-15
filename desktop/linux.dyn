@@ -1,7 +1,6 @@
 // Linux desktop shell: GTK 3 + WebKitGTK 4.1.
 #target(kernel: linux)
 
-use "core/bytes"
 use "core/io"
 use "heap/c"
 use "heap/mem"
@@ -17,11 +16,11 @@ use vaultname "../core/vaultname"
 #link("glib-2.0")
 #link("webkit2gtk-4.1")
 
-extern fn set_program_name "g_set_prgname"(name: c.string)
+extern fn set_program_name "g_set_prgname"(name: cstr)
 extern fn gtk_start "gtk_init_check"(argc: rawptr, argv: rawptr) c.int
 extern fn window_new "gtk_window_new"(kind: c.int) rawptr
-extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: c.string)
-extern fn window_set_icon_name "gtk_window_set_icon_name"(window: rawptr, name: c.string)
+extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: cstr)
+extern fn window_set_icon_name "gtk_window_set_icon_name"(window: rawptr, name: cstr)
 extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
 extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
 extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
@@ -37,8 +36,8 @@ struct GdkRGBA {
 }
 
 extern fn web_view_new "webkit_web_view_new"() rawptr
-extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: c.string)
-extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: c.string, base_uri: c.string)
+extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: cstr)
+extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: cstr, base_uri: cstr)
 extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
 extern fn web_view_set_background_color "webkit_web_view_set_background_color"(view: rawptr, rgba: *const GdkRGBA)
 extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
@@ -48,7 +47,7 @@ extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() r
 extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
 extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
 extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(settings: rawptr)
-extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: c.string, storage: c.int)
+extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: cstr, storage: c.int)
 extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
 extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
 extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
@@ -85,7 +84,7 @@ fn platform_default_folder(arena: *mem.Arena) str!io.IoErr {
     return earlier
   }
   for e in fs.list(arena, earlier) catch [] {
-    if bytes.ends_with(e.name, vaultname.Extension) { return earlier }
+    if strings.ends_with(e.name, vaultname.Extension) { return earlier }
   }
   data := process.environment_or(arena, "XDG_DATA_HOME", "")
   if data.len > 0 && data[0] == '/' {
@@ -96,14 +95,14 @@ fn platform_default_folder(arena: *mem.Arena) str!io.IoErr {
 
 // Shows url, or when problem is set, a page saying it.
 fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *LocalServer) i32 {
-  set_program_name(c.string_from_bytes(arena, "trackr") catch nil)
+  set_program_name("trackr")
   if gtk_start(nil, nil) == 0 {
     console.eprintln("trackr-desktop: no display to open a window on")
     return 1
   }
   window := window_new(0)
-  window_set_title(window, c.string_from_bytes(arena, "Trackr") catch nil)
-  window_set_icon_name(window, c.string_from_bytes(arena, "trackr") catch nil)
+  window_set_title(window, "Trackr")
+  window_set_icon_name(window, "trackr")
   window_set_default_size(window, 1280, 820)
   // Tune WebKitGTK memory model for a single local SPA and persist session
   // cookies to SQLite across desktop app restarts.
@@ -125,7 +124,7 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
       cm := web_context_get_cookie_manager(ctx)
       if cm != nil {
         // 1 == WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
-        cookie_manager_set_persistent_storage(cm, c.string_from_bytes(arena, cookie_path) catch nil, 1)
+        cookie_manager_set_persistent_storage(cm, c.cstr_from_str(arena, cookie_path) catch nil, 1)
       }
     }
   }
@@ -141,9 +140,9 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   }
   container_add(window, view)
   if problem.len > 0 {
-    web_view_load_html(view, c.string_from_bytes(arena, problem_page(arena, problem)) catch nil, nil)
+    web_view_load_html(view, c.cstr_from_str(arena, problem_page(arena, problem)) catch nil, nil)
   } else {
-    web_view_load(view, c.string_from_bytes(arena, url) catch nil)
+    web_view_load(view, c.cstr_from_str(arena, url) catch nil)
   }
   widget_show_all(window)
   // Holding a reference keeps the window object valid after the user closes

@@ -23,7 +23,6 @@
 // (reshape_after_push), so the older shapes never stay. A section in Trash
 // keeps its blocks with it; restoring it folds it the same way.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/container/map"
@@ -94,7 +93,7 @@ pub fn run_shape_sweeps(arena: *mem.Arena, eng: *Engine) !io.IoErr {
 pub fn reshape_after_push(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   if eng.device != 0 { return }
   for name in ShapeSweeps {
-    if bytes.equal(name, "layout_pages") { continue }
+    if name == "layout_pages" { continue }
     _ = try orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ({})", name)
   }
   try run_shape_sweeps(arena, eng)
@@ -116,7 +115,7 @@ fn sweep_hoists(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   defer orm.rollback_if_open(arena, &tx)
   for r in rows {
     cfg := r.config_dcf
-    if bytes.trim(config_text(arena, cfg, "scope")).len == 0 { cfg = config_with(arena, cfg, "scope", "subtree") }
+    if strings.trim(config_text(arena, cfg, "scope")).len == 0 { cfg = config_with(arena, cfg, "scope", "subtree") }
     _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET kind = 'collection', config_dcf = {} WHERE id = {}", cfg, r.id)
     try emit_event(arena, eng, r.workspace_id, "block.updated", orm.some<i64>(r.container_id), "migration", "{}")
   }
@@ -128,11 +127,11 @@ fn sweep_hoists(arena: *mem.Arena, eng: *Engine) !io.IoErr {
 // A tile's display as one of "", "card" and "seamless", read the way every
 // older encoding meant it.
 pub fn tile_display_of(arena: *mem.Arena, config_dcf: str) str {
-  display := bytes.trim(config_raw(config_dcf, "display"))
-  if bytes.equal(display, "seamless") { return "seamless" }
-  if bytes.equal(display, "card") || bytes.equal(display, "inline") { return "card" }
+  display := strings.trim(config_raw(config_dcf, "display"))
+  if display == "seamless" { return "seamless" }
+  if display == "card" || display == "inline" { return "card" }
   if has_config_key(arena, config_dcf, "display") { return "" }
-  if bytes.equal(bytes.trim(config_raw(config_dcf, "inline")), "true") { return "card" }
+  if strings.trim(config_raw(config_dcf, "inline")) == "true" { return "card" }
   return ""
 }
 
@@ -141,8 +140,8 @@ pub fn tile_display_of(arena: *mem.Arena, config_dcf: str) str {
 fn with_one_display(arena: *mem.Arena, config_dcf: str) str {
   want := tile_display_of(arena, config_dcf)
   has_inline := has_config_key(arena, config_dcf, "inline")
-  now := bytes.trim(config_raw(config_dcf, "display"))
-  if !has_inline && bytes.equal(now, want) { return config_dcf }
+  now := strings.trim(config_raw(config_dcf, "display"))
+  if !has_inline && now == want { return config_dcf }
   next := config_without(arena, config_dcf, "inline")
   return config_with(arena, next, "display", dcf_str_lit(arena, want))
 }
@@ -154,7 +153,7 @@ fn sweep_tile_display(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   defer orm.rollback_if_open(arena, &tx)
   for r in rows {
     next := with_one_display(arena, r.config_dcf)
-    if bytes.equal(next, r.config_dcf) { continue }
+    if next == r.config_dcf { continue }
     _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, r.id)
     try emit_event(arena, eng, r.workspace_id, "block.updated", orm.some<i64>(r.container_id), "migration", "{}")
   }
@@ -172,9 +171,9 @@ struct Folded {
 }
 
 fn folded_heading(arena: *mem.Arena, f: Folded) str {
-  title := bytes.trim(f.title)
+  title := strings.trim(f.title)
   if title.len == 0 { title = "Section" }
-  notes := bytes.trim(f.notes)
+  notes := strings.trim(f.notes)
   if notes.len == 0 { return strings.format(arena, "## {}", title) }
   return strings.format(arena, "## {}\n\n{}", title, notes)
 }
@@ -235,7 +234,7 @@ pub fn fold_block_into_body(arena: *mem.Arena, body: str, id: i64, pieces: []con
   if lines.len == 0 { return body }
   trimmed := trim_trailing_newlines(body)
   text := strings.join(arena, lines, "\n")
-  if bytes.trim(trimmed).len == 0 { return strings.format(arena, "{}\n", text) }
+  if strings.trim(trimmed).len == 0 { return strings.format(arena, "{}\n", text) }
   return strings.format(arena, "{}\n\n{}\n", trimmed, text)
 }
 
@@ -255,13 +254,13 @@ fn splice_lines(arena: *mem.Arena, parts: []const BodyPart, at: usize, lines: []
 
 fn is_text_view(view_mode: str) bool {
   v := normalize_view(view_mode)
-  return !bytes.equal(v, "canvas") && !bytes.equal(v, "collection")
+  return v != "canvas" && v != "collection"
 }
 
 // A page under `parent` holding notes a page with no text could not keep.
 fn notes_page(arena: *mem.Arena, eng: *Engine, workspace_id: i64, parent: i64, f: Folded) !io.IoErr {
-  if bytes.trim(f.notes).len == 0 { return }
-  title := bytes.trim(f.title)
+  if strings.trim(f.notes).len == 0 { return }
+  title := strings.trim(f.title)
   if title.len == 0 { title = "Section" }
   id := try next_id(arena, eng, "nodes")
   _ = try orm.exec_sql(
@@ -273,7 +272,7 @@ fn notes_page(arena: *mem.Arena, eng: *Engine, workspace_id: i64, parent: i64, f
     parent,
     PageKind,
     title,
-    bytes.trim(f.notes),
+    strings.trim(f.notes),
     now_iso(arena),
   )
   try emit_event(arena, eng, workspace_id, "node.created", orm.some<i64>(id), "migration", "{}")
@@ -319,7 +318,7 @@ pub fn fold_sections_on_page(arena: *mem.Arena, eng: *Engine, workspace_id: i64,
     _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", s.id)
     try emit_event(arena, eng, workspace_id, "block.deleted", orm.some<i64>(page_id), "migration", "{}")
   }
-  if !bytes.equal(body, page.body_md) {
+  if body != page.body_md {
     _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), page_id)
     try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(page_id), "migration", "{}")
   }
@@ -373,12 +372,12 @@ fn sweep_collection_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
   // place as a block.
   shown := try orm.query_sql<ShapeBlockRow>(arena, &eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE kind = 'collection' AND trashed = '' AND (config_dcf LIKE '%display%' OR config_dcf LIKE '%inline%') ORDER BY id")
   for r in shown {
-    if bytes.equal(bytes.trim(config_raw(r.config_dcf, "display")), "page") {
+    if strings.trim(config_raw(r.config_dcf, "display")) == "page" {
       _ = promote_collection_block(arena, eng, r.workspace_id, r.id, "migration") catch { break Node{} }
     }
     blk := get_block(arena, eng, r.workspace_id, r.id) catch { continue }
     next := config_without(arena, config_without(arena, blk.config_dcf, "display"), "inline")
-    if bytes.equal(next, blk.config_dcf) { continue }
+    if next == blk.config_dcf { continue }
     _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
     try emit_event(arena, eng, blk.workspace_id, "block.updated", orm.some<i64>(blk.container_id), "migration", "{}")
   }

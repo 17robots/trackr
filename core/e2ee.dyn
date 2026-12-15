@@ -13,7 +13,6 @@
 // - Associated Data (AAD) binds every ciphertext to (vault_uid, device_id) or (vault_uid, plain_hash)
 //   so a compromised relay cannot swap ciphertexts across vaults, devices, or files.
 
-use "core/bytes"
 use "core/crypto/aesgcm"
 use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
@@ -44,13 +43,13 @@ pub struct VaultKeys {
 pub fn generate_salt_hex(arena: *mem.Arena) str!io.IoErr {
   raw: [16]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode(arena, raw[..])
+  return hex.encode_str(arena, raw[..])
 }
 
 pub fn generate_vault_uid(arena: *mem.Arena) str!io.IoErr {
   raw: [16]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode(arena, raw[..])
+  return hex.encode_str(arena, raw[..])
 }
 
 fn expand_subkeys(arena: *mem.Arena, master: []const u8, salt_bytes: []const u8, salt_hex: str) VaultKeys!io.IoErr {
@@ -61,7 +60,7 @@ fn expand_subkeys(arena: *mem.Arena, master: []const u8, salt_bytes: []const u8,
   kdf.hkdf(out.blob_key[..], salt_bytes, master, "trackr-e2ee-v1-blob") catch { fail .InvalidInput }
   check_bytes: [16]u8
   kdf.hkdf(check_bytes[..], salt_bytes, master, "trackr-e2ee-v1-check") catch { fail .InvalidInput }
-  out.key_check_hex = hex.encode(arena, check_bytes[..])
+  out.key_check_hex = hex.encode_str(arena, check_bytes[..])
   return out
 }
 
@@ -71,13 +70,13 @@ pub fn derive_vault_keys_with_iters(
   salt_hex: str,
   iterations: u32,
 ) VaultKeys!io.IoErr {
-  if bytes.trim(passphrase).len == 0 || iterations == 0 { fail .InvalidInput }
-  salt_bytes := hex.decode(arena, bytes.trim(salt_hex)) catch { fail .InvalidInput }
+  if strings.trim(passphrase).len == 0 || iterations == 0 { fail .InvalidInput }
+  salt_bytes := hex.decode(arena, strings.trim(salt_hex)) catch { fail .InvalidInput }
   if salt_bytes.len < 8 { fail .InvalidInput }
   master: [32]u8
   scratch := mem.push_array<u8>(arena, salt_bytes.len + 4)
   password.pbkdf2_sha256(master[..], passphrase, salt_bytes, iterations, scratch) catch { fail .InvalidInput }
-  return try expand_subkeys(arena, master[..], salt_bytes, bytes.trim(salt_hex))
+  return try expand_subkeys(arena, master[..], salt_bytes, strings.trim(salt_hex))
 }
 
 pub fn derive_vault_keys(arena: *mem.Arena, passphrase: str, salt_hex: str) VaultKeys!io.IoErr {
@@ -85,18 +84,18 @@ pub fn derive_vault_keys(arena: *mem.Arena, passphrase: str, salt_hex: str) Vaul
 }
 
 pub fn vault_keys_from_master_hex(arena: *mem.Arena, master_hex: str, salt_hex: str) VaultKeys!io.IoErr {
-  master_bytes := hex.decode(arena, bytes.trim(master_hex)) catch { fail .InvalidInput }
-  salt_bytes := hex.decode(arena, bytes.trim(salt_hex)) catch { fail .InvalidInput }
+  master_bytes := hex.decode(arena, strings.trim(master_hex)) catch { fail .InvalidInput }
+  salt_bytes := hex.decode(arena, strings.trim(salt_hex)) catch { fail .InvalidInput }
   if master_bytes.len != 32 || salt_bytes.len < 8 { fail .InvalidInput }
-  return try expand_subkeys(arena, master_bytes, salt_bytes, bytes.trim(salt_hex))
+  return try expand_subkeys(arena, master_bytes, salt_bytes, strings.trim(salt_hex))
 }
 
 pub fn master_key_hex(arena: *mem.Arena, keys: *const VaultKeys) str {
-  return hex.encode(arena, keys.master_key[..])
+  return hex.encode_str(arena, keys.master_key[..])
 }
 
 pub fn verify_key_check(keys: *const VaultKeys, expected_check_hex: str) bool {
-  exp := bytes.trim(expected_check_hex)
+  exp := strings.trim(expected_check_hex)
   if exp.len == 0 || keys.key_check_hex.len != exp.len { return false }
   return crypto_core.equal_constant_time(keys.key_check_hex, exp)
 }
@@ -118,7 +117,7 @@ pub fn meta_aad(arena: *mem.Arena, vault_uid: str) str {
 pub fn blind_blob_id(arena: *mem.Arena, keys: *const VaultKeys, plain_hash: str) str {
   mac: [32]u8
   _ = hmac.sha256(mac[..], keys.blob_key[..], plain_hash)
-  return hex.encode(arena, mac[..])
+  return hex.encode_str(arena, mac[..])
 }
 
 pub fn seal_bytes_with_nonce(
@@ -166,7 +165,7 @@ pub fn seal_envelope_b64(
 ) str!io.IoErr {
   aad := delta_aad(arena, vault_uid, device_id)
   raw := try seal_bytes(arena, keys.delta_key[..], aad, plaintext)
-  return base64.encode(arena, raw)
+  return base64.encode_str(arena, raw)
 }
 
 pub fn open_envelope_b64(
@@ -176,9 +175,9 @@ pub fn open_envelope_b64(
   device_id: i64,
   envelope_b64: str,
 ) str!io.IoErr {
-  raw := base64.decode(arena, bytes.trim(envelope_b64)) catch { fail .InvalidInput }
+  raw := base64.decode_str(arena, strings.trim(envelope_b64)) catch { fail .InvalidInput }
   aad := delta_aad(arena, vault_uid, device_id)
-  return try open_bytes(arena, keys.delta_key[..], aad, raw)
+  return #cast(str, try open_bytes(arena, keys.delta_key[..], aad, raw))
 }
 
 pub fn seal_blob(
@@ -211,7 +210,7 @@ pub fn seal_meta_b64(
 ) str!io.IoErr {
   aad := meta_aad(arena, vault_uid)
   raw := try seal_bytes(arena, keys.delta_key[..], aad, plaintext)
-  return base64.encode(arena, raw)
+  return base64.encode_str(arena, raw)
 }
 
 pub fn open_meta_b64(
@@ -220,7 +219,7 @@ pub fn open_meta_b64(
   vault_uid: str,
   envelope_b64: str,
 ) str!io.IoErr {
-  raw := base64.decode(arena, bytes.trim(envelope_b64)) catch { fail .InvalidInput }
+  raw := base64.decode_str(arena, strings.trim(envelope_b64)) catch { fail .InvalidInput }
   aad := meta_aad(arena, vault_uid)
-  return try open_bytes(arena, keys.delta_key[..], aad, raw)
+  return #cast(str, try open_bytes(arena, keys.delta_key[..], aad, raw))
 }

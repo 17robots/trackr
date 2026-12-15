@@ -1,6 +1,6 @@
 // Unit tests for Trackr Core against in-memory SQLite.
 
-use "core/bytes"
+use "heap/strings"
 use "heap/mem"
 use "std/fs"
 use "std/testing"
@@ -21,7 +21,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(false, "ensure_workspace failed")
     return
   }
-  testing.expect(bytes.equal(ws.slug, "personal"), "workspace slug")
+  testing.expect(ws.slug == "personal", "workspace slug")
 
   // Register Strapi-like DCF Models (stored as schema_dcf)
   project_model := upsert_model(arena, eng, CreateModel{
@@ -164,7 +164,7 @@ fn test_workspace_models_nodes_and_collections() {
   testing.expect(project_containers.len == 2, "found both project pages that have children")
 
   // 5. Snap-to-grid Container Blocks
-  blk := upsert_block(arena, eng, UpsertBlock{
+  _ = upsert_block(arena, eng, UpsertBlock{
     workspace_id: ws.id,
     container_id: alpha.id,
     kind: "collection",
@@ -258,9 +258,9 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
   found_points := false
   found_mood := false
   for p in props {
-    if bytes.equal(p.key, "status") && bytes.equal(p.val_text, "todo") { found_status = true }
-    if bytes.equal(p.key, "points") && bytes.equal(p.val_text, "3") { found_points = true }
-    if bytes.equal(p.key, "mood") && bytes.equal(p.val_text, "hyped") { found_mood = true }
+    if p.key == "status" && p.val_text == "todo" { found_status = true }
+    if p.key == "points" && p.val_text == "3" { found_points = true }
+    if p.key == "mood" && p.val_text == "hyped" { found_mood = true }
   }
   testing.expect(found_status, "default status=todo injected by DCF resolve")
   testing.expect(found_points, "default points=3 from extended model injected")
@@ -307,11 +307,11 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
   saw_number := false
   saw_relation := false
   for f in form.fields {
-    if bytes.equal(f.name, "status") && bytes.equal(f.widget, "select") && f.choices.len == 3 { saw_select = true }
-    if bytes.equal(f.name, "due") && bytes.equal(f.widget, "date") { saw_date = true }
-    if bytes.equal(f.name, "archived") && bytes.equal(f.widget, "checkbox") { saw_checkbox = true }
-    if bytes.equal(f.name, "points") && bytes.equal(f.widget, "number") && bytes.equal(f.min_text, "1") { saw_number = true }
-    if bytes.equal(f.name, "project") && bytes.equal(f.widget, "relation") && bytes.equal(f.relation_model, "project") && bytes.equal(f.doc, "Owning project") { saw_relation = true }
+    if f.name == "status" && f.widget == "select" && f.choices.len == 3 { saw_select = true }
+    if f.name == "due" && f.widget == "date" { saw_date = true }
+    if f.name == "archived" && f.widget == "checkbox" { saw_checkbox = true }
+    if f.name == "points" && f.widget == "number" && f.min_text == "1" { saw_number = true }
+    if f.name == "project" && f.widget == "relation" && f.relation_model == "project" && f.doc == "Owning project" { saw_relation = true }
   }
   testing.expect(saw_select, "one_of mapped to select widget with 3 choices")
   testing.expect(saw_date, "format date mapped to date widget")
@@ -329,7 +329,7 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
     return
   }
   ws_tbl := dcf.get(parsed_bp, "workspace")
-  testing.expect(bytes.equal(dcf.text(dcf.get(ws_tbl, "slug")), "dcf-test"), "blueprint workspace slug round-tripped")
+  testing.expect(dcf.text(dcf.get(ws_tbl, "slug")) == "dcf-test", "blueprint workspace slug round-tripped")
 
   // 8. Two-way plain-file folder sync (export -> edit .md + add external .md -> import)
   sync_dir := "/tmp/trackr_sync_test_dir"
@@ -381,7 +381,7 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
     testing.expect(false, "update_workspace_settings failed")
     return
   }
-  testing.expect(bytes.contains(ws_updated.settings_dcf, "pinned: 1,2"), "settings_dcf saved")
+  testing.expect(strings.contains(ws_updated.settings_dcf, "pinned: 1,2"), "settings_dcf saved")
 
   // 2. Bulk workspace props & models queries (N+1 elimination)
   _ = upsert_model(arena, eng, CreateModel{
@@ -536,13 +536,13 @@ pub fn test_blobs_upload_dedup_list_and_gc() {
     return
   }
 
-  payload := "PNG-FAKE-BYTES-12345"
+  payload: []const u8 = "PNG-FAKE-BYTES-12345"
   att1 := save_blob(arena, eng, ws.id, orm.some<i64>(n.id), "arch.png", "", payload) catch {
     testing.expect(false, "save_blob 1 failed")
     return
   }
   testing.expect(is_valid_blob_hash(att1.hash), "valid 64-char sha256 hash")
-  testing.expect(bytes.equal(att1.mime_type, "image/png"), "inferred image/png from filename")
+  testing.expect(att1.mime_type == "image/png", "inferred image/png from filename")
   testing.expect(att1.size_bytes == #cast(i64, payload.len), "recorded byte size")
 
   // Upload same bytes again -> deduplicated on disk, 2 attachment rows
@@ -550,7 +550,7 @@ pub fn test_blobs_upload_dedup_list_and_gc() {
     testing.expect(false, "save_blob 2 failed")
     return
   }
-  testing.expect(bytes.equal(att1.hash, att2.hash), "same content produces identical sha256 hash")
+  testing.expect(att1.hash == att2.hash, "same content produces identical sha256 hash")
 
   list := list_attachments(arena, eng, ws.id, orm.some<i64>(n.id)) catch []
   testing.expect(list.len == 2, "list_attachments returned both attachments")
@@ -742,11 +742,11 @@ pub fn test_scoped_models_and_delete_prop() {
   props_b := list_props(arena, eng, c_b.id) catch []
   has_race := false
   for p in props_a {
-    if bytes.equal(p.key, "race") && bytes.equal(p.val_text, "Human") { has_race = true }
+    if p.key == "race" && p.val_text == "Human" { has_race = true }
   }
   has_species := false
   for p in props_b {
-    if bytes.equal(p.key, "species") && bytes.equal(p.val_text, "Android") { has_species = true }
+    if p.key == "species" && p.val_text == "Android" { has_species = true }
   }
   testing.expect(has_race, "hub_a child inherited Fantasy character default")
   testing.expect(has_species, "hub_b child inherited Sci-Fi character default")
@@ -759,7 +759,7 @@ pub fn test_scoped_models_and_delete_prop() {
   props_a_after := list_props(arena, eng, c_a.id) catch []
   still_has_race := false
   for p in props_a_after {
-    if bytes.equal(p.key, "race") { still_has_race = true }
+    if p.key == "race" { still_has_race = true }
   }
   testing.expect(!still_has_race, "delete_prop removed race row completely")
 }
@@ -803,7 +803,7 @@ pub fn test_backups_and_bm25_fts_search() {
 
   // FTS5 BM25 search returns matching node
   hits := search_nodes(arena, eng, ws.id, "biological circuits", 10) catch []
-  testing.expect(hits.len == 1 && bytes.equal(hits[0].title, "Godshards"), "FTS5 BM25 search found Godshards")
+  testing.expect(hits.len == 1 && hits[0].title == "Godshards", "FTS5 BM25 search found Godshards")
 
   // Backup snapshot creates a standalone readable SQLite file
   bk := create_backup(arena, eng, 5) catch {
@@ -813,7 +813,7 @@ pub fn test_backups_and_bm25_fts_search() {
   testing.expect(fs.exists(bk.path) && bk.size_bytes > 0, "backup snapshot file exists and is non-empty")
 
   listed := list_backups(arena, eng) catch []
-  testing.expect(listed.len == 1 && bytes.equal(listed[0].kind, "manual"), "list_backups reports created manual snapshot")
+  testing.expect(listed.len == 1 && listed[0].kind == "manual", "list_backups reports created manual snapshot")
 
   // A manual snapshot does not count as today's daily one
   testing.expect(ensure_daily_backup(arena, eng, 5), "ensure_daily_backup creates today's daily snapshot")
@@ -860,13 +860,13 @@ pub fn test_page_shares_and_events_head() {
     testing.expect(false, "idempotent create_page_share failed")
     return
   }
-  testing.expect(bytes.equal(sh.token, sh2.token), "create_page_share is idempotent per page")
+  testing.expect(sh.token == sh2.token, "create_page_share is idempotent per page")
 
   resolved := resolve_page_share(arena, eng, sh.token) catch {
     testing.expect(false, "resolve_page_share failed")
     return
   }
-  testing.expect(resolved.id == page.id && bytes.equal(resolved.title, "Public Roadmap"), "resolve_page_share returns the shared page")
+  testing.expect(resolved.id == page.id && resolved.title == "Public Roadmap", "resolve_page_share returns the shared page")
 
   revoke_page_share(arena, eng, ws.id, page.id) catch {
     testing.expect(false, "revoke_page_share failed")
@@ -936,15 +936,15 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
     return
   }
   testing.expect(s1.action == .Exported, "DB edit triggers Exported watch step")
-  disk_text := fs.read_all(arena, strings.format(arena, "{}/Neovim Note.md", dir), 1 * mem.MiB) catch {
+  disk_text := fs.read_text_bounded(arena, strings.format(arena, "{}/Neovim Note.md", dir), 1 * mem.MiB) catch {
     testing.expect(false, "read_all exported file failed")
     return
   }
-  testing.expect(bytes.contains(disk_text, "Edited inside Trackr"), "exported file has updated DB body")
+  testing.expect(strings.contains(disk_text, "Edited inside Trackr"), "exported file has updated DB body")
 
   // 3. Edit Markdown file on disk -> Imported back into Trackr DB
   new_md := "---\nid: 1\n---\n\nEdited in Neovim!\n"
-  fs.write_all(strings.format(arena, "{}/Neovim Note.md", dir), new_md) catch {
+  fs.write_text(strings.format(arena, "{}/Neovim Note.md", dir), new_md) catch {
     testing.expect(false, "write_all failed")
     return
   }
@@ -957,7 +957,7 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
     testing.expect(false, "get_node failed")
     return
   }
-  testing.expect(bytes.contains(reloaded.body_md, "Edited in Neovim!"), "DB node has external disk edit")
+  testing.expect(strings.contains(reloaded.body_md, "Edited in Neovim!"), "DB node has external disk edit")
 }
 
 pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
@@ -1033,10 +1033,10 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
   }) catch []
   testing.expect(all_b.len == 2, "PC B still has exactly 2 pages (no duplicates)")
   kept_local := get_node(arena, pc_b, ws_b.id, b_local.id) catch { break Node{} }
-  testing.expect(bytes.equal(kept_local.body_md, "Keep untouched"), "PC B local page stays untouched")
+  testing.expect(kept_local.body_md == "Keep untouched", "PC B local page stays untouched")
   found_v2 := false
   for n in all_b {
-    if bytes.equal(n.title, "Roadtrip") && bytes.contains(n.body_md, "Version 2 edited on PC A") {
+    if n.title == "Roadtrip" && strings.contains(n.body_md, "Version 2 edited on PC A") {
       found_v2 = true
     }
   }
@@ -1173,10 +1173,10 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
   }) catch []
   found_rent := false
   for k in home_kids {
-    if bytes.equal(k.title, "Pay Rent") {
+    if k.title == "Pay Rent" {
       kprops := list_props(arena, eng, k.id) catch []
       for p in kprops {
-        if bytes.equal(p.key, "_collection") && bytes.equal(p.val_text, "tasks_home") {
+        if p.key == "_collection" && p.val_text == "tasks_home" {
           found_rent = true
         }
       }
@@ -1211,16 +1211,16 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
   got_ideas_folder := false
   got_spark := false
   for n in all2 {
-    if bytes.equal(n.title, "Reading List") && bytes.equal(n.view_mode, "collection") {
+    if n.title == "Reading List" && n.view_mode == "collection" {
       got_reading_col = true
     }
-    if bytes.equal(n.title, "Architecture") && bytes.equal(n.view_mode, "canvas") && bytes.contains(n.body_md, "\"Trackr\"") {
+    if n.title == "Architecture" && n.view_mode == "canvas" && strings.contains(n.body_md, "\"Trackr\"") {
       got_canvas = true
     }
-    if bytes.equal(n.title, "Ideas") && (n.view_mode.len == 0 || bytes.equal(n.view_mode, "text")) {
+    if n.title == "Ideas" && (n.view_mode.len == 0 || n.view_mode == "text") {
       got_ideas_folder = true
     }
-    if bytes.equal(n.title, "Spark") {
+    if n.title == "Spark" {
       got_spark = true
     }
   }

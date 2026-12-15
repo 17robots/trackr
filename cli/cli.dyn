@@ -1,6 +1,5 @@
 // Trackr CLI: talks directly to core/ (no HTTP required) and launches server/.
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/container/array"
@@ -78,17 +77,17 @@ fn print_help() i32 {
   return 0
 }
 
-fn has_flag(args: [][]const u8, name: str) bool {
+fn has_flag(args: []const str, name: str) bool {
   for a in args {
-    if bytes.equal(a, name) { return true }
+    if a == name { return true }
   }
   return false
 }
 
-fn flag_value(args: [][]const u8, name: str, fallback: str) str {
+fn flag_value(args: []const str, name: str, fallback: str) str {
   i: usize = 0
   for i + 1 < args.len {
-    if bytes.equal(args[i], name) {
+    if args[i] == name {
       return args[i + 1]
     }
     i += 1
@@ -97,11 +96,11 @@ fn flag_value(args: [][]const u8, name: str, fallback: str) str {
 }
 
 // Every value given for a repeatable flag.
-fn flag_values(arena: *mem.Arena, args: [][]const u8, name: str) []const str {
+fn flag_values(arena: *mem.Arena, args: []const str, name: str) []const str {
   out := array.make_in<str>(arena)
   i: usize = 0
   for i + 1 < args.len {
-    if bytes.equal(args[i], name) {
+    if args[i] == name {
       array.push(&out, args[i + 1])
       i += 1
     }
@@ -110,14 +109,14 @@ fn flag_values(arena: *mem.Arena, args: [][]const u8, name: str) []const str {
   return out.items
 }
 
-fn positional_db(args: [][]const u8, fallback: str) str {
+fn positional_db(args: []const str, fallback: str) str {
   if args.len > 0 && args[0].len > 0 && args[0][0] != '-' {
     return args[0]
   }
   return fallback
 }
 
-fn resolve_workspace(arena: *mem.Arena, eng: *core.Engine, args: [][]const u8) core.Workspace!io.IoErr {
+fn resolve_workspace(arena: *mem.Arena, eng: *core.Engine, args: []const str) core.Workspace!io.IoErr {
   ws_flag := flag_value(args, "--workspace", "")
   if ws_flag.len == 0 {
     return try core.ensure_workspace(arena, eng, "default", "Personal")
@@ -125,18 +124,18 @@ fn resolve_workspace(arena: *mem.Arena, eng: *core.Engine, args: [][]const u8) c
   all := try core.list_workspaces(arena, eng)
   want_id := parse.value<i64>(ws_flag) catch 0
   for w in all {
-    if (want_id > 0 && w.id == want_id) || bytes.equal(w.slug, ws_flag) || bytes.equal(w.name, ws_flag) {
+    if (want_id > 0 && w.id == want_id) || w.slug == ws_flag || w.name == ws_flag {
       return w
     }
   }
   fail .NotFound
 }
 
-fn parse_prop_flags(arena: *mem.Arena, args: [][]const u8) []core.PropInput {
+fn parse_prop_flags(arena: *mem.Arena, args: []const str) []core.PropInput {
   out := array.make_borrowing<core.PropInput>(arena)
   i: usize = 0
   for i + 1 < args.len {
-    if bytes.equal(args[i], "--prop") {
+    if args[i] == "--prop" {
       pair := args[i + 1]
       eq_idx: usize = 0
       found := false
@@ -148,17 +147,17 @@ fn parse_prop_flags(arena: *mem.Arena, args: [][]const u8) []core.PropInput {
         eq_idx += 1
       }
       if found && eq_idx > 0 {
-        k := bytes.trim(pair[..eq_idx])
-        v := bytes.trim(pair[eq_idx + 1..])
+        k := strings.trim(pair[..eq_idx])
+        v := strings.trim(pair[eq_idx + 1..])
         if k.len > 0 {
-          if bytes.equal(v, "true") {
+          if v == "true" {
             array.push(&out, core.PropInput{
               key: k,
               val_type: .Bool,
               val_text: "true",
               val_bool: orm.some<bool>(true),
             })
-          } else if bytes.equal(v, "false") {
+          } else if v == "false" {
             array.push(&out, core.PropInput{
               key: k,
               val_type: .Bool,
@@ -259,7 +258,7 @@ fn seed_if_empty(arena: *mem.Arena, eng: *core.Engine, ws_id: i64) {
   }
 }
 
-fn cmd_init(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_init(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   ws_name := flag_value(args, "--name", "Personal")
 
@@ -279,7 +278,7 @@ fn cmd_init(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_serve(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_serve(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   port_str := flag_value(args, "--port", "7331")
   port := parse.value<u16>(port_str) catch 7331
@@ -317,7 +316,7 @@ fn cmd_serve(arena: *mem.Arena, args: [][]const u8) i32 {
   }
   seed_if_empty(arena, eng, ws.id)
 
-  loopback := bytes.starts_with(host, "127.") || bytes.equal(host, "localhost")
+  loopback := strings.starts_with(host, "127.") || host == "localhost"
   if !loopback && !core.has_access_tokens(arena, eng) {
     console.eprintln("trackr: --host {} lets other computers in, so it needs an access token first:", host)
     console.eprintln("  trackr token new {} --name browser", db_path)
@@ -331,7 +330,7 @@ fn cmd_serve(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_workspace(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_workspace(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 1 {
     console.eprintln("usage: trackr workspace list [DB] [--json]")
     return 2
@@ -347,7 +346,7 @@ fn cmd_workspace(arena: *mem.Arena, args: [][]const u8) i32 {
   }
   defer core.close_engine(eng)
 
-  if bytes.equal(sub, "list") {
+  if sub == "list" {
     list := core.list_workspaces(arena, eng) catch {
       console.eprintln("trackr: failed to list workspaces")
       return 1
@@ -369,7 +368,7 @@ fn cmd_workspace(arena: *mem.Arena, args: [][]const u8) i32 {
   return 2
 }
 
-fn cmd_search(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_search(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   query := flag_value(args, "--query", "")
   if query.len == 0 && args.len >= 2 && args[1].len > 0 && args[1][0] != '-' {
@@ -411,7 +410,7 @@ fn cmd_search(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_model(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_model(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 1 {
     console.eprintln("usage: trackr model <list|add> ...")
     return 2
@@ -432,7 +431,7 @@ fn cmd_model(arena: *mem.Arena, args: [][]const u8) i32 {
     return 1
   }
 
-  if bytes.equal(sub, "list") {
+  if sub == "list" {
     models := core.list_models(arena, eng, ws.id) catch {
       console.eprintln("trackr: failed to list models")
       return 1
@@ -451,7 +450,7 @@ fn cmd_model(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "add") {
+  if sub == "add" {
     // Support: trackr model add [DB] NAME [SCHEMA]
     // If rest.len == 1 -> db=trackr.db, name=rest[0]
     name: str = ""
@@ -487,7 +486,7 @@ fn cmd_model(arena: *mem.Arena, args: [][]const u8) i32 {
   return 2
 }
 
-fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_node(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 1 {
     console.eprintln("usage: trackr node <list|get|add|update|delete> ...")
     return 2
@@ -508,7 +507,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     return 1
   }
 
-  if bytes.equal(sub, "list") {
+  if sub == "list" {
     q := core.CollectionQuery{
       workspace_id: ws.id,
       scope: .Global,
@@ -544,7 +543,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "get") {
+  if sub == "get" {
     id_s := flag_value(rest, "--id", "")
     if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
       id_s = rest[1]
@@ -570,7 +569,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "add") {
+  if sub == "add" {
     title := flag_value(rest, "--title", "")
     if title.len == 0 {
       console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|canvas|collection] [--parent ID] [--collection BLOCK_ID] [--template PAGE_ID] [--model NAME] [--prop K=V]")
@@ -623,7 +622,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "update") {
+  if sub == "update" {
     id_s := flag_value(rest, "--id", "")
     if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
       id_s = rest[1]
@@ -680,7 +679,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "delete") {
+  if sub == "delete" {
     id_s := flag_value(rest, "--id", "")
     if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
       id_s = rest[1]
@@ -713,7 +712,7 @@ fn cmd_node(arena: *mem.Arena, args: [][]const u8) i32 {
   return 2
 }
 
-fn cmd_blueprint(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_blueprint(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   eng := core.open_sqlite(arena, db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
@@ -733,12 +732,12 @@ fn cmd_blueprint(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_sync(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_sync(arena: *mem.Arena, args: []const str) i32 {
   if args.len > 0 {
-    if bytes.equal(args[0], "join") { return cmd_sync_join(arena, args[1..]) }
-    if bytes.equal(args[0], "status") { return cmd_sync_status(arena, args[1..]) }
-    if bytes.equal(args[0], "devices") { return cmd_sync_devices(arena, args[1..]) }
-    if bytes.equal(args[0], "remove") { return cmd_sync_remove(arena, args[1..]) }
+    if args[0] == "join" { return cmd_sync_join(arena, args[1..]) }
+    if args[0] == "status" { return cmd_sync_status(arena, args[1..]) }
+    if args[0] == "devices" { return cmd_sync_devices(arena, args[1..]) }
+    if args[0] == "remove" { return cmd_sync_remove(arena, args[1..]) }
   }
   if args.len < 2 {
     console.eprintln("usage: trackr sync <export|import|watch> <DIR> [DB] [--workspace W] [--interval MS]")
@@ -759,7 +758,7 @@ fn cmd_sync(arena: *mem.Arena, args: [][]const u8) i32 {
     return 1
   }
 
-  if bytes.equal(sub, "export") {
+  if sub == "export" {
     rep := core.export_workspace_dir(arena, eng, ws.id, dir_path) catch err {
       console.eprintln("trackr: sync export failed: {}", err)
       return 1
@@ -768,7 +767,7 @@ fn cmd_sync(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "import") {
+  if sub == "import" {
     rep := core.import_workspace_dir(arena, eng, ws.id, dir_path) catch err {
       console.eprintln("trackr: sync import failed: {}", err)
       return 1
@@ -783,7 +782,7 @@ fn cmd_sync(arena: *mem.Arena, args: [][]const u8) i32 {
     return 0
   }
 
-  if bytes.equal(sub, "watch") {
+  if sub == "watch" {
     iv_str := flag_value(args[2..], "--interval", "1000")
     iv_ms := parse.value<i64>(iv_str) catch 1000
     if iv_ms < 200 { iv_ms = 200 }
@@ -855,7 +854,7 @@ fn open_or_report(arena: *mem.Arena, db_path: str) *core.Engine {
   return eng
 }
 
-fn cmd_token(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_token(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 1 {
     console.eprintln("usage: trackr token <new|list|revoke> [DB] [--name NAME]")
     return 2
@@ -865,7 +864,7 @@ fn cmd_token(arena: *mem.Arena, args: [][]const u8) i32 {
   eng := open_or_report(arena, db_path)
   if eng == nil { return 1 }
   defer core.close_engine(eng)
-  if bytes.equal(sub, "new") {
+  if sub == "new" {
     name := flag_value(args, "--name", "browser")
     token := core.create_access_token(arena, eng, name) catch {
       console.eprintln("trackr: could not make a token (names use letters, digits, '-', '_' or '.')")
@@ -876,7 +875,7 @@ fn cmd_token(arena: *mem.Arena, args: [][]const u8) i32 {
     console.eprintln("Use it to log in from a browser, or with trackr sync join on another computer.")
     return 0
   }
-  if bytes.equal(sub, "list") {
+  if sub == "list" {
     tokens := core.list_access_tokens(arena, eng) catch []
     if tokens.len == 0 { console.println("no access tokens") }
     for t in tokens {
@@ -884,7 +883,7 @@ fn cmd_token(arena: *mem.Arena, args: [][]const u8) i32 {
     }
     return 0
   }
-  if bytes.equal(sub, "revoke") {
+  if sub == "revoke" {
     name := flag_value(args, "--name", "")
     core.revoke_access_token(arena, eng, name) catch {
       console.eprintln("trackr: no access token called \"{}\"", name)
@@ -910,7 +909,7 @@ fn yes_no(b: i64) str {
   return "no"
 }
 
-fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_user(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 2 {
     console.eprintln("usage: trackr user <add|list|passwd|remove|grant> DIR [USERNAME] ...")
     return 2
@@ -923,7 +922,7 @@ fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
     return 1
   }
   defer core.close_accounts(acc)
-  if bytes.equal(sub, "list") {
+  if sub == "list" {
     users := core.list_users(arena, acc) catch []
     if users.len == 0 { console.println("no accounts; the server is open on this computer only") }
     for u in users {
@@ -939,7 +938,7 @@ fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
     return 2
   }
   username := args[2]
-  if bytes.equal(sub, "add") {
+  if sub == "add" {
     pw := read_password(arena)
     u := core.create_user(arena, acc, username, pw, has_flag(args, "--admin"), has_flag(args, "--can-create")) catch err {
       if err == .AlreadyExists {
@@ -963,7 +962,7 @@ fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
     console.eprintln("trackr: no account called {}", username)
     return 1
   }
-  if bytes.equal(sub, "passwd") {
+  if sub == "passwd" {
     core.set_password(arena, acc, u.id, read_password(arena)) catch {
       console.eprintln("trackr: passwords need at least 8 characters")
       return 1
@@ -971,7 +970,7 @@ fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
     console.println("set the password of {}; its sessions are signed out", u.username)
     return 0
   }
-  if bytes.equal(sub, "remove") {
+  if sub == "remove" {
     core.delete_user(arena, acc, u.id) catch {
       console.eprintln("trackr: the server must keep at least one active admin")
       return 1
@@ -979,14 +978,14 @@ fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
     console.println("removed {}", u.username)
     return 0
   }
-  if bytes.equal(sub, "grant") {
+  if sub == "grant" {
     if args.len < 4 {
       console.eprintln("usage: trackr user grant DIR USERNAME VAULT [--role owner|editor|none]")
       return 2
     }
     vault := args[3]
     role := flag_value(args, "--role", "editor")
-    if bytes.equal(role, "none") {
+    if role == "none" {
       core.remove_member(arena, acc, vault, u.id) catch {}
       console.println("{} can no longer open {}", u.username, vault)
       return 0
@@ -1003,12 +1002,12 @@ fn cmd_user(arena: *mem.Arena, args: [][]const u8) i32 {
 }
 
 fn trim_slashes(url: str) str {
-  u := bytes.trim(url)
+  u := strings.trim(url)
   for u.len > 0 && u[u.len - 1] == '/' { u = u[..u.len - 1] }
   return u
 }
 
-fn cmd_sync_join(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_sync_join(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 1 || args[0].len == 0 || args[0][0] == '-' {
     console.eprintln("usage: trackr sync join URL [DB] --token TOKEN [--name NAME]")
     return 2
@@ -1029,14 +1028,14 @@ fn cmd_sync_join(arena: *mem.Arena, args: [][]const u8) i32 {
     return 1
   }
   console.println("{} is now device {} \"{}\" of {}.", db_path, joined.device, name, url)
-  if bytes.equal(joined.access, "viewer") {
+  if joined.access == "viewer" {
     console.println("Your account can only view this vault: the copy receives changes but doesn't send any.")
   }
   console.println("Start it with: trackr serve {}  (it syncs while it runs)", db_path)
   return 0
 }
 
-fn cmd_sync_status(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_sync_status(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   eng := open_or_report(arena, db_path)
   if eng == nil { return 1 }
@@ -1052,7 +1051,7 @@ fn cmd_sync_status(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_sync_devices(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_sync_devices(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   eng := open_or_report(arena, db_path)
   if eng == nil { return 1 }
@@ -1069,7 +1068,7 @@ fn cmd_sync_devices(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_sync_remove(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_sync_remove(arena: *mem.Arena, args: []const str) i32 {
   db_path := positional_db(args, "trackr.db")
   device := parse.value<i64>(flag_value(args, "--device", "0")) catch 0
   eng := open_or_report(arena, db_path)
@@ -1094,11 +1093,11 @@ fn default_capture_db(arena: *mem.Arena) str {
   return "trackr.db"
 }
 
-fn capture_positional_title(args: [][]const u8) str {
+fn capture_positional_title(args: []const str) str {
   i: usize = 0
   for i < args.len {
     a := args[i]
-    if bytes.equal(a, "--json") {
+    if a == "--json" {
       i += 1
       continue
     }
@@ -1112,15 +1111,15 @@ fn capture_positional_title(args: [][]const u8) str {
   return ""
 }
 
-fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
-  title := bytes.trim(flag_value(args, "--title", capture_positional_title(args)))
+fn cmd_capture(arena: *mem.Arena, args: []const str) i32 {
+  title := strings.trim(flag_value(args, "--title", capture_positional_title(args)))
   if title.len == 0 {
     console.eprintln("usage: trackr capture TITLE [--body MD] [--url URL] [--parent ID] [--model M] [--prop K=V]")
     console.eprintln("                      [--db PATH | --server URL [--vault NAME] [--token T]] [--workspace W] [--json]")
     return 2
   }
   body_f := flag_value(args, "--body", "")
-  url_f := bytes.trim(flag_value(args, "--url", ""))
+  url_f := strings.trim(flag_value(args, "--url", ""))
   parent_f := flag_value(args, "--parent", "")
   model_f := flag_value(args, "--model", "")
   as_json := has_flag(args, "--json")
@@ -1135,14 +1134,14 @@ fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
   }
 
   server_raw := flag_value(args, "--server", process.environment_or(arena, "TRACKR_URL", ""))
-  if bytes.trim(server_raw).len > 0 {
+  if strings.trim(server_raw).len > 0 {
     base := trim_slashes(server_raw)
-    vault := bytes.trim(flag_value(args, "--vault", process.environment_or(arena, "TRACKR_VAULT", "")))
-    if vault.len > 0 && !bytes.contains(base, "/v/") {
+    vault := strings.trim(flag_value(args, "--vault", process.environment_or(arena, "TRACKR_VAULT", "")))
+    if vault.len > 0 && !strings.contains(base, "/v/") {
       base = strings.format(arena, "{}/v/{}", base, vault)
     }
-    token := bytes.trim(flag_value(args, "--token", process.environment_or(arena, "TRACKR_TOKEN", "")))
-    ws_flag := bytes.trim(flag_value(args, "--workspace", "1"))
+    token := strings.trim(flag_value(args, "--token", process.environment_or(arena, "TRACKR_TOKEN", "")))
+    ws_flag := strings.trim(flag_value(args, "--workspace", "1"))
     ws_id := parse.value<i64>(ws_flag) catch 1
     if ws_id <= 0 { ws_id = 1 }
 
@@ -1183,7 +1182,7 @@ fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
       strings.push(&sb, "}")
     }
     strings.push(&sb, "}")
-    payload := strings.bytes(&sb)
+    payload := strings.text(&sb)
 
     url := strings.format(arena, "{}/api/v1/workspaces/{}/nodes", base, ws_id)
     hdrs := array.make_borrowing<http.Header>(arena)
@@ -1196,7 +1195,7 @@ fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
       return 1
     }
     if reply.status < 200 || reply.status >= 300 {
-      doc := json.parse(arena, reply.body) catch &json.Nil
+      doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
       msg := json.get<str>(doc, "error") catch ""
       if msg.len > 0 {
         console.eprintln("trackr: {} (HTTP {})", msg, reply.status)
@@ -1209,7 +1208,7 @@ fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
       console.println("{}", reply.body)
       return 0
     }
-    doc := json.parse(arena, reply.body) catch &json.Nil
+    doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
     id := json.get<i64>(doc, "id") catch 0
     created_title := json.get<str>(doc, "title") catch title
     console.println("captured #{} \"{}\" ({})", id, created_title, base)
@@ -1258,14 +1257,14 @@ fn cmd_capture(arena: *mem.Arena, args: [][]const u8) i32 {
   return 0
 }
 
-fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
+fn cmd_relay(arena: *mem.Arena, args: []const str) i32 {
   if args.len == 0 {
     console.eprintln("trackr relay: expected 'serve' or 'user'")
     return 2
   }
   sub := args[0]
   rest := args[1..]
-  if bytes.equal(sub, "serve") {
+  if sub == "serve" {
     db_path: str = "relay.db"
     if rest.len > 0 && rest[0].len > 0 && rest[0][0] != '-' {
       db_path = rest[0]
@@ -1287,14 +1286,14 @@ fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
     }
     return 0
   }
-  if bytes.equal(sub, "user") {
+  if sub == "user" {
     if rest.len == 0 {
       console.eprintln("trackr relay user: expected 'add', 'list', or 'plan'")
       return 2
     }
     act := rest[0]
     uargs := rest[1..]
-    if bytes.equal(act, "list") {
+    if act == "list" {
       db_path: str = "relay.db"
       if uargs.len > 0 && uargs[0].len > 0 && uargs[0][0] != '-' { db_path = uargs[0] }
       store := core.open_relay_store(arena, db_path) catch {
@@ -1309,12 +1308,12 @@ fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
       }
       return 0
     }
-    if bytes.equal(act, "add") {
+    if act == "add" {
       pos := array.make_in<str>(arena)
       i: usize = 0
       for i < uargs.len {
         a := uargs[i]
-        if bytes.equal(a, "--plan") || bytes.equal(a, "--quota-mb") {
+        if a == "--plan" || a == "--quota-mb" {
           i += 2
           continue
         }
@@ -1333,7 +1332,7 @@ fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
       }
       plan := flag_value(uargs, "--plan", "free")
       quota_mb := parse.value<i64>(flag_value(uargs, "--quota-mb", "500")) catch 500
-      pw := bytes.trim(process.environment_or(arena, "TRACKR_PASSWORD", ""))
+      pw := strings.trim(process.environment_or(arena, "TRACKR_PASSWORD", ""))
       if pw.len == 0 {
         console.eprintln("trackr relay user add: set TRACKR_PASSWORD env var (6+ chars)")
         return 2
@@ -1350,12 +1349,12 @@ fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
       console.println("created relay account {} (plan={}, quota={} MiB)", acc.email, acc.plan, quota_mb)
       return 0
     }
-    if bytes.equal(act, "plan") {
+    if act == "plan" {
       pos := array.make_in<str>(arena)
       i: usize = 0
       for i < uargs.len {
         a := uargs[i]
-        if bytes.equal(a, "--plan") || bytes.equal(a, "--quota-mb") {
+        if a == "--plan" || a == "--quota-mb" {
           i += 2
           continue
         }
@@ -1393,28 +1392,28 @@ fn cmd_relay(arena: *mem.Arena, args: [][]const u8) i32 {
   return 2
 }
 
-pub fn run(arena: *mem.Arena, args: [][]const u8) i32 {
+pub fn run(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 2 { return print_help() }
   cmd := args[1]
   rest := args[2..]
 
-  if bytes.equal(cmd, "init") { return cmd_init(arena, rest) }
-  if bytes.equal(cmd, "serve") { return cmd_serve(arena, rest) }
-  if bytes.equal(cmd, "capture") { return cmd_capture(arena, rest) }
-  if bytes.equal(cmd, "workspace") { return cmd_workspace(arena, rest) }
-  if bytes.equal(cmd, "search") { return cmd_search(arena, rest) }
-  if bytes.equal(cmd, "model") { return cmd_model(arena, rest) }
-  if bytes.equal(cmd, "node") { return cmd_node(arena, rest) }
-  if bytes.equal(cmd, "blueprint") { return cmd_blueprint(arena, rest) }
-  if bytes.equal(cmd, "sync") { return cmd_sync(arena, rest) }
-  if bytes.equal(cmd, "relay") { return cmd_relay(arena, rest) }
-  if bytes.equal(cmd, "token") { return cmd_token(arena, rest) }
-  if bytes.equal(cmd, "user") { return cmd_user(arena, rest) }
-  if bytes.equal(cmd, "version") || bytes.equal(cmd, "--version") || bytes.equal(cmd, "-V") {
+  if cmd == "init" { return cmd_init(arena, rest) }
+  if cmd == "serve" { return cmd_serve(arena, rest) }
+  if cmd == "capture" { return cmd_capture(arena, rest) }
+  if cmd == "workspace" { return cmd_workspace(arena, rest) }
+  if cmd == "search" { return cmd_search(arena, rest) }
+  if cmd == "model" { return cmd_model(arena, rest) }
+  if cmd == "node" { return cmd_node(arena, rest) }
+  if cmd == "blueprint" { return cmd_blueprint(arena, rest) }
+  if cmd == "sync" { return cmd_sync(arena, rest) }
+  if cmd == "relay" { return cmd_relay(arena, rest) }
+  if cmd == "token" { return cmd_token(arena, rest) }
+  if cmd == "user" { return cmd_user(arena, rest) }
+  if cmd == "version" || cmd == "--version" || cmd == "-V" {
     console.println("trackr {}", srv.Version)
     return 0
   }
-  if bytes.equal(cmd, "help") || bytes.equal(cmd, "--help") || bytes.equal(cmd, "-h") {
+  if cmd == "help" || cmd == "--help" || cmd == "-h" {
     return print_help()
   }
   console.eprintln("trackr: unknown command \"{}\"", cmd)

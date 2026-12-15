@@ -1,7 +1,6 @@
 // Tests for items_match automations, "Only if", step targets, the new steps
 // and the one create_page and move_pages, against in-memory SQLite.
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use json "heap/encoding/json"
@@ -114,14 +113,14 @@ fn test_items_match_fires_once_and_again_with_a_fake_clock() {
   clock := utc_clock(arena, MarchEnd)
   testing.expect(dispatch_matches(arena, eng, &lock, ws, &clock) == 1, "only runExisting runs for a page that matched already")
   testing.expect(prop_of(arena, eng, old.id, "Old").len == 0, "a new automation notes a page that matches now without running")
-  testing.expect(bytes.equal(prop_of(arena, eng, old.id, "B"), "Launch"), "runExisting runs for it")
+  testing.expect(prop_of(arena, eng, old.id, "B") == "Launch", "runExisting runs for it")
   testing.expect(prop_of(arena, eng, other.id, "B").len == 0, "a page outside the collection is not in scope")
   testing.expect(dispatch_matches(arena, eng, &lock, ws, &clock) == 0, "a page that still matches runs once")
 
   // Time passes with no change: the tick finds Review a month old.
   later := utc_clock(arena, MarchEnd + 25 * 86400)
   testing.expect(dispatch_matches(arena, eng, &lock, ws, &later) == 2, "the tick runs both automations for the page that started matching")
-  testing.expect(bytes.equal(prop_of(arena, eng, recent.id, "Old"), "yes"), "the step ran on it")
+  testing.expect(prop_of(arena, eng, recent.id, "Old") == "yes", "the step ran on it")
   testing.expect(dispatch_matches(arena, eng, &lock, ws, &later) == 0, "and only once")
 
   // It stops matching, then matches again: it runs again.
@@ -131,7 +130,7 @@ fn test_items_match_fires_once_and_again_with_a_fake_clock() {
   put(arena, eng, ws, old.id, "Old", "")
   put(arena, eng, ws, old.id, "Date", "2026-01-10")
   testing.expect(dispatch_matches(arena, eng, &lock, ws, &later) == 2, "matching again runs again")
-  testing.expect(bytes.equal(prop_of(arena, eng, old.id, "Old"), "yes"), "the step ran again")
+  testing.expect(prop_of(arena, eng, old.id, "Old") == "yes", "the step ran again")
 
   // An edited rule starts afresh: pages that match it now are noted, not run.
   fresh := page(arena, eng, ws, hub.id, "Kickoff", "events")
@@ -169,7 +168,7 @@ fn test_held_for_moves_done_pages_to_trash_and_logs_them() {
   put(arena, eng, ws, done.id, "Done", "true")
   put(arena, eng, ws, open_task.id, "Done", "false")
   times := prop_times_of(arena, eng, done.id)
-  testing.expect(times.len >= 1 && bytes.equal(times[0].key, "Done"), "a write stamps when the property changed")
+  testing.expect(times.len >= 1 && times[0].key == "Done", "a write stamps when the property changed")
 
   auto := add_automation(arena, eng, ws, hub.id, strings.format(arena, "{{\"version\": 2, \"name\": \"Clean up\", \"trigger\": {{\"kind\": \"items_match\", \"containerId\": {}, \"filters\": [{{\"field\": \"Done\", \"op\": \"is\", \"value\": \"yes\"}}, {{\"field\": \"Done\", \"op\": \"unchanged_for\", \"value\": \"1 day\"}}]}}, \"steps\": [{{\"kind\": \"trash_item\"}}]}}", hub.id))
   now := time.realtime_now().seconds
@@ -182,8 +181,8 @@ fn test_held_for_moves_done_pages_to_trash_and_logs_them() {
   testing.expect(is_trashed_node(arena, eng, ws, done.id), "the page is in Trash")
   testing.expect(!is_trashed_node(arena, eng, ws, open_task.id), "the open task is not")
   runs := list_automation_runs(arena, eng, ws, auto.id, -1, 5) catch []
-  testing.expect(runs.len == 1 && bytes.equal(runs[0].trigger_kind, "items_match"), "the run is in history")
-  testing.expect(runs.len == 1 && bytes.contains(runs[0].steps_json, strings.format(arena, "\"items\":[{}]", done.id)), "with the page it touched")
+  testing.expect(runs.len == 1 && runs[0].trigger_kind == "items_match", "the run is in history")
+  testing.expect(runs.len == 1 && strings.contains(runs[0].steps_json, strings.format(arena, "\"items\":[{}]", done.id)), "with the page it touched")
 
   // It comes back from Trash as one step, and does not run again for it.
   stamp := trash_stamp_of(arena, eng, ws, done.id)
@@ -216,7 +215,7 @@ fn test_only_if_filters_gate_every_trigger() {
   put(arena, eng, ws, low.id, "Status", "Blocked")
   put(arena, eng, ws, high.id, "Status", "Blocked")
   testing.expect(dispatch_events(arena, eng, &lock, ws) == 1, "only the page that matches Only if runs")
-  testing.expect(bytes.equal(prop_of(arena, eng, high.id, "Escalated"), "yes") && prop_of(arena, eng, low.id, "Escalated").len == 0, "on the right page")
+  testing.expect(prop_of(arena, eng, high.id, "Escalated") == "yes" && prop_of(arena, eng, low.id, "Escalated").len == 0, "on the right page")
 
   clock := utc_clock(arena, MarchEnd)
   sched := add_automation(arena, eng, ws, hub.id, strings.format(arena, "{{\"version\": 2, \"name\": \"Nightly\", \"trigger\": {{\"kind\": \"manual\", \"containerId\": {}, \"filters\": [{{\"field\": \"Priority\", \"op\": \"is\", \"value\": \"urgent\"}}]}}, \"steps\": []}}", hub.id))
@@ -257,18 +256,18 @@ fn test_cross_collection_targets_cap_and_relative_dates() {
   cascade := add_automation(arena, eng, ws, home.id, strings.format(arena, "{{\"version\": 2, \"name\": \"Cascade\", \"trigger\": {{\"kind\": \"prop_changed\", \"prop\": \"Status\", \"to\": \"Done\", \"collection\": \"projects\"}}, \"steps\": [{{\"kind\": \"update_item\", \"target\": \"matches\", \"match\": {{\"collectionBlock\": {}, \"filters\": [{{\"field\": \"Project\", \"op\": \"is\", \"value\": \"{{{{item.id}}}}\"}}, {{\"field\": \"Status\", \"op\": \"is_not\", \"value\": \"Done\"}}]}}, \"props\": {{\"Status\": \"Done\"}}}}]}}", tasks.id))
   put(arena, eng, ws, alpha.id, "Status", "Done")
   testing.expect(dispatch_events(arena, eng, &lock, ws) == 1, "the project's change runs the cascade once")
-  testing.expect(bytes.equal(prop_of(arena, eng, t1.id, "Status"), "Done"), "its open task is Done")
+  testing.expect(prop_of(arena, eng, t1.id, "Status") == "Done", "its open task is Done")
   testing.expect(prop_of(arena, eng, t3.id, "Status").len == 0, "another project's task is untouched")
   runs := list_automation_runs(arena, eng, ws, cascade.id, -1, 1) catch []
-  testing.expect(runs.len == 1 && bytes.equal(runs[0].status, "ok") && bytes.contains(runs[0].steps_json, strings.format(arena, "\"items\":[{}]", t1.id)), "history names the task it touched")
+  testing.expect(runs.len == 1 && runs[0].status == "ok" && strings.contains(runs[0].steps_json, strings.format(arena, "\"items\":[{}]", t1.id)), "history names the task it touched")
   _ = projects
 
   // At most limit pages; the run says it was capped.
   capped := add_automation(arena, eng, ws, home.id, strings.format(arena, "{{\"version\": 2, \"name\": \"Stamp all\", \"trigger\": {{\"kind\": \"manual\"}}, \"steps\": [{{\"kind\": \"update_item\", \"target\": \"matches\", \"match\": {{\"collectionBlock\": {}, \"limit\": 2}}, \"props\": {{\"Seen\": \"yes\"}}}}]}}", tasks.id))
   cdef := parse_automation(arena, capped) catch { break AutomationDef{} }
   run := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws, def: cdef, trigger_kind: "manual" })
-  testing.expect(bytes.equal(run.status, "capped"), strings.format(arena, "a run past its limit is capped ({})", run.status))
-  testing.expect(bytes.equal(prop_of(arena, eng, t1.id, "Seen"), "yes") && bytes.equal(prop_of(arena, eng, t2.id, "Seen"), "yes") && prop_of(arena, eng, t3.id, "Seen").len == 0, "the first 2 pages in id order")
+  testing.expect(run.status == "capped", strings.format(arena, "a run past its limit is capped ({})", run.status))
+  testing.expect(prop_of(arena, eng, t1.id, "Seen") == "yes" && prop_of(arena, eng, t2.id, "Seen") == "yes" && prop_of(arena, eng, t3.id, "Seen").len == 0, "the first 2 pages in id order")
 
   // Dates: today + 7 days, a field's date + 1 month (Jan 31 -> Feb 28), and clearing a field.
   put(arena, eng, ws, t3.id, "Date", "2026-01-31")
@@ -277,10 +276,10 @@ fn test_cross_collection_targets_cap_and_relative_dates() {
   ddef := parse_automation(arena, dated) catch { break AutomationDef{} }
   clock := utc_clock(arena, MarchEnd)
   drun := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws, def: ddef, trigger_kind: "manual", item_id: t3.id, clock: &clock })
-  testing.expect(bytes.equal(drun.status, "ok"), "the dates run")
-  testing.expect(bytes.equal(prop_of(arena, eng, t3.id, "Due"), "2026-04-07"), prop_of(arena, eng, t3.id, "Due"))
-  testing.expect(bytes.equal(prop_of(arena, eng, t3.id, "Next"), "2026-02-28"), prop_of(arena, eng, t3.id, "Next"))
-  testing.expect(bytes.equal(prop_of(arena, eng, t3.id, "Stamp"), "2026-03-31T10:00"), prop_of(arena, eng, t3.id, "Stamp"))
+  testing.expect(drun.status == "ok", "the dates run")
+  testing.expect(prop_of(arena, eng, t3.id, "Due") == "2026-04-07", prop_of(arena, eng, t3.id, "Due"))
+  testing.expect(prop_of(arena, eng, t3.id, "Next") == "2026-02-28", prop_of(arena, eng, t3.id, "Next"))
+  testing.expect(prop_of(arena, eng, t3.id, "Stamp") == "2026-03-31T10:00", prop_of(arena, eng, t3.id, "Stamp"))
   testing.expect(prop_of(arena, eng, t3.id, "Gone").len == 0, "an empty value clears the field")
 
   // move_item into a global collection only tags; trash_item by target.
@@ -288,12 +287,12 @@ fn test_cross_collection_targets_cap_and_relative_dates() {
   mover := add_automation(arena, eng, ws, home.id, strings.format(arena, "{{\"version\": 2, \"name\": \"File\", \"trigger\": {{\"kind\": \"manual\"}}, \"steps\": [{{\"kind\": \"move_item\", \"toCollection\": {}}}, {{\"kind\": \"trash_item\", \"target\": \"matches\", \"match\": {{\"collection\": \"tasks\", \"filters\": [{{\"field\": \"Status\", \"op\": \"is\", \"value\": \"Done\"}}]}}}}]}}", everything.id))
   mdef := parse_automation(arena, mover) catch { break AutomationDef{} }
   mrun := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws, def: mdef, trigger_kind: "manual", item_id: t3.id })
-  testing.expect(bytes.equal(mrun.status, "ok"), "move and trash run")
+  testing.expect(mrun.status == "ok", "move and trash run")
   moved := get_node(arena, eng, ws, t3.id) catch { break Node{} }
-  testing.expect(bytes.equal(prop_of(arena, eng, t3.id, "_collection"), "all") && moved.parent_id.valid && moved.parent_id.value == tasks_page.id, "a global collection only tags the page")
+  testing.expect(prop_of(arena, eng, t3.id, "_collection") == "all" && moved.parent_id.valid && moved.parent_id.value == tasks_page.id, "a global collection only tags the page")
   testing.expect(is_trashed_node(arena, eng, ws, t1.id) && is_trashed_node(arena, eng, ws, t2.id), "the Done tasks went to Trash")
   testing.expect(!is_trashed_node(arena, eng, ws, t3.id), "the page that left the tasks did not")
-  testing.expect(trash_stamp_of(arena, eng, ws, t1.id).len > 0 && bytes.equal(trash_stamp_of(arena, eng, ws, t1.id), trash_stamp_of(arena, eng, ws, t2.id)), "as one Trash step")
+  testing.expect(trash_stamp_of(arena, eng, ws, t1.id).len > 0 && trash_stamp_of(arena, eng, ws, t1.id) == trash_stamp_of(arena, eng, ws, t2.id), "as one Trash step")
 }
 
 // Only a vault's home runs automations.
@@ -334,7 +333,7 @@ fn test_preview_lists_matches_and_changes_nothing() {
   spec := json.parse(arena, strings.format(arena, "{{\"containerId\": {}, \"filters\": [{{\"field\": \"Status\", \"op\": \"is\", \"value\": \"done\"}}, {{\"field\": \"Owner\", \"op\": \"is\", \"value\": \"{{{{item.Owner}}}}\"}}]}}", hub.id)) catch &json.Nil
   clock := utc_clock(arena, MarchEnd)
   got := preview_matches(arena, eng, ws, spec, &clock, 10) catch { break Preview{} }
-  testing.expect(got.total == 1 && got.items.len == 1 && got.items[0].id == a.id && bytes.equal(got.items[0].title, "A"), "the page that matches")
+  testing.expect(got.total == 1 && got.items.len == 1 && got.items[0].id == a.id && got.items[0].title == "A", "the page that matches")
   testing.expect(got.templated == 1, "a row with a template is left out and counted")
   testing.expect(prop_of(arena, eng, a.id, "Status").len > 0 && noted_matches(arena, eng, 1).len == 0, "nothing changed")
 }
@@ -367,11 +366,11 @@ fn test_create_page_defaults_for_every_caller() {
   // A row of the collection (the server's POST /nodes, the MCP server and the CLI pass collection_block).
   row := create_page(arena, eng, NewPage{ workspace_id: ws, title: "Card", actor: "api", collection_block: blk.id }) catch { break MadePage{} }
   testing.expect(row.node.parent_id.valid && row.node.parent_id.value == host.id, "under the collection's page")
-  testing.expect(bytes.equal(prop_of(arena, eng, row.node.id, "_collection"), "board"), "tagged")
+  testing.expect(prop_of(arena, eng, row.node.id, "_collection") == "board", "tagged")
   models := list_node_models(arena, eng, row.node.id) catch []
-  testing.expect(models.len == 1 && bytes.equal(models[0], "task"), "the collection's model")
-  testing.expect(bytes.equal(row.node.view_mode, "canvas") && bytes.equal(row.node.body_md, EmptyCanvas), "its row view, a canvas with an empty diagram")
-  testing.expect(bytes.equal(prop_of(arena, eng, row.node.id, "Size"), "M") && prop_of(arena, eng, row.node.id, "_page_template").len == 0, "the default row template, without its markers")
+  testing.expect(models.len == 1 && models[0] == "task", "the collection's model")
+  testing.expect(row.node.view_mode == "canvas" && row.node.body_md == EmptyCanvas, "its row view, a canvas with an empty diagram")
+  testing.expect(prop_of(arena, eng, row.node.id, "Size") == "M" && prop_of(arena, eng, row.node.id, "_page_template").len == 0, "the default row template, without its markers")
   bare := create_page(arena, eng, NewPage{ workspace_id: ws, title: "Bare", actor: "web", collection_block: blk.id, template: -1 }) catch { break MadePage{} }
   testing.expect(prop_of(arena, eng, bare.node.id, "Size").len == 0, "template -1 (a form that chose none) skips the default")
 
@@ -379,10 +378,10 @@ fn test_create_page_defaults_for_every_caller() {
   auto := add_automation(arena, eng, ws, host.id, strings.format(arena, "{{\"version\": 2, \"name\": \"Add card\", \"trigger\": {{\"kind\": \"manual\"}}, \"steps\": [{{\"kind\": \"create_item\", \"title\": \"Auto card\", \"collectionBlock\": {}}}]}}", blk.id))
   def := parse_automation(arena, auto) catch { break AutomationDef{} }
   run := run_automation(arena, eng, &lock, RunRequest{ workspace_id: ws, def: def, trigger_kind: "manual" })
-  testing.expect(bytes.equal(run.status, "ok"), "create_item ran")
+  testing.expect(run.status == "ok", "create_item ran")
   for n in query_collection(arena, eng, CollectionQuery{ workspace_id: ws, scope: .Local, container_id: orm.some<i64>(host.id), limit: 50 }) catch [] {
-    if !bytes.equal(n.title, "Auto card") { continue }
-    testing.expect(bytes.equal(prop_of(arena, eng, n.id, "_collection"), "board") && bytes.equal(prop_of(arena, eng, n.id, "Size"), "M") && bytes.equal(n.view_mode, "canvas"), "an automation's row gets the same defaults")
+    if n.title != "Auto card" { continue }
+    testing.expect(prop_of(arena, eng, n.id, "_collection") == "board" && prop_of(arena, eng, n.id, "Size") == "M" && n.view_mode == "canvas", "an automation's row gets the same defaults")
   }
   // A collection tag names the collection too.
   by_tag := add_automation(arena, eng, ws, host.id, "{\"version\": 2, \"name\": \"By tag\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"title\": \"Tagged card\", \"collection\": \"board\"}]}")
@@ -392,16 +391,16 @@ fn test_create_page_defaults_for_every_caller() {
 
   // A collection page always gets its table; a template or own_blocks brings its own.
   col := create_page(arena, eng, NewPage{ workspace_id: ws, title: "Reading list", view: "collection", actor: "cli", table_model: "task", table_open_in: "side" }) catch { break MadePage{} }
-  testing.expect(col.blocks.len == 1 && bytes.equal(col.blocks[0].kind, "collection") && col.blocks[0].container_id == col.node.id, "a collection page gets its table")
-  testing.expect(bytes.equal(config_text(arena, col.blocks[0].config_dcf, "model"), "task") && bytes.equal(config_text(arena, col.blocks[0].config_dcf, "open_in"), "side"), "with the model and open mode asked for")
+  testing.expect(col.blocks.len == 1 && col.blocks[0].kind == "collection" && col.blocks[0].container_id == col.node.id, "a collection page gets its table")
+  testing.expect(config_text(arena, col.blocks[0].config_dcf, "model") == "task" && config_text(arena, col.blocks[0].config_dcf, "open_in") == "side", "with the model and open mode asked for")
   own := create_page(arena, eng, NewPage{ workspace_id: ws, title: "Copy", view: "collection", actor: "web", own_blocks: true }) catch { break MadePage{} }
   testing.expect(own.blocks.len == 0, "own_blocks: the caller copies the blocks")
   canvas := create_page(arena, eng, NewPage{ workspace_id: ws, title: "Sketch", view: "canvas", actor: "mcp" }) catch { break MadePage{} }
-  testing.expect(bytes.equal(canvas.node.body_md, EmptyCanvas), "a canvas starts with an empty diagram")
+  testing.expect(canvas.node.body_md == EmptyCanvas, "a canvas starts with an empty diagram")
 
   // A page from a template page copies its blocks.
   copy := create_page(arena, eng, NewPage{ workspace_id: ws, title: "", actor: "web", template: col.node.id }) catch { break MadePage{} }
-  testing.expect(bytes.equal(copy.node.title, "Reading list") && bytes.equal(copy.node.view_mode, "collection"), "the template's title and view")
+  testing.expect(copy.node.title == "Reading list" && copy.node.view_mode == "collection", "the template's title and view")
   testing.expect(copy.blocks.len == 1 && copy.blocks[0].container_id == copy.node.id, "its table, copied once")
 }
 
@@ -426,14 +425,14 @@ fn test_move_pages_into_and_out_of_collections() {
   into := move_pages(arena, eng, ws, [note.id], MoveTarget{ collection_block: local.id }, "web") catch { break MoveResult{} }
   moved := get_node(arena, eng, ws, note.id) catch { break Node{} }
   testing.expect(moved.parent_id.valid && moved.parent_id.value == home.id, "under the collection's page")
-  testing.expect(bytes.equal(prop_of(arena, eng, note.id, "_collection"), "tasks") && bytes.equal(prop_of(arena, eng, note.id, "status"), "todo"), "tagged, with the model's defaults")
+  testing.expect(prop_of(arena, eng, note.id, "_collection") == "tasks" && prop_of(arena, eng, note.id, "status") == "todo", "tagged, with the model's defaults")
   testing.expect(into.pages.len == 1 && into.pages[0].parent_id.valid && into.pages[0].parent_id.value == inbox.id && into.pages[0].props.len == 0, "the page as it was")
   testing.expect(into.step.stamp.len > 0 && into.step.blocks.len == 1 && into.step.blocks[0] == tile.id, "its tile went to Trash as one step")
 
   // Into a global collection: only tagged.
   _ = move_pages(arena, eng, ws, [note.id], MoveTarget{ collection_block: global.id }, "web") catch { break MoveResult{} }
   g := get_node(arena, eng, ws, note.id) catch { break Node{} }
-  testing.expect(g.parent_id.value == home.id && bytes.equal(prop_of(arena, eng, note.id, "_collection"), "all"), "a global collection only tags")
+  testing.expect(g.parent_id.value == home.id && prop_of(arena, eng, note.id, "_collection") == "all", "a global collection only tags")
 
   // Into an untagged collection: the key is cleared, never set empty.
   _ = move_pages(arena, eng, ws, [note.id], MoveTarget{ collection_block: untagged.id }, "web") catch { break MoveResult{} }
@@ -445,10 +444,10 @@ fn test_move_pages_into_and_out_of_collections() {
   _ = move_pages(arena, eng, ws, [note.id], MoveTarget{ collection_block: local.id }, "web") catch { break MoveResult{} }
   out := move_pages(arena, eng, ws, [note.id], MoveTarget{ page: home.id, tile: true }, "web") catch { break MoveResult{} }
   testing.expect(!has_key(arena, eng, note.id, "_collection"), "a page moved out leaves its collection")
-  testing.expect(out.made.len == 1 && config_int(out.made[0].config_dcf, "node_id") == note.id && bytes.equal(tile_display_of(arena, out.made[0].config_dcf), "card"), "a card tile on the page")
+  testing.expect(out.made.len == 1 && config_int(out.made[0].config_dcf, "node_id") == note.id && tile_display_of(arena, out.made[0].config_dcf) == "card", "a card tile on the page")
   if out.made.len == 1 {
     h := get_node(arena, eng, ws, home.id) catch { break Node{} }
-    testing.expect(bytes.ends_with(h.body_md, strings.format(arena, ":::trackr-embed {}:::\n", out.made[0].id)), "placed at the end of its text")
+    testing.expect(strings.ends_with(h.body_md, strings.format(arena, ":::trackr-embed {}:::\n", out.made[0].id)), "placed at the end of its text")
   }
 
   // A page cannot move inside itself.
@@ -461,7 +460,7 @@ fn test_move_pages_into_and_out_of_collections() {
 
 fn has_key(arena: *mem.Arena, eng: *const Engine, node_id: i64, key: str) bool {
   for p in list_props(arena, eng, node_id) catch [] {
-    if bytes.equal(p.key, key) { return true }
+    if p.key == key { return true }
   }
   return false
 }

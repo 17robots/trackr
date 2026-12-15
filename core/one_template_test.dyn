@@ -3,7 +3,6 @@
 // pages, the unread views table is gone, and version-1 automations are
 // version 2.
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/testing"
@@ -32,7 +31,7 @@ struct ScopedPageRow {
 }
 
 fn text_has(text: str, needle: str) bool {
-  _ = bytes.find(text, needle) catch { return false }
+  _ = strings.find(text, needle) catch { return false }
   return true
 }
 
@@ -42,7 +41,7 @@ fn stored_props(arena: *mem.Arena, eng: *const Engine, node_id: i64) []PropKeyRo
 
 fn stored_prop(rows: []const PropKeyRow, key: str) str {
   for r in rows {
-    if bytes.equal(r.key, key) { return r.val_text }
+    if r.key == key { return r.val_text }
   }
   return "<none>"
 }
@@ -75,9 +74,9 @@ fn test_row_templates_become_scoped_page_templates() {
   if !run_migration_8(arena, eng) { return }
 
   p := stored_props(arena, eng, row_tpl.id)
-  testing.expect(bytes.equal(stored_prop(p, "_page_template"), "true"), "a row template is a page template")
-  testing.expect(bytes.equal(stored_prop(p, "_template_collection"), "113"), "scoped to the collection it made rows for")
-  testing.expect(bytes.equal(stored_prop(p, "_collection_template"), "<none>"), "the old marker is gone")
+  testing.expect(stored_prop(p, "_page_template") == "true", "a row template is a page template")
+  testing.expect(stored_prop(p, "_template_collection") == "113", "scoped to the collection it made rows for")
+  testing.expect(stored_prop(p, "_collection_template") == "<none>", "the old marker is gone")
   testing.expect(is_template_page(arena, eng, row_tpl.id), "core counts it as a template")
   c := stored_props(arena, eng, cleared.id)
   testing.expect(c.len == 0, "an emptied marker leaves a plain page")
@@ -106,7 +105,7 @@ fn test_views_table_and_its_sync_entry_are_gone() {
   left := orm.query_sql<TableNameRow>(arena, &eng.db, "SELECT name FROM sqlite_master WHERE name = 'views'") catch []
   testing.expect(left.len == 0, "the views table is dropped")
   logged := orm.query_sql<LogTableRow>(arena, &eng.db, "SELECT tbl FROM sync_log UNION ALL SELECT tbl FROM sync_base") catch []
-  only_nodes := logged.len == 1 && bytes.equal(logged[0].tbl, "nodes")
+  only_nodes := logged.len == 1 && logged[0].tbl == "nodes"
   testing.expect(only_nodes, "changes logged for views are dropped; other changes stay")
 }
 
@@ -139,14 +138,14 @@ fn test_row_presets_become_template_pages() {
   testing.expect(pages.len == 2, "each named preset is a template page scoped to the collection")
   if pages.len != 2 { return }
   s := pages[0]
-  testing.expect(bytes.equal(s.title, "Session") && s.parent_id == host.id, "it lives under the collection's page with the preset's name")
-  testing.expect(bytes.equal(s.body_md, "# Agenda\n- ") && s.view_mode.len == 0, "it keeps the preset's body")
+  testing.expect(s.title == "Session" && s.parent_id == host.id, "it lives under the collection's page with the preset's name")
+  testing.expect(s.body_md == "# Agenda\n- " && s.view_mode.len == 0, "it keeps the preset's body")
   sp := stored_props(arena, eng, s.id)
-  testing.expect(bytes.equal(stored_prop(sp, "_page_template"), "true"), "it is a page template")
-  testing.expect(bytes.equal(stored_prop(sp, "type"), "session") && bytes.equal(stored_prop(sp, "campaign"), "[[Summer 2026]]"), "it has the preset's props")
-  testing.expect(bytes.equal(stored_prop(sp, "round"), "3") && bytes.equal(stored_prop(sp, "icon"), "◷"), "numbers and the icon come along")
-  testing.expect(bytes.equal(stored_prop(sp, "_collection"), "<none>"), "it is not a row of the collection")
-  testing.expect(bytes.equal(pages[1].view_mode, "canvas"), "a preset's view is the page's view")
+  testing.expect(stored_prop(sp, "_page_template") == "true", "it is a page template")
+  testing.expect(stored_prop(sp, "type") == "session" && stored_prop(sp, "campaign") == "[[Summer 2026]]", "it has the preset's props")
+  testing.expect(stored_prop(sp, "round") == "3" && stored_prop(sp, "icon") == "◷", "numbers and the icon come along")
+  testing.expect(stored_prop(sp, "_collection") == "<none>", "it is not a row of the collection")
+  testing.expect(pages[1].view_mode == "canvas", "a preset's view is the page's view")
 
   after := get_block(arena, eng, ws.id, col.id) catch { break ContainerBlock{} }
   testing.expect(!text_has(after.config_dcf, "item_templates_json"), "the presets are gone from the config")
@@ -154,7 +153,7 @@ fn test_row_presets_become_template_pages() {
   testing.expect(text_has(after.config_dcf, want_default), "the default template is the page its preset became")
   testing.expect(text_has(after.config_dcf, "open_in = center") && text_has(after.config_dcf, "collection_tag = col_s"), "other settings stay")
   o := get_block(arena, eng, ws.id, stale.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(o.config_dcf, "title = Other"), "a default naming a missing preset goes")
+  testing.expect(o.config_dcf == "title = Other", "a default naming a missing preset goes")
 
   // Once: a second run finds nothing to do.
   fold_row_presets(arena, eng) catch { testing.expect(false, "the second sweep failed") }
@@ -191,16 +190,16 @@ fn test_v1_automations_become_version_2() {
     testing.expect(false, "the upgraded block parses as version 2")
     return
   }
-  testing.expect(bytes.equal(def.name, "Kickoff") && !def.enabled && bytes.equal(def.trigger_kind, "prop_changed"), "name, enabled and trigger kind carry over")
+  testing.expect(def.name == "Kickoff" && !def.enabled && def.trigger_kind == "prop_changed", "name, enabled and trigger kind carry over")
   got := config_text(arena, after.config_dcf, "automation_json")
   want := strings.replace(arena, "{'version':2,'name':'Kickoff','description':'Upgraded: its block template is no longer applied; a step that updated every matching page was removed.','enabled':false,'trigger':{'kind':'prop_changed','model':'task','prop':'Status','to':'Done'},'inputs':[{'id':'who','label':'Who','type':'select','choices':['a','b','c'],'default':'a'},{'id':'x','label':'Field 2','type':'text'}],'steps':[{'kind':'create_item','title':'Room for {{item.title}}','body':'','props':{}},{'kind':'create_item','title':'New Page','body':'by {{steps.1.title}} in ','props':{'n':'5','who':'{{input.who}}','gone':''},'containerStep':1,'model':'task'},{'kind':'update_item','target':'item','props':{'Seen':'{{steps.2.id}}'}},{'kind':'send_webhook','preset':'generic','url':'https://x.test/h','headers':[],'body':'{\\'t\\':\\'{{item.title}}\\'}'},{'kind':'notify','message':'done {{steps.1.title}}'}]}", "'", "\"")
-  testing.expect(bytes.equal(got, want), "the steps, inputs and placeholders are version 2")
-  if !bytes.equal(got, want) {
+  testing.expect(got == want, "the steps, inputs and placeholders are version 2")
+  if got != want {
     testing.expect(false, got)
   }
-  testing.expect(bytes.equal(config_text(arena, after.config_dcf, "title"), "Kickoff"), "the block's title is the automation's name")
+  testing.expect(config_text(arena, after.config_dcf, "title") == "Kickoff", "the block's title is the automation's name")
   k := get_block(arena, eng, ws.id, kept.id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(k.config_dcf, kept_cfg), "a version-2 automation is left alone")
+  testing.expect(k.config_dcf == kept_cfg, "a version-2 automation is left alone")
   left := orm.query_sql<TableNameRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_automations'") catch []
   testing.expect(left.len == 0, "the sweep runs once")
 }

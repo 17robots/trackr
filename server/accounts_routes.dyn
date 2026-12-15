@@ -27,7 +27,6 @@
 //                                            (role: owner, editor or viewer)
 //   DELETE /api/v1/vaults/NAME/members/ID
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/container/array"
@@ -60,8 +59,8 @@ pub enforce_plans_flag: bool
 pub sso_only_flag: bool
 
 fn sso_only_effective(arena: *mem.Arena) bool {
-  env_sso := bytes.trim(process.environment_or(arena, "TRACKR_SSO_ONLY", ""))
-  if sso_only_flag || bytes.equal(env_sso, "1") || bytes.equal(env_sso, "true") { return true }
+  env_sso := strings.trim(process.environment_or(arena, "TRACKR_SSO_ONLY", ""))
+  if sso_only_flag || env_sso == "1" || env_sso == "true" { return true }
   if accounts == nil { return false }
   return core.sso_only_enabled(arena, accounts)
 }
@@ -114,7 +113,7 @@ fn request_user(arena: *mem.Arena, req: *const http.Request) core.User {
 fn make_setup_code(arena: *mem.Arena) str {
   raw: [5]u8
   random.fill(raw[..]) catch {}
-  code := hex.encode(arena, raw[..])
+  code := hex.encode_str(arena, raw[..])
   setup_code_len = code.len
   for i in 0..code.len {
     setup_code_buf[i] = code[i]
@@ -130,7 +129,7 @@ fn make_setup_code(arena: *mem.Arena) str {
 fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) bool !io.IoErr {
   vault_account = 0
   vault_access = ""
-  if bytes.equal(req.method, "OPTIONS") { return true }
+  if req.method == "OPTIONS" { return true }
   // Webhooks carry their own secret.
   if is_hook_path(sub) { return true }
   arena := evented.arena(res)
@@ -155,7 +154,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     // Single accounts_lock acquisition for user + role + active check.
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
-    if tok.len > 0 && !bytes.starts_with(bearer, core.TokenPrefix) {
+    if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
       user = core.token_user(arena, accounts, tok) catch core.User{}
     }
     if user.id != 0 {
@@ -170,7 +169,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
     return false
   }
-  if bytes.starts_with(bearer, core.TokenPrefix) {
+  if strings.starts_with(bearer, core.TokenPrefix) {
     try send_json(res, 401, "{\"error\":\"this device or token is not known here (it may have been removed)\"}")
     return false
   }
@@ -194,9 +193,9 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
 
 // A role as a string that outlives the request's arena.
 fn static_role(role: str) str {
-  if bytes.equal(role, "owner") { return "owner" }
-  if bytes.equal(role, "editor") { return "editor" }
-  if bytes.equal(role, "viewer") { return "viewer" }
+  if role == "owner" { return "owner" }
+  if role == "editor" { return "editor" }
+  if role == "viewer" { return "viewer" }
   return ""
 }
 
@@ -252,7 +251,7 @@ fn write_user(w: *json.Writer, u: core.User) {
   json.object_end(w)
 }
 
-fn encode_user(arena: *mem.Arena, u: core.User) []const u8 {
+fn encode_user(arena: *mem.Arena, u: core.User) str {
   w := json.writer(mem.push_bytes(arena, 512 + 6 * (u.username.len + u.created_at.len)))
   write_user(&w, u)
   return json.finish(&w) catch EncodeFailed
@@ -261,7 +260,7 @@ fn encode_user(arena: *mem.Arena, u: core.User) []const u8 {
 // --- Handlers ---
 
 fn body_json(arena: *mem.Arena, req: *const http.Request) *const json.Value {
-  return json.parse(arena, req.body) catch &json.Nil
+  return json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
 }
 
 fn body_bool(v: *const json.Value, key: str) bool {
@@ -287,15 +286,15 @@ fn send_session(res: *http.Response, arena: *mem.Arena, user: core.User, token: 
 
 fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
   body := body_json(arena, req)
-  code := bytes.trim(json.get<str>(body, "code") catch "")
-  username := bytes.trim(json.get<str>(body, "username") catch "")
+  code := strings.trim(json.get<str>(body, "code") catch "")
+  username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
   if accounts_active(arena) {
     try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
     return
   }
   // On this computer alone, no code is needed.
-  if exposed && (setup_code_len == 0 || !bytes.equal(code, setup_code_buf[..setup_code_len])) {
+  if exposed && (setup_code_len == 0 || code != #cast(str, setup_code_buf[..setup_code_len])) {
     time.sleep(500 * time.Millisecond)
     try send_json(res, 403, "{\"error\":\"that setup code is not right; it is printed where the server runs\"}")
     return
@@ -344,7 +343,7 @@ fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena
 
 fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
   body := body_json(arena, req)
-  username := bytes.trim(json.get<str>(body, "username") catch "")
+  username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
   pw_hash: str = ""
   {
@@ -417,9 +416,9 @@ fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Ar
     return
   }
   body := body_json(arena, req)
-  username := bytes.trim(json.get<str>(body, "username") catch "")
+  username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
-  code := bytes.trim(json.get<str>(body, "invite") catch "")
+  code := strings.trim(json.get<str>(body, "invite") catch "")
   if !core.valid_username(username) {
     try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -\"}")
     return
@@ -565,12 +564,12 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
     return
   }
   if rest.len == 0 {
-    if bytes.equal(req.method, "POST") {
+    if req.method == "POST" {
       body := body_json(arena, req)
-      vault := bytes.trim(json.get<str>(body, "vault") catch "")
-      role := bytes.trim(json.get<str>(body, "role") catch "editor")
-      org_slug := strings.ascii_lower(arena, bytes.trim(json.get<str>(body, "org_slug") catch ""))
-      invite_email := bytes.trim(json.get<str>(body, "email") catch "")
+      vault := strings.trim(json.get<str>(body, "vault") catch "")
+      role := strings.trim(json.get<str>(body, "role") catch "editor")
+      org_slug := strings.ascii_lower(arena, strings.trim(json.get<str>(body, "org_slug") catch ""))
+      invite_email := strings.trim(json.get<str>(body, "email") catch "")
       can_create := body_bool(body, "can_create_vaults")
       max_uses := json.get<i64>(body, "max_uses") catch 1
       if vault.len > 0 && find_vault(vault) == nil {
@@ -616,7 +615,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
       try send_json(res, 201, json.finish(&w) catch EncodeFailed)
       return
     }
-    if bytes.equal(req.method, "GET") {
+    if req.method == "GET" {
       sync.lock(&accounts_lock)
       allow_db := core.open_signup_enabled(arena, accounts)
       invites := core.list_invites(arena, accounts) catch []
@@ -639,7 +638,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
     return
   }
   // rest is "/CODE"
-  if rest.len > 1 && bytes.equal(req.method, "DELETE") {
+  if rest.len > 1 && req.method == "DELETE" {
     sync.lock(&accounts_lock)
     core.revoke_invite(arena, accounts, rest[1..]) catch {}
     sync.unlock(&accounts_lock)
@@ -654,7 +653,7 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, arena: 
     try send_json(res, 403, "{\"error\":\"only admins change server settings\"}")
     return
   }
-  if !bytes.equal(req.method, "PATCH") {
+  if req.method != "PATCH" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
@@ -729,8 +728,8 @@ fn write_account_plan(w: *json.Writer, p: core.AccountPlan) {
 }
 
 fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
-  stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
-  stripe_key := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
+  stripe_sec := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  stripe_key := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
   s3_cfg := core.load_backup_s3_config(arena)
   s3_on := core.relay_s3_enabled(&s3_cfg)
   email_on := email_delivery_enabled(arena)
@@ -792,19 +791,20 @@ fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoE
 }
 
 fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
-  stripe_sec := bytes.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  stripe_sec := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
   if stripe_sec.len == 0 {
     try send_json(res, 503, "{\"error\":\"stripe webhook secret is not configured\"}")
     return
   }
   sig := http.header(req.raw[..req.header_length], "Stripe-Signature") catch ""
   now := time.realtime_now().seconds
-  if !core.verify_stripe_signature(arena, stripe_sec, sig, req.body, now) {
+  body_str := http.request_body_str(req)
+  if !core.verify_stripe_signature(arena, stripe_sec, sig, body_str, now) {
     try send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
     return
   }
   sync.lock(&accounts_lock)
-  outcome := core.apply_cloud_stripe_webhook(arena, accounts, req.body) catch {
+  outcome := core.apply_cloud_stripe_webhook(arena, accounts, body_str) catch {
     sync.unlock(&accounts_lock)
     try send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
     return
@@ -846,7 +846,7 @@ fn handle_adopt_session(res: *http.Response, req: *const http.Request, arena: *m
   }
   t := bearer_token(req)
   user := core.User{}
-  if bytes.starts_with(t, core.SessionPrefix) {
+  if strings.starts_with(t, core.SessionPrefix) {
     sync.lock(&accounts_lock)
     user = core.token_user(arena, accounts, t) catch core.User{}
     sync.unlock(&accounts_lock)
@@ -862,9 +862,9 @@ fn handle_adopt_session(res: *http.Response, req: *const http.Request, arena: *m
 // Whether req's Origin is this server itself (or it has none: not a browser).
 fn same_origin(req: *const http.Request) bool {
   head := req.raw[..req.header_length]
-  origin := bytes.trim(http.header(head, "Origin") catch "")
+  origin := strings.trim(http.header(head, "Origin") catch "")
   if origin.len == 0 { return true }
-  host := bytes.trim(http.header(head, "Host") catch "")
+  host := strings.trim(http.header(head, "Host") catch "")
   authority := strip_scheme(origin)
   return host.len > 0 && ascii_equal_ci(authority, host)
 }
@@ -926,7 +926,7 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Ar
   cur_hash := core.session_hash(arena, cur_tok)
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  if bytes.equal(req.method, "DELETE") {
+  if req.method == "DELETE" {
     if rest.len > 1 && rest[0] == '/' {
       core.revoke_session_prefix(arena, accounts, user.id, rest[1..]) catch {
         try send_json(res, 404, "{\"error\":\"session not found\"}")
@@ -939,7 +939,7 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Ar
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
-  if !bytes.equal(req.method, "GET") {
+  if req.method != "GET" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
@@ -954,7 +954,7 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Ar
     json.object_begin(&w)
     json.field(&w, "id", id)
     json.field(&w, "created_at", s.created_at)
-    json.field(&w, "current", cur_hash.len > 0 && bytes.equal(s.hash, cur_hash))
+    json.field(&w, "current", cur_hash.len > 0 && s.hash == cur_hash)
     json.object_end(&w)
   }
   json.array_end(&w)
@@ -969,8 +969,8 @@ fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
   }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  if bytes.equal(req.method, "POST") {
-    name := bytes.trim(json.get<str>(body_json(arena, req), "name") catch "")
+  if req.method == "POST" {
+    name := strings.trim(json.get<str>(body_json(arena, req), "name") catch "")
     key := core.create_api_key(arena, accounts, user.id, name) catch {
       try send_json(res, 400, "{\"error\":\"give the key a name (up to 48 characters)\"}")
       return
@@ -979,8 +979,8 @@ fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
     core.record_audit(arena, accounts, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
     return
   }
-  if bytes.equal(req.method, "DELETE") {
-    name := bytes.trim(json.get<str>(body_json(arena, req), "name") catch "")
+  if req.method == "DELETE" {
+    name := strings.trim(json.get<str>(body_json(arena, req), "name") catch "")
     core.revoke_api_key(arena, accounts, user.id, name) catch {}
     core.record_audit(arena, accounts, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
@@ -1010,12 +1010,12 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
   if rest.len == 0 {
-    if bytes.equal(req.method, "POST") {
+    if req.method == "POST" {
       body := body_json(arena, req)
       created := core.create_user(
         arena,
         accounts,
-        bytes.trim(json.get<str>(body, "username") catch ""),
+        strings.trim(json.get<str>(body, "username") catch ""),
         json.get<str>(body, "password") catch "",
         body_bool(body, "is_admin"),
         body_bool(body, "can_create_vaults"),
@@ -1058,14 +1058,14 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     return
   }
   tail := seg[end..]
-  if bytes.equal(tail, "/plan") && bytes.equal(req.method, "PATCH") {
+  if tail == "/plan" && req.method == "PATCH" {
     body := body_json(arena, req)
-    plan_id := bytes.trim(json.get<str>(body, "plan") catch "free")
+    plan_id := strings.trim(json.get<str>(body, "plan") catch "free")
     seats := json.get<i64>(body, "seats") catch 1
     quota_ov := json.get<i64>(body, "quota_bytes") catch 0
     vaults_ov := json.get<i64>(body, "max_vaults") catch -1
     members_ov := json.get<i64>(body, "max_members") catch -1
-    b_email := bytes.trim(json.get<str>(body, "billing_email") catch "")
+    b_email := strings.trim(json.get<str>(body, "billing_email") catch "")
     updated := core.set_account_plan(
       arena,
       accounts,
@@ -1088,13 +1088,13 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
-  if bytes.equal(tail, "/reset-link") && bytes.equal(req.method, "POST") {
+  if tail == "/reset-link" && req.method == "POST" {
     sync.unlock(&accounts_lock)
     try handle_admin_user_reset_link(res, req, arena, user, target.id)
     sync.lock(&accounts_lock)
     return
   }
-  if bytes.equal(tail, "/password") && bytes.equal(req.method, "POST") {
+  if tail == "/password" && req.method == "POST" {
     core.set_password(arena, accounts, target.id, json.get<str>(body_json(arena, req), "password") catch "") catch {
       try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
       return
@@ -1103,7 +1103,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
-  if tail.len == 0 && bytes.equal(req.method, "PATCH") {
+  if tail.len == 0 && req.method == "PATCH" {
     body := body_json(arena, req)
     admin := json.get<bool>(body, "is_admin") catch target.is_admin != 0
     create := json.get<bool>(body, "can_create_vaults") catch target.can_create_vaults != 0
@@ -1117,7 +1117,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     try send_json(res, 200, encode_user(arena, core.user_by_id(arena, accounts, target.id) catch target))
     return
   }
-  if tail.len == 0 && bytes.equal(req.method, "DELETE") {
+  if tail.len == 0 && req.method == "DELETE" {
     core.delete_user(arena, accounts, target.id) catch {
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
@@ -1136,14 +1136,14 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
   }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  is_owner := bytes.equal(core.vault_role(arena, accounts, vault, user.id), "owner")
+  is_owner := core.vault_role(arena, accounts, vault, user.id) == "owner"
   if user.is_admin == 0 && !is_owner {
     try send_json(res, 403, "{\"error\":\"only the vault's owners and admins manage its members\"}")
     return
   }
-  if rest.len == 0 && bytes.equal(req.method, "PUT") {
+  if rest.len == 0 && req.method == "PUT" {
     body := body_json(arena, req)
-    who := core.user_by_name(arena, accounts, bytes.trim(json.get<str>(body, "username") catch "")) catch {
+    who := core.user_by_name(arena, accounts, strings.trim(json.get<str>(body, "username") catch "")) catch {
       try send_json(res, 404, "{\"error\":\"no account with that username\"}")
       return
     }
@@ -1170,7 +1170,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
         return
       }
     }
-    if bytes.equal(existing_role, "owner") && !bytes.equal(role, "owner") && core.owner_count(arena, accounts, vault) <= 1 {
+    if existing_role == "owner" && role != "owner" && core.owner_count(arena, accounts, vault) <= 1 {
       try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
       return
     }
@@ -1179,15 +1179,15 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
       return
     }
     core.record_audit(arena, accounts, user.id, user.username, "vault.member_set", vault, strings.format(arena, "{} -> {}", who.username, role), request_client_ip(req))
-  } else if rest.len > 1 && bytes.equal(req.method, "DELETE") {
+  } else if rest.len > 1 && req.method == "DELETE" {
     id := parse.value<i64>(rest[1..]) catch 0
-    if bytes.equal(core.vault_role(arena, accounts, vault, id), "owner") && core.owner_count(arena, accounts, vault) <= 1 {
+    if core.vault_role(arena, accounts, vault, id) == "owner" && core.owner_count(arena, accounts, vault) <= 1 {
       try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
       return
     }
     core.remove_member(arena, accounts, vault, id) catch {}
     core.record_audit(arena, accounts, user.id, user.username, "vault.member_removed", vault, strings.format(arena, "user_id={}", id), request_client_ip(req))
-  } else if !bytes.equal(req.method, "GET") {
+  } else if req.method != "GET" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
@@ -1212,134 +1212,134 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
 fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
   path := req.path
   if accounts == nil { return false }
-  if bytes.equal(path, "/api/v1/setup") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/setup" && req.method == "POST" {
     try handle_setup(res, req, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/login") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/login" && req.method == "POST" {
     try handle_account_login(res, req, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/register") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/register" && req.method == "POST" {
     try handle_register(res, req, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/logout") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/logout" && req.method == "POST" {
     try handle_account_logout(res, req, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/session") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/session" && req.method == "POST" {
     try handle_adopt_session(res, req, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/providers") && bytes.equal(req.method, "GET") {
+  if path == "/api/v1/auth/providers" && req.method == "GET" {
     try handle_public_auth_providers(res, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/forgot-password") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/forgot-password" && req.method == "POST" {
     try handle_forgot_password(res, req, arena)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/reset-password") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/reset-password" && req.method == "POST" {
     try handle_reset_password(res, req, arena)
     return true
   }
-  if bytes.starts_with(path, "/api/v1/auth/oauth/") && bytes.equal(req.method, "GET") {
+  if strings.starts_with(path, "/api/v1/auth/oauth/") && req.method == "GET" {
     oauth_rest := path[19..]
-    slash := bytes.find_byte(oauth_rest, '/') catch oauth_rest.len
+    slash := strings.find_byte(oauth_rest, '/') catch oauth_rest.len
     if slash > 0 && slash < oauth_rest.len {
       prov_id := oauth_rest[..slash]
       action := oauth_rest[slash..]
-      if bytes.equal(action, "/start") {
+      if action == "/start" {
         try handle_oauth_start(res, req, arena, prov_id)
         return true
       }
-      if bytes.equal(action, "/callback") {
+      if action == "/callback" {
         try handle_oauth_callback(res, req, arena, prov_id)
         return true
       }
     }
   }
-  if bytes.equal(path, "/api/v1/webhooks/stripe") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/webhooks/stripe" && req.method == "POST" {
     try handle_cloud_stripe_webhook(res, req, arena)
     return true
   }
-  signed_in := bytes.starts_with(path, "/api/v1/auth/") || bytes.starts_with(path, "/api/v1/users") ||
-    bytes.equal(path, "/api/v1/invites") || bytes.starts_with(path, "/api/v1/invites/") ||
-    bytes.equal(path, "/api/v1/server/settings") || bytes.equal(path, "/api/v1/server/backup-offbox") ||
-    bytes.equal(path, "/api/v1/server/auth-providers") || bytes.starts_with(path, "/api/v1/server/auth-providers/") ||
-    bytes.equal(path, "/api/v1/plans") ||
-    bytes.equal(path, "/api/v1/billing/checkout") || bytes.equal(path, "/api/v1/billing/portal") ||
-    bytes.equal(path, "/api/v1/orgs") || bytes.starts_with(path, "/api/v1/orgs/") ||
-    bytes.equal(path, "/api/v1/audit") || bytes.starts_with(path, "/api/v1/audit/") ||
-    (bytes.starts_with(path, "/api/v1/vaults/") && bytes.contains(path, "/members"))
+  signed_in := strings.starts_with(path, "/api/v1/auth/") || strings.starts_with(path, "/api/v1/users") ||
+    path == "/api/v1/invites" || strings.starts_with(path, "/api/v1/invites/") ||
+    path == "/api/v1/server/settings" || path == "/api/v1/server/backup-offbox" ||
+    path == "/api/v1/server/auth-providers" || strings.starts_with(path, "/api/v1/server/auth-providers/") ||
+    path == "/api/v1/plans" ||
+    path == "/api/v1/billing/checkout" || path == "/api/v1/billing/portal" ||
+    path == "/api/v1/orgs" || strings.starts_with(path, "/api/v1/orgs/") ||
+    path == "/api/v1/audit" || strings.starts_with(path, "/api/v1/audit/") ||
+    (strings.starts_with(path, "/api/v1/vaults/") && strings.contains(path, "/members"))
   if !signed_in { return false }
   user := request_user(arena, req)
   if user.id == 0 {
     try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/me") {
+  if path == "/api/v1/auth/me" {
     try handle_me(res, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/password") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/auth/password" && req.method == "POST" {
     try handle_change_password(res, req, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/email") && bytes.equal(req.method, "PATCH") {
+  if path == "/api/v1/auth/email" && req.method == "PATCH" {
     try handle_update_account_email(res, req, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/keys") {
+  if path == "/api/v1/auth/keys" {
     try handle_keys(res, req, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/sessions") || bytes.starts_with(path, "/api/v1/auth/sessions/") {
+  if path == "/api/v1/auth/sessions" || strings.starts_with(path, "/api/v1/auth/sessions/") {
     try handle_sessions(res, req, arena, user, path[21..])
     return true
   }
-  if bytes.equal(path, "/api/v1/auth/identities") || bytes.starts_with(path, "/api/v1/auth/identities/") {
+  if path == "/api/v1/auth/identities" || strings.starts_with(path, "/api/v1/auth/identities/") {
     try handle_user_identities(res, req, arena, user, path[23..])
     return true
   }
-  if bytes.equal(path, "/api/v1/server/auth-providers") || bytes.starts_with(path, "/api/v1/server/auth-providers/") {
+  if path == "/api/v1/server/auth-providers" || strings.starts_with(path, "/api/v1/server/auth-providers/") {
     try handle_admin_auth_providers(res, req, arena, user, path[29..])
     return true
   }
-  if bytes.equal(path, "/api/v1/users") || bytes.starts_with(path, "/api/v1/users/") {
+  if path == "/api/v1/users" || strings.starts_with(path, "/api/v1/users/") {
     try handle_users(res, req, arena, user, path[13..])
     return true
   }
-  if bytes.equal(path, "/api/v1/invites") || bytes.starts_with(path, "/api/v1/invites/") {
+  if path == "/api/v1/invites" || strings.starts_with(path, "/api/v1/invites/") {
     try handle_invites(res, req, arena, user, path[15..])
     return true
   }
-  if bytes.equal(path, "/api/v1/server/settings") {
+  if path == "/api/v1/server/settings" {
     try handle_server_settings(res, req, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/plans") && bytes.equal(req.method, "GET") {
+  if path == "/api/v1/plans" && req.method == "GET" {
     try handle_plans(res, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/billing/checkout") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/billing/checkout" && req.method == "POST" {
     try handle_billing_checkout(res, req, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/billing/portal") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/billing/portal" && req.method == "POST" {
     try handle_billing_portal(res, req, arena, user)
     return true
   }
-  if bytes.equal(path, "/api/v1/orgs") || bytes.starts_with(path, "/api/v1/orgs/") {
+  if path == "/api/v1/orgs" || strings.starts_with(path, "/api/v1/orgs/") {
     try handle_orgs(res, req, arena, user, path[12..])
     return true
   }
-  if bytes.equal(path, "/api/v1/audit") || bytes.starts_with(path, "/api/v1/audit/") {
+  if path == "/api/v1/audit" || strings.starts_with(path, "/api/v1/audit/") {
     try handle_audit(res, req, arena, user, path[13..])
     return true
   }
-  if bytes.equal(path, "/api/v1/server/backup-offbox") && bytes.equal(req.method, "POST") {
+  if path == "/api/v1/server/backup-offbox" && req.method == "POST" {
     try handle_offbox_backup_all(res, arena, user)
     return true
   }
@@ -1348,7 +1348,7 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   end: usize = 0
   for end < rest.len && rest[end] != '/' { end += 1 }
   tail := rest[end..]
-  if bytes.starts_with(tail, "/members") {
+  if strings.starts_with(tail, "/members") {
     try handle_members(res, req, arena, user, rest[..end], tail[8..])
     return true
   }

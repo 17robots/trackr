@@ -1,7 +1,6 @@
 // Reflection-backed row scanning, struct field extraction, and DDL type mapping
 // over Dyn's builtin #typeof(T) and core/reflect.
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use reflect "core/reflect"
@@ -24,8 +23,8 @@ fn type_info_for(type_id: u64) TypeInfo {
 // { value: T, valid: bool }.
 fn is_null_wrapper(info: TypeInfo) bool {
   if info.kind != .Struct || info.fields.len != 2 { return false }
-  return bytes.equal(info.fields[0].name, "value") &&
-    bytes.equal(info.fields[1].name, "valid") &&
+  return #cast(str, info.fields[0].name) == "value" &&
+    #cast(str, info.fields[1].name) == "valid" &&
     info.fields[1].type_id == #typeof(bool).id
 }
 
@@ -71,12 +70,12 @@ fn append_type_columns(
             append_ident(b, dialect, tbl)
             strings.push_byte(b, '.')
           }
-          append_ident(b, dialect, leaf.name)
+          append_ident(b, dialect, #cast(str, leaf.name))
           written.* += 1
         }
       } else {
         if written.* != 0 { strings.push(b, ", ") }
-        append_ident(b, dialect, member.name)
+        append_ident(b, dialect, #cast(str, member.name))
         written.* += 1
       }
     }
@@ -91,7 +90,7 @@ fn append_type_columns(
       append_ident(b, dialect, tbl)
       strings.push_byte(b, '.')
     }
-    append_ident(b, dialect, member.name)
+    append_ident(b, dialect, #cast(str, member.name))
     written.* += 1
   }
 }
@@ -105,7 +104,7 @@ fn value_as_i64(v: Value) i64!io.IoErr {
     }
     .Float(x) => { return #cast(i64, x) }
     .Text(s) => {
-      n := parse.value<i64>(bytes.trim(s)) catch { fail .InvalidInput }
+      n := parse.value<i64>(strings.trim(s)) catch { fail .InvalidInput }
       return n
     }
     .Null => { return 0 }
@@ -118,7 +117,7 @@ fn value_as_f64(v: Value) f64!io.IoErr {
     .Float(x) => { return x }
     .Int(x) => { return #cast(f64, x) }
     .Text(s) => {
-      n := parse.value<f64>(bytes.trim(s)) catch { fail .InvalidInput }
+      n := parse.value<f64>(strings.trim(s)) catch { fail .InvalidInput }
       return n
     }
     .Null => { return 0.0 }
@@ -131,11 +130,11 @@ fn value_as_bool(v: Value) bool!io.IoErr {
     .Bool(x) => { return x }
     .Int(x) => { return x != 0 }
     .Text(s) => {
-      t := bytes.trim(s)
-      if bytes.equal(t, "1") || bytes.equal(t, "t") || bytes.equal(t, "true") || bytes.equal(t, "TRUE") {
+      t := strings.trim(s)
+      if t == "1" || t == "t" || t == "true" || t == "TRUE" {
         return true
       }
-      if bytes.equal(t, "0") || bytes.equal(t, "f") || bytes.equal(t, "false") || bytes.equal(t, "FALSE") {
+      if t == "0" || t == "f" || t == "false" || t == "FALSE" {
         return false
       }
       fail .InvalidInput
@@ -148,7 +147,7 @@ fn value_as_bool(v: Value) bool!io.IoErr {
 fn value_as_text(arena: *mem.Arena, v: Value) str!io.IoErr {
   case v {
     .Text(s) => { return s }
-    .Blob(b) => { return b }
+    .Blob(b) => { return #cast(str, b) }
     .Int(x) => { return strings.format(arena, "{}", x) }
     .Float(x) => { return strings.format(arena, "{}", x) }
     .Bool(x) => {
@@ -193,8 +192,10 @@ fn write_scalar(arena: *mem.Arena, at: usize, type_id: u64, v: Value) !io.IoErr 
     #cast(*f32, at).* = #cast(f32, try value_as_f64(v))
   } else if type_id == #typeof(bool).id {
     #cast(*bool, at).* = try value_as_bool(v)
+  } else if type_id == #typeof(str).id {
+    #cast(*str, at).* = try value_as_text(arena, v)
   } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
-    #cast(*[]const u8, at).* = try value_as_text(arena, v)
+    #cast(*[]const u8, at).* = #cast([]const u8, try value_as_text(arena, v))
   } else {
     info := type_info_for(type_id)
     if info.underlying_id != 0 {
@@ -207,7 +208,7 @@ fn write_scalar(arena: *mem.Arena, at: usize, type_id: u64, v: Value) !io.IoErr 
       case v {
         .Text(name) => {
           for variant in info.variants {
-            if bytes.equal(variant.name, name) {
+            if #cast(str, variant.name) == name {
               tag = variant.value
               matched = true
               break
@@ -329,8 +330,10 @@ fn read_scalar(at: usize, type_id: u64) Value {
     return .Float(#cast(*const f32, at).*)
   } else if type_id == #typeof(bool).id {
     return .Bool(#cast(*const bool, at).*)
+  } else if type_id == #typeof(str).id {
+    return .Text(#cast(*const str, at).*)
   } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
-    return .Text(#cast(*const []const u8, at).*)
+    return .Text(#cast(str, #cast(*const []const u8, at).*))
   }
   info := type_info_for(type_id)
   if info.underlying_id != 0 {
@@ -353,7 +356,7 @@ fn read_scalar(at: usize, type_id: u64) Value {
       tag = #cast(*const u64, at).*
     }
     for variant in info.variants {
-      if variant.value == tag { return .Text(variant.name) }
+      if variant.value == tag { return .Text(#cast(str, variant.name)) }
     }
     return .Int(#cast(i64, tag))
   }
@@ -366,7 +369,7 @@ fn read_i64_field<T>(value: *const T, field_name: str) i64!io.IoErr {
   info := #typeof(T)
   base := #cast(usize, value)
   for member in info.fields {
-    if bytes.equal(member.name, field_name) {
+    if #cast(str, member.name) == field_name {
       v := read_scalar(base + #cast(usize, member.value), member.type_id)
       return try value_as_i64(v)
     }
@@ -401,7 +404,7 @@ fn sql_type_for(dialect: Dialect, type_id: u64) str {
     if dialect == .Sqlite { return "INTEGER" }
     return "BOOLEAN"
   }
-  if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id || info.kind == .Enum {
+  if type_id == #typeof(str).id || type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id || info.kind == .Enum {
     if dialect == .Mysql { return "VARCHAR(255)" }
     return "TEXT"
   }
@@ -420,8 +423,9 @@ fn extract_insert_fields<T>(
   info := #typeof(T)
   base := #cast(usize, value)
   for member in info.fields {
+    name := #cast(str, member.name)
     v := read_scalar(base + #cast(usize, member.value), member.type_id)
-    if skip_zero_id && bytes.equal(member.name, "id") {
+    if skip_zero_id && name == "id" {
       case v {
         .Int(n) => {
           if n == 0 { continue }
@@ -429,7 +433,7 @@ fn extract_insert_fields<T>(
         _ => {}
       }
     }
-    array.push(names_out, member.name)
+    array.push(names_out, name)
     array.push(values_out, v)
   }
   _ = arena

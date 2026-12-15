@@ -7,7 +7,6 @@
 // unify.dyn did it for blocks older vaults showed as their own page
 // (`display = page`).
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use "heap/mem"
@@ -20,19 +19,19 @@ fn drop_display(arena: *mem.Arena, config_dcf: str) str {
   b := strings.make_builder(arena, config_dcf.len)
   rest := config_dcf
   for rest.len > 0 {
-    end := bytes.find_byte(rest, '\n') catch rest.len
+    end := strings.find_byte(rest, '\n') catch rest.len
     line := rest[..end]
     if end < rest.len {
       rest = rest[end + 1..]
     } else {
       rest = rest[rest.len..]
     }
-    key := bytes.trim(line)
-    if bytes.starts_with(key, "display ") || bytes.starts_with(key, "display=") { continue }
-    if strings.bytes(&b).len > 0 { strings.push_byte(&b, '\n') }
+    key := strings.trim(line)
+    if strings.starts_with(key, "display ") || strings.starts_with(key, "display=") { continue }
+    if strings.text(&b).len > 0 { strings.push_byte(&b, '\n') }
     strings.push(&b, line)
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // Turns one `display = page` collection block into a collection page and
@@ -43,7 +42,7 @@ fn drop_display(arena: *mem.Arena, config_dcf: str) str {
 pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i64, block_id: i64, actor: str) Node!io.IoErr {
   clear_last_error(eng)
   blk := try get_block(arena, eng, workspace_id, block_id)
-  if !bytes.equal(blk.kind, "collection") {
+  if blk.kind != "collection" {
     set_last_error(eng, "only collection blocks can become pages")
     fail .InvalidInput
   }
@@ -52,13 +51,13 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
     fail .InvalidInput
   }
   scope := dcf.text(dcf.get(cfg, "scope"))
-  tag := bytes.trim(dcf.text(dcf.get(cfg, "collection_tag")))
-  local := scope.len == 0 || bytes.equal(scope, "local")
-  if !local && !bytes.equal(scope, "global") {
+  tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
+  local := scope.len == 0 || scope == "local"
+  if !local && scope != "global" {
     set_last_error(eng, "this collection reads rows from more than one page")
     fail .InvalidInput
   }
-  if bytes.trim(dcf.text(dcf.get(cfg, "source_collections"))).len > 0 || bytes.trim(dcf.text(dcf.get(cfg, "source_containers"))).len > 0 {
+  if strings.trim(dcf.text(dcf.get(cfg, "source_collections"))).len > 0 || strings.trim(dcf.text(dcf.get(cfg, "source_containers"))).len > 0 {
     set_last_error(eng, "this collection reads rows from other places")
     fail .InvalidInput
   }
@@ -66,7 +65,7 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
     set_last_error(eng, "this collection has no tag to tell its rows apart")
     fail .InvalidInput
   }
-  title := bytes.trim(dcf.text(dcf.get(cfg, "title")))
+  title := strings.trim(dcf.text(dcf.get(cfg, "title")))
   if title.len == 0 { title = "Collection" }
   host := blk.container_id
   now := now_iso(arena)
@@ -134,7 +133,7 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
   // The tile takes the block's place in the host's body (a canvas keeps its
   // diagram there, so it is left alone).
   host_node := try get_node(arena, eng, workspace_id, host)
-  if !bytes.equal(host_node.view_mode, "canvas") {
+  if host_node.view_mode != "canvas" {
     _ = try orm.exec_sql(
       arena,
       &eng.db,

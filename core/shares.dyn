@@ -1,7 +1,7 @@
 // Public read-only page share links: one random token per shared page,
 // resolved without authentication via GET /s/:token (or /v/<vault>/s/:token).
 
-use "core/bytes"
+use "heap/strings"
 use "core/io"
 use "heap/encoding/hex"
 use "heap/mem"
@@ -31,7 +31,7 @@ pub fn ensure_share_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
 fn random_share_token(arena: *mem.Arena) str!io.IoErr {
   raw: [16]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode(arena, raw[..])
+  return hex.encode_str(arena, raw[..])
 }
 
 pub fn get_page_share(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, node_id: i64) PageShare!io.IoErr {
@@ -90,7 +90,7 @@ pub fn revoke_page_share(arena: *mem.Arena, eng: *Engine, workspace_id: i64, nod
 }
 
 pub fn resolve_page_share(arena: *mem.Arena, eng: *const Engine, token: str) Node!io.IoErr {
-  t := bytes.trim(token)
+  t := strings.trim(token)
   if t.len < 8 || t.len > 128 { fail .NotFound }
   rows := try orm.query_sql<PageShare>(
     arena,

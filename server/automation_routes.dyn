@@ -1,7 +1,6 @@
 // Automation HTTP routes and the background worker that runs event and
 // schedule triggers. The engine itself lives in core/automations.dyn.
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use json "heap/encoding/json"
@@ -40,13 +39,13 @@ fn run_size(run: *const core.AutomationRun) usize {
   return run.automation_name.len * 2 + run.summary.len * 2 + run.steps_json.len + 512
 }
 
-fn encode_run(arena: *mem.Arena, run: *const core.AutomationRun) []const u8 {
+fn encode_run(arena: *mem.Arena, run: *const core.AutomationRun) str {
   w := json.writer(mem.push_bytes(arena, run_size(run)))
   write_run(&w, run)
   return json.finish(&w) catch "{}"
 }
 
-fn encode_runs(arena: *mem.Arena, runs: []const core.AutomationRun) []const u8 {
+fn encode_runs(arena: *mem.Arena, runs: []const core.AutomationRun) str {
   size: usize = 64
   for r in runs { size += run_size(&r) }
   w := json.writer(mem.push_bytes(arena, size))
@@ -75,7 +74,7 @@ fn missing_input(arena: *mem.Arena, def: *const core.AutomationDef, inputs: *con
     spec := json.at(def.inputs, i)
     if !(json.get<bool>(spec, "required") catch false) { continue }
     id := json.get<str>(spec, "id") catch ""
-    if bytes.trim(core.json_value_text(arena, json.object_get(inputs, id))).len == 0 {
+    if strings.trim(core.json_value_text(arena, json.object_get(inputs, id))).len == 0 {
       label := json.get<str>(spec, "label") catch id
       if label.len == 0 { return id }
       return label
@@ -117,7 +116,7 @@ fn respond_run(res: *http.Response, arena: *mem.Arena, app: *ServerApp, ws_id: i
 
 // The token a caller sent: X-Trackr-Token header, ?token= query, or a "token" body field.
 fn sent_token(arena: *mem.Arena, req: *const http.Request, body: *const json.Value) str {
-  sent := bytes.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
+  sent := strings.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
   if sent.len == 0 {
     qbuf := mem.push_bytes(arena, 256)
     sent = http.query_or(req, "token", qbuf, "") catch ""
@@ -152,7 +151,7 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
     try send_json(res, 400, encode_error(arena, "invalid automation id"))
     return
   }
-  body := json.parse(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   def := load_automation(app, arena, ws_id, id) catch {
     try send_json(res, 404, encode_error(arena, "automation not found (or not yet upgraded)"))
     return
@@ -163,7 +162,7 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
   }
   item_id := json.get<i64>(body, "item_id") catch 0
   trigger := "manual"
-  if bytes.equal(def.trigger_kind, "form") { trigger = "form" }
+  if def.trigger_kind == "form" { trigger = "form" }
   try respond_run(res, arena, app, ws_id, def, trigger, item_id, json.object_get(body, "inputs"))
 }
 
@@ -190,11 +189,11 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
     try send_json(res, 404, encode_error(arena, "automation not found"))
     return
   }
-  if !bytes.equal(def.trigger_kind, "webhook") && !bytes.equal(def.trigger_kind, "form") {
+  if def.trigger_kind != "webhook" && def.trigger_kind != "form" {
     try send_json(res, 404, encode_error(arena, "this automation does not accept webhooks"))
     return
   }
-  body := json.parse(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   if !token_ok(arena, app, req, body, ws_id, &def) {
     try send_json(res, 401, encode_error(arena, "missing or wrong token"))
     return
@@ -283,7 +282,7 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
     try send_json(res, 400, encode_error(arena, "secret names use letters, digits, _ - and ."))
     return
   }
-  body := json.parse(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
   value := json.get<str>(body, "value") catch ""
   if value.len == 0 || value.len > 8192 {
     try send_json(res, 400, encode_error(arena, "value is required"))
@@ -338,7 +337,7 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  body := json.parse(arena, req.body) catch {
+  body := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -378,7 +377,7 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
 // check them at once. TRACKR_AUTOMATION_TICK sets it (tests use 1).
 fn match_tick_seconds(arena: *mem.Arena) i64 {
   raw := process.environment_or(arena, "TRACKR_AUTOMATION_TICK", "")
-  n := parse.value<i64>(bytes.trim(raw)) catch 60
+  n := parse.value<i64>(strings.trim(raw)) catch 60
   if n < 1 { return 60 }
   return n
 }
@@ -395,8 +394,8 @@ struct MirrorSlot {
 fn mirror_git_auto_enabled(arena: *mem.Arena, settings_dcf: str) bool {
   if settings_dcf.len == 0 { return false }
   root := dcf.parse_value(arena, settings_dcf) catch { return false }
-  raw := bytes.trim(dcf.text(dcf.get(root, "mirror_git_auto")))
-  return bytes.equal(raw, "true") || bytes.equal(raw, "1")
+  raw := strings.trim(dcf.text(dcf.get(root, "mirror_git_auto")))
+  return raw == "true" || raw == "1"
 }
 
 fn maybe_git_commit_mirror(arena: *mem.Arena, dir: str, slot: *MirrorSlot, now: i64) {
@@ -404,14 +403,14 @@ fn maybe_git_commit_mirror(arena: *mem.Arena, dir: str, slot: *MirrorSlot, now: 
   git_dir := strings.format(arena, "{}/.git", dir)
   if !fs.exists(git_dir) { return }
   git_bin := process.find_executable(arena, "git") catch { return }
-  stage_argv: [4][]const u8 = ["-C", dir, "add", "-A"]
+  stage_argv: [4]str = ["-C", dir, "add", "-A"]
   _ = process.capture(arena, git_bin, stage_argv[..], process.Options{}, process.CaptureOptions{
     timeout: 5 * time.Second,
     output_limit: 8 * mem.KiB,
     error_limit: 8 * mem.KiB,
   }) catch { return }
   slot.git_last_commit = now
-  commit_argv: [5][]const u8 = ["-C", dir, "commit", "-m", "Trackr sync"]
+  commit_argv: [5]str = ["-C", dir, "commit", "-m", "Trackr sync"]
   _ = process.capture(arena, git_bin, commit_argv[..], process.Options{}, process.CaptureOptions{
     timeout: 5 * time.Second,
     output_limit: 8 * mem.KiB,
@@ -422,7 +421,7 @@ fn maybe_git_commit_mirror(arena: *mem.Arena, dir: str, slot: *MirrorSlot, now: 
 fn hash_mirror_path(s: str) u64 {
   h: u64 = 2166136261
   for i in 0..s.len {
-    h ^= #cast(u64, s[i])
+    h ^= s[i]
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   if h == 0 { return 1 }
@@ -432,14 +431,14 @@ fn hash_mirror_path(s: str) u64 {
 fn resolve_mirror_dir(arena: *mem.Arena, settings_dcf: str) str {
   if settings_dcf.len == 0 { return "" }
   root := dcf.parse_value(arena, settings_dcf) catch { return "" }
-  raw := bytes.trim(dcf.text(dcf.get(root, "mirror_dir")))
+  raw := strings.trim(dcf.text(dcf.get(root, "mirror_dir")))
   if raw.len == 0 { return "" }
   // Reject relative parent traversals and root-only paths.
-  if bytes.contains(raw, "..") { return "" }
-  home := bytes.trim(process.environment_or(arena, "HOME", ""))
+  if strings.contains(raw, "..") { return "" }
+  home := strings.trim(process.environment_or(arena, "HOME", ""))
   resolved := raw
-  if bytes.equal(raw, "~") { return "" }
-  if bytes.starts_with(raw, "~/") {
+  if raw == "~" { return "" }
+  if strings.starts_with(raw, "~/") {
     if home.len == 0 { return "" }
     resolved = strings.format(arena, "{}{}", home, raw[1..])
   }
@@ -447,8 +446,8 @@ fn resolve_mirror_dir(arena: *mem.Arena, settings_dcf: str) str {
   for resolved.len > 1 && resolved[resolved.len - 1] == '/' {
     resolved = resolved[..resolved.len - 1]
   }
-  if resolved.len <= 1 || bytes.equal(resolved, "/") { return "" }
-  if home.len > 0 && bytes.equal(resolved, home) { return "" }
+  if resolved.len <= 1 || resolved == "/" { return "" }
+  if home.len > 0 && resolved == home { return "" }
   return resolved
 }
 

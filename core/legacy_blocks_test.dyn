@@ -3,7 +3,6 @@
 // document reports stay, and a block an earlier upgrade replaced is only
 // removed; a page tile that kept its own text gets a page.
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/testing"
@@ -32,7 +31,7 @@ fn button_to(arena: *mem.Arena, eng: *Engine, ws: i64, page: i64, action: str, k
 fn automation_named(arena: *mem.Arena, eng: *Engine, page: i64, name: str) str {
   rows := orm.query_sql<BlockKindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind = 'automation' AND container_id = {} ORDER BY id", page) catch []
   for r in rows {
-    if bytes.equal(config_text(arena, r.config_dcf, "title"), name) { return config_text(arena, r.config_dcf, "automation_json") }
+    if config_text(arena, r.config_dcf, "title") == name { return config_text(arena, r.config_dcf, "automation_json") }
   }
   return ""
 }
@@ -40,15 +39,15 @@ fn automation_named(arena: *mem.Arena, eng: *Engine, page: i64, name: str) str {
 fn automation_id_named(arena: *mem.Arena, eng: *Engine, page: i64, name: str) i64 {
   rows := orm.query_sql<BlockKindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind = 'automation' AND container_id = {} ORDER BY id", page) catch []
   for r in rows {
-    if bytes.equal(config_text(arena, r.config_dcf, "title"), name) { return r.id }
+    if config_text(arena, r.config_dcf, "title") == name { return r.id }
   }
   return 0
 }
 
 fn expect_json(arena: *mem.Arena, got: str, want: str, what: str) {
   w := strings.replace(arena, want, "'", "\"")
-  testing.expect(bytes.equal(got, w), what)
-  if !bytes.equal(got, w) {
+  testing.expect(got == w, what)
+  if got != w {
     testing.expect(false, got)
   }
 }
@@ -92,18 +91,18 @@ fn test_legacy_blocks_become_automations() {
   ping := automation_named(arena, eng, page.id, "Ping")
   want_ping := strings.format(arena, "{{'version':2,'name':'Ping','description':'','enabled':true,'trigger':{{'kind':'prop_changed','containerId':{},'directChildren':true,'prop':'Status','to':'Done'}},'inputs':[],'steps':[{{'kind':'send_webhook','preset':'generic','url':'{{{{secret.ping_url}}}}','headers':[{{'name':'X-Key','value':'{{{{secret.ping_auth}}}}'}}],'body':'{{\\'t\\':\\'{{{{item.title}}}} \\'}}'}}]}}", page.id)
   expect_json(arena, ping, want_ping, "a templated Slack output is a JSON POST on the change it watched")
-  testing.expect(bytes.equal(secret_value(arena, eng, ws.id, "ping_url"), "https://hooks.test/x") && bytes.equal(secret_value(arena, eng, ws.id, "ping_auth"), "k1"), "its URL and header value are secrets")
+  testing.expect(secret_value(arena, eng, ws.id, "ping_url") == "https://hooks.test/x" && secret_value(arena, eng, ws.id, "ping_auth") == "k1", "its URL and header value are secrets")
   testing.expect(secret_value(arena, eng, ws.id, "ping_url_2").len == 0, "a secret already holding the value keeps its name")
 
   issues := automation_named(arena, eng, page.id, "GH")
   want_gh := strings.format(arena, "{{'version':2,'name':'GH','description':'','enabled':false,'trigger':{{'kind':'manual'}},'inputs':[],'steps':[{{'kind':'import_url','preset':'github','url':'https://api.github.com/x','headers':[{{'name':'Authorization','value':'token {{{{secret.gh_token_2}}}}'}}],'containerId':{},'collection':'col_issues','titleField':'title','keyField':'id','props':{{'url':'html_url','state':'state'}},'limit':100}}]}}", page.id)
   expect_json(arena, issues, want_gh, "a GitHub integration is an import run by hand")
-  testing.expect(bytes.equal(secret_value(arena, eng, ws.id, "gh_token_2"), "ghp_1") && bytes.equal(secret_value(arena, eng, ws.id, "gh_token"), "someone else's"), "a secret is never replaced; the token takes the next free name")
+  testing.expect(secret_value(arena, eng, ws.id, "gh_token_2") == "ghp_1" && secret_value(arena, eng, ws.id, "gh_token") == "someone else's", "a secret is never replaced; the token takes the next free name")
 
   ping_id := automation_id_named(arena, eng, page.id, "Ping")
   gh_id := automation_id_named(arena, eng, page.id, "GH")
   pb := get_block(arena, eng, ws.id, hook_btn) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(config_raw(pb.config_dcf, "action"), "automation") && config_int(pb.config_dcf, "automation_id") == ping_id && config_raw(pb.config_dcf, "report_id").len == 0, "a button that sent the output runs its automation")
+  testing.expect(config_raw(pb.config_dcf, "action") == "automation" && config_int(pb.config_dcf, "automation_id") == ping_id && config_raw(pb.config_dcf, "report_id").len == 0, "a button that sent the output runs its automation")
   gb := get_block(arena, eng, ws.id, gh_btn) catch { break ContainerBlock{} }
   testing.expect(config_int(gb.config_dcf, "automation_id") == gh_id && config_raw(gb.config_dcf, "integration_id").len == 0, "a button that ran the integration runs its automation")
   db := get_block(arena, eng, ws.id, done_btn) catch { break ContainerBlock{} }
@@ -155,10 +154,10 @@ fn test_a_page_tile_that_kept_its_text_gets_a_page() {
 
   tile := get_block(arena, eng, ws.id, inline_id) catch { break ContainerBlock{} }
   made := config_int(tile.config_dcf, "node_id")
-  testing.expect(made > 0 && config_raw(tile.config_dcf, "body").len == 0 && bytes.equal(config_text(arena, tile.config_dcf, "title"), "Plan"), "the tile names a page and keeps no text")
+  testing.expect(made > 0 && config_raw(tile.config_dcf, "body").len == 0 && config_text(arena, tile.config_dcf, "title") == "Plan", "the tile names a page and keeps no text")
   page := get_node(arena, eng, ws.id, made) catch { break Node{} }
-  testing.expect(bytes.equal(page.title, "Plan") && bytes.equal(page.body_md, "# Plan\nsteps"), "the page holds the tile's title and text")
+  testing.expect(page.title == "Plan" && page.body_md == "# Plan\nsteps", "the page holds the tile's title and text")
   testing.expect(page.parent_id.valid && page.parent_id.value == host.id, "the page is a child of the tile's page")
   kept := get_block(arena, eng, ws.id, linked_id) catch { break ContainerBlock{} }
-  testing.expect(bytes.equal(kept.config_dcf, linked_cfg), "a tile that names a page is left as it was")
+  testing.expect(kept.config_dcf == linked_cfg, "a tile that names a page is left as it was")
 }

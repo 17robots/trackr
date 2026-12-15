@@ -19,7 +19,6 @@
 // two ways, the newer text wins and the other is kept as a "conflicted copy"
 // page next to it. An edit beats a delete.
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use json "heap/encoding/json"
@@ -112,21 +111,21 @@ struct FkRow {
 
 fn is_synced_table(name: str) bool {
   for t in synced_tables {
-    if bytes.equal(t.name, name) { return true }
+    if t.name == name { return true }
   }
   return false
 }
 
-fn table_keys(arena: *mem.Arena, name: str) []const []const u8 {
+fn table_keys(arena: *mem.Arena, name: str) []const str {
   for t in synced_tables {
-    if bytes.equal(t.name, name) { return strings.split(arena, t.keys, ",") }
+    if t.name == name { return strings.split(arena, t.keys, ",") }
   }
   return []
 }
 
-fn is_key(keys: []const []const u8, column: str) bool {
+fn is_key(keys: []const str, column: str) bool {
   for k in keys {
-    if bytes.equal(k, column) { return true }
+    if k == column { return true }
   }
   return false
 }
@@ -182,12 +181,12 @@ pub fn ensure_sync_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
 
 fn add_column_if_missing(arena: *mem.Arena, db: *const orm.Db, table: str, column: str, decl: str) !io.IoErr {
   for c in table_columns(arena, db, table) {
-    if bytes.equal(c.name, column) { return }
+    if c.name == column { return }
   }
   _ = try orm.exec_sql(arena, db, strings.format(arena, "ALTER TABLE {} ADD COLUMN {} {}", table, column, decl))
 }
 
-fn json_args(arena: *mem.Arena, prefix: str, names: []const []const u8) str {
+fn json_args(arena: *mem.Arena, prefix: str, names: []const str) str {
   parts := array.make_in<str>(arena)
   for n in names {
     array.push(&parts, strings.format(arena, "{}.{}", prefix, n))
@@ -274,7 +273,7 @@ pub fn next_id(arena: *mem.Arena, eng: *const Engine, table: str) i64!io.IoErr {
 
 // --- Rows as JSON ---
 
-fn key_match(arena: *mem.Arena, keys: []const []const u8) str {
+fn key_match(arena: *mem.Arena, keys: []const str) str {
   parts := array.make_in<str>(arena)
   for i in 0..keys.len {
     array.push(&parts, strings.format(arena, "{} = json_extract({{}}, '$[{}]')", keys[i], i))
@@ -343,10 +342,10 @@ fn repair_foreign_keys(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     bad := orm.query_sql<FkRow>(arena, db, "SELECT \"table\" AS tbl, rowid AS rid FROM pragma_foreign_key_check") catch []
     if bad.len == 0 { return }
     for b in bad {
-      if bytes.equal(b.tbl, "nodes") {
+      if b.tbl == "nodes" {
         _ = try orm.exec_sql(arena, db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
         _ = orm.exec_sql(arena, db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
-      } else if bytes.equal(b.tbl, "attachments") {
+      } else if b.tbl == "attachments" {
         _ = try orm.exec_sql(arena, db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
         _ = orm.exec_sql(arena, db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
       } else if is_synced_table(b.tbl) {
@@ -377,7 +376,7 @@ fn same_value(a: *const json.Value, b: *const json.Value) bool {
   b_null := kb == .Null || kb == .Missing
   if a_null || b_null { return a_null && b_null }
   if ka != kb { return false }
-  return bytes.equal(value_text(a), value_text(b))
+  return value_text(a) == value_text(b)
 }
 
 fn value_json(arena: *mem.Arena, v: *const json.Value) str {
@@ -490,7 +489,7 @@ pub fn pull_page(arena: *mem.Arena, eng: *const Engine, since: i64, limit: i64) 
   if !more { seq = last_seq(arena, eng) }
   if seq < since { seq = since }
   strings.push_format(&out, "],\"seq\":{},\"more\":{}}}", seq, more)
-  return PullPage{ json: strings.bytes(&out), seq: seq, more: more }
+  return PullPage{ json: strings.text(&out), seq: seq, more: more }
 }
 
 pub struct PushOutcome {
@@ -545,7 +544,7 @@ fn save_conflicted_copy(arena: *mem.Arena, eng: *Engine, row: *const json.Value,
     picks := array.make_in<str>(arena)
     for c in columns {
       array.push(&names, c.name)
-      if bytes.equal(c.name, "node_id") {
+      if c.name == "node_id" {
         array.push(&picks, "{}")
       } else {
         array.push(&picks, c.name)
@@ -588,7 +587,7 @@ fn merge_change(arena: *mem.Arena, eng: *Engine, device_label: str, change: *con
   } else if !has_theirs {
     // Deleted on the device: delete here too unless home changed it since.
     if ours_text.len == 0 { return false }
-    ours_now := json.parse(arena, ours_text) catch { fail .InvalidInput }
+    ours_now := json.parse_borrowed(arena, ours_text) catch { fail .InvalidInput }
     unchanged := true
     member := ours_now.first
     for member != nil {
@@ -603,7 +602,7 @@ fn merge_change(arena: *mem.Arena, eng: *Engine, device_label: str, change: *con
     return false
   }
 
-  ours := json.parse(arena, ours_text) catch { fail .InvalidInput }
+  ours := json.parse_borrowed(arena, ours_text) catch { fail .InvalidInput }
   our_at := home_change_at(arena, eng, table, pk)
   theirs_newer := their_at >= our_at
   conflicted := false
@@ -619,7 +618,7 @@ fn merge_change(arena: *mem.Arena, eng: *Engine, device_label: str, change: *con
       picked = value_json(arena, o)
     } else if same_value(o, b) {
       picked = value_json(arena, t)
-    } else if bytes.equal(table, "nodes") && bytes.equal(c.name, "body_md") {
+    } else if table == "nodes" && c.name == "body_md" {
       base_text := json.as<str>(b) catch ""
       our_text := json.as<str>(o) catch ""
       their_text := json.as<str>(t) catch ""
@@ -643,7 +642,7 @@ fn merge_change(arena: *mem.Arena, eng: *Engine, device_label: str, change: *con
     strings.push_format(&out, "{}:{}", json.write_string(arena, c.name), picked)
   }
   strings.push(&out, "}")
-  try upsert_row(arena, &eng.db, table, strings.bytes(&out))
+  try upsert_row(arena, &eng.db, table, strings.text(&out))
   return conflicted
 }
 
@@ -652,7 +651,7 @@ fn merge_change(arena: *mem.Arena, eng: *Engine, device_label: str, change: *con
 // Answers {"results":[{"tbl","pk","seq","row"}],"conflicts":n}, the rows as
 // home now has them, for the device to take.
 pub fn merge_push(arena: *mem.Arena, eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr {
-  doc := json.parse(arena, body) catch { fail .InvalidInput }
+  doc := json.parse_borrowed(arena, body) catch { fail .InvalidInput }
   changes := json.object_get(doc, "changes")
   events := json.object_get(doc, "events")
   label := device_name(arena, eng, device)
@@ -701,7 +700,7 @@ pub fn merge_push(arena: *mem.Arena, eng: *Engine, device: i64, body: str) PushO
   for i in 0..json.count(changes) {
     ch := json.at(changes, i)
     tbl := json.get<str>(ch, "tbl") catch ""
-    if bytes.equal(tbl, "container_blocks") || bytes.equal(tbl, "node_props") {
+    if tbl == "container_blocks" || tbl == "node_props" {
       needs_reshape = true
       break
     }
@@ -722,7 +721,7 @@ pub fn merge_push(arena: *mem.Arena, eng: *Engine, device: i64, body: str) PushO
     strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"row\":{}}}", json.write_string(arena, table), pk, json.get<i64>(ch, "seq") catch 0, row)
   }
   strings.push_format(&out, "],\"conflicts\":{}}}", conflicts)
-  return PushOutcome{ json: strings.bytes(&out), conflicts: conflicts }
+  return PushOutcome{ json: strings.text(&out), conflicts: conflicts }
 }
 
 // --- Device: what to push, and taking home's rows ---
@@ -805,7 +804,7 @@ pub fn push_batch(arena: *mem.Arena, eng: *const Engine, limit: i64) PushBatch!i
     last_event = e.seq
   }
   strings.push(&out, "]}")
-  return PushBatch{ json: strings.bytes(&out), count: #cast(i64, rows.len + events.len), last_event: last_event }
+  return PushBatch{ json: strings.text(&out), count: #cast(i64, rows.len + events.len), last_event: last_event }
 }
 
 // The event a device records when rows from home change it, so pages open
@@ -843,7 +842,7 @@ pub fn apply_home_rows(arena: *mem.Arena, eng: *Engine, items: *const json.Value
     } else {
       try delete_row(arena, &eng.db, table, pk)
     }
-    if !bytes.equal(was, row_json(arena, &eng.db, table, pk)) { changed += 1 }
+    if was != row_json(arena, &eng.db, table, pk) { changed += 1 }
   }
   try repair_foreign_keys(arena, &eng.db)
   _ = try orm.exec_sql(arena, &eng.db, "UPDATE sync_self SET applying = 0")
@@ -912,7 +911,7 @@ pub fn missing_blobs(arena: *mem.Arena, eng: *const Engine, limit: usize) []str 
 pub fn store_blob_bytes(arena: *mem.Arena, eng: *const Engine, hash: str, data: []const u8) !io.IoErr {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
   digest: [32]u8
-  if !bytes.equal(hex.encode(arena, sha256.sum(digest[..], data)), hash) { fail .InvalidInput }
+  if hex.encode_str(arena, sha256.sum(digest[..], data)) != hash { fail .InvalidInput }
   dir := blobs_dir(eng)
   if !fs.exists(dir) { try fs.make_directory_all(dir) }
   path := strings.format(arena, "{}/{}", dir, hash)

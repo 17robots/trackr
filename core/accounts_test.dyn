@@ -1,7 +1,6 @@
 // Server accounts: the first admin, passwords, sessions, API keys, the last
 // admin, and vault members.
 
-use "core/bytes"
 use "heap/mem"
 use "heap/strings"
 use "std/fs"
@@ -41,7 +40,7 @@ fn test_accounts_sign_in_and_permissions() {
 
   // Sessions; a new password ends them.
   session := start_session(arena, acc, bo.id) catch ""
-  testing.expect(bytes.starts_with(session, SessionPrefix), "sessions are trs_ tokens")
+  testing.expect(strings.starts_with(session, SessionPrefix), "sessions are trs_ tokens")
   who := token_user(arena, acc, session) catch { break User{} }
   testing.expect(who.id == bo.id, "a session belongs to its account")
   s_extra := start_session(arena, acc, bo.id) catch ""
@@ -60,7 +59,7 @@ fn test_accounts_sign_in_and_permissions() {
 
   // API keys work only for accounts allowed to use them.
   key := create_api_key(arena, acc, bo.id, "mcp") catch ""
-  testing.expect(bytes.starts_with(key, ApiKeyPrefix), "API keys are tka_ tokens")
+  testing.expect(strings.starts_with(key, ApiKeyPrefix), "API keys are tka_ tokens")
   blocked := token_user(arena, acc, key) catch { break User{} }
   testing.expect(blocked.id == 0, "an account without MCP access can't use its key")
   set_user_flags(arena, acc, bo.id, false, false, true, false) catch { testing.expect(false, "set_user_flags failed") }
@@ -86,14 +85,14 @@ fn test_accounts_sign_in_and_permissions() {
   // Vault members.
   set_member(arena, acc, "work", ana.id, "owner") catch { testing.expect(false, "set_member failed") }
   set_member(arena, acc, "work", bo.id, "editor") catch { testing.expect(false, "set_member failed") }
-  testing.expect(bytes.equal(vault_role(arena, acc, "work", bo.id), "editor"), "bo edits work")
+  testing.expect(vault_role(arena, acc, "work", bo.id) == "editor", "bo edits work")
   testing.expect(vault_role(arena, acc, "home", bo.id).len == 0, "bo has no role in home")
   testing.expect(owner_count(arena, acc, "work") == 1, "work has one owner")
   members := list_members(arena, acc, "work") catch []
-  testing.expect(members.len == 2 && bytes.equal(members[0].username, "ana"), "members are listed by name")
+  testing.expect(members.len == 2 && members[0].username == "ana", "members are listed by name")
   testing.expect(member_count(arena, acc, "work") == 2 && member_count(arena, acc, "home") == 0, "member_count counts a vault's members")
   set_member(arena, acc, "work", bo.id, "viewer") catch { testing.expect(false, "a viewer role is valid") }
-  testing.expect(bytes.equal(vault_role(arena, acc, "work", bo.id), "viewer"), "bo now views work")
+  testing.expect(vault_role(arena, acc, "work", bo.id) == "viewer", "bo now views work")
   bogus := true
   set_member(arena, acc, "work", bo.id, "reader") catch { bogus = false }
   testing.expect(!bogus, "roles are owner, editor or viewer")
@@ -145,7 +144,7 @@ fn test_invites_and_open_signup_setting() {
 
   testing.expect(!has_active_invites(arena, acc), "no invites yet")
   inv1 := create_invite(arena, acc, ana.id, "team", "editor", false, 1) catch { break Invite{} }
-  testing.expect(inv1.code.len == 10 && bytes.equal(inv1.vault, "team") && bytes.equal(inv1.role, "editor"), "single-use vault invite created")
+  testing.expect(inv1.code.len == 10 && inv1.vault == "team" && inv1.role == "editor", "single-use vault invite created")
   testing.expect(has_active_invites(arena, acc), "active invite detected")
 
   bad_role := true
@@ -198,13 +197,13 @@ fn test_auth_providers_and_linked_identities() {
 
   // Upsert built-in presets (google & trackr) and verify defaults + secret retention.
   g := upsert_auth_provider(arena, acc, "google", "", "", "", "gid-123", "gsec-xyz", "", "", "", "", true, true) catch { break AuthProvider{} }
-  testing.expect(bytes.equal(g.id, "google") && bytes.equal(g.label, "Google") && bytes.equal(g.kind, "google"), "google preset defaults")
-  testing.expect(bytes.contains(g.authorize_url, "accounts.google.com"), "google authorize URL filled")
+  testing.expect(g.id == "google" && g.label == "Google" && g.kind == "google", "google preset defaults")
+  testing.expect(strings.contains(g.authorize_url, "accounts.google.com"), "google authorize URL filled")
   g2 := upsert_auth_provider(arena, acc, "google", "Google Workspace", "google", "", "gid-123", "", "", "", "", "", true, true) catch { break AuthProvider{} }
-  testing.expect(bytes.equal(g2.client_secret, "gsec-xyz"), "omitting client_secret preserves existing secret")
+  testing.expect(g2.client_secret == "gsec-xyz", "omitting client_secret preserves existing secret")
 
   t := upsert_auth_provider(arena, acc, "trackr", "", "", "", "tid-456", "tsec-999", "", "", "", "", true, true) catch { break AuthProvider{} }
-  testing.expect(bytes.equal(t.label, "Trackr Account") && bytes.contains(t.issuer, "cloud.trackr.app"), "trackr preset defaults")
+  testing.expect(t.label == "Trackr Account" && strings.contains(t.issuer, "cloud.trackr.app"), "trackr preset defaults")
 
   enabled := list_enabled_auth_providers(arena, acc) catch []
   testing.expect(enabled.len == 2, "both enabled providers with client_id are returned")
@@ -213,7 +212,7 @@ fn test_auth_providers_and_linked_identities() {
   ana := create_user(arena, acc, "ana", "correct horse", true, true) catch { break User{} }
   bo := create_user(arena, acc, "bo", "battery staple", false, false) catch { break User{} }
   id1 := link_user_identity(arena, acc, ana.id, "google", "sub-ana-1", "ana@example.com", "Ana") catch { break UserIdentity{} }
-  testing.expect(id1.id > 0 && bytes.equal(id1.email, "ana@example.com"), "identity linked to ana")
+  testing.expect(id1.id > 0 && id1.email == "ana@example.com", "identity linked to ana")
 
   found := find_user_by_identity(arena, acc, "google", "sub-ana-1") catch { break User{} }
   testing.expect(found.id == ana.id, "find_user_by_identity returns ana")
@@ -227,7 +226,7 @@ fn test_auth_providers_and_linked_identities() {
 
   // External user creation (passwordless until password set) + unique username suggestion.
   ext := create_external_user(arena, acc, "ana", "trackr", "sub-tr-99", "ana.smith@example.com", "Ana Smith", false, true) catch { break User{} }
-  testing.expect(ext.id > 0 && bytes.equal(ext.username, "ana-2"), "colliding username gets -2 suffix")
+  testing.expect(ext.id > 0 && ext.username == "ana-2", "colliding username gets -2 suffix")
   ext_pw := check_password(arena, acc, ext.username, "!external") catch { break User{} }
   testing.expect(ext_pw.id == 0, "external user cannot sign in with marker string")
   ext_found := find_user_by_identity(arena, acc, "trackr", "sub-tr-99") catch { break User{} }

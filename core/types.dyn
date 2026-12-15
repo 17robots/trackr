@@ -1,7 +1,6 @@
 // Trackr core domain types: unified Node model, Models, Properties,
 // auto-generated Form Descriptors, snap-to-grid Container Blocks, and Events.
 
-use "core/bytes"
 use orm "../deps/dyn_orm/orm"
 
 // Every node is a page, and its view (see normalize_view) says what it

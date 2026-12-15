@@ -107,8 +107,8 @@ pub fn parse_filters(arena: *mem.Arena, list: *const json.Value) []FilterRow {
   for i in 0..json.count(list) {
     row := json.at(list, i)
     if json.get<bool>(row, "disabled") catch false { continue }
-    field := bytes.trim(json.get<str>(row, "field") catch "")
-    op := bytes.trim(json.get<str>(row, "op") catch "")
+    field := strings.trim(json.get<str>(row, "field") catch "")
+    op := strings.trim(json.get<str>(row, "op") catch "")
     if field.len == 0 || op.len == 0 { continue }
     array.push(&out, FilterRow{ field: field, op: op, value: json_value_text(arena, json.object_get(row, "value")) })
   }
@@ -117,7 +117,7 @@ pub fn parse_filters(arena: *mem.Arena, list: *const json.Value) []FilterRow {
 
 // Whether an op reads no value.
 pub fn op_needs_no_value(op: str) bool {
-  return bytes.equal(op, "is_empty") || bytes.equal(op, "is_not_empty") || bytes.equal(op, "is_today") || bytes.equal(op, "is_overdue") || bytes.equal(op, "this_week")
+  return op == "is_empty" || op == "is_not_empty" || op == "is_today" || op == "is_overdue" || op == "this_week"
 }
 
 // --- Clock ---
@@ -153,23 +153,23 @@ fn local_midnight(clock: *const Clock, day: i64) i64 {
 fn unit_of(word: str) Unit!parse.ParseErr {
   w := word
   if w.len > 1 && (w[w.len - 1] == 's' || w[w.len - 1] == 'S') { w = w[..w.len - 1] }
-  if bytes.equal_ascii_fold(w, "minute") || bytes.equal_ascii_fold(w, "min") { return .Minute }
-  if bytes.equal_ascii_fold(w, "hour") { return .Hour }
-  if bytes.equal_ascii_fold(w, "day") { return .Day }
-  if bytes.equal_ascii_fold(w, "week") { return .Week }
-  if bytes.equal_ascii_fold(w, "month") { return .Month }
-  if bytes.equal_ascii_fold(w, "year") { return .Year }
+  if strings.equal_ascii_fold(w, "minute") || strings.equal_ascii_fold(w, "min") { return .Minute }
+  if strings.equal_ascii_fold(w, "hour") { return .Hour }
+  if strings.equal_ascii_fold(w, "day") { return .Day }
+  if strings.equal_ascii_fold(w, "week") { return .Week }
+  if strings.equal_ascii_fold(w, "month") { return .Month }
+  if strings.equal_ascii_fold(w, "year") { return .Year }
   fail .Invalid(0)
 }
 
 // "N unit" ("1 month", "7 days", "90 minutes"); invalid otherwise.
 pub fn parse_amount(text: str) Amount {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   i: usize = 0
   for i < t.len && bytes.ascii_is_digit(t[i]) { i += 1 }
   if i == 0 || i > 9 { return Amount{} }
   n := parse.value<i64>(t[..i]) catch { return Amount{} }
-  unit := unit_of(bytes.trim(t[i..])) catch { return Amount{} }
+  unit := unit_of(strings.trim(t[i..])) catch { return Amount{} }
   return Amount{ valid: true, n: n, unit: unit }
 }
 
@@ -247,7 +247,7 @@ fn num_at(t: str, from: usize, count: usize) i64 {
 
 // The moment a field's text names, or an invalid one.
 pub fn parse_moment(text: str, clock: *const Clock) Moment {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   if t.len < 10 || !digits_at(t, 0, 4) || t[4] != '-' || !digits_at(t, 5, 2) || t[7] != '-' || !digits_at(t, 8, 2) { return Moment{} }
   year := num_at(t, 0, 4)
   month := num_at(t, 5, 2)
@@ -316,22 +316,22 @@ pub fn shift_moment(clock: *const Clock, m: Moment, n: i64, unit: Unit) Moment {
 }
 
 fn word_then(t: str, word: str) bool {
-  if t.len < word.len || !bytes.equal_ascii_fold(t[..word.len], word) { return false }
+  if t.len < word.len || !strings.equal_ascii_fold(t[..word.len], word) { return false }
   return t.len == word.len || t[word.len] == ' ' || t[word.len] == '+' || t[word.len] == '-'
 }
 
 // A date expression: BASE [(+|-) N unit] with BASE today, now, a date or a
 // time ("today + 7 days", "2026-01-31 + 1 month", "now - 2 hours").
 pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   base := Moment{}
   rest: str = ""
   if word_then(t, "today") {
     base = moment_today(clock)
-    rest = bytes.trim(t[5..])
+    rest = strings.trim(t[5..])
   } else if word_then(t, "now") {
     base = moment_now(clock)
-    rest = bytes.trim(t[3..])
+    rest = strings.trim(t[3..])
   } else {
     cut := t.len
     i: usize = 1
@@ -340,7 +340,7 @@ pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
       i += 1
     }
     base = parse_moment(t[..cut], clock)
-    rest = bytes.trim(t[cut..])
+    rest = strings.trim(t[cut..])
   }
   if !base.valid || rest.len == 0 { return base }
   if rest[0] != '+' && rest[0] != '-' { return Moment{} }
@@ -371,11 +371,11 @@ pub fn format_moment(arena: *mem.Arena, clock: *const Clock, m: Moment) str {
 // now, or a date or time moved by an amount, becomes the date or time it
 // names; anything else stays as it is.
 pub fn resolve_date_value(arena: *mem.Arena, clock: *const Clock, text: str) str {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   relative := word_then(t, "today") || word_then(t, "now")
   if !relative {
     if !parse_moment(t, clock).valid { return text }
-    if !bytes.contains(t, " +") && !bytes.contains(t, " -") { return text }
+    if !strings.contains(t, " +") && !strings.contains(t, " -") { return text }
   }
   m := parse_date_expr(t, clock)
   if !m.valid { return text }
@@ -385,35 +385,35 @@ pub fn resolve_date_value(arena: *mem.Arena, clock: *const Clock, text: str) str
 // --- Matching ---
 
 fn field_text(arena: *mem.Arena, item: *const ItemFacts, field: str) str {
-  if bytes.equal(field, "title") { return item.title }
-  if bytes.equal(field, "created_at") { return item.created_at }
-  if bytes.equal(field, "updated_at") { return item.updated_at }
+  if field == "title" { return item.title }
+  if field == "created_at" { return item.created_at }
+  if field == "updated_at" { return item.updated_at }
   for p in item.props {
-    if bytes.equal(p.key, field) { return p.val_text }
+    if p.key == field { return p.val_text }
   }
-  if bytes.equal(field, "id") { return strings.format(arena, "{}", item.id) }
+  if field == "id" { return strings.format(arena, "{}", item.id) }
   return ""
 }
 
 fn changed_at(item: *const ItemFacts, field: str) str {
   for t in item.times {
-    if bytes.equal(t.key, field) { return t.at }
+    if t.key == field { return t.at }
   }
   return item.updated_at
 }
 
 fn has_field(item: *const ItemFacts, field: str) bool {
   for p in item.props {
-    if bytes.equal(p.key, field) { return true }
+    if p.key == field { return true }
   }
-  return bytes.equal(field, "title") || bytes.equal(field, "created_at") || bytes.equal(field, "updated_at")
+  return field == "title" || field == "created_at" || field == "updated_at"
 }
 
 // Lowercased and trimmed, with the yes / no spellings made one.
 fn canon(arena: *mem.Arena, text: str) str {
-  t := strings.ascii_lower(arena, bytes.trim(text))
-  if bytes.equal(t, "yes") || bytes.equal(t, "true") || bytes.equal(t, "checked") { return "true" }
-  if bytes.equal(t, "no") || bytes.equal(t, "false") || bytes.equal(t, "unchecked") { return "false" }
+  t := strings.ascii_lower(arena, strings.trim(text))
+  if t == "yes" || t == "true" || t == "checked" { return "true" }
+  if t == "no" || t == "false" || t == "unchecked" { return "false" }
   return t
 }
 
@@ -424,7 +424,7 @@ struct NumberText {
 
 // A number as views sort it (a trailing % is allowed), or not ok.
 fn number_of(text: str) NumberText {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   if t.len > 0 && t[t.len - 1] == '%' { t = t[..t.len - 1] }
   if t.len == 0 { return NumberText{} }
   v := parse.value<f64>(t) catch { return NumberText{} }
@@ -433,7 +433,7 @@ fn number_of(text: str) NumberText {
 
 // The leading YYYY-MM-DD as written, or "".
 fn day_prefix(text: str) str {
-  t := bytes.trim(text)
+  t := strings.trim(text)
   if t.len < 10 || !digits_at(t, 0, 4) || t[4] != '-' || !digits_at(t, 5, 2) || t[7] != '-' || !digits_at(t, 8, 2) { return "" }
   return t[..10]
 }
@@ -448,22 +448,22 @@ pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, cl
   raw := field_text(arena, item, row.field)
   actual := canon(arena, raw)
   op := row.op
-  if bytes.equal(op, "is_empty") { return actual.len == 0 }
-  if bytes.equal(op, "is_not_empty") { return actual.len > 0 }
-  if bytes.equal(op, "is_today") || bytes.equal(op, "is_overdue") || bytes.equal(op, "this_week") {
+  if op == "is_empty" { return actual.len == 0 }
+  if op == "is_not_empty" { return actual.len > 0 }
+  if op == "is_today" || op == "is_overdue" || op == "this_week" {
     day := day_prefix(raw)
     if day.len == 0 { return false }
     m := parse_moment(day, clock)
     if !m.valid { return false }
     today := today_of(clock)
-    if bytes.equal(op, "is_today") { return m.day == today }
-    if bytes.equal(op, "is_overdue") { return m.day < today }
+    if op == "is_today" { return m.day == today }
+    if op == "is_overdue" { return m.day < today }
     return m.day >= today && m.day <= today + 7
   }
-  if bytes.equal(op, "ago_more") || bytes.equal(op, "within_last") || bytes.equal(op, "within_next") || bytes.equal(op, "unchanged_for") {
+  if op == "ago_more" || op == "within_last" || op == "within_next" || op == "unchanged_for" {
     amt := parse_amount(row.value)
     if !amt.valid { return false }
-    if bytes.equal(op, "unchanged_for") {
+    if op == "unchanged_for" {
       if !has_field(item, row.field) { return false }
       since := parse_moment(changed_at(item, row.field), clock)
       if !since.valid { return false }
@@ -473,47 +473,47 @@ pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, cl
     if !m.valid { return false }
     days := m.date_only && whole_days(amt.unit)
     today := today_of(clock)
-    if bytes.equal(op, "ago_more") {
+    if op == "ago_more" {
       if days { return m.day <= shift_day(today, -amt.n, amt.unit) }
       return m.at <= shift_at(clock, clock.now, -amt.n, amt.unit)
     }
-    if bytes.equal(op, "within_last") {
+    if op == "within_last" {
       if days { return m.day >= shift_day(today, -amt.n, amt.unit) && m.day <= today }
       return m.at >= shift_at(clock, clock.now, -amt.n, amt.unit) && m.at <= clock.now
     }
     if days { return m.day >= today && m.day <= shift_day(today, amt.n, amt.unit) }
     return m.at >= clock.now && m.at <= shift_at(clock, clock.now, amt.n, amt.unit)
   }
-  if bytes.equal(op, "before") || bytes.equal(op, "after") {
+  if op == "before" || op == "after" {
     m := parse_moment(raw, clock)
     x := parse_date_expr(row.value, clock)
     if !m.valid || !x.valid { return false }
     c := compare_moments(m, x)
-    if bytes.equal(op, "before") { return c < 0 }
+    if op == "before" { return c < 0 }
     return c > 0
   }
   expected := canon(arena, row.value)
   if expected.len == 0 { return true }
-  if bytes.equal(op, "is") {
-    if bytes.equal(expected, "false") && actual.len == 0 { return true }
-    return bytes.equal(actual, expected)
+  if op == "is" {
+    if expected == "false" && actual.len == 0 { return true }
+    return actual == expected
   }
-  if bytes.equal(op, "is_not") {
-    if bytes.equal(expected, "false") && actual.len == 0 { return false }
-    return !bytes.equal(actual, expected)
+  if op == "is_not" {
+    if expected == "false" && actual.len == 0 { return false }
+    return actual != expected
   }
-  if bytes.equal(op, "contains") {
-    return bytes.contains(strings.ascii_lower(arena, bytes.trim(raw)), strings.ascii_lower(arena, bytes.trim(row.value)))
+  if op == "contains" {
+    return strings.contains(strings.ascii_lower(arena, strings.trim(raw)), strings.ascii_lower(arena, strings.trim(row.value)))
   }
-  if bytes.equal(op, "gt") || bytes.equal(op, "lt") {
+  if op == "gt" || op == "lt" {
     if actual.len == 0 { return false }
-    a_low := strings.ascii_lower(arena, bytes.trim(raw))
-    b_low := strings.ascii_lower(arena, bytes.trim(row.value))
+    a_low := strings.ascii_lower(arena, strings.trim(raw))
+    b_low := strings.ascii_lower(arena, strings.trim(row.value))
     a := number_of(a_low)
     b := number_of(b_low)
-    cmp: f64 = #cast(f64, bytes.compare(a_low, b_low))
+    cmp: f64 = strings.compare(a_low, b_low)
     if a.ok && b.ok { cmp = a.v - b.v }
-    if bytes.equal(op, "gt") { return cmp > 0 }
+    if op == "gt" { return cmp > 0 }
     return cmp < 0
   }
   // An op this version does not know never matches.

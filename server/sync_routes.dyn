@@ -14,7 +14,6 @@
 // and fetches files every few seconds, keeping its state in the vault's
 // ServerApp, and automation routes are passed on to home, which runs them.
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use json "heap/encoding/json"
@@ -41,8 +40,8 @@ require_login: bool
 
 fn bearer_token(req: *const http.Request) str {
   head := req.raw[..req.header_length]
-  auth := bytes.trim(http.header(head, "Authorization") catch "")
-  if bytes.starts_with(auth, "Bearer ") { return bytes.trim(auth[7..]) }
+  auth := strings.trim(http.header(head, "Authorization") catch "")
+  if strings.starts_with(auth, "Bearer ") { return strings.trim(auth[7..]) }
   return ""
 }
 
@@ -62,18 +61,18 @@ fn request_owner(arena: *mem.Arena, app: *ServerApp, req: *const http.Request) s
 }
 
 fn owner_device(owner: str) i64 {
-  if !bytes.starts_with(owner, "device:") { return 0 }
+  if !strings.starts_with(owner, "device:") { return 0 }
   return parse.value<i64>(owner[7..]) catch 0
 }
 
 fn is_hook_path(path: str) bool {
-  return bytes.starts_with(path, "/api/v1/workspaces/") && bytes.contains(path, "/hooks/")
+  return strings.starts_with(path, "/api/v1/workspaces/") && strings.contains(path, "/hooks/")
 }
 
 // Whether this request may go on; answers 401 itself when it may not.
 fn check_login(res: *http.Response, req: *const http.Request, app: *ServerApp) bool !io.IoErr {
-  if !require_login || !bytes.starts_with(req.path, "/api/") { return true }
-  if bytes.equal(req.method, "OPTIONS") || bytes.equal(req.path, "/api/v1/login") || is_hook_path(req.path) { return true }
+  if !require_login || !strings.starts_with(req.path, "/api/") { return true }
+  if req.method == "OPTIONS" || req.path == "/api/v1/login" || is_hook_path(req.path) { return true }
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   if request_owner(arena, app, req).len > 0 { return true }
@@ -88,20 +87,20 @@ fn send_with_cookie(res: *http.Response, body: str, cookie: http.Cookie) !io.IoE
   headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
   headers[1] = http.Header{ name: "Set-Cookie", value: value }
   n := add_cors_headers(headers[..], 2)
-  try http.respond(res, body, http.ResponseOptions{ status: 200, content_type: "application/json", headers: headers[..n] })
+  try http.respond_str(res, body, http.ResponseOptions{ status: 200, content_type: "application/json", headers: headers[..n] })
 }
 
 fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := evented.arena(res)
-  body := json.parse(arena, req.body) catch &json.Nil
-  token := bytes.trim(json.get<str>(body, "token") catch "")
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  token := strings.trim(json.get<str>(body, "token") catch "")
   owner: str = ""
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
     owner = core.token_owner(arena, app.engine, token)
   }
-  if !bytes.starts_with(owner, "token:") {
+  if !strings.starts_with(owner, "token:") {
     time.sleep(300 * time.Millisecond)
     try send_json(res, 401, encode_error(arena, "that token is not valid here"))
     return
@@ -183,7 +182,7 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
     }
   }
   strings.push(&out, "]}")
-  try send_json(res, 200, strings.bytes(&out))
+  try send_json(res, 200, strings.text(&out))
 }
 
 fn handle_revoke_device(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -219,7 +218,7 @@ fn sync_device(res: *http.Response, req: *const http.Request, app: *ServerApp, a
 
 fn snapshot_path(arena: *mem.Arena, app: *ServerApp) str {
   dir := core.blobs_dir(app.engine)
-  if bytes.ends_with(dir, ".blobs") { dir = dir[..dir.len - 6] }
+  if strings.ends_with(dir, ".blobs") { dir = dir[..dir.len - 6] }
   return strings.format(arena, "{}.sync-snapshot", dir)
 }
 
@@ -234,15 +233,15 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
   // home (check_vault_access let the account in and set vault_account).
   owner := request_owner(arena, app, req)
   account: i64 = 0
-  if !bytes.starts_with(owner, "token:") {
+  if !strings.starts_with(owner, "token:") {
     account = vault_account
     if account == 0 {
       try send_json(res, 401, encode_error(arena, "joining needs an access token from trackr token new on the home server, or a member's sign-in"))
       return
     }
   }
-  body := json.parse(arena, req.body) catch &json.Nil
-  name := bytes.trim(json.get<str>(body, "name") catch "")
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  name := strings.trim(json.get<str>(body, "name") catch "")
   if !core.valid_token_name(name) {
     try send_json(res, 400, encode_error(arena, "name the device with letters, digits, '-', '_' or '.'"))
     return
@@ -321,7 +320,7 @@ fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerA
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   core.touch_device(arena, app.engine, device)
-  out := core.merge_push(arena, app.engine, device, req.body) catch err {
+  out := core.merge_push(arena, app.engine, device, http.request_body_str(req)) catch err {
     try send_json(res, 400, encode_error(arena, strings.format(arena, "could not merge the changes: {}", err)))
     return
   }
@@ -383,7 +382,7 @@ fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp)
     try send_json(res, 503, encode_error(arena, strings.format(arena, "automations run on the home server, and it can't be reached right now ({})", err)))
     return
   }
-  body: str = reply.body
+  body := http.response_body_str(&reply)
   if body.len == 0 { body = "{}" }
   try send_json(res, reply.status, body)
 }
@@ -398,12 +397,12 @@ fn automations_elsewhere(app: *ServerApp) bool {
 // home refuses changes here too (answering 403 itself), since they would
 // never be sent.
 fn allow_copy_change(res: *http.Response, req: *const http.Request, app: *ServerApp, path: str) bool !io.IoErr {
-  if !core.is_device(app.engine) || !bytes.starts_with(path, "/api/") { return true }
+  if !core.is_device(app.engine) || !strings.starts_with(path, "/api/") { return true }
   viewer := false
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
-    viewer = bytes.equal(core.sync_access(&app.sync), "viewer")
+    viewer = core.sync_access(&app.sync) == "viewer"
   }
   if !viewer || core.role_allows("viewer", req.method, path) { return true }
   try send_json(res, 403, "{\"error\":\"this vault is view only: your account can only view it on its home server\",\"view_only\":true}")
@@ -419,7 +418,7 @@ struct SyncRound {
   refused: bool,
 }
 
-fn home_call(arena: *mem.Arena, me: *const core.SyncSelf, method: str, path: str, body: str) http.ClientResponse!io.IoErr {
+fn home_call(arena: *mem.Arena, me: *const core.SyncSelf, method: str, path: str, body: []const u8) http.ClientResponse!io.IoErr {
   headers: [2]http.Header = [
     http.Header{ name: "Authorization", value: strings.format(arena, "Bearer {}", me.token) },
     http.Header{ name: "Content-Type", value: "application/json" },
@@ -428,7 +427,7 @@ fn home_call(arena: *mem.Arena, me: *const core.SyncSelf, method: str, path: str
 }
 
 fn reply_error(arena: *mem.Arena, what: str, reply: *const http.ClientResponse) str {
-  doc := json.parse(arena, reply.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
   msg := json.get<str>(doc, "error") catch ""
   if msg.len == 0 { return strings.format(arena, "{}: home answered {}", what, reply.status) }
   return strings.format(arena, "{}: {}", what, msg)
@@ -456,17 +455,17 @@ fn sync_once(arena: *mem.Arena, app: *ServerApp) SyncRound {
     return SyncRound{ problem: reply_error(arena, "home refused this copy", &ping), refused: true }
   }
   if ping.status != 200 { return round_problem(reply_error(arena, "checking in with home", &ping)) }
-  pinged := json.parse(arena, ping.body) catch &json.Nil
+  pinged := json.parse_borrowed_bytes(arena, ping.body) catch &json.Nil
   access := json.get<str>(pinged, "access") catch ""
   sends := true
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
-    if !bytes.equal(access, core.sync_access(&app.sync)) {
+    if access != core.sync_access(&app.sync) {
       core.set_sync_access(&app.sync, access)
       core.set_copy_access(arena, app.engine, access) catch {}
     }
-    sends = !bytes.equal(access, "viewer")
+    sends = access != "viewer"
   }
 
   // Push local changes, with the files their attachments need.
@@ -500,7 +499,7 @@ fn sync_once(arena: *mem.Arena, app: *ServerApp) SyncRound {
       return round_problem(strings.format(arena, "can't reach home ({})", err))
     }
     if reply.status != 200 { return round_problem(reply_error(arena, "sending changes", &reply)) }
-    answer := json.parse(arena, reply.body) catch { return round_problem("home sent a reply that is not JSON") }
+    answer := json.parse_borrowed_bytes(arena, reply.body) catch { return round_problem("home sent a reply that is not JSON") }
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
@@ -523,7 +522,7 @@ fn sync_once(arena: *mem.Arena, app: *ServerApp) SyncRound {
       return round_problem(strings.format(arena, "can't reach home ({})", err))
     }
     if reply.status != 200 { return round_problem(reply_error(arena, "getting changes", &reply)) }
-    doc := json.parse(arena, reply.body) catch { return round_problem("home sent a reply that is not JSON") }
+    doc := json.parse_borrowed_bytes(arena, reply.body) catch { return round_problem("home sent a reply that is not JSON") }
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
@@ -650,7 +649,7 @@ fn join_failed(error: str) JoinOutcome {
 }
 
 fn join_reply_message(arena: *mem.Arena, reply: *const http.ClientResponse) str {
-  doc := json.parse(arena, reply.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
   msg := json.get<str>(doc, "error") catch ""
   if msg.len > 0 { return msg }
   return strings.format(arena, "HTTP {}", reply.status)
@@ -673,7 +672,7 @@ pub fn join_home(arena: *mem.Arena, url: str, token: str, name: str, db_path: st
   if reply.status != 200 {
     return join_failed(strings.format(arena, "home refused to add this device: {}", join_reply_message(arena, &reply)))
   }
-  doc := json.parse(arena, reply.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, reply.body) catch &json.Nil
   device := json.get<i64>(doc, "device") catch 0
   device_token := json.get<str>(doc, "token") catch ""
   seq := json.get<i64>(doc, "seq") catch 0
@@ -691,7 +690,7 @@ pub fn join_home(arena: *mem.Arena, url: str, token: str, name: str, db_path: st
     if part.status != 200 || part.body.len == 0 {
       return join_failed(strings.format(arena, "copying the vault failed: {}", join_reply_message(arena, &part)))
     }
-    strings.push(&data, part.body)
+    strings.push_bytes(&data, part.body)
   }
   fs.write_all(db_path, strings.bytes(&data)) catch err {
     return join_failed(strings.format(arena, "writing {}: {}", db_path, err))

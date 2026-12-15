@@ -3,7 +3,6 @@
 // with SQLite metadata in `attachments` so multi-MB images and files stay fast,
 // offline, portable, and never bloat SQLite WAL checkpoints.
 
-use "core/bytes"
 use "core/crypto/sha256"
 use "core/io"
 use "heap/encoding/hex"
@@ -38,7 +37,7 @@ pub fn is_valid_blob_hash(h: str) bool {
 }
 
 pub fn sanitize_blob_filename(arena: *mem.Arena, raw: str) str {
-  trimmed := bytes.trim(raw)
+  trimmed := strings.trim(raw)
   if trimmed.len == 0 { return "file" }
   // Strip any directory components and unsafe header characters
   b := strings.make_builder(arena, trimmed.len)
@@ -50,7 +49,7 @@ pub fn sanitize_blob_filename(arena: *mem.Arena, raw: str) str {
       strings.push_byte(&b, c)
     }
   }
-  out := strings.bytes(&b)
+  out := strings.text(&b)
   if out.len == 0 { return "file" }
   if out.len > 180 { return out[..180] }
   return out
@@ -78,13 +77,13 @@ fn is_mime_token_char(c: u8) bool {
 // A Content-Type reduced to a lowercase `type/subtype` with no parameters,
 // or "" when it is not a well-formed media type.
 pub fn normalize_mime_type(arena: *mem.Arena, raw: str) str {
-  clean := bytes.trim(raw)
+  clean := strings.trim(raw)
   semi: usize = 0
   for semi < clean.len {
     if clean[semi] == ';' { break }
     semi += 1
   }
-  clean = bytes.trim(clean[..semi])
+  clean = strings.trim(clean[..semi])
   if clean.len == 0 || clean.len > 127 { return "" }
   out := mem.push_bytes(arena, clean.len)
   slashes: usize = 0
@@ -101,13 +100,13 @@ pub fn normalize_mime_type(arena: *mem.Arena, raw: str) str {
     out[i] = c
   }
   if slashes != 1 || slash_at == 0 || slash_at + 1 == clean.len { return "" }
-  return out
+  return #cast(str, out)
 }
 
 // Types a browser can show inline from Trackr's origin without running
 // anything: common raster images, PDF, audio, video and plain text.
 pub fn blob_inline_safe(mime: str) bool {
-  if bytes.starts_with(mime, "audio/") || bytes.starts_with(mime, "video/") { return true }
+  if strings.starts_with(mime, "audio/") || strings.starts_with(mime, "video/") { return true }
   case mime {
     "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon" => { return true }
     "application/pdf", "text/plain" => { return true }
@@ -118,8 +117,8 @@ pub fn blob_inline_safe(mime: str) bool {
 // Types that can carry script or markup when opened directly; they are only
 // ever served as downloads (and sandboxed).
 pub fn blob_active(mime: str) bool {
-  if bytes.contains(mime, "html") || bytes.contains(mime, "xml") || bytes.contains(mime, "svg") { return true }
-  if bytes.contains(mime, "javascript") || bytes.contains(mime, "ecmascript") { return true }
+  if strings.contains(mime, "html") || strings.contains(mime, "xml") || strings.contains(mime, "svg") { return true }
+  if strings.contains(mime, "javascript") || strings.contains(mime, "ecmascript") { return true }
   case mime {
     "text/xsl", "application/wasm", "text/cache-manifest", "text/vtt" => { return true }
     _ => { return false }
@@ -128,7 +127,7 @@ pub fn blob_active(mime: str) bool {
 
 pub fn infer_mime_type(arena: *mem.Arena, filename: str, header_ct: str) str {
   clean_ct := normalize_mime_type(arena, header_ct)
-  if clean_ct.len > 0 && !bytes.equal(clean_ct, "application/octet-stream") {
+  if clean_ct.len > 0 && clean_ct != "application/octet-stream" {
     return clean_ct
   }
   if ends_with_ci(filename, ".png") { return "image/png" }
@@ -174,7 +173,7 @@ pub fn save_blob(
   mime := infer_mime_type(arena, safe_name, header_ct)
 
   digest: [32]u8
-  hash_hex := hex.encode(arena, sha256.sum(digest[..], data))
+  hash_hex := hex.encode_str(arena, sha256.sum(digest[..], data))
 
   dir := blobs_dir(eng)
   try fs.make_directory_all(dir)

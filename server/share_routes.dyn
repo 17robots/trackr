@@ -1,7 +1,6 @@
 // Fast event-head check, server-side iCal (.ics) feed, and public read-only
 // page share links (/s/:token and /v/<vault>/s/:token).
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/container/array"
@@ -44,10 +43,10 @@ fn has_i64(items: []const i64, target: i64) bool {
 }
 
 fn is_delta_node_event(ev_type: str) bool {
-  return bytes.equal(ev_type, "node.created") ||
-    bytes.equal(ev_type, "node.updated") ||
-    bytes.equal(ev_type, "prop.updated") ||
-    bytes.equal(ev_type, "node.deleted")
+  return ev_type == "node.created" ||
+    ev_type == "node.updated" ||
+    ev_type == "prop.updated" ||
+    ev_type == "node.deleted"
 }
 
 // Fast single-round-trip delta sync: returns `mode: "noop"` when unchanged,
@@ -96,7 +95,7 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
         break
       }
       nid := ev.node_id.value
-      if bytes.equal(ev.event_type, "node.deleted") {
+      if ev.event_type == "node.deleted" {
         if !has_i64(deleted_ids.items, nid) { array.push(&deleted_ids, nid) }
       } else {
         if !has_i64(changed_ids.items, nid) { array.push(&changed_ids, nid) }
@@ -115,7 +114,7 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
   }
 
   // Build JSON payload containing only changed nodes + deleted node IDs
-  node_jsons := array.make_in<[]const u8>(arena)
+  node_jsons := array.make_in<str>(arena)
   for nid in changed_ids.items {
     if has_i64(deleted_ids.items, nid) { continue }
     n := core.get_node(arena, app.engine, ws_id, nid) catch {
@@ -126,7 +125,7 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
   }
 
   out := strings.make_builder(arena, 256 + node_jsons.items.len * 512)
-  strings.push_format(&out, "{\"seq\":{},\"mode\":\"delta\",\"nodes\":[", latest)
+  strings.push_format(&out, "{{\"seq\":{},\"mode\":\"delta\",\"nodes\":[", latest)
   for i in 0..node_jsons.items.len {
     if i > 0 { strings.push_byte(&out, ',') }
     strings.push(&out, node_jsons.items[i])
@@ -137,7 +136,7 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
     strings.push_format(&out, "{}", deleted_ids.items[i])
   }
   strings.push(&out, "]}")
-  try send_json(res, 200, strings.bytes(&out))
+  try send_json(res, 200, strings.text(&out))
 }
 
 // --- Server-side iCal (.ics) feed ---
@@ -208,7 +207,7 @@ fn next_day_iso(arena: *mem.Arena, iso: str) str {
   strings.push_byte(&b, '-')
   if d < 10 { strings.push_byte(&b, '0') }
   strings.push_format(&b, "{}", d)
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -261,10 +260,10 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
     for pi in lo..all_props.len {
       p := all_props[pi]
       if p.node_id != node.id { break }
-      if bytes.equal(p.key, date_field) || (date_val.len == 0 && ascii_equal_ci(p.key, date_field)) {
-        date_val = bytes.trim(p.val_text)
+      if p.key == date_field || (date_val.len == 0 && ascii_equal_ci(p.key, date_field)) {
+        date_val = strings.trim(p.val_text)
       } else if ascii_equal_ci(p.key, "location") {
-        loc_val = bytes.trim(p.val_text)
+        loc_val = strings.trim(p.val_text)
       }
     }
     if !is_iso_date_prefix(date_val) { continue }
@@ -311,7 +310,7 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
   headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
   headers[1] = http.Header{ name: "Content-Disposition", value: "inline; filename=\"trackr-calendar.ics\"" }
   n := add_cors_headers(headers[..], 2)
-  try http.respond(res, strings.bytes(&out), http.ResponseOptions{
+  try http.respond_str(res, strings.text(&out), http.ResponseOptions{
     status: 200,
     content_type: "text/calendar; charset=utf-8",
     headers: headers[..n],
@@ -320,7 +319,7 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
 
 // --- Public Read-Only Page Share API ---
 
-fn encode_share_status(arena: *mem.Arena, shared: bool, token: str, created_at: str) []const u8 {
+fn encode_share_status(arena: *mem.Arena, shared: bool, token: str, created_at: str) str {
   w := json.writer(mem.push_bytes(arena, 256 + jsize(token) + jsize(created_at)))
   json.object_begin(&w)
   json.field(&w, "shared", shared)
@@ -415,16 +414,16 @@ fn push_html_escaped(b: *strings.Builder, s: str) {
 
 fn is_hidden_share_prop(k: str) bool {
   if k.len == 0 || k[0] == '_' { return true }
-  return bytes.equal(k, "icon") || bytes.equal(k, "cover") || bytes.equal(k, "full_width") || bytes.equal(k, "description") || bytes.equal(k, "completed_dates") || bytes.equal(k, "source_format")
+  return k == "icon" || k == "cover" || k == "full_width" || k == "description" || k == "completed_dates" || k == "source_format"
 }
 
 fn cover_gradient_css(val: str) str {
-  if bytes.equal(val, "gradient:aurora") { return "linear-gradient(135deg,#1e3a8a 0%,#7c3aed 50%,#0d9488 100%)" }
-  if bytes.equal(val, "gradient:sunset") { return "linear-gradient(135deg,#9a3412 0%,#db2777 52%,#7e22ce 100%)" }
-  if bytes.equal(val, "gradient:ocean") { return "linear-gradient(135deg,#0f172a 0%,#0369a1 55%,#06b6d4 100%)" }
-  if bytes.equal(val, "gradient:forest") { return "linear-gradient(135deg,#14532d 0%,#0f766e 55%,#65a30d 100%)" }
-  if bytes.equal(val, "gradient:ember") { return "linear-gradient(135deg,#450a0a 0%,#b91c1c 55%,#f59e0b 100%)" }
-  if bytes.equal(val, "gradient:slate") { return "linear-gradient(135deg,#0f172a 0%,#334155 55%,#475569 100%)" }
+  if val == "gradient:aurora" { return "linear-gradient(135deg,#1e3a8a 0%,#7c3aed 50%,#0d9488 100%)" }
+  if val == "gradient:sunset" { return "linear-gradient(135deg,#9a3412 0%,#db2777 52%,#7e22ce 100%)" }
+  if val == "gradient:ocean" { return "linear-gradient(135deg,#0f172a 0%,#0369a1 55%,#06b6d4 100%)" }
+  if val == "gradient:forest" { return "linear-gradient(135deg,#14532d 0%,#0f766e 55%,#65a30d 100%)" }
+  if val == "gradient:ember" { return "linear-gradient(135deg,#450a0a 0%,#b91c1c 55%,#f59e0b 100%)" }
+  if val == "gradient:slate" { return "linear-gradient(135deg,#0f172a 0%,#334155 55%,#475569 100%)" }
   return ""
 }
 
@@ -436,9 +435,9 @@ fn render_markdown_to_safe_html(b: *strings.Builder, md: str) {
     for end < md.len && md[end] != '\n' { end += 1 }
     raw := md[pos..end]
     if raw.len > 0 && raw[raw.len - 1] == '\r' { raw = raw[..raw.len - 1] }
-    trimmed := bytes.trim(raw)
+    trimmed := strings.trim(raw)
 
-    if bytes.starts_with(trimmed, "```") {
+    if strings.starts_with(trimmed, "```") {
       if !in_code {
         in_code = true
         strings.push(b, "<pre><code>")
@@ -449,41 +448,41 @@ fn render_markdown_to_safe_html(b: *strings.Builder, md: str) {
     } else if in_code {
       push_html_escaped(b, raw)
       strings.push_byte(b, '\n')
-    } else if bytes.starts_with(trimmed, "<!-- trackr:") || bytes.starts_with(trimmed, "%%") || bytes.starts_with(trimmed, ":::trackr-row") || bytes.equal(trimmed, ":::") {
+    } else if strings.starts_with(trimmed, "<!-- trackr:") || strings.starts_with(trimmed, "%%") || strings.starts_with(trimmed, ":::trackr-row") || trimmed == ":::" {
       // Skip internal embed/row markers and author comments
     } else if trimmed.len == 0 {
       // Blank line separator
-    } else if bytes.equal(trimmed, "---") || bytes.equal(trimmed, "***") {
+    } else if trimmed == "---" || trimmed == "***" {
       strings.push(b, "<hr>\n")
-    } else if bytes.starts_with(trimmed, "#### ") {
+    } else if strings.starts_with(trimmed, "#### ") {
       strings.push(b, "<h4>")
       push_html_escaped(b, trimmed[5..])
       strings.push(b, "</h4>\n")
-    } else if bytes.starts_with(trimmed, "### ") {
+    } else if strings.starts_with(trimmed, "### ") {
       strings.push(b, "<h3>")
       push_html_escaped(b, trimmed[4..])
       strings.push(b, "</h3>\n")
-    } else if bytes.starts_with(trimmed, "## ") {
+    } else if strings.starts_with(trimmed, "## ") {
       strings.push(b, "<h2>")
       push_html_escaped(b, trimmed[3..])
       strings.push(b, "</h2>\n")
-    } else if bytes.starts_with(trimmed, "# ") {
+    } else if strings.starts_with(trimmed, "# ") {
       strings.push(b, "<h1>")
       push_html_escaped(b, trimmed[2..])
       strings.push(b, "</h1>\n")
-    } else if bytes.starts_with(trimmed, "- [x] ") || bytes.starts_with(trimmed, "- [X] ") {
+    } else if strings.starts_with(trimmed, "- [x] ") || strings.starts_with(trimmed, "- [X] ") {
       strings.push(b, "<div class=\"task done\">☑ ")
       push_html_escaped(b, trimmed[6..])
       strings.push(b, "</div>\n")
-    } else if bytes.starts_with(trimmed, "- [ ] ") {
+    } else if strings.starts_with(trimmed, "- [ ] ") {
       strings.push(b, "<div class=\"task\">☐ ")
       push_html_escaped(b, trimmed[6..])
       strings.push(b, "</div>\n")
-    } else if bytes.starts_with(trimmed, "- ") || bytes.starts_with(trimmed, "* ") {
+    } else if strings.starts_with(trimmed, "- ") || strings.starts_with(trimmed, "* ") {
       strings.push(b, "<div class=\"bullet\">• ")
       push_html_escaped(b, trimmed[2..])
       strings.push(b, "</div>\n")
-    } else if bytes.starts_with(trimmed, "> ") {
+    } else if strings.starts_with(trimmed, "> ") {
       strings.push(b, "<blockquote>")
       push_html_escaped(b, trimmed[2..])
       strings.push(b, "</blockquote>\n")
@@ -530,10 +529,10 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
   cover_css: str = ""
   desc_val: str = ""
   for p in props {
-    if bytes.equal(p.key, "cover") {
-      cover_css = cover_gradient_css(bytes.trim(p.val_text))
-    } else if bytes.equal(p.key, "description") {
-      desc_val = bytes.trim(p.val_text)
+    if p.key == "cover" {
+      cover_css = cover_gradient_css(strings.trim(p.val_text))
+    } else if p.key == "description" {
+      desc_val = strings.trim(p.val_text)
     }
   }
 
@@ -563,7 +562,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
 
   has_visible_props := false
   for p in props {
-    if !is_hidden_share_prop(p.key) && bytes.trim(p.val_text).len > 0 {
+    if !is_hidden_share_prop(p.key) && strings.trim(p.val_text).len > 0 {
       has_visible_props = true
       break
     }
@@ -572,7 +571,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     strings.push(&out, "<div class=\"props\">")
     for p in props {
       if is_hidden_share_prop(p.key) { continue }
-      v := bytes.trim(p.val_text)
+      v := strings.trim(p.val_text)
       if v.len == 0 { continue }
       strings.push(&out, "<span class=\"prop\"><strong>")
       push_html_escaped(&out, p.key)
@@ -590,13 +589,13 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
   // Render any collection blocks on this page as clean read-only public tables.
   page_blocks := core.list_blocks(arena, app.engine, node.workspace_id, node.id) catch []
   for blk in page_blocks {
-    if !bytes.equal(blk.kind, "collection") { continue }
+    if blk.kind != "collection" { continue }
     rows := core.collection_rows(arena, app.engine, node.workspace_id, blk.id) catch []
     col_title: str = "Collection"
     if blk.config_dcf.len > 0 {
       cfg_root := dcf.parse_value(arena, blk.config_dcf) catch nil
       if cfg_root != nil {
-        parsed_title := bytes.trim(dcf.text(dcf.get(cfg_root, "title")))
+        parsed_title := strings.trim(dcf.text(dcf.get(cfg_root, "title")))
         if parsed_title.len > 0 { col_title = parsed_title }
       }
     }
@@ -609,10 +608,10 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
       rprops := core.list_props(arena, app.engine, r.id) catch []
       for rp in rprops {
         if col_count >= 5 { break }
-        if is_hidden_share_prop(rp.key) || bytes.trim(rp.val_text).len == 0 { continue }
+        if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
         seen := false
         for ci in 0..col_count {
-          if bytes.equal(col_keys[ci], rp.key) {
+          if col_keys[ci] == rp.key {
             seen = true
             break
           }
@@ -643,8 +642,8 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
         for ci in 0..col_count {
           cell_val: str = ""
           for rp in rprops {
-            if bytes.equal(rp.key, col_keys[ci]) {
-              cell_val = bytes.trim(rp.val_text)
+            if rp.key == col_keys[ci] {
+              cell_val = strings.trim(rp.val_text)
               break
             }
           }
@@ -671,7 +670,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
     http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:" },
   ]
-  try http.respond(res, strings.bytes(&out), http.ResponseOptions{
+  try http.respond_str(res, strings.text(&out), http.ResponseOptions{
     status: 200,
     content_type: "text/html; charset=utf-8",
     headers: headers[..],

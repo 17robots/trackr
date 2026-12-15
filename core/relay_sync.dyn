@@ -4,7 +4,6 @@
 // triggers, and three-way line-by-line merge in merge_push) while encrypting
 // every delta batch and attachment client-side before it touches the Relay.
 
-use "core/bytes"
 use "core/io"
 use "heap/mem"
 use "heap/strings"
@@ -137,7 +136,7 @@ pub fn relay_export_full_batch(arena: *mem.Arena, eng: *const Engine) str!io.IoE
       strings.push(&pk_expr, keys[k_i])
     }
     strings.push(&pk_expr, ")")
-    sql := strings.format(arena, "SELECT {} AS pk FROM {}", strings.bytes(&pk_expr), t.name)
+    sql := strings.format(arena, "SELECT {} AS pk FROM {}", strings.text(&pk_expr), t.name)
     pks := orm.query_sql<RelayPkRow>(arena, &eng.db, sql) catch []
     for r in pks {
       row := row_json(arena, &eng.db, t.name, r.pk)
@@ -155,7 +154,7 @@ pub fn relay_export_full_batch(arena: *mem.Arena, eng: *const Engine) str!io.IoE
     }
   }
   strings.push(&out, "],\"events\":[]}")
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
 // Reads pending local sync_log changes for an encrypted push to the Relay.

@@ -9,7 +9,6 @@
 //         "made":[blocks], the tiles made
 //         "nodes":[pages moved, and pages whose text changed]}
 
-use "core/bytes"
 use "core/io"
 use "heap/container/array"
 use json "heap/encoding/json"
@@ -19,7 +18,7 @@ use "std/net/http"
 use "std/sync"
 use core "../core"
 
-fn page_befores_json(arena: *mem.Arena, pages: []const core.PageBefore) []const u8 {
+fn page_befores_json(arena: *mem.Arena, pages: []const core.PageBefore) str {
   size: usize = 64
   for p in pages {
     size += 4 * core.JsonMemberSize
@@ -54,7 +53,7 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }

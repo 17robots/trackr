@@ -8,7 +8,7 @@
 // server never allows credentials, so a foreign page can only act with a
 // token it already holds.
 
-use "core/bytes"
+use "heap/strings"
 
 // Whether a foreign origin may call path (the API path below any /v/NAME).
 // bearer: the request has an Authorization: Bearer header. preflight_headers:
@@ -16,22 +16,22 @@ use "core/bytes"
 // root route of a server hosting a folder of vaults, where meta and sign-in
 // are open to a signed-out switcher.
 pub fn cors_allows_foreign(method: str, path: str, bearer: bool, preflight_headers: str, server_root: bool) bool {
-  if !bytes.starts_with(path, "/api/v1/") { return false }
-  preflight := bytes.equal(method, "OPTIONS")
+  if !strings.starts_with(path, "/api/v1/") { return false }
+  preflight := method == "OPTIONS"
   // Local-only desktop & offline-copy endpoints: another origin never gets in, token or not.
   if server_root && (
-    bytes.equal(path, "/api/v1/copies") ||
-    bytes.starts_with(path, "/api/v1/copies/") ||
-    bytes.starts_with(path, "/api/v1/remote/") ||
-    bytes.starts_with(path, "/api/v1/desktop/") ||
-    bytes.equal(path, "/api/v1/vaults/open") ||
-    bytes.starts_with(path, "/api/v1/vaults/unlink/")
+    path == "/api/v1/copies" ||
+    strings.starts_with(path, "/api/v1/copies/") ||
+    strings.starts_with(path, "/api/v1/remote/") ||
+    strings.starts_with(path, "/api/v1/desktop/") ||
+    path == "/api/v1/vaults/open" ||
+    strings.starts_with(path, "/api/v1/vaults/unlink/")
   ) { return false }
   if server_root {
-    if bytes.equal(path, "/api/v1/meta") && (preflight || bytes.equal(method, "GET")) { return true }
-    if bytes.equal(path, "/api/v1/auth/providers") && (preflight || bytes.equal(method, "GET")) { return true }
-    if bytes.equal(path, "/api/v1/auth/login") && (preflight || bytes.equal(method, "POST")) { return true }
-    if bytes.equal(path, "/api/v1/auth/register") && (preflight || bytes.equal(method, "POST")) { return true }
+    if path == "/api/v1/meta" && (preflight || method == "GET") { return true }
+    if path == "/api/v1/auth/providers" && (preflight || method == "GET") { return true }
+    if path == "/api/v1/auth/login" && (preflight || method == "POST") { return true }
+    if path == "/api/v1/auth/register" && (preflight || method == "POST") { return true }
   }
   if preflight { return header_list_has(preflight_headers, "authorization") }
   return bearer
@@ -43,7 +43,7 @@ fn header_list_has(list: str, want: str) bool {
   for start <= list.len {
     end := start
     for end < list.len && list[end] != ',' { end += 1 }
-    if ascii_equal_fold(bytes.trim(list[start..end]), want) { return true }
+    if ascii_equal_fold(strings.trim(list[start..end]), want) { return true }
     start = end + 1
   }
   return false

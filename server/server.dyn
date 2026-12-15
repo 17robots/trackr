@@ -6,7 +6,6 @@
 // Every handler allocates from its own OS-page arena (mem.arena_alloc), not
 // the worker's fixed request arena, so a big workspace cannot exhaust it.
 
-use "core/bytes"
 use "core/io"
 use "core/parse"
 use "heap/compress/gzip"
@@ -79,7 +78,7 @@ pub desktop_mode: bool = false
 
 // The Origin of the request this worker is handling, when it is allowed;
 // send_json reflects it in Access-Control-Allow-Origin.
-thread_local cors_origin: []const u8
+thread_local cors_origin: str
 // Whether that Origin was let in only by the foreign-origin bearer rule. Such
 // a request is never signed in by a cookie, only by its own bearer token.
 thread_local foreign_origin: bool
@@ -90,7 +89,7 @@ thread_local current_req: *const http.Request
 // The account behind this request to a vault on a --vaults server, and its
 // role there ("owner", "editor", "viewer" or ""), set by check_vault_access.
 thread_local vault_account: i64
-thread_local vault_access: []const u8
+thread_local vault_access: str
 
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
@@ -188,15 +187,15 @@ fn ascii_equal_ci(a: str, b: str) bool {
 }
 
 fn strip_scheme(origin: str) str {
-  if bytes.starts_with(origin, "http://") { return origin[7..] }
-  if bytes.starts_with(origin, "https://") { return origin[8..] }
+  if strings.starts_with(origin, "http://") { return origin[7..] }
+  if strings.starts_with(origin, "https://") { return origin[8..] }
   return ""
 }
 
 // host[:port] names a loopback host: 127.0.0.1, localhost or [::1].
 fn is_loopback_authority(authority: str) bool {
   host_end: usize = 0
-  if bytes.starts_with(authority, "[") {
+  if strings.starts_with(authority, "[") {
     for host_end < authority.len && authority[host_end] != ']' { host_end += 1 }
     if host_end == authority.len { return false }
     host_end += 1
@@ -211,7 +210,7 @@ fn is_loopback_authority(authority: str) bool {
       if rest[i] < '0' || rest[i] > '9' { return false }
     }
   }
-  return bytes.equal(host, "127.0.0.1") || ascii_equal_ci(host, "localhost") || bytes.equal(host, "[::1]")
+  return host == "127.0.0.1" || ascii_equal_ci(host, "localhost") || host == "[::1]"
 }
 
 // Whether a browser page at origin may call this API: the server's own
@@ -222,7 +221,7 @@ pub fn origin_allowed(origin: str, host: str) bool {
     if ascii_equal_ci(a, origin) { return true }
   }
   authority := strip_scheme(origin)
-  if authority.len == 0 || bytes.contains(authority, "/") { return false }
+  if authority.len == 0 || strings.contains(authority, "/") { return false }
   if host.len > 0 && ascii_equal_ci(authority, host) { return true }
   return is_loopback_authority(authority)
 }
@@ -241,9 +240,9 @@ fn add_cors_headers(headers: []http.Header, n: usize) usize {
   return count
 }
 
-fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
+fn send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
   code := status
-  if bytes.equal(body, EncodeFailed) {
+  if body == EncodeFailed {
     console.eprintln("trackr: response for status {} could not be encoded; answering 500", status)
     code = 500
   }
@@ -259,7 +258,7 @@ fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
     })
     return
   }
-  try http.respond(res, body, http.ResponseOptions{
+  try http.respond_str(res, body, http.ResponseOptions{
     status: code,
     content_type: "application/json",
     headers: headers[..n],
@@ -267,20 +266,20 @@ fn send_json(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
 }
 
 fn static_mime_for_path(path: str) str {
-  if bytes.ends_with(path, ".html") { return "text/html; charset=utf-8" }
-  if bytes.ends_with(path, ".js") || bytes.ends_with(path, ".mjs") {
+  if strings.ends_with(path, ".html") { return "text/html; charset=utf-8" }
+  if strings.ends_with(path, ".js") || strings.ends_with(path, ".mjs") {
     return "application/javascript; charset=utf-8"
   }
-  if bytes.ends_with(path, ".css") { return "text/css; charset=utf-8" }
-  if bytes.ends_with(path, ".webmanifest") { return "application/manifest+json; charset=utf-8" }
-  if bytes.ends_with(path, ".json") { return "application/json; charset=utf-8" }
-  if bytes.ends_with(path, ".svg") { return "image/svg+xml" }
-  if bytes.ends_with(path, ".png") { return "image/png" }
-  if bytes.ends_with(path, ".jpg") || bytes.ends_with(path, ".jpeg") { return "image/jpeg" }
-  if bytes.ends_with(path, ".webp") { return "image/webp" }
-  if bytes.ends_with(path, ".ico") { return "image/x-icon" }
-  if bytes.ends_with(path, ".woff2") { return "font/woff2" }
-  if bytes.ends_with(path, ".woff") { return "font/woff" }
+  if strings.ends_with(path, ".css") { return "text/css; charset=utf-8" }
+  if strings.ends_with(path, ".webmanifest") { return "application/manifest+json; charset=utf-8" }
+  if strings.ends_with(path, ".json") { return "application/json; charset=utf-8" }
+  if strings.ends_with(path, ".svg") { return "image/svg+xml" }
+  if strings.ends_with(path, ".png") { return "image/png" }
+  if strings.ends_with(path, ".jpg") || strings.ends_with(path, ".jpeg") { return "image/jpeg" }
+  if strings.ends_with(path, ".webp") { return "image/webp" }
+  if strings.ends_with(path, ".ico") { return "image/x-icon" }
+  if strings.ends_with(path, ".woff2") { return "font/woff2" }
+  if strings.ends_with(path, ".woff") { return "font/woff" }
   return "application/octet-stream"
 }
 
@@ -328,22 +327,22 @@ fn try_serve_ui_path(res: *http.Response, req: *const http.Request, arena: *mem.
 }
 
 fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  if bytes.equal(req.method, "OPTIONS") {
+  if req.method == "OPTIONS" {
     try send_json(res, 204, "")
     return
   }
   arena := evented.arena(res)
   _ = app
   // Serve the built web UI for non-API GET requests, unless started with --no-ui.
-  if ui_enabled && bytes.equal(req.method, "GET") && !bytes.starts_with(req.path, "/api/") {
+  if ui_enabled && req.method == "GET" && !strings.starts_with(req.path, "/api/") {
     p := req.path
-    if !bytes.contains(p, "..") && !bytes.contains(p, "\\") && !bytes.contains(p, "\x00") {
-      is_asset := bytes.starts_with(p, "/assets/")
+    if !strings.contains(p, "..") && !strings.contains(p, "\\") && !strings.contains(p, "\x00") {
+      is_asset := strings.starts_with(p, "/assets/")
       if try try_serve_ui_path(res, req, arena, p, is_asset) {
         return
       }
       // SPA fallback to index.html for client-side routes without a file extension
-      if !bytes.contains(p, ".") {
+      if !strings.contains(p, ".") {
         if try try_serve_ui_path(res, req, arena, "/index.html", false) {
           return
         }
@@ -361,7 +360,7 @@ fn hex_nibble(c: u8) u8 {
 }
 
 fn decode_url_segment(arena: *mem.Arena, raw: str) str {
-  if !bytes.contains(raw, "%") { return raw }
+  if !strings.contains(raw, "%") { return raw }
   b := strings.make_builder(arena, raw.len)
   i: usize = 0
   for i < raw.len {
@@ -377,7 +376,7 @@ fn decode_url_segment(arena: *mem.Arena, raw: str) str {
     strings.push_byte(&b, raw[i])
     i += 1
   }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 fn parse_id_param(req: *const http.Request, name: str) i64!io.IoErr {
@@ -388,7 +387,7 @@ fn parse_id_param(req: *const http.Request, name: str) i64!io.IoErr {
 }
 
 fn request_actor(req: *const http.Request) str {
-  hdr := bytes.trim(http.header(req.raw[..req.header_length], "X-Trackr-Actor") catch "")
+  hdr := strings.trim(http.header(req.raw[..req.header_length], "X-Trackr-Actor") catch "")
   if hdr.len == 0 || hdr.len > 48 { return "api" }
   return hdr
 }
@@ -427,10 +426,10 @@ fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *Serv
 
 fn is_safe_backup_filename(name: str) bool {
   if name.len < 12 || name.len > 96 { return false }
-  if !bytes.starts_with(name, "snapshot-") && !bytes.starts_with(name, "manual-") {
+  if !strings.starts_with(name, "snapshot-") && !strings.starts_with(name, "manual-") {
     return false
   }
-  if !bytes.ends_with(name, ".trackr") { return false }
+  if !strings.ends_with(name, ".trackr") { return false }
   for i in 0..name.len {
     c := name[i]
     ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
@@ -512,13 +511,13 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
 fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
   name := json.get<str>(doc, "name") catch ""
   slug := json.get<str>(doc, "slug") catch ""
-  if bytes.trim(name).len == 0 {
+  if strings.trim(name).len == 0 {
     try send_json(res, 400, encode_error(arena, "workspace name is required"))
     return
   }
@@ -540,7 +539,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -558,7 +557,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
     defer sync.unlock(&app.lock)
     if has_name {
       name := json.get<str>(doc, "name") catch ""
-      if bytes.trim(name).len == 0 {
+      if strings.trim(name).len == 0 {
         try send_json(res, 400, encode_error(arena, "workspace name is required"))
         return
       }
@@ -627,7 +626,7 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -639,7 +638,7 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
     sid := json.as<i64>(scope_v) catch 0
     if sid > 0 { scope_node_id = orm.some<i64>(sid) }
   }
-  if bytes.trim(name).len == 0 {
+  if strings.trim(name).len == 0 {
     try send_json(res, 400, encode_error(arena, "name is required"))
     return
   }
@@ -766,7 +765,7 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
   headers: [5]http.Header
   headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
   n := add_cors_headers(headers[..], 1)
-  try http.respond(res, bp, http.ResponseOptions{
+  try http.respond_str(res, bp, http.ResponseOptions{
     status: 200,
     content_type: "text/plain; charset=utf-8",
     headers: headers[..n],
@@ -781,8 +780,8 @@ fn query_include_bodies_mode(arena: *mem.Arena, req: *const http.Request) str {
 // Returns max body byte length to include per node:
 // -1 = include all bodies, 0 = omit all bodies, >0 = omit only bodies larger than this cap.
 fn resolve_max_body_bytes(mode: str, nodes: []const core.Node) i64 {
-  if bytes.equal(mode, "0") || bytes.equal(mode, "false") { return 0 }
-  if bytes.equal(mode, "auto") {
+  if mode == "0" || mode == "false" { return 0 }
+  if mode == "auto" {
     if nodes.len > 500 { return 0 }
     total_body: usize = 0
     for n in nodes {
@@ -926,12 +925,12 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
   title := json.get<str>(doc, "title") catch ""
-  if bytes.trim(title).len == 0 {
+  if strings.trim(title).len == 0 {
     try send_json(res, 400, encode_error(arena, "title is required"))
     return
   }
@@ -984,7 +983,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
 
 // The page, with what was made along with it (its collection's table, a
 // template's blocks and pages) in "made" when there is any.
-fn encode_made_page(arena: *mem.Arena, eng: *const core.Engine, made: core.MadePage) []const u8 {
+fn encode_made_page(arena: *mem.Arena, eng: *const core.Engine, made: core.MadePage) str {
   whole := encode_node(arena, eng, made.node)
   if made.blocks.len == 0 && made.pages.len == 0 { return whole }
   return strings.format(
@@ -1027,7 +1026,7 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
     try send_json(res, 400, encode_error(arena, "invalid node id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -1088,7 +1087,7 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -1102,10 +1101,10 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
   // app leaves them out.
   q.live_only = true
   scope_v := json.object_get(doc, "scope")
-  if json.is_string(scope_v) && bytes.equal(scope_v.text, "local") {
+  if json.is_string(scope_v) && scope_v.text == "local" {
     q.scope = .Local
   }
-  if json.is_string(scope_v) && bytes.equal(scope_v.text, "subtree") {
+  if json.is_string(scope_v) && scope_v.text == "subtree" {
     q.scope = .Subtree
   }
   cid_v := json.object_get(doc, "container_id")
@@ -1204,7 +1203,7 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
     try send_json(res, 400, encode_error(arena, "invalid container id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -1286,7 +1285,7 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
     try send_json(res, 400, encode_error(arena, "invalid node id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
@@ -1383,7 +1382,7 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
   events: []const core.EventRecord
-  if bytes.equal(order, "desc") {
+  if order == "desc" {
     events = core.list_recent_events(arena, app.engine, ws_id, limit) catch {
       try send_json(res, 500, encode_error(arena, "failed to list events"))
       return
@@ -1403,13 +1402,13 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
     try send_json(res, 400, encode_error(arena, "invalid workspace id"))
     return
   }
-  doc := json.parse(arena, req.body) catch {
+  doc := json.parse_borrowed_bytes(arena, req.body) catch {
     try send_json(res, 400, encode_error(arena, "invalid JSON body"))
     return
   }
   node_id := json.get<i64>(doc, "node_id") catch 0
-  raw_cid := bytes.trim(json.get<str>(doc, "client_id") catch "")
-  raw_name := bytes.trim(json.get<str>(doc, "name") catch "")
+  raw_cid := strings.trim(json.get<str>(doc, "client_id") catch "")
+  raw_name := strings.trim(json.get<str>(doc, "name") catch "")
   if raw_cid.len == 0 {
     try send_json(res, 200, "{\"viewers\":[]}")
     return
@@ -1432,7 +1431,7 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
       slot.client_len = 0
       slot.name_len = 0
     }
-    if slot.expires_at > now && slot.ws_id == ws_id && bytes.equal(slot.client_buf[..slot.client_len], raw_cid) {
+    if slot.expires_at > now && slot.ws_id == ws_id && #cast(str, slot.client_buf[..slot.client_len]) == raw_cid {
       matched = #cast(i64, i)
     } else if slot.expires_at == 0 && free_slot < 0 {
       free_slot = #cast(i64, i)
@@ -1469,11 +1468,11 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
   for i in 0..MaxPresence {
     s := &app.presence[i]
     if s.expires_at <= now || s.ws_id != ws_id || s.node_id != node_id { continue }
-    cid := s.client_buf[..s.client_len]
-    if bytes.equal(cid, raw_cid) { continue }
+    cid := #cast(str, s.client_buf[..s.client_len])
+    if cid == raw_cid { continue }
     json.object_begin(&w)
     json.field(&w, "client_id", cid)
-    json.field(&w, "name", s.name_buf[..s.name_len])
+    json.field(&w, "name", #cast(str, s.name_buf[..s.name_len]))
     json.object_end(&w)
   }
   json.array_end(&w)
@@ -1658,12 +1657,12 @@ fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
   foreign_origin = false
   current_req = req
   head := req.raw[..req.header_length]
-  req_accepts_gzip = bytes.contains(http.header(head, "Accept-Encoding") catch "", "gzip")
-  origin := bytes.trim(http.header(head, "Origin") catch "")
+  req_accepts_gzip = strings.contains(http.header(head, "Accept-Encoding") catch "", "gzip")
+  origin := strings.trim(http.header(head, "Origin") catch "")
   if origin.len == 0 { return true }
-  host := bytes.trim(http.header(head, "Host") catch "")
+  host := strings.trim(http.header(head, "Host") catch "")
   if !origin_allowed(origin, host) {
-    asks := bytes.trim(http.header(head, "Access-Control-Request-Headers") catch "")
+    asks := strings.trim(http.header(head, "Access-Control-Request-Headers") catch "")
     if !core.cors_allows_foreign(req.method, path, bearer_token(req).len > 0, asks, server_root) { return false }
     foreign_origin = true
   }
@@ -1675,13 +1674,13 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
   defer cors_origin = ""
   defer req_accepts_gzip = false
   defer current_req = nil
-  if !accept_origin(req, req.path, false) && !bytes.equal(req.method, "GET") && !bytes.equal(req.method, "HEAD") {
+  if !accept_origin(req, req.path, false) && req.method != "GET" && req.method != "HEAD" {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
   }
   if !(try check_login(res, req, table.state)) { return }
   if !(try allow_copy_change(res, req, table.state, req.path)) { return }
-  if bytes.equal(req.method, "OPTIONS") {
+  if req.method == "OPTIONS" {
     try send_json(res, 204, "")
     return
   }
@@ -1701,7 +1700,7 @@ fn push_origins(arena: *mem.Arena, out: *array.Array<str>, list: str) {
   for start <= list.len {
     end := start
     for end < list.len && list[end] != ',' { end += 1 }
-    item := bytes.trim(list[start..end])
+    item := strings.trim(list[start..end])
     for item.len > 0 && item[item.len - 1] == '/' { item = item[..item.len - 1] }
     if item.len > 0 { array.push(out, strings.ascii_lower(arena, item)) }
     start = end + 1
@@ -1764,7 +1763,7 @@ fn setup_origins(arena: *mem.Arena, allow_origins: []const str) {
 fn listen_address(arena: *mem.Arena, host: str, port: u16) socket.Ipv4Address!io.IoErr {
   bind_host := host
   if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
-  require_login = !bytes.starts_with(bind_host, "127.")
+  require_login = !strings.starts_with(bind_host, "127.")
   return try socket.parse_ipv4(strings.format(arena, "{}:{}", bind_host, port))
 }
 

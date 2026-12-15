@@ -3,7 +3,6 @@
 // become text, and promoted collection blocks leaving their tile in the
 // host's body.
 
-use "core/bytes"
 use "heap/container/map"
 use "heap/mem"
 use "heap/strings"
@@ -51,13 +50,13 @@ fn test_layout_grid_becomes_rows_in_a_text_page() {
 
   got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
   want := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-row 12:{},{}:::\n", a, b, c, d)
-  testing.expect(bytes.equal(got.view_mode, "text"), "the layout page becomes a text page")
-  testing.expect(bytes.equal(got.body_md, want), "its grid rows follow its text, in order")
+  testing.expect(got.view_mode == "text", "the layout page becomes a text page")
+  testing.expect(got.body_md == want, "its grid rows follow its text, in order")
 
   // A second open finds nothing left to fold.
   fold_layout_pages(arena, eng) catch { testing.expect(false, "the second sweep failed") }
   again := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  testing.expect(bytes.equal(again.body_md, want) && bytes.equal(again.view_mode, "text"), "the sweep runs once")
+  testing.expect(again.body_md == want && again.view_mode == "text", "the sweep runs once")
 }
 
 fn test_text_page_gets_the_blocks_its_body_misses() {
@@ -85,10 +84,10 @@ fn test_text_page_gets_the_blocks_its_body_misses() {
 
   got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
   want := strings.format(arena, "Top\n\n:::trackr-embed {}:::\n\nBottom\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n", a, sec, e)
-  testing.expect(bytes.equal(got.body_md, want), "the unnamed blocks follow the text; the section's own block stays inside it")
+  testing.expect(got.body_md == want, "the unnamed blocks follow the text; the section's own block stays inside it")
   testing.expect(got.view_mode.len == 0, "a text page keeps its view")
   drawn := get_node(arena, eng, ws.id, canvas.id) catch { break Node{} }
-  testing.expect(bytes.equal(drawn.body_md, "{}"), "a canvas body is not touched")
+  testing.expect(drawn.body_md == "{}", "a canvas body is not touched")
 }
 
 fn test_promoted_block_leaves_its_tile_in_the_body() {
@@ -110,21 +109,21 @@ fn test_promoted_block_leaves_its_tile_in_the_body() {
   testing.expect(page.id > 0, "the block becomes a page")
   tile: i64 = 0
   for b in list_blocks(arena, eng, ws.id, host.id) catch [] {
-    if bytes.equal(b.kind, "page") && b.id != other { tile = b.id }
+    if b.kind == "page" && b.id != other { tile = b.id }
   }
   got := get_node(arena, eng, ws.id, host.id) catch { break Node{} }
   want := strings.format(arena, "Hi\n\n:::trackr-row 6:{} 6:{}:::\n", tile, other)
-  testing.expect(tile > 0 && bytes.equal(got.body_md, want), "the tile takes the block's place in its row")
+  testing.expect(tile > 0 && got.body_md == want, "the tile takes the block's place in its row")
 
   // A block the body never named leaves its tile at the end.
   loose := grid_block(arena, eng, ws.id, host.id, "collection", "title = Loose\nscope = local\ncollection_tag = loose", 0, 4, 12, 0)
   _ = promote_collection_block(arena, eng, ws.id, loose, "test") catch { break Node{} }
   last: i64 = 0
   for b in list_blocks(arena, eng, ws.id, host.id) catch [] {
-    if bytes.equal(b.kind, "page") && b.id > last { last = b.id }
+    if b.kind == "page" && b.id > last { last = b.id }
   }
   after := get_node(arena, eng, ws.id, host.id) catch { break Node{} }
-  testing.expect(bytes.equal(after.body_md, strings.format(arena, "{}\n:::trackr-embed {}:::\n", want, last)), "an unnamed block's tile goes at the end")
+  testing.expect(after.body_md == strings.format(arena, "{}\n:::trackr-embed {}:::\n", want, last), "an unnamed block's tile goes at the end")
 }
 
 struct KindRow {
@@ -160,12 +159,12 @@ fn test_columns_blocks_become_text_where_they_stood() {
   // one, they are text cells where the block was.
   got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
   want := strings.format(arena, "Intro\n\n## Pros\n\nfast\nsmall\n\n## Cons\n\n:::trackr-row 6:{} 6:text,text\n\n## Column 1\n\n:::trackr-text:::\n\n## Column 2\n\n:::\n\nEnd\n", tile)
-  testing.expect(bytes.equal(got.body_md, want), strings.format(arena, "the columns take the block's place:\n{}", got.body_md))
+  testing.expect(got.body_md == want, strings.format(arena, "the columns take the block's place:\n{}", got.body_md))
 
   // A second open finds nothing left to split.
   split_columns_blocks(arena, eng) catch { testing.expect(false, "the second sweep failed") }
   again := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  testing.expect(bytes.equal(again.body_md, want), "the sweep runs once")
+  testing.expect(again.body_md == want, "the sweep runs once")
 }
 
 // The web client (web/src/docEmbeds.ts) runs the same vectors: a body, read
@@ -173,7 +172,7 @@ fn test_columns_blocks_become_text_where_they_stood() {
 fn test_row_vectors_read_and_write_as_the_web_client_does() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  doc := json.parse(arena, #load("testdata/row_vectors.json")) catch &json.Nil
+  doc := json.parse_borrowed_bytes(arena, #load("testdata/row_vectors.json")) catch &json.Nil
   testing.expect(json.is_array(doc) && json.count(doc) >= 20, "the vectors load")
   for i in 0..json.count(doc) {
     v := json.at(doc, i)
@@ -188,11 +187,11 @@ fn test_row_vectors_read_and_write_as_the_web_client_does() {
     parts := read_body(arena, body, &valid, check)
     got_parsed := describe_body(arena, parts)
     got_written := write_body(arena, parts)
-    testing.expect(bytes.equal(got_parsed, want_parsed), strings.format(arena, "{}: reads as\n{}", name, got_parsed))
-    testing.expect(bytes.equal(got_written, want_written), strings.format(arena, "{}: writes as\n{}", name, got_written))
+    testing.expect(got_parsed == want_parsed, strings.format(arena, "{}: reads as\n{}", name, got_parsed))
+    testing.expect(got_written == want_written, strings.format(arena, "{}: writes as\n{}", name, got_written))
     again := read_body(arena, got_written, &valid, check)
-    testing.expect(bytes.equal(describe_body(arena, again), want_parsed), strings.format(arena, "{}: reads the same once written", name))
-    testing.expect(bytes.equal(write_body(arena, again), got_written), strings.format(arena, "{}: writes the same once written", name))
+    testing.expect(describe_body(arena, again) == want_parsed, strings.format(arena, "{}: reads the same once written", name))
+    testing.expect(write_body(arena, again) == got_written, strings.format(arena, "{}: writes the same once written", name))
   }
 }
 
@@ -209,18 +208,18 @@ fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
   // The page's unnamed blocks are appended; its text row is kept, text and all.
   next := normalize_body_rows(arena, body, blocks)
   want := strings.format(arena, "{}\n\n:::trackr-embed 13:::\n\n:::trackr-embed 14:::\n", canonical)
-  testing.expect(next.missing == 2 && bytes.equal(next.text, want), strings.format(arena, "normalized:\n{}", next.text))
+  testing.expect(next.missing == 2 && next.text == want, strings.format(arena, "normalized:\n{}", next.text))
 
   // A row whose only block is gone is its text again; a code fence's marker is code.
   gone := normalize_body_rows(arena, ":::trackr-row 6:99 6:text\n\nkept\n\n:::\n\n```\n:::trackr-embed 12:::\n```", blocks[..1])
-  testing.expect(bytes.equal(gone.text, "kept\n\n```\n:::trackr-embed 12:::\n```\n\n:::trackr-embed 12:::\n"), strings.format(arena, "dissolved:\n{}", gone.text))
+  testing.expect(gone.text == "kept\n\n```\n:::trackr-embed 12:::\n```\n\n:::trackr-embed 12:::\n", strings.format(arena, "dissolved:\n{}", gone.text))
 
   // A promoted block's tile takes its place inside a text row; other lines stay as written.
   swapped := swap_block_marker(arena, body, 12, 40)
-  testing.expect(bytes.equal(swapped, "Intro\n\n:::trackr-row 8:40 4:text,text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"), strings.format(arena, "swapped:\n{}", swapped))
+  testing.expect(swapped == "Intro\n\n:::trackr-row 8:40 4:text,text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro", strings.format(arena, "swapped:\n{}", swapped))
 
   // A layout page's text: the markers go, the cells' text stays where its row was.
-  testing.expect(bytes.equal(strip_block_markers(arena, body), "Intro\n\nNotes with [[Link]].\n\nMore.\n\nOutro"), "stripped")
+  testing.expect(strip_block_markers(arena, body) == "Intro\n\nNotes with [[Link]].\n\nMore.\n\nOutro", "stripped")
 
   // A section sharing a text row: its heading is a text cell, its blocks under it.
   pieces := mem.push_array<Folded>(arena, 1)
@@ -228,7 +227,7 @@ fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
   kids[0] = 51
   pieces[0] = Folded{ title: "Plan", notes: "steps", blocks: kids }
   folded := fold_block_into_body(arena, ":::trackr-row 6:12 6:text\n\nside\n\n:::", 12, pieces)
-  testing.expect(bytes.equal(folded, ":::trackr-row 6:text,51 6:text\n\n## Plan\n\nsteps\n\n:::trackr-text:::\n\nside\n\n:::"), strings.format(arena, "folded:\n{}", folded))
+  testing.expect(folded == ":::trackr-row 6:text,51 6:text\n\n## Plan\n\nsteps\n\n:::trackr-text:::\n\nside\n\n:::", strings.format(arena, "folded:\n{}", folded))
 }
 
 fn test_text_cells_are_searched_and_mirrored() {
@@ -261,12 +260,12 @@ fn test_text_cells_are_searched_and_mirrored() {
     testing.expect(false, "export_workspace_dir failed")
     return
   }
-  md: str = fs.read_all(arena, strings.format(arena, "{}/Cells.md", dir), 64 * mem.KiB) catch ""
-  testing.expect(bytes.contains(md, body), strings.format(arena, "the mirror file holds the row:\n{}", md))
+  md := fs.read_text_bounded(arena, strings.format(arena, "{}/Cells.md", dir), 64 * mem.KiB) catch ""
+  testing.expect(strings.contains(md, body), strings.format(arena, "the mirror file holds the row:\n{}", md))
   _ = import_workspace_dir(arena, eng, ws.id, dir) catch {
     testing.expect(false, "import_workspace_dir failed")
     return
   }
   back := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  testing.expect(bytes.equal(back.body_md, body), strings.format(arena, "the body reads back unchanged:\n{}", back.body_md))
+  testing.expect(back.body_md == body, strings.format(arena, "the body reads back unchanged:\n{}", back.body_md))
 }

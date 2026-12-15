@@ -4,7 +4,6 @@
 // user accounts/sessions, and storage quota accounting. It never sees
 // passphrases, vault keys, page titles, markdown bodies, or plaintext hashes.
 
-use "core/bytes"
 use "core/crypto/password"
 use "core/crypto/sha256"
 use "core/io"
@@ -111,7 +110,7 @@ fn relay_hash_password(arena: *mem.Arena, pw: str) str!io.IoErr {
   digest: [32]u8
   password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   out := mem.push_array<u8>(arena, 256)
-  return password.argon2id_encode(out, params, salt[..], digest[..])
+  return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
 fn relay_verify_password(arena: *mem.Arena, encoded: str, pw: str) bool {
@@ -126,13 +125,13 @@ fn relay_verify_password(arena: *mem.Arena, encoded: str, pw: str) bool {
 fn relay_token_hash(arena: *mem.Arena, token: str) str {
   digest: [32]u8
   _ = sha256.sum(digest[..], token)
-  return hex.encode(arena, digest[..])
+  return hex.encode_str(arena, digest[..])
 }
 
 fn relay_random_token(arena: *mem.Arena) str!io.IoErr {
   raw: [32]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode(arena, raw[..])
+  return hex.encode_str(arena, raw[..])
 }
 
 pub fn relay_valid_id(s: str) bool {
@@ -146,7 +145,7 @@ pub fn relay_valid_id(s: str) bool {
 }
 
 pub fn relay_valid_email(raw: str) bool {
-  s := bytes.trim(raw)
+  s := strings.trim(raw)
   if s.len < 3 || s.len > 160 { return false }
   has_at := false
   for i in 0..s.len {
@@ -211,7 +210,7 @@ pub fn open_relay_store(arena: *mem.Arena, path: str) *RelayStore!io.IoErr {
   )
 
   bdir: str = strings.format(arena, "{}.blobs", path)
-  if bytes.equal(path, ":memory:") {
+  if path == ":memory:" {
     bdir = "/tmp/trackr_relay_mem_blobs"
   }
   st := mem.push<RelayStore>(arena)
@@ -231,9 +230,9 @@ pub fn relay_create_account(
   plan: str,
   limit_bytes: i64,
 ) RelayAccount!io.IoErr {
-  email := strings.ascii_lower(arena, bytes.trim(raw_email))
+  email := strings.ascii_lower(arena, strings.trim(raw_email))
   if !relay_valid_email(email) || pw.len < 6 { fail .InvalidInput }
-  use_plan := bytes.trim(plan)
+  use_plan := strings.trim(plan)
   if use_plan.len == 0 { use_plan = "free" }
   use_limit := limit_bytes
   if use_limit <= 0 { use_limit = DefaultRelayQuotaBytes }
@@ -265,7 +264,7 @@ pub fn relay_authenticate(
   raw_email: str,
   pw: str,
 ) RelaySessionResult!io.IoErr {
-  email := strings.ascii_lower(arena, bytes.trim(raw_email))
+  email := strings.ascii_lower(arena, strings.trim(raw_email))
   hrows := orm.query_sql<RelayHashRow>(
     arena,
     &st.db,
@@ -295,7 +294,7 @@ pub fn relay_authenticate(
 }
 
 pub fn relay_session_account(arena: *mem.Arena, st: *RelayStore, token: str) RelayAccount!io.IoErr {
-  t := bytes.trim(token)
+  t := strings.trim(token)
   if t.len == 0 { fail .PermissionDenied }
   rows := orm.query_sql<RelayAccount>(
     arena,
@@ -322,8 +321,8 @@ pub fn relay_set_account_plan(
   plan: str,
   limit_bytes: i64,
 ) !io.IoErr {
-  email := strings.ascii_lower(arena, bytes.trim(raw_email))
-  use_plan := bytes.trim(plan)
+  email := strings.ascii_lower(arena, strings.trim(raw_email))
+  use_plan := strings.trim(plan)
   if use_plan.len == 0 || limit_bytes <= 0 { fail .InvalidInput }
   _ = try orm.exec_sql(
     arena,
@@ -392,13 +391,13 @@ pub fn relay_create_vault(
   name_enc: str,
   device_name: str,
 ) RelayVault!io.IoErr {
-  uid := bytes.trim(raw_uid)
+  uid := strings.trim(raw_uid)
   if uid.len == 0 { uid = try generate_vault_uid(arena) }
-  if !relay_valid_id(uid) || bytes.trim(salt_hex).len < 16 || bytes.trim(key_check_hex).len < 16 {
+  if !relay_valid_id(uid) || strings.trim(salt_hex).len < 16 || strings.trim(key_check_hex).len < 16 {
     fail .InvalidInput
   }
   now := now_iso(arena)
-  dname := bytes.trim(device_name)
+  dname := strings.trim(device_name)
   if dname.len == 0 { dname = "Device 1" }
   _ = orm.exec_sql(
     arena,
@@ -406,9 +405,9 @@ pub fn relay_create_vault(
     "INSERT INTO relay_vaults (uid, owner_id, name_enc, salt_hex, key_check_hex, next_device_id, bytes_used, created_at) VALUES ({}, {}, {}, {}, {}, 2, 0, {})",
     uid,
     account_id,
-    bytes.trim(name_enc),
-    bytes.trim(salt_hex),
-    bytes.trim(key_check_hex),
+    strings.trim(name_enc),
+    strings.trim(salt_hex),
+    strings.trim(key_check_hex),
     now,
   ) catch { fail .AlreadyExists }
   _ = orm.exec_sql(
@@ -464,7 +463,7 @@ pub fn relay_register_device(
   v := try relay_get_owned_vault(arena, st, account_id, uid)
   assigned := v.next_device_id
   if assigned < 2 { assigned = 2 }
-  dname := bytes.trim(device_name)
+  dname := strings.trim(device_name)
   if dname.len == 0 { dname = strings.format(arena, "Device {}", assigned) }
   now := now_iso(arena)
   _ = try orm.exec_sql(
@@ -586,7 +585,7 @@ pub fn relay_put_snapshot(
   through_seq: i64,
   envelope_b64: str,
 ) i64!io.IoErr {
-  env := bytes.trim(envelope_b64)
+  env := strings.trim(envelope_b64)
   if device_id <= 0 || through_seq < 0 || env.len == 0 { fail .InvalidInput }
   _ = try relay_get_owned_vault(arena, st, account_id, uid)
   try relay_check_device_active(arena, st, uid, device_id)
@@ -666,7 +665,7 @@ pub fn relay_append_delta(
   device_id: i64,
   envelope_b64: str,
 ) i64!io.IoErr {
-  env := bytes.trim(envelope_b64)
+  env := strings.trim(envelope_b64)
   if device_id <= 0 || env.len == 0 { fail .InvalidInput }
   _ = try relay_get_owned_vault(arena, st, account_id, uid)
   try relay_check_device_active(arena, st, uid, device_id)

@@ -11,7 +11,6 @@
 // browser or app, "tka_..." for MCP and scripts (only for accounts allowed
 // to use them).
 
-use "core/bytes"
 use "core/crypto/password"
 use "core/io"
 use "heap/encoding/hex"
@@ -189,7 +188,7 @@ fn hash_password(arena: *mem.Arena, pw: str) str!io.IoErr {
   digest: [32]u8
   password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   out := mem.push_bytes(arena, 160)
-  return password.argon2id_encode(out, params, salt[..], digest[..])
+  return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
 fn verify_password(arena: *mem.Arena, encoded: str, pw: str) bool {
@@ -312,7 +311,7 @@ pub fn delete_user(arena: *mem.Arena, acc: *Accounts, user_id: i64) !io.IoErr {
 fn new_token(arena: *mem.Arena, prefix: str) str!io.IoErr {
   raw: [32]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return strings.format(arena, "{}{}", prefix, hex.encode(arena, raw[..]))
+  return strings.format(arena, "{}{}", prefix, hex.encode_str(arena, raw[..]))
 }
 
 // Signs user in: returns a new session token, which is not stored.
@@ -323,11 +322,11 @@ pub fn start_session(arena: *mem.Arena, acc: *Accounts, user_id: i64) str!io.IoE
 }
 
 pub fn end_session(arena: *mem.Arena, acc: *Accounts, token: str) {
-  _ = orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(arena, bytes.trim(token))) catch 0
+  _ = orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(arena, strings.trim(token))) catch 0
 }
 
 pub fn session_hash(arena: *mem.Arena, token: str) str {
-  t := bytes.trim(token)
+  t := strings.trim(token)
   if t.len == 0 { return "" }
   return token_hash(arena, t)
 }
@@ -342,11 +341,11 @@ pub fn list_sessions(arena: *mem.Arena, acc: *Accounts, user_id: i64) []SessionI
 }
 
 pub fn revoke_session_prefix(arena: *mem.Arena, acc: *Accounts, user_id: i64, prefix_in: str) !io.IoErr {
-  prefix := bytes.trim(prefix_in)
+  prefix := strings.trim(prefix_in)
   if prefix.len < 8 { fail .InvalidInput }
   list := try list_sessions(arena, acc, user_id)
   for s in list {
-    if bytes.starts_with(s.hash, prefix) {
+    if strings.starts_with(s.hash, prefix) {
       _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash = {}", user_id, s.hash)
       return
     }
@@ -367,13 +366,13 @@ pub fn revoke_other_sessions(arena: *mem.Arena, acc: *Accounts, user_id: i64, ke
 // it belongs to none (or to a disabled account, or an API key of an account
 // no longer allowed to use them).
 pub fn token_user(arena: *mem.Arena, acc: *Accounts, token: str) User!io.IoErr {
-  t := bytes.trim(token)
+  t := strings.trim(token)
   if t.len < 8 || t.len > 128 { fail .NotFound }
   hash := token_hash(arena, t)
   rows: []User
-  if bytes.starts_with(t, SessionPrefix) {
+  if strings.starts_with(t, SessionPrefix) {
     rows = try orm.query_sql<User>(arena, &acc.db, "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = {}", hash)
-  } else if bytes.starts_with(t, ApiKeyPrefix) {
+  } else if strings.starts_with(t, ApiKeyPrefix) {
     rows = try orm.query_sql<User>(arena, &acc.db, "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.hash = {} AND u.mcp_allowed = 1", hash)
   }
   if rows.len == 0 || rows[0].disabled != 0 { fail .NotFound }
@@ -406,18 +405,18 @@ pub fn revoke_api_key(arena: *mem.Arena, acc: *Accounts, user_id: i64, name: str
 // --- Vault members ---
 
 pub fn valid_role(role: str) bool {
-  return bytes.equal(role, "owner") || bytes.equal(role, "editor") || bytes.equal(role, "viewer")
+  return role == "owner" || role == "editor" || role == "viewer"
 }
 
 // Whether a member with role may make this call to a vault's API (path below
 // /v/NAME). Viewers read: GET and HEAD, the query route, which only reads,
 // and joining, which makes an offline copy that only receives.
 pub fn role_allows(role: str, method: str, path: str) bool {
-  if bytes.equal(role, "owner") || bytes.equal(role, "editor") { return true }
-  if !bytes.equal(role, "viewer") { return false }
-  if bytes.equal(method, "GET") || bytes.equal(method, "HEAD") || bytes.equal(method, "OPTIONS") { return true }
-  if bytes.equal(method, "POST") && bytes.equal(path, "/api/v1/sync/join") { return true }
-  return bytes.equal(method, "POST") && bytes.starts_with(path, "/api/v1/workspaces/") && bytes.ends_with(path, "/query")
+  if role == "owner" || role == "editor" { return true }
+  if role != "viewer" { return false }
+  if method == "GET" || method == "HEAD" || method == "OPTIONS" { return true }
+  if method == "POST" && path == "/api/v1/sync/join" { return true }
+  return method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.ends_with(path, "/query")
 }
 
 // user's role in vault: "owner", "editor", "viewer", or "" for none.
@@ -481,7 +480,7 @@ pub fn member_vaults(arena: *mem.Arena, acc: *Accounts, user_id: i64) []str {
 pub fn open_signup_enabled(arena: *mem.Arena, acc: *Accounts) bool {
   rows := orm.query_sql<SettingRow>(arena, &acc.db, "SELECT value FROM server_settings WHERE key = 'allow_signup'") catch []
   if rows.len == 0 { return false }
-  return bytes.equal(rows[0].value, "1")
+  return rows[0].value == "1"
 }
 
 pub fn set_open_signup(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoErr {
@@ -498,7 +497,7 @@ pub fn set_open_signup(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoE
 fn new_invite_code(arena: *mem.Arena) str!io.IoErr {
   raw: [5]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode(arena, raw[..])
+  return hex.encode_str(arena, raw[..])
 }
 
 // Creates a new invite code. max_uses == 0 means unlimited uses.
@@ -512,10 +511,10 @@ pub fn create_invite(
   can_create: bool,
   max_uses_in: i64,
 ) Invite!io.IoErr {
-  vault := bytes.trim(vault_in)
+  vault := strings.trim(vault_in)
   role: str = ""
   if vault.len > 0 {
-    role = bytes.trim(role_in)
+    role = strings.trim(role_in)
     if role.len == 0 { role = "editor" }
     if !valid_role(role) { fail .InvalidInput }
   }
@@ -565,7 +564,7 @@ pub fn has_active_invites(arena: *mem.Arena, acc: *Accounts) bool {
 }
 
 pub fn find_active_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) Invite!io.IoErr {
-  code := bytes.trim(code_in)
+  code := strings.trim(code_in)
   if code.len == 0 { fail .NotFound }
   rows := try orm.query_sql<Invite>(
     arena,
@@ -585,7 +584,7 @@ pub fn consume_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) Invite!io
 }
 
 pub fn revoke_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) !io.IoErr {
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM invites WHERE code = {}", bytes.trim(code_in))
+  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM invites WHERE code = {}", strings.trim(code_in))
 }
 
 // --- External OIDC / Linked Sign-In Providers (Trackr Account, Google, Custom OIDC) ---
@@ -615,31 +614,31 @@ pub fn upsert_auth_provider(
   enabled: bool,
   allow_linking: bool,
 ) AuthProvider!io.IoErr {
-  id := bytes.trim(id_in)
+  id := strings.trim(id_in)
   if !valid_provider_id(id) { fail .InvalidInput }
-  label := bytes.trim(label_in)
-  kind := bytes.trim(kind_in)
-  issuer := bytes.trim(issuer_in)
-  client_id := bytes.trim(client_id_in)
-  client_secret := bytes.trim(client_secret_in)
-  authorize_url := bytes.trim(authorize_url_in)
-  token_url := bytes.trim(token_url_in)
-  userinfo_url := bytes.trim(userinfo_url_in)
-  scopes := bytes.trim(scopes_in)
+  label := strings.trim(label_in)
+  kind := strings.trim(kind_in)
+  issuer := strings.trim(issuer_in)
+  client_id := strings.trim(client_id_in)
+  client_secret := strings.trim(client_secret_in)
+  authorize_url := strings.trim(authorize_url_in)
+  token_url := strings.trim(token_url_in)
+  userinfo_url := strings.trim(userinfo_url_in)
+  scopes := strings.trim(scopes_in)
 
   if kind.len == 0 {
-    if bytes.equal(id, "google") {
+    if id == "google" {
       kind = "google"
-    } else if bytes.equal(id, "trackr") {
+    } else if id == "trackr" {
       kind = "trackr"
     } else {
       kind = "oidc"
     }
   }
   if label.len == 0 {
-    if bytes.equal(kind, "google") {
+    if kind == "google" {
       label = "Google"
-    } else if bytes.equal(kind, "trackr") {
+    } else if kind == "trackr" {
       label = "Trackr Account"
     } else {
       label = id
@@ -648,12 +647,12 @@ pub fn upsert_auth_provider(
   if scopes.len == 0 { scopes = "openid email profile" }
 
   // Built-in well-known defaults for Google & Trackr Account.
-  if bytes.equal(kind, "google") {
+  if kind == "google" {
     if issuer.len == 0 { issuer = "https://accounts.google.com" }
     if authorize_url.len == 0 { authorize_url = "https://accounts.google.com/o/oauth2/v2/auth" }
     if token_url.len == 0 { token_url = "https://oauth2.googleapis.com/token" }
     if userinfo_url.len == 0 { userinfo_url = "https://openidconnect.googleapis.com/v1/userinfo" }
-  } else if bytes.equal(kind, "trackr") {
+  } else if kind == "trackr" {
     if issuer.len == 0 { issuer = "https://cloud.trackr.app" }
     if authorize_url.len == 0 { authorize_url = strings.format(arena, "{}/oauth/authorize", issuer) }
     if token_url.len == 0 { token_url = strings.format(arena, "{}/oauth/token", issuer) }
@@ -693,7 +692,7 @@ pub fn get_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) AuthProvide
     arena,
     &acc.db,
     "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers WHERE id = {}",
-    bytes.trim(id),
+    strings.trim(id),
   )
   if rows.len == 0 { fail .NotFound }
   return rows[0]
@@ -716,7 +715,7 @@ pub fn list_enabled_auth_providers(arena: *mem.Arena, acc: *Accounts) []AuthProv
 }
 
 pub fn delete_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) !io.IoErr {
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM auth_providers WHERE id = {}", bytes.trim(id))
+  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM auth_providers WHERE id = {}", strings.trim(id))
 }
 
 pub fn link_user_identity(
@@ -728,10 +727,10 @@ pub fn link_user_identity(
   email_in: str,
   display_name_in: str,
 ) UserIdentity!io.IoErr {
-  provider := bytes.trim(provider_in)
-  subject := bytes.trim(subject_in)
-  email := bytes.trim(email_in)
-  display_name := bytes.trim(display_name_in)
+  provider := strings.trim(provider_in)
+  subject := strings.trim(subject_in)
+  email := strings.trim(email_in)
+  display_name := strings.trim(display_name_in)
   if !valid_provider_id(provider) || subject.len == 0 || user_id <= 0 { fail .InvalidInput }
   existing := orm.query_sql<UserIdentity>(
     arena,
@@ -784,7 +783,7 @@ pub fn link_user_identity(
 }
 
 pub fn unlink_user_identity(arena: *mem.Arena, acc: *Accounts, user_id: i64, provider_in: str) !io.IoErr {
-  provider := bytes.trim(provider_in)
+  provider := strings.trim(provider_in)
   if provider.len == 0 || user_id <= 0 { fail .InvalidInput }
   _ = try orm.exec_sql(
     arena,
@@ -805,8 +804,8 @@ pub fn list_user_identities(arena: *mem.Arena, acc: *Accounts, user_id: i64) []U
 }
 
 pub fn find_user_by_identity(arena: *mem.Arena, acc: *Accounts, provider_in: str, subject_in: str) User!io.IoErr {
-  provider := bytes.trim(provider_in)
-  subject := bytes.trim(subject_in)
+  provider := strings.trim(provider_in)
+  subject := strings.trim(subject_in)
   if provider.len == 0 || subject.len == 0 { fail .NotFound }
   rows := try orm.query_sql<UserIdentity>(
     arena,
@@ -822,8 +821,8 @@ pub fn find_user_by_identity(arena: *mem.Arena, acc: *Accounts, provider_in: str
 }
 
 fn sanitize_external_username(arena: *mem.Arena, raw: str) str {
-  src := bytes.trim(raw)
-  at_idx := bytes.find_byte(src, '@') catch src.len
+  src := strings.trim(raw)
+  at_idx := strings.find_byte(src, '@') catch src.len
   if at_idx > 0 && at_idx < src.len { src = src[..at_idx] }
   b := strings.make_builder(arena, 32)
   for c in src {
@@ -836,14 +835,14 @@ fn sanitize_external_username(arena: *mem.Arena, raw: str) str {
       strings.push_byte(&b, '-')
     }
   }
-  out := strings.bytes(&b)
+  out := strings.text(&b)
   if out.len < 2 { return "user" }
   return out
 }
 
 pub fn suggest_unique_username(arena: *mem.Arena, acc: *Accounts, preferred: str, email: str) str {
   base := sanitize_external_username(arena, preferred)
-  if bytes.equal(base, "user") && email.len > 0 {
+  if base == "user" && email.len > 0 {
     base = sanitize_external_username(arena, email)
   }
   if valid_username(base) {
@@ -872,7 +871,7 @@ pub fn create_external_user(
   is_admin: bool,
   can_create: bool,
 ) User!io.IoErr {
-  if !valid_provider_id(bytes.trim(provider)) || bytes.trim(subject).len == 0 { fail .InvalidInput }
+  if !valid_provider_id(strings.trim(provider)) || strings.trim(subject).len == 0 { fail .InvalidInput }
   // Ensure this external identity isn't already bound to someone.
   existing_u := find_user_by_identity(arena, acc, provider, subject) catch { break User{} }
   if existing_u.id > 0 { fail .AlreadyExists }

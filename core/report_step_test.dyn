@@ -2,7 +2,6 @@
 // script) keeps most of them independent of bun; the last one runs the real
 // renderer when bun is installed.
 
-use "core/bytes"
 use json "heap/encoding/json"
 use "heap/mem"
 use "heap/strings"
@@ -114,28 +113,28 @@ fn test_report_step_fills_params_and_stores_the_file() {
 
   steps := strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\", \"end\": \"\", \"who\": \"{{{{automation}}}}\"}}, \"saveTo\": \"page\", \"pageId\": {}, \"filename\": \"hours-{{{{input.start}}}}\"}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.filename}}}}|{{{{steps.1.text}}}}|{{{{steps.1.file_url}}}}\"}}]", fx.report, fx.page)
   run := run_steps(arena, &fx, &lock, steps, "{\"start\": \"2026-01-05\"}", 0)
-  testing.expect(bytes.equal(run.status, "ok"), strings.format(arena, "report run ok: {}", run.steps_json))
+  testing.expect(run.status == "ok", strings.format(arena, "report run ok: {}", run.steps_json))
 
   // What the renderer was given: filled params (empty ones left to the report), the filename, the workspace.
-  sent: str = fs.read_all(arena, strings.format(arena, "{}/input.json", dir), 16 * mem.MiB) catch ""
+  sent := fs.read_text_bounded(arena, strings.format(arena, "{}/input.json", dir), 16 * mem.MiB) catch ""
   doc := json.parse(arena, sent) catch &json.Nil
   testing.expect((json.get<i64>(doc, "reportId") catch 0) == fx.report, "input names the report")
   params := json.object_get(doc, "params")
-  testing.expect(bytes.equal(json.get<str>(params, "start") catch "", "2026-01-05"), "param filled from an input")
-  testing.expect(bytes.equal(json.get<str>(params, "who") catch "", "Report run"), "param filled from {{automation}}")
+  testing.expect((json.get<str>(params, "start") catch "") == "2026-01-05", "param filled from an input")
+  testing.expect((json.get<str>(params, "who") catch "") == "Report run", "param filled from {{automation}}")
   testing.expect(json.kind(json.object_get(params, "end")) == .Missing, "empty param left to the report's default")
-  testing.expect(bytes.equal(json.get<str>(doc, "filename") catch "", "hours-2026-01-05"), "filename template filled")
+  testing.expect((json.get<str>(doc, "filename") catch "") == "hours-2026-01-05", "filename template filled")
   testing.expect(json.count(json.object_get(doc, "nodes")) == 2 && json.count(json.object_get(doc, "blocks")) == 2, "input carries the workspace's nodes and blocks")
 
   // The file is an attachment on the page, linked from the run log, and later steps can use it.
   atts := list_attachments(arena, fx.eng, fx.ws, orm.some<i64>(fx.page)) catch []
-  testing.expect(atts.len == 1 && bytes.equal(atts[0].filename, "hours.md") && bytes.equal(atts[0].mime_type, "text/markdown"), "file attached to the page")
+  testing.expect(atts.len == 1 && atts[0].filename == "hours.md" && atts[0].mime_type == "text/markdown", "file attached to the page")
   if atts.len == 1 {
     url := strings.format(arena, "/api/v1/blobs/{}?att={}", atts[0].hash, atts[0].id)
     logs := json.parse(arena, run.steps_json) catch &json.Nil
     file := json.object_get(json.at(logs, 0), "file")
-    testing.expect(bytes.equal(json.get<str>(file, "url") catch "", url) && bytes.equal(json.get<str>(file, "filename") catch "", "hours.md"), "run log links the file")
-    testing.expect(bytes.equal(run.summary, strings.format(arena, "hours.md|# Hours\n\n| Task |\n|{}", url)), strings.format(arena, "later steps see the file: {}", run.summary))
+    testing.expect((json.get<str>(file, "url") catch "") == url && (json.get<str>(file, "filename") catch "") == "hours.md", "run log links the file")
+    testing.expect(run.summary == strings.format(arena, "hours.md|# Hours\n\n| Task |\n|{}", url), strings.format(arena, "later steps see the file: {}", run.summary))
   }
   _ = fs.remove_tree_in(arena, dir) catch {}
 }
@@ -154,18 +153,18 @@ fn test_report_step_download_only_and_item_targets() {
   lock := sync.mutex()
 
   dl := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report), "{}", 0)
-  testing.expect(bytes.equal(dl.status, "ok") && bytes.contains(dl.summary, "kept for download"), strings.format(arena, "download-only run: {}", dl.steps_json))
+  testing.expect(dl.status == "ok" && strings.contains(dl.summary, "kept for download"), strings.format(arena, "download-only run: {}", dl.steps_json))
   all := list_attachments(arena, fx.eng, fx.ws, orm.none<i64>()) catch []
   testing.expect(all.len == 1 && !all[0].node_id.valid, "download-only file is attached to no page")
 
   no_item := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"item\"}}]", fx.report), "{}", 0)
-  testing.expect(bytes.equal(no_item.status, "error") && bytes.contains(no_item.summary, "not started by an item"), "item target needs an item")
+  testing.expect(no_item.status == "error" && strings.contains(no_item.summary, "not started by an item"), "item target needs an item")
 
   on_item := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"item\"}}]", fx.report), "{}", fx.page)
-  testing.expect(bytes.equal(on_item.status, "ok") && bytes.contains(on_item.summary, "attached to \"Timesheets\""), strings.format(arena, "item target: {}", on_item.summary))
+  testing.expect(on_item.status == "ok" && strings.contains(on_item.summary, "attached to \"Timesheets\""), strings.format(arena, "item target: {}", on_item.summary))
 
   gone := run_steps(arena, &fx, &lock, "[{\"kind\": \"generate_report\", \"reportId\": 999999, \"saveTo\": \"download\"}]", "{}", 0)
-  testing.expect(bytes.equal(gone.status, "error") && bytes.contains(gone.summary, "no longer exists"), "a deleted report fails clearly")
+  testing.expect(gone.status == "error" && strings.contains(gone.summary, "no longer exists"), "a deleted report fails clearly")
   _ = fs.remove_tree_in(arena, dir) catch {}
 }
 
@@ -184,11 +183,11 @@ fn test_report_step_refuses_secrets() {
   lock := sync.mutex()
 
   in_param := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{secret.key}}}}\"}}}}]", fx.report), "{}", 0)
-  testing.expect(bytes.equal(in_param.status, "error") && bytes.contains(in_param.summary, "can't use {{secret"), strings.format(arena, "secret in a param refused: {}", in_param.summary))
+  testing.expect(in_param.status == "error" && strings.contains(in_param.summary, "can't use {{secret"), strings.format(arena, "secret in a param refused: {}", in_param.summary))
   in_name := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"filename\": \"{{{{ secret.key }}}}\"}}]", fx.report), "{}", 0)
-  testing.expect(bytes.equal(in_name.status, "error") && bytes.contains(in_name.summary, "filename can't use"), "secret in the filename refused")
+  testing.expect(in_name.status == "error" && strings.contains(in_name.summary, "filename can't use"), "secret in the filename refused")
   testing.expect(!fs.exists(strings.format(arena, "{}/input.json", dir)), "the renderer never ran")
-  testing.expect(!bytes.contains(in_param.steps_json, "s3cret") && !bytes.contains(in_name.steps_json, "s3cret"), "the secret never reaches the log")
+  testing.expect(!strings.contains(in_param.steps_json, "s3cret") && !strings.contains(in_name.steps_json, "s3cret"), "the secret never reaches the log")
   _ = fs.remove_tree_in(arena, dir) catch {}
 }
 
@@ -207,18 +206,18 @@ fn test_report_step_stores_a_printed_pdf() {
   step := strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report)
 
   run := run_steps(arena, &fx, &lock, step, "{}", 0)
-  testing.expect(bytes.equal(run.status, "ok") && bytes.contains(run.summary, "Made hours.pdf"), strings.format(arena, "pdf run: {}", run.summary))
+  testing.expect(run.status == "ok" && strings.contains(run.summary, "Made hours.pdf"), strings.format(arena, "pdf run: {}", run.summary))
   atts := list_attachments(arena, fx.eng, fx.ws, orm.none<i64>()) catch []
-  testing.expect(atts.len == 1 && bytes.equal(atts[0].mime_type, "application/pdf") && atts[0].size_bytes == 13, "the decoded PDF bytes are stored, not the base64 text")
+  testing.expect(atts.len == 1 && atts[0].mime_type == "application/pdf" && atts[0].size_bytes == 13, "the decoded PDF bytes are stored, not the base64 text")
 
   // No browser: the HTML page is stored and the log says why.
   report_bun_path = write_fake_bun_printing(arena, dir, fake_unprinted_output)
   html := run_steps(arena, &fx, &lock, step, "{}", 0)
-  testing.expect(bytes.equal(html.status, "ok") && bytes.contains(html.summary, "Made hours.html") && bytes.contains(html.summary, "instead of a PDF: no Chrome or Chromium was found"), strings.format(arena, "unprinted pdf run: {}", html.summary))
+  testing.expect(html.status == "ok" && strings.contains(html.summary, "Made hours.html") && strings.contains(html.summary, "instead of a PDF: no Chrome or Chromium was found"), strings.format(arena, "unprinted pdf run: {}", html.summary))
 
   report_bun_path = write_fake_bun_printing(arena, dir, fake_bad_base64_output)
   bad := run_steps(arena, &fx, &lock, step, "{}", 0)
-  testing.expect(bytes.equal(bad.status, "error") && bytes.contains(bad.summary, "not valid base64"), strings.format(arena, "bad base64 fails clearly: {}", bad.summary))
+  testing.expect(bad.status == "error" && strings.contains(bad.summary, "not valid base64"), strings.format(arena, "bad base64 fails clearly: {}", bad.summary))
   _ = fs.remove_tree_in(arena, dir) catch {}
 }
 
@@ -234,9 +233,9 @@ fn test_report_step_fails_clearly_without_bun() {
   defer close_engine(fx.eng)
   lock := sync.mutex()
   run := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}}}, {{\"kind\": \"notify\", \"message\": \"after\"}}]", fx.report), "{}", 0)
-  testing.expect(bytes.equal(run.status, "error"), "run fails without bun")
-  testing.expect(bytes.equal(run.summary, "Could not render \"Hours\": bun was not found at /nonexistent/trackr-test/bun"), strings.format(arena, "clear message: {}", run.summary))
-  testing.expect(!bytes.contains(run.steps_json, "after"), "later steps do not run")
+  testing.expect(run.status == "error", "run fails without bun")
+  testing.expect(run.summary == "Could not render \"Hours\": bun was not found at /nonexistent/trackr-test/bun", strings.format(arena, "clear message: {}", run.summary))
+  testing.expect(!strings.contains(run.steps_json, "after"), "later steps do not run")
   all := list_attachments(arena, fx.eng, fx.ws, orm.none<i64>()) catch []
   testing.expect(all.len == 0, "nothing stored")
 }
@@ -264,6 +263,6 @@ fn test_report_step_renders_with_bun() {
   _ = create_node(arena, fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch { break Node{} }
   lock := sync.mutex()
   run := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
-  testing.expect(bytes.equal(run.status, "ok"), strings.format(arena, "real render ok: {}", run.steps_json))
-  testing.expect(bytes.contains(run.summary, "Hours since 2026-02-01") && bytes.contains(run.summary, "March task") && !bytes.contains(run.summary, "January task"), strings.format(arena, "param reached the report: {}", run.summary))
+  testing.expect(run.status == "ok", strings.format(arena, "real render ok: {}", run.steps_json))
+  testing.expect(strings.contains(run.summary, "Hours since 2026-02-01") && strings.contains(run.summary, "March task") && !strings.contains(run.summary, "January task"), strings.format(arena, "param reached the report: {}", run.summary))
 }

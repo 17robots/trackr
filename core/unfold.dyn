@@ -84,5 +84,5 @@ pub fn export_blueprint_dcf(arena: *mem.Arena, eng: *const Engine, workspace_id:
     strings.push(&b, "]\n")
   }
 
-  return strings.bytes(&b)
+  return strings.text(&b)
 }

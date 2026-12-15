@@ -42,11 +42,11 @@ pub fn clear_events_dirty(eng: *Engine) {
 }
 
 pub fn blobs_dir(eng: *const Engine) str {
-  return eng.blobs_dir_buf[..eng.blobs_dir_len]
+  return #cast(str, eng.blobs_dir_buf[..eng.blobs_dir_len])
 }
 
 pub fn backups_dir(eng: *const Engine) str {
-  return eng.backups_dir_buf[..eng.backups_dir_len]
+  return #cast(str, eng.backups_dir_buf[..eng.backups_dir_len])
 }
 
 pub fn clear_last_error(eng: *Engine) {
@@ -58,7 +58,7 @@ pub fn set_last_error(eng: *Engine, msg: str) {
 }
 
 pub fn last_error(eng: *const Engine) str {
-  return eng.err_buf[..eng.err_len]
+  return #cast(str, eng.err_buf[..eng.err_len])
 }
 
 struct IdRow {
@@ -71,7 +71,7 @@ struct NameRow {
 
 fn now_iso(arena: *mem.Arena) str {
   dt := time.date_time(time.realtime_now(), 0)
-  return time.format_iso8601(arena, &dt)
+  return #cast(str, time.format_iso8601(arena, &dt))
 }
 
 pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
@@ -84,7 +84,7 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   eng.* = Engine{ db: db, device: load_device(arena, &db), dirty_events: true }
   bdir: str = "/tmp/trackr_memory_blobs"
   bkdir: str = ""
-  if path.len > 0 && !bytes.equal(path, ":memory:") {
+  if path.len > 0 && path != ":memory:" {
     bdir = strings.format(arena, "{}.blobs", path)
     bkdir = strings.format(arena, "{}.backups", path)
   }
@@ -187,17 +187,17 @@ fn slugify_workspace(arena: *mem.Arena, raw: str) str {
   if n == 0 {
     return "workspace"
   }
-  return buf[0..n]
+  return #cast(str, buf[0..n])
 }
 
 pub fn create_workspace(arena: *mem.Arena, eng: *Engine, name_in: str, slug_in: str) Workspace!io.IoErr {
   clear_last_error(eng)
-  name := bytes.trim(name_in)
+  name := strings.trim(name_in)
   if name.len == 0 {
     set_last_error(eng, "workspace name cannot be empty")
     fail .InvalidInput
   }
-  slug_src := bytes.trim(slug_in)
+  slug_src := strings.trim(slug_in)
   if slug_src.len == 0 {
     slug_src = name
   }
@@ -247,7 +247,7 @@ pub fn create_workspace(arena: *mem.Arena, eng: *Engine, name_in: str, slug_in: 
 
 pub fn rename_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name_in: str) Workspace!io.IoErr {
   clear_last_error(eng)
-  name := bytes.trim(name_in)
+  name := strings.trim(name_in)
   if name.len == 0 {
     set_last_error(eng, "workspace name cannot be empty")
     fail .InvalidInput
@@ -423,14 +423,14 @@ pub fn latest_event_seq(arena: *mem.Arena, eng: *const Engine, workspace_id: i64
 // A page's view: "text", "canvas" or "collection", or "" for the default
 // where it lives. Any other value means the default.
 pub fn normalize_view(view: str) str {
-  v := bytes.trim(view)
-  if bytes.equal(v, "text") || bytes.equal(v, "canvas") || bytes.equal(v, "collection") { return v }
+  v := strings.trim(view)
+  if v == "text" || v == "canvas" || v == "collection" { return v }
   return ""
 }
 
 pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoErr {
   clear_last_error(eng)
-  if bytes.trim(in.title).len == 0 {
+  if strings.trim(in.title).len == 0 {
     set_last_error(eng, "title is required")
     fail .InvalidInput
   }
@@ -499,7 +499,7 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoEr
 // Whether a page is a saved template (_page_template = "true"; a row
 // template also names its collection in _template_collection).
 pub fn is_template_page(arena: *mem.Arena, eng: *const Engine, node_id: i64) bool {
-  return bytes.equal(current_prop_text(arena, eng, node_id, "_page_template"), "true")
+  return current_prop_text(arena, eng, node_id, "_page_template") == "true"
 }
 
 // SQL that holds when the row `n` has at least one child page.
@@ -624,8 +624,8 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   next_parent := try next_parent_for(arena, eng, upd, existing)
   same_parent := next_parent.valid == existing.parent_id.valid &&
     (!next_parent.valid || next_parent.value == existing.parent_id.value)
-  node_changed := !same_parent || !bytes.equal(title, existing.title) ||
-    !bytes.equal(body_md, existing.body_md) || !bytes.equal(view_mode, existing.view_mode)
+  node_changed := !same_parent || title != existing.title ||
+    body_md != existing.body_md || view_mode != existing.view_mode
 
   scope := orm.some<i64>(node_id)
   model_names: []const str = try list_node_models(arena, eng, node_id)
@@ -656,7 +656,7 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
     writes = try validate_props_for_scope(arena, eng, ws_id, scope, model_names, combined.items)
   }
   for p in in.props {
-    if bytes.trim(p.key).len == 0 {
+    if strings.trim(p.key).len == 0 {
       set_last_error(eng, "property keys cannot be empty")
       fail .InvalidInput
     }
@@ -669,7 +669,7 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   deletes := array.make_in<str>(arena)
   delete_befores := array.make_in<str>(arena)
   for k in in.delete_keys {
-    if bytes.trim(k).len == 0 { continue }
+    if strings.trim(k).len == 0 { continue }
     row := orm.one_sql<PropTextRow>(
       arena,
       &eng.db,
@@ -730,14 +730,14 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
 
 fn contains_key(keys: []const str, key: str) bool {
   for k in keys {
-    if bytes.equal(k, key) { return true }
+    if k == key { return true }
   }
   return false
 }
 
 fn prop_inputs_have(props: []const PropInput, key: str) bool {
   for p in props {
-    if bytes.equal(p.key, key) { return true }
+    if p.key == key { return true }
   }
   return false
 }
@@ -746,7 +746,7 @@ fn prop_inputs_have(props: []const PropInput, key: str) bool {
 // --- Properties (Model-typed + Ad-hoc Custom Fields) ---
 
 fn upsert_prop_in_tx(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput) !io.IoErr {
-  if bytes.trim(p.key).len == 0 { fail .InvalidInput }
+  if strings.trim(p.key).len == 0 { fail .InvalidInput }
   t_str := prop_type_str(p.val_type)
   dcf_val := p.val_dcf
   if dcf_val.len == 0 { dcf_val = p.val_text }
@@ -813,7 +813,7 @@ pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64
     combined := array.make_borrowing<PropInput>(arena)
     replaced := false
     for ep in existing {
-      if bytes.equal(ep.key, p.key) {
+      if ep.key == p.key {
         array.push(&combined, p)
         replaced = true
       } else {
@@ -843,7 +843,7 @@ pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64
 
 pub fn delete_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, key: str, actor: str) !io.IoErr {
   clear_last_error(eng)
-  if bytes.trim(key).len == 0 { return }
+  if strings.trim(key).len == 0 { return }
   _ = try get_node(arena, eng, workspace_id, node_id)
   before := current_prop_text(arena, eng, node_id, key)
   tx := try orm.begin(arena, &eng.db)
@@ -861,14 +861,16 @@ pub fn delete_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: 
 }
 
 fn stored_prop_to_input(p: NodeProp) PropInput {
-  pt := PropType.String
-  if bytes.equal(p.val_type, "int") { pt = .Int }
-  else if bytes.equal(p.val_type, "float") { pt = .Float }
-  else if bytes.equal(p.val_type, "bool") { pt = .Bool }
-  else if bytes.equal(p.val_type, "duration") { pt = .Duration }
-  else if bytes.equal(p.val_type, "size") { pt = .Size }
-  else if bytes.equal(p.val_type, "list") { pt = .List }
-  else if bytes.equal(p.val_type, "dcf") { pt = .Dcf }
+  pt: PropType = case p.val_type {
+    "int" => .Int
+    "float" => .Float
+    "bool" => .Bool
+    "duration" => .Duration
+    "size" => .Size
+    "list" => .List
+    "dcf" => .Dcf
+    _ => .String
+  }
 
   b := orm.none<bool>()
   if p.val_bool.valid { b = orm.some<bool>(p.val_bool.value != 0) }
@@ -892,23 +894,6 @@ pub fn list_props(arena: *mem.Arena, eng: *const Engine, node_id: i64) []NodePro
 }
 
 // --- Direct zero-reflection SQLite scanners for hot bulk read paths ---
-
-fn sq_col_str(arena: *mem.Arena, stmt: *sq.Statement, idx: usize) str!io.IoErr {
-  col := try sq.column(stmt, idx)
-  case col.kind {
-    .Text => {
-      if col.bytes.len == 0 { return "" }
-      return strings.clone(arena, col.bytes)
-    }
-    .Blob => {
-      if col.bytes.len == 0 { return "" }
-      return strings.clone(arena, col.bytes)
-    }
-    .Integer => { return strings.format(arena, "{}", col.integer) }
-    .Float => { return strings.format(arena, "{}", col.real) }
-    .Null => { return "" }
-  }
-}
 
 fn sq_col_i64(stmt: *sq.Statement, idx: usize) i64!io.IoErr {
   col := try sq.column(stmt, idx)
@@ -953,11 +938,11 @@ fn sqlite_scan_nodes(arena: *mem.Arena, eng: *const Engine, sql_text: str, param
       id: try sq_col_i64(&acq.stmt, 0),
       workspace_id: try sq_col_i64(&acq.stmt, 1),
       parent_id: try sq_col_null_i64(&acq.stmt, 2),
-      kind: try sq_col_str(arena, &acq.stmt, 3),
-      title: try sq_col_str(arena, &acq.stmt, 4),
-      body_md: try sq_col_str(arena, &acq.stmt, 5),
-      view_mode: try sq_col_str(arena, &acq.stmt, 6),
-      updated_at: try sq_col_str(arena, &acq.stmt, 7),
+      kind: sq.text_str(arena, &acq.stmt, 3),
+      title: sq.text_str(arena, &acq.stmt, 4),
+      body_md: sq.text_str(arena, &acq.stmt, 5),
+      view_mode: sq.text_str(arena, &acq.stmt, 6),
+      updated_at: sq.text_str(arena, &acq.stmt, 7),
     })
   }
   return out.items
@@ -976,12 +961,12 @@ fn sqlite_scan_props(arena: *mem.Arena, eng: *const Engine, sql_text: str, param
     array.push(&out, NodeProp{
       node_id: try sq_col_i64(&acq.stmt, 0),
       workspace_id: try sq_col_i64(&acq.stmt, 1),
-      key: try sq_col_str(arena, &acq.stmt, 2),
-      val_type: try sq_col_str(arena, &acq.stmt, 3),
-      val_text: try sq_col_str(arena, &acq.stmt, 4),
+      key: sq.text_str(arena, &acq.stmt, 2),
+      val_type: sq.text_str(arena, &acq.stmt, 3),
+      val_text: sq.text_str(arena, &acq.stmt, 4),
       val_num: try sq_col_null_f64(&acq.stmt, 5),
       val_bool: try sq_col_null_i64(&acq.stmt, 6),
-      val_dcf: try sq_col_str(arena, &acq.stmt, 7),
+      val_dcf: sq.text_str(arena, &acq.stmt, 7),
     })
   }
   return out.items
@@ -999,7 +984,7 @@ fn sqlite_scan_node_models(arena: *mem.Arena, eng: *const Engine, sql_text: str,
     if st != .Row { fail .InvalidInput }
     array.push(&out, NodeModelRow{
       node_id: try sq_col_i64(&acq.stmt, 0),
-      name: try sq_col_str(arena, &acq.stmt, 1),
+      name: sq.text_str(arena, &acq.stmt, 1),
     })
   }
   return out.items
@@ -1019,8 +1004,8 @@ fn sqlite_scan_blocks(arena: *mem.Arena, eng: *const Engine, sql_text: str, para
       id: try sq_col_i64(&acq.stmt, 0),
       workspace_id: try sq_col_i64(&acq.stmt, 1),
       container_id: try sq_col_i64(&acq.stmt, 2),
-      kind: try sq_col_str(arena, &acq.stmt, 3),
-      config_dcf: try sq_col_str(arena, &acq.stmt, 4),
+      kind: sq.text_str(arena, &acq.stmt, 3),
+      config_dcf: sq.text_str(arena, &acq.stmt, 4),
     })
   }
   return out.items
@@ -1098,9 +1083,9 @@ pub fn list_props_for_nodes(arena: *mem.Arena, eng: *const Engine, workspace_id:
   strings.push(&b, ") ORDER BY node_id ASC, key ASC")
   if eng.db.dialect == .Sqlite {
     empty_params: [0]orm.Value
-    return try sqlite_scan_props(arena, eng, strings.bytes(&b), empty_params[..])
+    return try sqlite_scan_props(arena, eng, strings.text(&b), empty_params[..])
   }
-  return try orm.query_expr<NodeProp>(arena, &eng.db, orm.Expr{ sql: strings.bytes(&b) })
+  return try orm.query_expr<NodeProp>(arena, &eng.db, orm.Expr{ sql: strings.text(&b) })
 }
 
 pub fn list_node_models(arena: *mem.Arena, eng: *const Engine, node_id: i64) []str!io.IoErr {
@@ -1144,9 +1129,9 @@ pub fn list_node_models_for_nodes(arena: *mem.Arena, eng: *const Engine, workspa
   strings.push(&b, ") ORDER BY nm.node_id ASC, m.name ASC")
   if eng.db.dialect == .Sqlite {
     empty_params: [0]orm.Value
-    return try sqlite_scan_node_models(arena, eng, strings.bytes(&b), empty_params[..])
+    return try sqlite_scan_node_models(arena, eng, strings.text(&b), empty_params[..])
   }
-  return try orm.query_expr<NodeModelRow>(arena, &eng.db, orm.Expr{ sql: strings.bytes(&b) })
+  return try orm.query_expr<NodeModelRow>(arena, &eng.db, orm.Expr{ sql: strings.text(&b) })
 }
 
 // Deletes pages for good (only Trash does: trash.dyn purge_trash and
@@ -1197,7 +1182,7 @@ fn make_fts_query(arena: *mem.Arena, raw: str) str {
     is_alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
     if is_alnum {
       if !in_tok {
-        if strings.bytes(&b).len > 0 { strings.push(&b, " ") }
+        if strings.text(&b).len > 0 { strings.push(&b, " ") }
         strings.push_byte(&b, '"')
         in_tok = true
       }
@@ -1208,7 +1193,7 @@ fn make_fts_query(arena: *mem.Arena, raw: str) str {
     }
   }
   if in_tok { strings.push(&b, "\"*") }
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 // `%text%` for `LIKE ... ESCAPE '\'`, matching %, _ and \ in text literally.
@@ -1223,7 +1208,7 @@ fn like_contains_pattern(arena: *mem.Arena, text: str) str {
     strings.push_byte(&b, c)
   }
   strings.push_byte(&b, '%')
-  return strings.bytes(&b)
+  return strings.text(&b)
 }
 
 pub fn search_nodes(
@@ -1233,7 +1218,7 @@ pub fn search_nodes(
   query_in: str,
   limit_in: i64,
 ) []Node!io.IoErr {
-  trimmed := bytes.trim(query_in)
+  trimmed := strings.trim(query_in)
   if trimmed.len == 0 { return [] }
   limit := limit_in
   if limit <= 0 || limit > 200 { limit = 50 }
@@ -1397,7 +1382,7 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
 
   if eng.db.dialect == .Sqlite {
     // Convert `{}` placeholders to SQLite `?` in one pass for direct zero-reflection scanning.
-    raw_sql := strings.bytes(&b)
+    raw_sql := strings.text(&b)
     qbuf := strings.make_builder(arena, raw_sql.len)
     i: usize = 0
     for i < raw_sql.len {
@@ -1409,10 +1394,10 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
         i += 1
       }
     }
-    return try sqlite_scan_nodes(arena, eng, strings.bytes(&qbuf), params.items)
+    return try sqlite_scan_nodes(arena, eng, strings.text(&qbuf), params.items)
   }
   return try orm.query_expr<Node>(arena, &eng.db, orm.Expr{
-    sql: strings.bytes(&b),
+    sql: strings.text(&b),
     params: params.items,
   })
 }
@@ -1425,14 +1410,14 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
 fn is_retired_block_kind(kind: str) bool {
   kinds: [11]str = ["doc", "node", "container", "containers", "output", "columns", "template", "input", "integration", "hoist", "section"]
   for k in kinds {
-    if bytes.equal(kind, k) { return true }
+    if kind == k { return true }
   }
   return false
 }
 
 pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io.IoErr {
   _ = try get_node(arena, eng, in.workspace_id, in.container_id)
-  if bytes.trim(in.kind).len == 0 { fail .InvalidInput }
+  if strings.trim(in.kind).len == 0 { fail .InvalidInput }
   if is_retired_block_kind(in.kind) { fail .InvalidInput }
 
   tx := try orm.begin(arena, &eng.db)
@@ -1488,7 +1473,7 @@ fn move_block_place(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64,
   old_host := get_node(arena, eng, workspace_id, from) catch { break Node{} }
   if old_host.id > 0 {
     body := remove_block_from_body(arena, old_host.body_md, id)
-    if !bytes.equal(body, old_host.body_md) {
+    if body != old_host.body_md {
       _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), from)
       try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(from), actor, "{}")
     }

@@ -8,7 +8,6 @@
 // only receives. Removing a copy moves its files into DIR/.removed/; nothing
 // is deleted.
 
-use "core/bytes"
 use "core/io"
 use "core/slice"
 use "heap/mem"
@@ -38,11 +37,11 @@ pub struct SyncState {
 }
 
 pub fn sync_error(s: *const SyncState) str {
-  return s.error_buf[..s.error_len]
+  return #cast(str, s.error_buf[..s.error_len])
 }
 
 pub fn sync_access(s: *const SyncState) str {
-  return s.access_buf[..s.access_len]
+  return #cast(str, s.access_buf[..s.access_len])
 }
 
 pub fn set_sync_access(s: *SyncState, role: str) {
@@ -77,7 +76,7 @@ pub fn sync_retry_seconds(s: *const SyncState) i64 {
 // Whether this copy sends its changes to home: not once home refused it,
 // and not for a viewer, who only receives.
 pub fn sync_sends(s: *const SyncState) bool {
-  return !s.refused && !bytes.equal(sync_access(s), "viewer")
+  return !s.refused && sync_access(s) != "viewer"
 }
 
 // Why home refuses a sync call from a copy an account made, or "" when it
@@ -125,16 +124,16 @@ pub fn vault_url_name(url: str) str {
 // Whether url looks like a vault's base address: http(s)://HOST/v/NAME.
 pub fn valid_vault_url(url: str) bool {
   rest: str = ""
-  if bytes.starts_with(url, "http://") { rest = url[7..] }
-  if bytes.starts_with(url, "https://") { rest = url[8..] }
-  if rest.len == 0 || bytes.contains(url, "?") || bytes.contains(url, "#") || bytes.contains(url, " ") { return false }
+  if strings.starts_with(url, "http://") { rest = url[7..] }
+  if strings.starts_with(url, "https://") { rest = url[8..] }
+  if rest.len == 0 || strings.contains(url, "?") || strings.contains(url, "#") || strings.contains(url, " ") { return false }
   slash: usize = 0
   for slash < rest.len && rest[slash] != '/' { slash += 1 }
   if slash == 0 { return false }
   path := rest[slash..]
-  if !bytes.starts_with(path, "/v/") { return false }
+  if !strings.starts_with(path, "/v/") { return false }
   name := path[3..]
-  return name.len > 0 && !bytes.contains(name, "/")
+  return name.len > 0 && !strings.contains(name, "/")
 }
 
 // base, or base-2, base-3, ... : the first that is not in taken.
@@ -147,7 +146,7 @@ pub fn free_vault_name(arena: *mem.Arena, taken: []const str, base: str) str {
     if n > 1 { candidate = strings.format(arena, "{}-{}", b, n) }
     free := true
     for t in taken {
-      if bytes.equal(t, candidate) {
+      if t == candidate {
         free = false
         break
       }

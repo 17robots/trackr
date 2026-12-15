@@ -1,8 +1,8 @@
 // SQLite 3 driver adapter for dyn-orm, backed by vendor/sqlite.
 // Works out of the box with ":memory:" or any file path.
 
-use "core/bytes"
 use "core/io"
+use "core/slice"
 use "heap/container/array"
 use "heap/mem"
 use "heap/strings"
@@ -36,7 +36,7 @@ pub struct AcquiredStmt {
 fn sql_hash(s: str) u64 {
   h: u64 = 14695981039346656037
   for i in 0..s.len {
-    h ^= #cast(u64, s[i])
+    h ^= s[i]
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   return h
@@ -47,12 +47,12 @@ fn acquire_stmt_conn(conn: *Conn, sql_text: str) AcquiredStmt!io.IoErr {
     h := sql_hash(sql_text)
     for i in 0..StmtCacheCap {
       s := &conn.cache[i]
-      if s.used && !s.in_use && s.hash == h && s.key_len == sql_text.len && bytes.equal(s.key_buf[..s.key_len], sql_text) {
+      if s.used && !s.in_use && s.hash == h && s.key_len == sql_text.len && #cast(str, s.key_buf[..s.key_len]) == sql_text {
         s.in_use = true
         return AcquiredStmt{ stmt: s.stmt, slot: #cast(i64, i), empty: false }
       }
     }
-    prep := try sq.prepare(conn.db, sql_text)
+    prep := try sq.prepare_str(conn.db, sql_text)
     if prep.empty { return AcquiredStmt{ slot: -1, empty: true } }
     // Pick a free slot, or evict round-robin among non-in_use slots.
     pick: i64 = -1
@@ -87,7 +87,7 @@ fn acquire_stmt_conn(conn: *Conn, sql_text: str) AcquiredStmt!io.IoErr {
     }
     return AcquiredStmt{ stmt: prep.statement, slot: -1, empty: false }
   }
-  prep := try sq.prepare(conn.db, sql_text)
+  prep := try sq.prepare_str(conn.db, sql_text)
   if prep.empty { return AcquiredStmt{ slot: -1, empty: true } }
   return AcquiredStmt{ stmt: prep.statement, slot: -1, empty: false }
 }
@@ -146,7 +146,7 @@ pub fn bind_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
         if v { n = 1 }
         try sq.bind_i64(stmt, idx, n)
       }
-      .Text(v) => { try sq.bind_text(stmt, idx, v) }
+      .Text(v) => { try sq.bind_str(stmt, idx, v) }
       .Blob(v) => { try sq.bind_blob(stmt, idx, v) }
     }
   }
@@ -161,8 +161,7 @@ fn sqlite_exec(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const or
   conn := #cast(*Conn, ctx)
   // Support multi-statement DDL scripts when there are no bound parameters.
   if params.len == 0 {
-    buf := mem.push_bytes(arena, sql_text.len + 1)
-    try sq.execute(conn.db, sql_text, buf)
+    try sq.execute_str(conn.db, sql_text)
     return 0
   }
   acq := try acquire_stmt_conn(conn, sql_text)
@@ -200,14 +199,16 @@ fn sqlite_query(ctx: rawptr, arena: *mem.Arena, sql_text: str, params: []const o
           if col.bytes.len == 0 {
             cells[c] = .Text("")
           } else {
-            cells[c] = .Text(strings.clone(arena, col.bytes))
+            cells[c] = .Text(strings.clone(arena, #cast(str, col.bytes)))
           }
         }
         .Blob => {
           if col.bytes.len == 0 {
             cells[c] = .Blob("")
           } else {
-            cells[c] = .Blob(strings.clone(arena, col.bytes))
+            copy := mem.push_bytes(arena, col.bytes.len)
+            _ = slice.copy(copy, col.bytes)
+            cells[c] = .Blob(copy)
           }
         }
       }
@@ -232,8 +233,7 @@ fn sqlite_close(ctx: rawptr) {
 
 // Opens a SQLite database (":memory:" or file path) and returns an orm.Db.
 pub fn open(arena: *mem.Arena, path: str) orm.Db!io.IoErr {
-  buf := mem.push_bytes(arena, path.len + 1)
-  raw_db := try sq.open(path, buf)
+  raw_db := try sq.open_str(path)
   conn := mem.push<Conn>(arena)
   conn.* = Conn{ db: raw_db }
   return orm.Db{

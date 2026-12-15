@@ -1,13 +1,12 @@
 // Unit tests for the three-way line merge.
 
-use "core/bytes"
 use "heap/mem"
 use "std/testing"
 
 fn expect_merge(arena: *mem.Arena, base: str, ours: str, theirs: str, want: str) {
   m := merge_text(arena, base, ours, theirs)
   testing.expect(m.clean, "merge should be clean")
-  testing.expect(bytes.equal(m.text, want), "merged text differs")
+  testing.expect(m.text == want, "merged text differs")
 }
 
 fn test_merge_text_keeps_both_sides_changes() {
