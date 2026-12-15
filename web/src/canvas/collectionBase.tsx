@@ -470,7 +470,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         blobBaseUrl={props.blobBaseUrl}
         keyboardActive={(expanded || isFullPageDb()) && props.paneActive !== false}
         pageKeys={isFullPageDb() && !expanded ? pageKeys : undefined}
-        onExitUp={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, -1)}
+        onExitUp={expanded ? undefined : blockExit(menuTarget().id, -1)}
         onExitDown={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, 1)}
         onExpandCollection={
           !expanded && !isFullPageDb() ? () => props.onExpandBlock(liveBlock().id) : undefined

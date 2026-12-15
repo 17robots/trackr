@@ -595,7 +595,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       `List collection page nav/highlight failed: ${JSON.stringify({ list1, list2, list3 })}`,
     );
 
-    // 2. Chronicle (horizontal) on a Collection Page: h / j / l / k work immediately from unfocused state
+    // 2. Chronicle (horizontal) on a Collection Page: h / l step events, j advances, k exits up to page text
     await switchView("Chronicle", ".chr-root .chr-branch");
     const chr0 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
     await press("h");
@@ -604,31 +604,49 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     const chr2 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
     await press("l");
     const chr3 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
-    await press("k");
+    await press("h");
     const chr4 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
     assert(
       chr0 === "Second Item" && chr1 === "First Item" && chr2 === "Second Item" && chr3 === "Third Item" && chr4 === "Second Item",
       `Chronicle collection page nav failed: ${JSON.stringify({ chr0, chr1, chr2, chr3, chr4 })}`,
     );
 
-    // 3. Lightbox on a Collection Page: l / j / k work immediately from unfocused state
+    // 3. Lightbox on a Collection Page: l / j / h work immediately from unfocused state
     await switchView("Lightbox", ".lightbox-view .lb-thumb");
     const lb0 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
     await press("l");
     const lb1 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
     await press("j");
     const lb2 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
-    await press("k");
+    await press("h");
     const lb3 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
     assert(lb0 === "1 / 3" && lb1 === "2 / 3" && lb2 === "3 / 3" && lb3 === "2 / 3", `Lightbox collection page nav failed: ${JSON.stringify({ lb0, lb1, lb2, lb3 })}`);
 
-    // 4. Tree on a Collection Page: k / j / ArrowDown work immediately from unfocused state
+    // 4. Tree on a Collection Page: j / k / ArrowUp work immediately, and k past row 0 goes all the way up to the Title at the top of the page!
     await switchView("Tree", ".tree-view .tree-row");
-    await press("k");
+    await press("j");
     const tree1 = (await cdp.eval(`document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.trim()`)) as string;
-    await press("ArrowUp");
+    await press("j");
     const tree2 = (await cdp.eval(`document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.trim()`)) as string;
-    assert(tree1.includes("Third Item") && tree2.includes("Second Item"), `Tree collection page nav failed: ${JSON.stringify({ tree1, tree2 })}`);
+    await press("ArrowUp");
+    const tree3 = (await cdp.eval(`document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.trim()`)) as string;
+    assert(tree1.includes("First Item") && tree2.includes("Second Item") && tree3.includes("First Item"), `Tree collection page nav failed: ${JSON.stringify({ tree1, tree2, tree3 })}`);
+
+    // 4b. Press ArrowUp past row 0 -> steps up into page text -> ArrowUp -> properties / Title at top of container page -> ArrowDown back into collection!
+    await press("ArrowUp");
+    await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+    const inTextEditor = (await cdp.eval(`Boolean(document.activeElement?.closest('.cm-editor, .page-notes-wrap'))`)) as boolean;
+    for (let i = 0; i < 4; i++) {
+      await press("ArrowUp");
+      await cdp.eval(`new Promise(r => setTimeout(r, 80))`);
+    }
+    const atTopTitle = (await cdp.eval(`Boolean(document.activeElement?.closest('.page-title-input') || document.querySelector('[data-item-slot="0"].item-row-focused'))`)) as boolean;
+    assert(inTextEditor && atTopTitle, `Going up from collection rows to top of container page failed: ${JSON.stringify({ inTextEditor, atTopTitle })}`);
+
+    // Escape from top returns keys cleanly to collection so Backspace works on a focused row
+    await press("Escape");
+    await press("Escape");
+    await press("j");
 
     // 5. Backspace while a row is focused on a Collection Page bumps straight back to the parent page
     await press("Backspace");

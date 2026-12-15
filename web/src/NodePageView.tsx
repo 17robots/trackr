@@ -226,6 +226,7 @@ export function NodePageView(props: NodePageViewProps) {
     onExitUp: () => {
       if (notesSlotIdx() <= 1 && titleInputEl) {
         setFocusedSlot(0);
+        pageScroller()?.scrollTo({ top: 0 });
         titleInputEl.focus();
         const len = titleInputEl.value.length;
         titleInputEl.setSelectionRange(len, len);
@@ -396,6 +397,10 @@ export function NodePageView(props: NodePageViewProps) {
     const clamped = Math.max(0, Math.min(maxSlot, idx));
     setFocusedSlot(clamped);
     queueMicrotask(() => {
+      if (clamped === 0) {
+        pageScroller()?.scrollTo({ top: 0 });
+        return;
+      }
       const el = pageRootEl?.querySelector(`[data-item-slot="${clamped}"]`);
       if (el instanceof HTMLElement) {
         el.scrollIntoView({ block: "nearest" });
@@ -528,24 +533,10 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    // A collection page's rows take the keys, and run the page keys while no row is
-    // focused (collection/triageKeys.ts); a highlighted title keeps Enter to edit it
-    // and lets go on any other key.
-    if (isCollectionPage(props.node)) {
-      if (focusedSlot() !== 0) return;
-      if (e.key === "Escape" || e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-      }
-      if (e.key === "Enter") {
-        titleInputEl?.focus();
-        titleInputEl?.select();
-        return;
-      }
-      setFocusedSlot(-1);
-      return;
-    }
+    // A collection page's rows own the keys while no header/property/text slot above is
+    // focused (collection/triageKeys.ts). Once the user steps up past the first row into
+    // the page text, properties, or title, standard page slot navigation takes over.
+    if (isCollectionPage(props.node) && focusedSlot() < 0) return;
 
     // Escape on a highlighted title or property row clears the highlight (app/keyboard.ts
     // waits while a row is highlighted).
@@ -566,7 +557,11 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      // A canvas page's reading text is one step: j goes on to the diagram.
+      // A canvas or collection page's reading text is one step: j goes on to the diagram/rows.
+      if (readingTextFocused() && isCollectionPage(props.node)) {
+        focusCollectionEdge("start");
+        return;
+      }
       if (readingTextFocused() && !isCanvasPageNode(props.node)) {
         pageScroller()?.scrollBy({ top: READING_STEP_PX });
         return;
@@ -801,7 +796,7 @@ export function NodePageView(props: NodePageViewProps) {
           get page() { return props.node; },
           get blocks() { return props.docBlocks ?? []; },
           editMode: true,
-          get paneActive() { return props.paneActive; },
+          get paneActive() { return props.paneActive !== false && focusedSlot() < 0; },
           onExpandBlock: (id: number | null) => {
             const blk = id === null ? null : (props.docBlocks ?? []).find((b) => b.id === id);
             props.onExpandDocBlock?.(blk ?? null);
@@ -1127,8 +1122,8 @@ export function NodePageView(props: NodePageViewProps) {
         onFocusSlot={(s) => setFocusedSlot(s < 0 ? -1 : s + 1)}
         slotBase={1}
         startAddTick={startAddTick()}
-        onExitUp={isCollectionPage(props.node) ? undefined : () => focusSlot(0)}
-        onExitDown={isCollectionPage(props.node) ? undefined : () => focusSlot(notesSlotIdx())}
+        onExitUp={() => focusSlot(0)}
+        onExitDown={() => focusSlot(notesSlotIdx())}
         paneActive={props.paneActive}
       />
     );
