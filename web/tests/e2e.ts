@@ -9632,6 +9632,47 @@ async function run() {
       const countAfterDel = (await cdp.eval(`document.querySelector('.chr-step-pos')?.textContent?.trim()`)) as string;
       assert(countAfterDel?.endsWith("/ 3"), `expected 3 milestones after delete, got ${countAfterDel}`);
 
+      // 5. Regression: pressing h/j/k/l on an inlined collection (outer slot OR inside Chronicle)
+      // must NEVER print 'h'/'j'/'k'/'l' into the text above or below the embed!
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, {
+        body_md: `Line above\n\n:::trackr-embed ${block.id}:::\n\nLine below`,
+      });
+      await openPage(hub.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector('.cm-embed-slot .chr-root'); i++) await new Promise(r => setTimeout(r, 80));
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
+      const pressChar = async (k: string) => {
+        const code = `Key${k.toUpperCase()}`;
+        const vk = k.toUpperCase().charCodeAt(0);
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: k });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+      };
+      // Focus outer .cm-embed-slot and press h, l, k (exit above), then re-select and press j (exit below)
+      await cdp.eval(`document.querySelector('.cm-embed-slot')?.focus()`);
+      await pressChar("h");
+      await pressChar("l");
+      await pressChar("k");
+      await cdp.eval(`document.querySelector('.cm-embed-slot')?.focus()`);
+      await pressChar("j");
+      // Focus inside the inlined Chronicle (.base-wrap) and press h, l, j, k
+      await cdp.eval(`document.querySelector('.cm-embed-slot .base-wrap')?.focus()`);
+      await pressChar("h");
+      await pressChar("l");
+      await pressChar("j");
+      await cdp.eval(`document.querySelector('.cm-embed-slot .base-wrap')?.focus()`);
+      await pressChar("k");
+      await cdp.eval(`new Promise(r => setTimeout(r, 150))`);
+      const cmLines = (await cdp.eval(`[...document.querySelectorAll('.cm-content .cm-line')].map(el => el.textContent).join('|')`)) as string;
+      assert(
+        cmLines.includes("Line above") && cmLines.includes("Line below") &&
+          !cmLines.includes("Line abovek") && !cmLines.includes("kLine above") &&
+          !cmLines.includes("Line aboveh") && !cmLines.includes("Line abovel") &&
+          !cmLines.includes("jLine below") && !cmLines.includes("Line belowj") &&
+          !cmLines.includes("hLine below") && !cmLines.includes("lLine below"),
+        `h/j/k/l leaked into editor text around inline embed: ${JSON.stringify(cmLines)}`,
+      );
+
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

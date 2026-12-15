@@ -484,6 +484,18 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         setFocusedNodeId(null);
         refs.root?.blur();
         props.onExitDown();
+      } else if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        low === "h" ||
+        low === "l" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown" ||
+        low === "k" ||
+        low === "j"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
       }
       return;
     }

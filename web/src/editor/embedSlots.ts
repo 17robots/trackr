@@ -76,13 +76,15 @@ export function createEmbedSlots(
             const baseWrap = el!.querySelector(".base-wrap");
             if (baseWrap instanceof HTMLElement) {
               baseWrap.focus({ preventScroll: true });
+            } else {
+              el!.focus({ preventScroll: true });
             }
           }
         }
       });
       // For draggable rows/cards inside embedded collections (where mousedown cannot preventDefault
-      // without breaking HTML5 drag-and-drop), restore focus from .cm-content on normal click!
-      el.addEventListener("click", (e) => {
+      // without breaking HTML5 drag-and-drop), restore focus from .cm-content on mouseup & click!
+      const restoreFocusFromEditor = (e: MouseEvent) => {
         const t = e.target instanceof HTMLElement ? e.target : null;
         if (
           t &&
@@ -108,7 +110,9 @@ export function createEmbedSlots(
           activeEmbedFocusTarget = focusTarget;
           intentionalEmbedExit = false;
         }
-      });
+      };
+      el.addEventListener("mouseup", restoreFocusFromEditor);
+      el.addEventListener("click", restoreFocusFromEditor);
       let pendingSlotZ = 0;
       let pendingSlotG = 0;
       el.addEventListener("keydown", (e) => {
@@ -125,6 +129,8 @@ export function createEmbedSlots(
           }
           if (mod || e.altKey) return;
           if (e.key === "z") {
+            e.preventDefault();
+            e.stopPropagation();
             pendingSlotZ = Date.now();
             pendingSlotG = 0;
             return;
@@ -202,6 +208,11 @@ export function createEmbedSlots(
             focusAroundEmbed(blockId, "above");
             return;
           }
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "h" || e.key === "l") {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
@@ -214,6 +225,12 @@ export function createEmbedSlots(
               el!.blur();
             }
             return;
+          }
+          // Swallow any remaining printable character while the outer embed card itself
+          // is selected so it can never leak into the parent contenteditable CodeMirror doc.
+          if (e.key.length === 1) {
+            e.preventDefault();
+            e.stopPropagation();
           }
         }
       });

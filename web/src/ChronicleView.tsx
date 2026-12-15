@@ -94,6 +94,7 @@ export interface ChronicleViewProps {
 }
 
 export function ChronicleView(props: ChronicleViewProps) {
+  let rootRef: HTMLDivElement | undefined;
   let stageRef: HTMLDivElement | undefined;
   let scrollerRef: HTMLDivElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
@@ -637,73 +638,108 @@ export function ChronicleView(props: ChronicleViewProps) {
     window.addEventListener("pointercancel", onUp);
   }
 
-  // Keyboard navigation when collection has focus
-  createEffect(
-    () => Boolean(props.keyboardActive),
-    (active) => {
-      if (!active) return;
-      const onKey = (e: KeyboardEvent) => {
-        if (isTextInput(e.target)) return;
-        if (e.key === "ArrowRight" || e.key === "l") {
-          e.preventDefault();
+  function leaveCollection(dir: 1 | -1): boolean {
+    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
+    if (!exit) return false;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    exit();
+    return true;
+  }
+
+  // Keyboard navigation when collection has focus (full-page OR inline inside a page)
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const activeInWrap = Boolean(
+        rootRef?.closest(".base-wrap")?.contains(document.activeElement),
+      );
+      if (!props.keyboardActive && !activeInWrap) return;
+      if (isTextInput(e.target)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      const low = e.key.toLowerCase();
+      const items = layout().items;
+      const curIdx = activeItem()?.index ?? -1;
+
+      if (e.key === "ArrowRight" || low === "l") {
+        e.preventDefault();
+        e.stopPropagation();
+        stepEvent(1);
+      } else if (e.key === "ArrowLeft" || low === "h") {
+        e.preventDefault();
+        e.stopPropagation();
+        stepEvent(-1);
+      } else if (e.key === "ArrowDown" || low === "j") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isHorizontal()) {
+          if (items.length === 0 || curIdx >= items.length - 1) {
+            if (leaveCollection(1)) return;
+          }
           stepEvent(1);
-        } else if (e.key === "ArrowLeft" || e.key === "h") {
-          e.preventDefault();
-          stepEvent(-1);
-        } else if (e.key === "ArrowDown" || e.key === "j") {
-          if (!isHorizontal()) {
-            e.preventDefault();
-            stepEvent(1);
-          } else {
-            props.onExitDown?.();
-          }
-        } else if (e.key === "ArrowUp" || e.key === "k") {
-          if (!isHorizontal()) {
-            e.preventDefault();
-            stepEvent(-1);
-          } else {
-            props.onExitUp?.();
-          }
-        } else if (e.key === "=" || e.key === "+") {
-          e.preventDefault();
-          zoomByFactor(1.25);
-        } else if (e.key === "-") {
-          e.preventDefault();
-          zoomByFactor(1 / 1.25);
-        } else if (e.key === "0") {
-          e.preventDefault();
-          zoomToFit();
-        } else if (e.key === "Enter") {
-          const cur = activeItem();
-          if (cur) {
-            e.preventDefault();
-            props.onOpenNode(cur.node);
-          }
-        } else if (e.key === "Delete" && props.onDeleteNode) {
-          const cur = activeItem();
-          if (cur) {
-            e.preventDefault();
-            e.stopPropagation();
-            deleteChronicleNode(cur.node);
-          }
-        } else if (e.key === "/") {
-          e.preventDefault();
-          setSearchOpen(true);
-          requestAnimationFrame(() => searchInputRef?.focus());
-        } else if (e.key === "Escape") {
-          if (openStackPickerId()) {
-            setOpenStackPickerId(null);
-          } else if (expandedStackNodeId() !== null) {
-            setExpandedStackNodeId(null);
-          } else if (searchOpen()) {
-            setSearchOpen(false);
-          }
+        } else {
+          leaveCollection(1);
         }
-      };
-      window.addEventListener("keydown", onKey);
-      return () => window.removeEventListener("keydown", onKey);
-    },
-  );
+      } else if (e.key === "ArrowUp" || low === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isHorizontal()) {
+          if (items.length === 0 || curIdx <= 0) {
+            if (leaveCollection(-1)) return;
+          }
+          stepEvent(-1);
+        } else {
+          leaveCollection(-1);
+        }
+      } else if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        e.stopPropagation();
+        zoomByFactor(1.25);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        e.stopPropagation();
+        zoomByFactor(1 / 1.25);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        e.stopPropagation();
+        zoomToFit();
+      } else if (e.key === "Enter") {
+        const cur = activeItem();
+        if (cur) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onOpenNode(cur.node);
+        }
+      } else if (e.key === "Delete" && props.onDeleteNode) {
+        const cur = activeItem();
+        if (cur) {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteChronicleNode(cur.node);
+        }
+      } else if (e.key === "/") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchOpen(true);
+        requestAnimationFrame(() => searchInputRef?.focus());
+      } else if (e.key === "Escape") {
+        if (openStackPickerId()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpenStackPickerId(null);
+        } else if (expandedStackNodeId() !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+          setExpandedStackNodeId(null);
+        } else if (searchOpen()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSearchOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   // Reset open overlays on resetTick
   createEffect(
@@ -735,7 +771,7 @@ export function ChronicleView(props: ChronicleViewProps) {
   };
 
   return (
-    <div class="chr-root" data-orientation={effectiveOrientation()}>
+    <div ref={rootRef} class="chr-root" data-orientation={effectiveOrientation()}>
       {/* Clean, minimal top strip — layout, spacing & axis live in the collection's View settings */}
       <div class="chr-toolbar">
         <div class="chr-tb-group chr-tb-left">

@@ -606,6 +606,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           props.vimMode && getLoadedVim() ? Prec.high(getLoadedVim()!.vim({ status: false })) : [],
         ),
         readOnlyCompartment.of(readOnlyExtension()),
+        // Guard CodeMirror & Vim from reacting to DOM events originating inside an inline
+        // embed slot (while still letting SolidJS's document-level event delegation run).
+        Prec.highest(
+          EditorView.domEventHandlers({
+            keydown: (e) => inOwnSlot(e.target),
+            keypress: (e) => inOwnSlot(e.target),
+            beforeinput: (e) => inOwnSlot(e.target),
+          }),
+        ),
         customKeys,
         keymap.of(defaultKeymap),
         EditorView.updateListener.of((update) => {
