@@ -295,6 +295,123 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 </div>
               </Show>
 
+              {/* Chronicle-specific Orientation, Scale, Axis, Display Label, Era & Summary options */}
+              <Show when={ev().type === "chronicle"}>
+                <div class="row" style="justify-content: space-between; gap: 6px">
+                  <span class="muted" style="font-size: 12px">Layout</span>
+                  <div class="segmented">
+                    <button
+                      type="button"
+                      class={(ev().chronicleOrientation ?? "horizontal") === "horizontal" ? "active" : ""}
+                      onClick={() => props.onPatchViewById(ev().id, { chronicleOrientation: "horizontal" })}
+                    >
+                      Horizontal
+                    </button>
+                    <button
+                      type="button"
+                      class={ev().chronicleOrientation === "vertical" ? "active" : ""}
+                      onClick={() => props.onPatchViewById(ev().id, { chronicleOrientation: "vertical" })}
+                    >
+                      Vertical
+                    </button>
+                  </div>
+                </div>
+                <div class="row" style="justify-content: space-between; gap: 6px">
+                  <span class="muted" style="font-size: 12px">Spacing</span>
+                  <div class="segmented">
+                    <button
+                      type="button"
+                      class={(ev().chronicleScale ?? "proportional") === "proportional" ? "active" : ""}
+                      onClick={() => props.onPatchViewById(ev().id, { chronicleScale: "proportional" })}
+                    >
+                      Proportional
+                    </button>
+                    <button
+                      type="button"
+                      class={ev().chronicleScale === "even" ? "active" : ""}
+                      onClick={() => props.onPatchViewById(ev().id, { chronicleScale: "even" })}
+                    >
+                      Even
+                    </button>
+                  </div>
+                </div>
+                <div class="row" style="gap: 6px">
+                  <div class="field" style="flex: 1">
+                    <label><span>Date / Axis field</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().chronicleDateField ?? props.defaultDateField}
+                      onChange={(e) =>
+                        props.onPatchViewById(ev().id, { chronicleDateField: e.currentTarget.value })
+                      }
+                    >
+                      <option value="">Collection order</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                      <option value="updated_at">updated_at</option>
+                    </select>
+                  </div>
+                  <div class="field" style="flex: 1">
+                    <label><span>Display label</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().chronicleLabelField || ""}
+                      onChange={(e) =>
+                        props.onPatchViewById(ev().id, { chronicleLabelField: e.currentTarget.value || undefined })
+                      }
+                    >
+                      <option value="">Same as axis</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                    </select>
+                  </div>
+                </div>
+                <div class="row" style="gap: 6px">
+                  <div class="field" style="flex: 1">
+                    <label><span>Era / Group</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().chronicleEraField || ""}
+                      onChange={(e) =>
+                        props.onPatchViewById(ev().id, { chronicleEraField: e.currentTarget.value || undefined })
+                      }
+                    >
+                      <option value="">Auto / None</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                    </select>
+                  </div>
+                  <div class="field" style="flex: 1">
+                    <label><span>Summary field</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().chronicleSummaryField || ""}
+                      onChange={(e) =>
+                        props.onPatchViewById(ev().id, { chronicleSummaryField: e.currentTarget.value || undefined })
+                      }
+                    >
+                      <option value="">Page excerpt</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                    </select>
+                  </div>
+                </div>
+                <label class="popover-check-row" style="padding: 3px 2px">
+                  <input
+                    type="checkbox"
+                    checked={ev().showExcerpt !== false}
+                    onChange={(e) =>
+                      props.onPatchViewById(ev().id, { showExcerpt: e.currentTarget.checked })
+                    }
+                  />
+                  <span>Show spotlight description</span>
+                </label>
+              </Show>
+
               {/* Chart-specific Style, Group By & Metric options */}
               <Show when={ev().type === "chart"}>
                 <div class="field">

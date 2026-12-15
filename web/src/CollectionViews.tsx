@@ -49,6 +49,7 @@ import { type PageView } from "./pageView";
 
 const CalendarView = lazy(() => import("./CalendarView"), { export: "CalendarView" });
 const ChartView = lazy(() => import("./ChartView"), { export: "ChartView" });
+const ChronicleView = lazy(() => import("./ChronicleView"), { export: "ChronicleView" });
 const TimelineView = lazy(() => import("./TimelineView"), { export: "TimelineView" });
 const TrackerView = lazy(() => import("./TrackerView"), { export: "TrackerView" });
 
@@ -154,7 +155,13 @@ export function CollectionViews(rawProps: CollectionProps) {
   rowOrder = () => {
     const type = state.activeView().type;
     if (type === "board") return state.board().columns.flatMap(([, list]) => list.map((n) => n.id));
-    if (type === "calendar" || type === "timeline" || type === "tracker" || type === "chart") {
+    if (
+      type === "calendar" ||
+      type === "timeline" ||
+      type === "chronicle" ||
+      type === "tracker" ||
+      type === "chart"
+    ) {
       return state.visibleNodes().map((n) => n.id);
     }
     return state.navRows().map((n) => n.id);
@@ -495,6 +502,48 @@ export function CollectionViews(rawProps: CollectionProps) {
               onOpenNode={props.onOpenNode}
               onQuickPropChange={props.onQuickPropChange}
               onDeleteNode={props.onDeleteNode}
+            />
+          </Loading>
+        </Show>
+
+        {/* CHRONICLE VIEW (documentary linear timeline with arbitrary/fantasy dates, diagram zoom & minimized stacks) */}
+        <Show when={activeView().type === "chronicle"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading chronicle...</div>}>
+            <ChronicleView
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              resetTick={ctx.leaveTick()}
+              nodes={visibleNodes()}
+              dateField={activeView().chronicleDateField ?? defaultDateField()}
+              labelField={activeView().chronicleLabelField}
+              eraField={activeView().chronicleEraField}
+              summaryField={activeView().chronicleSummaryField}
+              allColumns={allColumns()}
+              visibleCols={visibleColumns()}
+              eraColors={
+                activeView().chronicleEraField
+                  ? colorsForCol(activeView().chronicleEraField!)
+                  : undefined
+              }
+              orientation={activeView().chronicleOrientation ?? "horizontal"}
+              onChangeOrientation={(o) => patchActiveView({ chronicleOrientation: o })}
+              scale={activeView().chronicleScale ?? "proportional"}
+              onChangeScale={(s) => patchActiveView({ chronicleScale: s })}
+              onChangeDateField={(f) => patchActiveView({ chronicleDateField: f })}
+              showExcerpt={activeView().showExcerpt !== false}
+              readField={(n, field) => {
+                if (field === "updated_at") return n.updated_at;
+                if (field === "title") return n.title;
+                const raw = n.props?.[field];
+                if (raw !== undefined && raw !== null && raw !== "") return raw;
+                return fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel);
+              }}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              renderPropBadge={renderCompactPropBadge}
+              keyboardActive={ownViewKeysActive()}
+              onOpenNode={props.onOpenNode}
+              onQuickCreate={props.onQuickCreate}
+              addLabel={props.addLabel}
             />
           </Loading>
         </Show>

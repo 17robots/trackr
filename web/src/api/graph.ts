@@ -27,6 +27,7 @@ export function parseSavedViews(cfg: Record<string, string>, fallbackType: BaseV
     "list",
     "calendar",
     "timeline",
+    "chronicle",
     "chart",
     "tracker",
   ];

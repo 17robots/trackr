@@ -9464,6 +9464,140 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("172. Chronicle view: fantasy timelines, minimized stacks, search spotlight, orientation & diagram zoom", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Chronicle E2E Hub", view_mode: "text" })) as { id: number };
+      const tag = "e143_chronicle";
+      const views = [
+        {
+          id: "v_chron",
+          name: "Chronicle",
+          type: "chronicle",
+          filters: [],
+          sortField: "title",
+          sortDir: "asc",
+          chronicleDateField: "Epoch",
+          chronicleOrientation: "horizontal",
+          chronicleScale: "proportional",
+          showExcerpt: true,
+        },
+      ];
+      const block = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({
+          title: "World History",
+          scope: "local",
+          collection_tag: tag,
+          view: "chronicle",
+          views_json: JSON.stringify(views),
+          active_view: "v_chron",
+        }),
+      })) as { id: number };
+
+      // Seed 4 fantasy-era milestones where 2 share the exact same year ("1E 100") so they form a minimized stack
+      await post(`${wsPath}/nodes`, {
+        title: "Founding of Oasia",
+        parent_id: hub.id,
+        body_md: "The great coastal citadel was raised in the first century.",
+        props: { _collection: tag, Epoch: "1E 100", Location: "Oasia" },
+      });
+      await post(`${wsPath}/nodes`, {
+        title: "Treaty of Tides",
+        parent_id: hub.id,
+        body_md: "Sea captains signed the charter at high tide.",
+        props: { _collection: tag, Epoch: "1E 100", Location: "Harbor" },
+      });
+      await post(`${wsPath}/nodes`, {
+        title: "The Iron Shattering",
+        parent_id: hub.id,
+        body_md: "A meteor split the northern ridge.",
+        props: { _collection: tag, Epoch: "1E 500", Location: "North Ridge" },
+      });
+      await post(`${wsPath}/nodes`, {
+        title: "Return of the Star",
+        parent_id: hub.id,
+        body_md: "The second age began under twin comets.",
+        props: { _collection: tag, Epoch: "2E 40", Location: "Observatory" },
+      });
+
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, {
+        body_md: `:::trackr-embed ${block.id}:::\n`,
+      });
+      await openPage(hub.id);
+
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 60; i++) {
+          if (document.querySelector('.chr-root') && document.querySelectorAll('.chr-branch').length >= 3) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
+      })()`);
+
+      // 1. Verify Chronicle rendered in horizontal mode with era bands ("1E", "2E") and a minimized stack for the two 1E 100 events
+      const initState = (await cdp.eval(`(() => {
+        const root = document.querySelector('.chr-root');
+        const eras = [...document.querySelectorAll('.chr-era-band-h')].map(e => e.textContent?.trim());
+        const stackCount = document.querySelectorAll('.chr-stack-deck').length;
+        const zoomText = document.querySelector('.chr-zoom-readout')?.textContent?.trim();
+        return {
+          orient: root?.getAttribute('data-orientation'),
+          eras,
+          stackCount,
+          zoomText,
+        };
+      })()`)) as { orient: string; eras: string[]; stackCount: number; zoomText: string };
+      assert(initState.orient === "horizontal", `expected horizontal, got ${JSON.stringify(initState)}`);
+      assert(initState.eras.includes("1E") && initState.eras.includes("2E"), `missing fantasy era bands: ${JSON.stringify(initState.eras)}`);
+      assert(initState.stackCount === 1, `expected 1 minimized stack deck for colliding 1E 100 events, got ${initState.stackCount}`);
+      assert(initState.zoomText === "100%", `expected 100% zoom, got ${initState.zoomText}`);
+
+      // 2. Use inline jump-search to search & select "Treaty of Tides" — pops it out of the minimized stack into spotlight with selected properties & excerpt!
+      await cdp.eval(`(() => {
+        const inp = document.querySelector('.chr-search-input');
+        inp.focus();
+        inp.value = 'Treaty';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 20 && !document.querySelector('.chr-search-item'); i++) await new Promise(r => setTimeout(r, 50));
+        document.querySelector('.chr-search-item')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        await new Promise(r => setTimeout(r, 200));
+      })()`);
+
+      const spotlightState = (await cdp.eval(`(() => {
+        const active = document.querySelector('.chr-branch.active');
+        return {
+          title: active?.querySelector('.chr-card-title')?.textContent?.trim(),
+          excerpt: active?.querySelector('.chr-card-excerpt')?.textContent?.trim(),
+          stackBar: active?.querySelector('.chr-stack-bar-label')?.textContent?.trim(),
+          propsText: active?.querySelector('.chr-card-props')?.textContent?.trim(),
+        };
+      })()`)) as { title?: string; excerpt?: string; stackBar?: string; propsText?: string };
+      assert(spotlightState.title === "Treaty of Tides", `expected Treaty of Tides spotlighted, got ${JSON.stringify(spotlightState)}`);
+      assert(Boolean(spotlightState.excerpt?.includes("high tide")), `missing excerpt: ${JSON.stringify(spotlightState)}`);
+      assert(spotlightState.stackBar === "Stack 2 / 2", `expected Stack 2 / 2 bar, got ${JSON.stringify(spotlightState)}`);
+      assert(Boolean(spotlightState.propsText?.includes("Harbor")), `expected Location property rendered: ${JSON.stringify(spotlightState)}`);
+
+      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and Vertical toggle
+      await cdp.eval(`(() => {
+        document.querySelectorAll('.chr-zoom-btn')[1]?.click();
+        const stage = document.querySelector('.chr-stage');
+        stage?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: 360, clientY: 200, bubbles: true, cancelable: true }));
+        const vertBtn = [...document.querySelectorAll('.chr-orient-seg button')].find(b => b.textContent?.trim() === 'Vertical');
+        vertBtn?.click();
+      })()`);
+      await cdp.eval(`new Promise(r => setTimeout(r, 150))`);
+
+      const afterZoomAndVert = (await cdp.eval(`(() => ({
+        orient: document.querySelector('.chr-root')?.getAttribute('data-orientation'),
+        zoom: document.querySelector('.chr-zoom-readout')?.textContent?.trim(),
+        hasVertSpine: Boolean(document.querySelector('.chr-spine-v')),
+      }))()`)) as { orient: string; zoom: string; hasVertSpine: boolean };
+      assert(afterZoomAndVert.orient === "vertical", `expected vertical orientation: ${JSON.stringify(afterZoomAndVert)}`);
+      assert(afterZoomAndVert.hasVertSpine, `expected vertical spine`);
+      assert(parseInt(afterZoomAndVert.zoom, 10) > 125, `expected zoomed > 125%, got ${afterZoomAndVert.zoom}`);
+
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {

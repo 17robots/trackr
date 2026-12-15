@@ -81,6 +81,7 @@ export const VIEW_TYPES: { type: BaseViewStyle; label: string; icon: string }[] 
   { type: "list", label: "List", icon: "≡" },
   { type: "calendar", label: "Calendar", icon: "◷" },
   { type: "timeline", label: "Timeline", icon: "▬" },
+  { type: "chronicle", label: "Chronicle", icon: "◈" },
   { type: "tracker", label: "Tracker", icon: "✓" },
   { type: "chart", label: "Chart", icon: "◔" },
 ];

@@ -190,12 +190,15 @@ export type BaseViewStyle =
   | "list"
   | "calendar"
   | "timeline"
+  | "chronicle"
   | "chart"
   | "tracker";
 
 export type ChartKind = "bar" | "hbar" | "line" | "donut";
 export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
 export type TimelineZoom = "week" | "month" | "quarter";
+export type ChronicleOrientation = "horizontal" | "vertical";
+export type ChronicleScale = "proportional" | "even";
 
 /** A filter row's op (core/filters.dyn and web/src/filterEval.ts read them the same). */
 export type BaseFilterOp =
@@ -267,6 +270,12 @@ export interface SavedBaseView {
   startDateField?: string;
   endDateField?: string;
   timelineZoom?: TimelineZoom;
+  chronicleOrientation?: ChronicleOrientation;
+  chronicleScale?: ChronicleScale;
+  chronicleDateField?: string;
+  chronicleLabelField?: string;
+  chronicleEraField?: string;
+  chronicleSummaryField?: string;
   chartKind?: ChartKind;
   chartGroupBy?: string;
   chartMetric?: ChartMetric;

@@ -1,0 +1,1256 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  type Element as SolidElement,
+} from "solid-js";
+import type {
+  ChronicleOrientation,
+  ChronicleScale,
+  NotionColor,
+  TrackrNode,
+} from "./api";
+import {
+  computeChronicleLayout,
+  type ChronicleCluster,
+  type ChronicleItem,
+} from "./chronicleEngine";
+
+const MIN_ZOOM = 0.15;
+const MAX_ZOOM = 25;
+
+const ERA_PALETTE = [
+  "#3b82f6",
+  "#10b981",
+  "#f59e0b",
+  "#a855f7",
+  "#ec4899",
+  "#06b6d4",
+  "#f97316",
+  "#84cc16",
+];
+
+const NOTION_COLOR_HEX: Record<NotionColor, string> = {
+  gray: "#8b929e",
+  brown: "#b48361",
+  orange: "#f97316",
+  yellow: "#eab308",
+  green: "#10b981",
+  blue: "#3b82f6",
+  purple: "#a855f7",
+  pink: "#ec4899",
+  red: "#ef4444",
+};
+
+function isTextInput(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
+export interface ChronicleViewProps {
+  nodes: TrackrNode[];
+  /** Axis property name (date, number, historical year, or fantasy era string). */
+  dateField?: string;
+  /** Optional separate display label field (e.g. fantasy date string while sorting by numeric Year). */
+  labelField?: string;
+  /** Optional Era / group property name for documentary era bands & accent colors. */
+  eraField?: string;
+  /** Optional summary / description property name (falls back to page body_md). */
+  summaryField?: string;
+  /** Available column names for quick axis picker in toolbar. */
+  allColumns: string[];
+  /** Currently visible columns from the collection's Properties popover. */
+  visibleCols: string[];
+  /** Color map for eraField options if backed by a select model field. */
+  eraColors?: Record<string, NotionColor>;
+  /** Saved view orientation ("horizontal" | "vertical"). Mobile defaults to vertical automatically. */
+  orientation: ChronicleOrientation;
+  onChangeOrientation: (o: ChronicleOrientation) => void;
+  /** Saved spacing scale ("proportional" | "even"). */
+  scale: ChronicleScale;
+  onChangeScale: (s: ChronicleScale) => void;
+  onChangeDateField: (field: string) => void;
+  /** Whether to show body/summary excerpt on spotlight card. */
+  showExcerpt: boolean;
+  /** Optional custom value accessor for computed/formula/built-in fields. */
+  readField?: (node: TrackrNode, field: string) => unknown;
+  /** Render a live property chip/cell inside the spotlight card. */
+  renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
+  /** Render a compact badge for inactive/stacked preview. */
+  renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
+  onOpenNode: (node: TrackrNode) => void;
+  onQuickCreate?: (title: string) => Promise<void>;
+  addLabel?: string;
+  keyboardActive?: boolean;
+  resetTick?: number;
+  onExitUp?: () => void;
+  onExitDown?: () => void;
+}
+
+export function ChronicleView(props: ChronicleViewProps) {
+  let stageRef: HTMLDivElement | undefined;
+  let scrollerRef: HTMLDivElement | undefined;
+  let searchInputRef: HTMLInputElement | undefined;
+
+  const [viewportWidth, setViewportWidth] = createSignal(720);
+  const [viewportHeight, setViewportHeight] = createSignal(460);
+  const [userOverrodeMobileOrient, setUserOverrodeMobileOrient] = createSignal(false);
+
+  // Mobile defaults cleanly to vertical unless the user explicitly toggles orientation
+  const effectiveOrientation = createMemo<ChronicleOrientation>(() => {
+    if (!userOverrodeMobileOrient() && viewportWidth() <= 640) {
+      return "vertical";
+    }
+    return props.orientation;
+  });
+
+  const isHorizontal = () => effectiveOrientation() === "horizontal";
+
+  // Diagram-style continuous zoom (0.15x .. 25x)
+  const [zoom, setZoom] = createSignal(1);
+  // Active spotlighted single event (or explicitly expanded item inside a stack)
+  const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
+  // When a minimized stack is explicitly expanded/selected (by click, search, or stepping)
+  const [expandedStackNodeId, setExpandedStackNodeId] = createSignal<number | null>(null);
+  // Stack dropdown popover open for a cluster id
+  const [openStackPickerId, setOpenStackPickerId] = createSignal<string | null>(null);
+  // Inline jump-search
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  const [searchCursor, setSearchCursor] = createSignal(0);
+  // Unscheduled drawer toggle
+  const [showUnscheduled, setShowUnscheduled] = createSignal(false);
+  // Pointer drag-pan state
+  const [isDragging, setIsDragging] = createSignal(false);
+
+  let suppressScrollSync = false;
+  let suppressTimer: ReturnType<typeof setTimeout> | null = null;
+  let didInitialCenter = false;
+
+  const viewportSpan = createMemo(() =>
+    isHorizontal() ? viewportWidth() : viewportHeight(),
+  );
+
+  const layout = createMemo(() =>
+    computeChronicleLayout({
+      nodes: props.nodes,
+      dateField: props.dateField,
+      labelField: props.labelField,
+      eraField: props.eraField,
+      summaryField: props.summaryField,
+      scale: props.scale,
+      orientation: effectiveOrientation(),
+      zoom: zoom(),
+      viewportSpan: viewportSpan(),
+      readField: props.readField,
+    }),
+  );
+
+  const itemByNodeId = createMemo(() => {
+    const map = new Map<number, ChronicleItem>();
+    for (const it of layout().items) map.set(it.node.id, it);
+    return map;
+  });
+
+  const clusterByNodeId = createMemo(() => {
+    const map = new Map<number, ChronicleCluster>();
+    for (const c of layout().clusters) {
+      for (const it of c.items) map.set(it.node.id, c);
+    }
+    return map;
+  });
+
+  const activeItem = createMemo<ChronicleItem | null>(() => {
+    const id = focusedNodeId();
+    if (id !== null) {
+      const found = itemByNodeId().get(id);
+      if (found) return found;
+    }
+    return layout().items[0] ?? null;
+  });
+
+  // Columns shown inside the spotlight card (respecting Properties popover, skipping the axis/summary fields)
+  const spotlightCols = createMemo(() => {
+    const skip = new Set<string>();
+    if (props.dateField) skip.add(props.dateField);
+    if (props.labelField) skip.add(props.labelField);
+    if (props.summaryField) skip.add(props.summaryField);
+    return props.visibleCols.filter((c) => !skip.has(c));
+  });
+
+  // Search matches across all scheduled items
+  const searchMatches = createMemo(() => {
+    const q = searchQuery().trim().toLowerCase();
+    const items = layout().items;
+    if (!q) return items.slice(0, 12);
+    const out: ChronicleItem[] = [];
+    for (const it of items) {
+      const title = (it.node.title || "").toLowerCase();
+      const date = it.dateLabel.toLowerCase();
+      const era = it.era.toLowerCase();
+      const excerpt = it.excerpt.toLowerCase();
+      let matched =
+        title.includes(q) || date.includes(q) || era.includes(q) || excerpt.includes(q);
+      if (!matched) {
+        for (const col of props.visibleCols) {
+          const v = it.node.props?.[col];
+          if (v !== undefined && v !== null && String(v).toLowerCase().includes(q)) {
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (matched) {
+        out.push(it);
+        if (out.length >= 20) break;
+      }
+    }
+    return out;
+  });
+
+  function eraAccentColor(era: string, fallbackIdx = 0): string {
+    if (era && props.eraColors && props.eraColors[era]) {
+      const nc = props.eraColors[era];
+      return NOTION_COLOR_HEX[nc] ?? ERA_PALETTE[fallbackIdx % ERA_PALETTE.length];
+    }
+    if (!era) return "var(--accent)";
+    let hash = fallbackIdx;
+    for (let i = 0; i < era.length; i++) {
+      hash = (hash * 31 + era.charCodeAt(i)) | 0;
+    }
+    return ERA_PALETTE[Math.abs(hash) % ERA_PALETTE.length];
+  }
+
+  function setScrollPos(pos: number, smooth = false) {
+    const el = scrollerRef;
+    if (!el) return;
+    const clamped = Math.max(0, pos);
+    if (isHorizontal()) {
+      el.scrollTo({ left: clamped, behavior: smooth ? "smooth" : "instant" });
+    } else {
+      el.scrollTo({ top: clamped, behavior: smooth ? "smooth" : "instant" });
+    }
+  }
+
+  function getScrollPos(): number {
+    const el = scrollerRef;
+    if (!el) return 0;
+    return isHorizontal() ? el.scrollLeft : el.scrollTop;
+  }
+
+  function suppressSyncTemporarily(ms: number) {
+    suppressScrollSync = true;
+    if (suppressTimer) clearTimeout(suppressTimer);
+    suppressTimer = setTimeout(() => {
+      suppressScrollSync = false;
+      suppressTimer = null;
+    }, ms);
+  }
+
+  /** Center the timeline on a specific pixel position along the spine. */
+  function centerOnPx(px: number, smooth = true) {
+    const span = viewportSpan();
+    suppressSyncTemporarily(smooth ? 340 : 60);
+    setScrollPos(px - span / 2, smooth);
+  }
+
+  /** Focus and spotlight a specific node (popping it out if it lives inside a minimized stack). */
+  function selectAndFocusNode(nodeId: number, smooth = true, expandIfStacked = true) {
+    const cluster = clusterByNodeId().get(nodeId);
+    const item = itemByNodeId().get(nodeId);
+    if (!item || !cluster) return;
+    setFocusedNodeId(nodeId);
+    if (expandIfStacked && cluster.items.length > 1) {
+      setExpandedStackNodeId(nodeId);
+    } else if (cluster.items.length === 1) {
+      setExpandedStackNodeId(null);
+    }
+    setOpenStackPickerId(null);
+    centerOnPx(cluster.px, smooth);
+  }
+
+  /** Diagram-style focal-point zoom: locks whatever spine coordinate is under clientX/clientY. */
+  function zoomByFactor(factor: number, clientX?: number, clientY?: number) {
+    const el = scrollerRef;
+    const oldZ = zoom();
+    const nextZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, +(oldZ * factor).toFixed(4)));
+    if (Math.abs(nextZ - oldZ) < 1e-4) return;
+
+    const lay = layout();
+    const curScroll = getScrollPos();
+    let localAnchor = viewportSpan() / 2;
+    if (el && clientX !== undefined && clientY !== undefined) {
+      const rect = el.getBoundingClientRect();
+      localAnchor = isHorizontal() ? clientX - rect.left : clientY - rect.top;
+    }
+
+    // Exact spine coordinate before zoom (relative to startPad, linear in zoom!)
+    const worldBefore = (curScroll + localAnchor - lay.startPad) / oldZ;
+    suppressSyncTemporarily(90);
+    setZoom(nextZ);
+    requestAnimationFrame(() => {
+      const newStartPad = layout().startPad;
+      const targetScroll = newStartPad + worldBefore * nextZ - localAnchor;
+      setScrollPos(targetScroll, false);
+    });
+  }
+
+  function zoomToFit() {
+    const lay = layout();
+    if (lay.items.length < 2) {
+      setZoom(1);
+      if (lay.items[0]) requestAnimationFrame(() => centerOnPx(lay.items[0].px, true));
+      return;
+    }
+    const spanPx = lay.items[lay.items.length - 1].px - lay.items[0].px;
+    if (spanPx <= 1) {
+      setZoom(1);
+      requestAnimationFrame(() => centerOnPx(lay.items[0].px, true));
+      return;
+    }
+    const baseSpanAt1 = spanPx / zoom();
+    const targetSpan = Math.max(240, viewportSpan() - 160);
+    const fitZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, +(targetSpan / baseSpanAt1).toFixed(3)));
+    suppressSyncTemporarily(180);
+    setZoom(fitZ);
+    requestAnimationFrame(() => {
+      const updated = layout();
+      if (updated.items.length >= 2) {
+        const mid = (updated.items[0].px + updated.items[updated.items.length - 1].px) / 2;
+        centerOnPx(mid, false);
+      }
+    });
+  }
+
+  function stepEvent(delta: number) {
+    const items = layout().items;
+    if (items.length === 0) return;
+    const cur = activeItem();
+    const curIdx = cur ? cur.index : 0;
+    const nextIdx = Math.max(0, Math.min(items.length - 1, curIdx + delta));
+    selectAndFocusNode(items[nextIdx].node.id, true, true);
+  }
+
+  function cycleInsideStack(cluster: ChronicleCluster, delta: number) {
+    if (cluster.items.length < 2) return;
+    const curId = expandedStackNodeId() ?? focusedNodeId();
+    const idx = Math.max(
+      0,
+      cluster.items.findIndex((it) => it.node.id === curId),
+    );
+    const next = cluster.items[(idx + delta + cluster.items.length) % cluster.items.length];
+    setFocusedNodeId(next.node.id);
+    setExpandedStackNodeId(next.node.id);
+  }
+
+  // Track viewport size with ResizeObserver (Solid 2.0 onSettled)
+  onSettled(() => {
+    const el = stageRef;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) setViewportWidth(Math.round(r.width));
+      if (r.height > 0) setViewportHeight(Math.round(r.height));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  // Initial focus on first/middle event once items & viewport are ready
+  createEffect(
+    () => ({ items: layout().items, curId: focusedNodeId() }),
+    ({ items, curId }) => {
+      if (items.length === 0) return;
+      if (curId === null || !itemByNodeId().has(curId)) {
+        const initial = items[Math.min(Math.floor(items.length / 2), items.length - 1)];
+        setFocusedNodeId(initial.node.id);
+        if (!didInitialCenter) {
+          didInitialCenter = true;
+          requestAnimationFrame(() => {
+            const c = clusterByNodeId().get(initial.node.id);
+            if (c) centerOnPx(c.px, false);
+          });
+        }
+      }
+    },
+  );
+
+  // Re-center on active item when orientation, scale, or date field changes
+  let lastLayoutKey: string | undefined;
+  createEffect(
+    () => `${effectiveOrientation()}|${props.scale}|${props.dateField ?? ""}`,
+    (key) => {
+      if (lastLayoutKey !== undefined && lastLayoutKey !== key) {
+        const cur = activeItem();
+        if (cur) {
+          requestAnimationFrame(() => {
+            const c = clusterByNodeId().get(cur.node.id);
+            if (c) centerOnPx(c.px, false);
+          });
+        }
+      }
+      lastLayoutKey = key;
+    },
+  );
+
+  // Scroll sync: automatically spotlights whichever single event enters center focus;
+  // minimized stacks remain compact unless explicitly selected/expanded.
+  function handleScroll() {
+    if (suppressScrollSync) return;
+    const clusters = layout().clusters;
+    if (clusters.length === 0) return;
+    const centerPx = getScrollPos() + viewportSpan() / 2;
+    let best: ChronicleCluster | null = null;
+    let bestDist = Infinity;
+    for (const c of clusters) {
+      const d = Math.abs(c.px - centerPx);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    if (!best) return;
+    if (best.items.length === 1) {
+      const nextId = best.items[0].node.id;
+      if (focusedNodeId() !== nextId) {
+        setFocusedNodeId(nextId);
+        setExpandedStackNodeId(null);
+      }
+    } else {
+      // If user scrolled away from an expanded stack, collapse it back into a minimized stack
+      const expId = expandedStackNodeId();
+      if (expId !== null && !best.items.some((it) => it.node.id === expId)) {
+        setExpandedStackNodeId(null);
+      }
+      // Keep focusedNodeId tracking the nearest cluster's top item for status bar/stepper,
+      // while leaving the stack visually minimized until clicked or searched.
+      const alreadyInBest = best.items.some((it) => it.node.id === focusedNodeId());
+      if (!alreadyInBest) {
+        setFocusedNodeId(best.items[0].node.id);
+      }
+    }
+  }
+
+  // Diagram-style wheel handler: Ctrl/⌘+wheel (and trackpad pinch) zooms around cursor;
+  // normal wheel pans horizontally in horizontal mode (or vertically in vertical mode).
+  function handleWheel(e: WheelEvent) {
+    if (openStackPickerId() || searchOpen()) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0045);
+      zoomByFactor(factor, e.clientX, e.clientY);
+      return;
+    }
+    if (isHorizontal() && scrollerRef) {
+      // Translate vertical wheel into smooth horizontal scrolling along the spine
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        scrollerRef.scrollLeft += e.deltaY;
+      }
+    }
+  }
+
+  // Two-finger touch pinch-to-zoom (matches CanvasDiagramView)
+  let pinchState: { dist: number; midX: number; midY: number } | null = null;
+
+  function handleTouchStart(e: TouchEvent) {
+    if (e.touches.length === 2) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      pinchState = {
+        dist: Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)),
+        midX: (a.clientX + b.clientX) / 2,
+        midY: (a.clientY + b.clientY) / 2,
+      };
+    }
+  }
+
+  function handleTouchMove(e: TouchEvent) {
+    if (e.touches.length === 2 && pinchState) {
+      e.preventDefault();
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY));
+      const midX = (a.clientX + b.clientX) / 2;
+      const midY = (a.clientY + b.clientY) / 2;
+      const dx = midX - pinchState.midX;
+      const dy = midY - pinchState.midY;
+      if (scrollerRef) {
+        if (isHorizontal() && dx !== 0) scrollerRef.scrollLeft -= dx;
+        if (!isHorizontal() && dy !== 0) scrollerRef.scrollTop -= dy;
+      }
+      const factor = dist / pinchState.dist;
+      if (Math.abs(factor - 1) > 0.002) {
+        zoomByFactor(factor, midX, midY);
+      }
+      pinchState = { dist, midX, midY };
+    }
+  }
+
+  function handleTouchEnd(e: TouchEvent) {
+    if (e.touches.length < 2) pinchState = null;
+  }
+
+  // Click-and-drag background panning (diagram-style)
+  function handlePointerDown(e: PointerEvent) {
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.pointerType === "touch") return; // native touch scroll + 2-finger pinch handles touch
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".chr-card, .chr-stack-deck, .chr-stack-picker, .chr-zoom-pill, button, input, select, a")) {
+      return;
+    }
+    if (openStackPickerId()) setOpenStackPickerId(null);
+    if (searchOpen()) setSearchOpen(false);
+    const el = scrollerRef;
+    if (!el) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startScroll = getScrollPos();
+    let moved = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const delta = isHorizontal() ? ev.clientX - startX : ev.clientY - startY;
+      if (!moved && Math.abs(delta) > 3) {
+        moved = true;
+        setIsDragging(true);
+      }
+      if (moved) {
+        setScrollPos(startScroll - delta, false);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setIsDragging(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  // Keyboard navigation when collection has focus
+  createEffect(
+    () => Boolean(props.keyboardActive),
+    (active) => {
+      if (!active) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (isTextInput(e.target)) return;
+        if (e.key === "ArrowRight" || e.key === "l") {
+          e.preventDefault();
+          stepEvent(1);
+        } else if (e.key === "ArrowLeft" || e.key === "h") {
+          e.preventDefault();
+          stepEvent(-1);
+        } else if (e.key === "ArrowDown" || e.key === "j") {
+          if (!isHorizontal()) {
+            e.preventDefault();
+            stepEvent(1);
+          } else {
+            props.onExitDown?.();
+          }
+        } else if (e.key === "ArrowUp" || e.key === "k") {
+          if (!isHorizontal()) {
+            e.preventDefault();
+            stepEvent(-1);
+          } else {
+            props.onExitUp?.();
+          }
+        } else if (e.key === "=" || e.key === "+") {
+          e.preventDefault();
+          zoomByFactor(1.25);
+        } else if (e.key === "-") {
+          e.preventDefault();
+          zoomByFactor(1 / 1.25);
+        } else if (e.key === "0") {
+          e.preventDefault();
+          zoomToFit();
+        } else if (e.key === "Enter") {
+          const cur = activeItem();
+          if (cur) {
+            e.preventDefault();
+            props.onOpenNode(cur.node);
+          }
+        } else if (e.key === "/") {
+          e.preventDefault();
+          setSearchOpen(true);
+          requestAnimationFrame(() => searchInputRef?.focus());
+        } else if (e.key === "Escape") {
+          if (openStackPickerId()) {
+            setOpenStackPickerId(null);
+          } else if (expandedStackNodeId() !== null) {
+            setExpandedStackNodeId(null);
+          } else if (searchOpen()) {
+            setSearchOpen(false);
+          }
+        }
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    },
+  );
+
+  // Reset open overlays on resetTick
+  createEffect(
+    () => props.resetTick,
+    () => {
+      setOpenStackPickerId(null);
+      setSearchOpen(false);
+    },
+  );
+
+  onCleanup(() => {
+    if (suppressTimer) clearTimeout(suppressTimer);
+  });
+
+  const isClusterSpotlighted = (c: ChronicleCluster): boolean => {
+    if (c.items.length === 1) {
+      return c.items[0].node.id === focusedNodeId();
+    }
+    const expId = expandedStackNodeId();
+    return expId !== null && c.items.some((it) => it.node.id === expId);
+  };
+
+  const spotlightItemForCluster = (c: ChronicleCluster): ChronicleItem => {
+    if (c.items.length === 1) return c.items[0];
+    const expId = expandedStackNodeId();
+    return c.items.find((it) => it.node.id === expId) ?? c.items[0];
+  };
+
+  return (
+    <div class="chr-root" data-orientation={effectiveOrientation()}>
+      {/* Top documentary controls bar */}
+      <div class="chr-toolbar">
+        <div class="chr-tb-group">
+          <div class="segmented chr-orient-seg" role="group" aria-label="Timeline orientation">
+            <button
+              type="button"
+              class={isHorizontal() ? "active" : ""}
+              onClick={() => {
+                setUserOverrodeMobileOrient(true);
+                props.onChangeOrientation("horizontal");
+              }}
+              title="Horizontal documentary spine"
+            >
+              Horizontal
+            </button>
+            <button
+              type="button"
+              class={!isHorizontal() ? "active" : ""}
+              onClick={() => {
+                setUserOverrodeMobileOrient(true);
+                props.onChangeOrientation("vertical");
+              }}
+              title="Vertical documentary spine"
+            >
+              Vertical
+            </button>
+          </div>
+
+          <div class="segmented chr-scale-seg" role="group" aria-label="Timeline spacing">
+            <button
+              type="button"
+              class={props.scale === "proportional" ? "active" : ""}
+              onClick={() => props.onChangeScale("proportional")}
+              title="Proportional spacing along dates or numbers"
+            >
+              Scale
+            </button>
+            <button
+              type="button"
+              class={props.scale === "even" ? "active" : ""}
+              onClick={() => props.onChangeScale("even")}
+              title="Even spacing between milestones"
+            >
+              Even
+            </button>
+          </div>
+
+          <label class="chr-axis-select-wrap" title="Axis property (date, year, number, or fantasy era)">
+            <span class="chr-axis-lbl">by</span>
+            <select
+              class="input compact chr-axis-select"
+              value={props.dateField || ""}
+              onChange={(e) => props.onChangeDateField(e.currentTarget.value)}
+            >
+              <option value="">Order</option>
+              <For each={props.allColumns.filter((c) => c !== "page")}>
+                {(c) => <option value={c}>{c}</option>}
+              </For>
+              <option value="updated_at">updated_at</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="chr-tb-group chr-tb-right">
+          {/* Inline jump-search to locate & pop stacked events */}
+          <div class="chr-search-wrap">
+            <input
+              ref={searchInputRef}
+              type="text"
+              class="input compact chr-search-input"
+              placeholder="Jump to event…"
+              value={searchQuery()}
+              onFocus={() => {
+                setSearchOpen(true);
+                setSearchCursor(0);
+              }}
+              onInput={(e) => {
+                setSearchQuery(e.currentTarget.value);
+                setSearchOpen(true);
+                setSearchCursor(0);
+              }}
+              onKeyDown={(e) => {
+                const matches = searchMatches();
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSearchCursor((c) => (matches.length ? (c + 1) % matches.length : 0));
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSearchCursor((c) =>
+                    matches.length ? (c - 1 + matches.length) % matches.length : 0,
+                  );
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  const hit = matches[searchCursor()];
+                  if (hit) {
+                    selectAndFocusNode(hit.node.id, true, true);
+                    setSearchOpen(false);
+                    setSearchQuery("");
+                    searchInputRef?.blur();
+                  }
+                } else if (e.key === "Escape") {
+                  setSearchOpen(false);
+                  searchInputRef?.blur();
+                }
+              }}
+            />
+            <Show when={searchOpen() && searchMatches().length > 0}>
+              <div class="chr-search-dropdown" role="listbox">
+                <For each={searchMatches()}>
+                  {(hit, i) => (
+                    <button
+                      type="button"
+                      class={`chr-search-item${i() === searchCursor() ? " active" : ""}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        selectAndFocusNode(hit.node.id, true, true);
+                        setSearchOpen(false);
+                        setSearchQuery("");
+                      }}
+                    >
+                      <span class="chr-search-date">{hit.dateLabel}</span>
+                      <span class="chr-search-title">{hit.node.title || "Untitled"}</span>
+                      <Show when={hit.era}>
+                        <span class="chr-search-era">{hit.era}</span>
+                      </Show>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+
+          <Show when={layout().items.length > 0}>
+            <div class="chr-stepper">
+              <button
+                type="button"
+                class="btn compact chr-step-btn"
+                onClick={() => stepEvent(-1)}
+                title="Previous milestone (←)"
+              >
+                ←
+              </button>
+              <span class="chr-step-pos">
+                {(activeItem()?.index ?? 0) + 1} / {layout().items.length}
+              </span>
+              <button
+                type="button"
+                class="btn compact chr-step-btn"
+                onClick={() => stepEvent(1)}
+                title="Next milestone (→)"
+              >
+                →
+              </button>
+            </div>
+          </Show>
+
+          <Show when={layout().unscheduled.length > 0}>
+            <button
+              type="button"
+              class={`btn compact chr-unsched-btn${showUnscheduled() ? " active" : ""}`}
+              onClick={() => setShowUnscheduled((v) => !v)}
+              title="Items without a value for the current axis field"
+            >
+              {layout().unscheduled.length} unplaced
+            </button>
+          </Show>
+        </div>
+      </div>
+
+      {/* Optional unplaced items drawer */}
+      <Show when={showUnscheduled() && layout().unscheduled.length > 0}>
+        <div class="chr-unsched-drawer">
+          <span class="chr-unsched-title">
+            Missing "{props.dateField}" ({layout().unscheduled.length}):
+          </span>
+          <div class="chr-unsched-chips">
+            <For each={layout().unscheduled}>
+              {(n) => (
+                <button
+                  type="button"
+                  class="chr-unsched-chip"
+                  onClick={() => props.onOpenNode(n)}
+                >
+                  {n.title || "Untitled"}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+
+      {/* Main documentary timeline viewport */}
+      <Show
+        when={layout().items.length > 0}
+        fallback={
+          <div class="chr-empty">
+            <div class="chr-empty-icon">◈</div>
+            <div class="chr-empty-title">No milestones yet</div>
+            <div class="chr-empty-sub">
+              Add pages with dates, years, or fantasy eras (like <code>4E 201</code>,{" "}
+              <code>300 BCE</code>, or <code>Session 1</code>) to see them along the chronicle.
+            </div>
+          </div>
+        }
+      >
+        <div
+          ref={stageRef}
+          class={`chr-stage ${isHorizontal() ? "horiz" : "vert"}${isDragging() ? " dragging" : ""}`}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+        >
+          {/* Center spotlight reticle */}
+          <div class={isHorizontal() ? "chr-reticle-h" : "chr-reticle-v"} aria-hidden="true" />
+
+          <div
+            ref={scrollerRef}
+            class={isHorizontal() ? "chr-scroller-h" : "chr-scroller-v"}
+            onScroll={handleScroll}
+          >
+            <div
+              class={isHorizontal() ? "chr-track-h" : "chr-track-v"}
+              style={
+                isHorizontal()
+                  ? { width: `${layout().trackLength}px` }
+                  : { height: `${layout().trackLength}px` }
+              }
+            >
+              {/* Central spine rule */}
+              <div class={isHorizontal() ? "chr-spine-h" : "chr-spine-v"} />
+
+              {/* Era bands */}
+              <For each={layout().eraBands}>
+                {(band) => {
+                  const col = eraAccentColor(band.label, band.colorIndex);
+                  return (
+                    <div
+                      class={isHorizontal() ? "chr-era-band-h" : "chr-era-band-v"}
+                      style={
+                        isHorizontal()
+                          ? {
+                              left: `${band.startPx}px`,
+                              width: `${Math.max(44, band.endPx - band.startPx)}px`,
+                              "border-top-color": col,
+                            }
+                          : {
+                              top: `${band.startPx}px`,
+                              height: `${Math.max(44, band.endPx - band.startPx)}px`,
+                              "border-left-color": col,
+                            }
+                      }
+                    >
+                      <span>{band.label}</span>
+                    </div>
+                  );
+                }}
+              </For>
+
+              {/* Graduated axis ticks */}
+              <For each={layout().ticks}>
+                {(tick) => (
+                  <>
+                    <div
+                      class={`${isHorizontal() ? "chr-tick-h" : "chr-tick-v"} ${tick.major ? "major" : "minor"}`}
+                      style={isHorizontal() ? { left: `${tick.px}px` } : { top: `${tick.px}px` }}
+                    />
+                    <Show when={tick.major && tick.label}>
+                      <div
+                        class={isHorizontal() ? "chr-tick-lbl-h" : "chr-tick-lbl-v"}
+                        style={isHorizontal() ? { left: `${tick.px}px` } : { top: `${tick.px}px` }}
+                      >
+                        {tick.label}
+                      </div>
+                    </Show>
+                  </>
+                )}
+              </For>
+
+              {/* Milestone branches (single events & minimized stacks) */}
+              <For each={layout().clusters}>
+                {(cluster) => {
+                  const isStack = () => cluster.items.length > 1;
+                  const spotlight = () => isClusterSpotlighted(cluster);
+                  const currentItem = () => spotlightItemForCluster(cluster);
+                  const stackIndex = () => {
+                    const cur = currentItem();
+                    return Math.max(0, cluster.items.findIndex((it) => it.node.id === cur.node.id));
+                  };
+                  const sideClass = () =>
+                    isHorizontal()
+                      ? cluster.side === "a"
+                        ? "up"
+                        : "down"
+                      : cluster.side === "a"
+                        ? "left"
+                        : "right";
+                  const accent = () => eraAccentColor(currentItem().era || cluster.era);
+                  const pickerOpen = () => openStackPickerId() === cluster.id;
+
+                  return (
+                    <div
+                      class={`chr-branch ${isHorizontal() ? "horiz" : "vert"} ${sideClass()}${spotlight() ? " active" : ""}${isStack() && !spotlight() ? " is-stack" : ""}`}
+                      style={
+                        isHorizontal()
+                          ? { left: `${cluster.px}px`, "--chr-accent": accent() }
+                          : { top: `${cluster.px}px`, "--chr-accent": accent() }
+                      }
+                      data-cluster-id={cluster.id}
+                      data-node-id={currentItem().node.id}
+                    >
+                      {/* Spine milestone dot */}
+                      <button
+                        type="button"
+                        class={`chr-dot${isStack() ? " stack-dot" : ""}`}
+                        onClick={() => {
+                          if (isStack() && !spotlight()) {
+                            setOpenStackPickerId((cur) => (cur === cluster.id ? null : cluster.id));
+                            centerOnPx(cluster.px, true);
+                          } else {
+                            selectAndFocusNode(currentItem().node.id, true, true);
+                          }
+                        }}
+                        title={
+                          isStack()
+                            ? `${cluster.items.length} stacked events (${cluster.label}) — click to inspect or zoom in`
+                            : `${currentItem().dateLabel} · ${currentItem().node.title}`
+                        }
+                      >
+                        <Show when={isStack() && !spotlight()}>
+                          <span class="chr-dot-count">{cluster.items.length}</span>
+                        </Show>
+                      </button>
+
+                      {/* Branch connector stem */}
+                      <div class="chr-stem" aria-hidden="true" />
+
+                      {/* Date / Axis pill */}
+                      <button
+                        type="button"
+                        class="chr-date-pill"
+                        onClick={() => {
+                          if (isStack() && !spotlight()) {
+                            setOpenStackPickerId((cur) => (cur === cluster.id ? null : cluster.id));
+                            centerOnPx(cluster.px, true);
+                          } else {
+                            selectAndFocusNode(currentItem().node.id, true, true);
+                          }
+                        }}
+                      >
+                        {spotlight() ? currentItem().dateLabel : cluster.label}
+                      </button>
+
+                      {/* MINIMIZED STACK DECK (when multiple events share space and none is explicitly expanded) */}
+                      <Show
+                        when={isStack() && !spotlight()}
+                        fallback={
+                          /* SINGLE EVENT CARD OR EXPANDED STACK SPOTLIGHT CARD */
+                          <div
+                            class="chr-card"
+                            onClick={(e) => {
+                              if ((e.target as HTMLElement)?.closest("button, a, input, select")) return;
+                              if (spotlight()) {
+                                props.onOpenNode(currentItem().node);
+                              } else {
+                                selectAndFocusNode(currentItem().node.id, true, true);
+                              }
+                            }}
+                          >
+                            {/* Stack navigation header when popped out of a multi-event stack */}
+                            <Show when={isStack() && spotlight()}>
+                              <div class="chr-stack-bar">
+                                <span class="chr-stack-bar-label">
+                                  Stack {stackIndex() + 1} / {cluster.items.length}
+                                </span>
+                                <div class="chr-stack-bar-actions">
+                                  <button
+                                    type="button"
+                                    class="chr-mini-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      cycleInsideStack(cluster, -1);
+                                    }}
+                                    title="Previous in stack"
+                                  >
+                                    ‹
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="chr-mini-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      cycleInsideStack(cluster, 1);
+                                    }}
+                                    title="Next in stack"
+                                  >
+                                    ›
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="chr-mini-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenStackPickerId((cur) =>
+                                        cur === cluster.id ? null : cluster.id,
+                                      );
+                                    }}
+                                    title="List all in stack"
+                                  >
+                                    ▾
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="chr-mini-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedStackNodeId(null);
+                                      setOpenStackPickerId(null);
+                                    }}
+                                    title="Minimize back into stack"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              </div>
+                            </Show>
+
+                            <Show when={currentItem().era}>
+                              <div class="chr-card-era">{currentItem().era}</div>
+                            </Show>
+
+                            <div class="chr-card-title">
+                              {currentItem().node.title || "Untitled"}
+                            </div>
+
+                            {/* Compact single-badge preview when inactive */}
+                            <Show when={!spotlight() && spotlightCols().length > 0 && props.renderPropBadge}>
+                              <div class="chr-card-compact-props">
+                                <For each={spotlightCols().slice(0, 2)}>
+                                  {(col) => props.renderPropBadge?.(currentItem().node, col)}
+                                </For>
+                              </div>
+                            </Show>
+
+                            {/* Spotlight detail body: excerpt + all selected visible properties + Open Page */}
+                            <Show when={spotlight()}>
+                              <Show when={props.showExcerpt && currentItem().excerpt}>
+                                <div class="chr-card-excerpt">{currentItem().excerpt}</div>
+                              </Show>
+
+                              <Show when={spotlightCols().length > 0}>
+                                <div class="chr-card-props">
+                                  <For each={spotlightCols()}>
+                                    {(col) => {
+                                      const raw = currentItem().node.props?.[col];
+                                      const hasVal =
+                                        raw !== undefined &&
+                                        raw !== null &&
+                                        raw !== "" &&
+                                        !(Array.isArray(raw) && raw.length === 0);
+                                      return (
+                                        <Show when={hasVal}>
+                                          <div class="chr-prop-row">
+                                            <span class="chr-prop-key">{col}</span>
+                                            <span class="chr-prop-val">
+                                              {props.renderPropCell
+                                                ? props.renderPropCell(currentItem().node, col)
+                                                : props.renderPropBadge?.(currentItem().node, col)}
+                                            </span>
+                                          </div>
+                                        </Show>
+                                      );
+                                    }}
+                                  </For>
+                                </div>
+                              </Show>
+
+                              <div class="chr-card-footer">
+                                <button
+                                  type="button"
+                                  class="chr-open-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    props.onOpenNode(currentItem().node);
+                                  }}
+                                >
+                                  Open Page →
+                                </button>
+                              </div>
+                            </Show>
+                          </div>
+                        }
+                      >
+                        <div
+                          class="chr-stack-deck"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenStackPickerId((cur) =>
+                              cur === cluster.id ? null : cluster.id,
+                            );
+                            centerOnPx(cluster.px, true);
+                          }}
+                          title="Minimized stack — click to pick an event, or zoom in to spread apart"
+                        >
+                          <div class="chr-stack-layer chr-stack-layer-2" aria-hidden="true" />
+                          <div class="chr-stack-layer chr-stack-layer-1" aria-hidden="true" />
+                          <div class="chr-stack-front">
+                            <div class="chr-stack-head">
+                              <span class="chr-stack-pill">{cluster.items.length} stacked</span>
+                              <Show when={cluster.era}>
+                                <span class="chr-card-era">{cluster.era}</span>
+                              </Show>
+                            </div>
+                            <div class="chr-stack-preview-title">
+                              {cluster.items[0].node.title || "Untitled"}
+                            </div>
+                            <div class="chr-stack-more">
+                              +{cluster.items.length - 1} more · click or zoom in
+                            </div>
+                          </div>
+                        </div>
+                      </Show>
+
+                      {/* Floating stack picker popover when a stack is clicked */}
+                      <Show when={isStack() && pickerOpen()}>
+                        <div
+                          class="chr-stack-picker"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div class="chr-stack-picker-head">
+                            <span>{cluster.items.length} events · {cluster.label}</span>
+                            <button
+                              type="button"
+                              class="chr-mini-btn"
+                              onClick={() => {
+                                setOpenStackPickerId(null);
+                                zoomByFactor(2.2);
+                              }}
+                              title="Zoom in to unpack this stack"
+                            >
+                              Zoom in
+                            </button>
+                          </div>
+                          <div class="chr-stack-picker-list">
+                            <For each={cluster.items}>
+                              {(it) => (
+                                <button
+                                  type="button"
+                                  class={`chr-stack-picker-item${expandedStackNodeId() === it.node.id ? " active" : ""}`}
+                                  onClick={() => selectAndFocusNode(it.node.id, true, true)}
+                                >
+                                  <span class="chr-sp-date">{it.dateLabel}</span>
+                                  <span class="chr-sp-title">{it.node.title || "Untitled"}</span>
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </div>
+
+          {/* Floating diagram-style bottom-right Zoom / Fit control pill */}
+          <div class="chr-zoom-pill" role="group" aria-label="Zoom controls">
+            <button
+              type="button"
+              class="chr-zoom-btn"
+              onClick={() => zoomByFactor(1 / 1.25)}
+              title="Zoom out (−)"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              class="chr-zoom-readout"
+              onClick={() => {
+                setZoom(1);
+                const cur = activeItem();
+                if (cur) requestAnimationFrame(() => centerOnPx(clusterByNodeId().get(cur.node.id)?.px ?? cur.px, true));
+              }}
+              title="Reset zoom to 100%"
+            >
+              {Math.round(zoom() * 100)}%
+            </button>
+            <button
+              type="button"
+              class="chr-zoom-btn"
+              onClick={() => zoomByFactor(1.25)}
+              title="Zoom in (+)"
+            >
+              +
+            </button>
+            <span class="chr-zoom-sep" />
+            <button
+              type="button"
+              class="chr-zoom-fit"
+              onClick={zoomToFit}
+              title="Zoom to fit all milestones (0)"
+            >
+              Fit
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      {/* Subtle footer status & gesture hint */}
+      <div class="chr-footer">
+        <span class="chr-footer-hint">
+          Drag or scroll to pan · ⌘/Ctrl+Scroll or pinch to zoom · Click stacks to inspect
+        </span>
+        <Show when={activeItem()}>
+          {(cur) => (
+            <span class="chr-footer-active">
+              {cur().dateLabel} · {cur().node.title || "Untitled"}
+            </span>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+export default ChronicleView;

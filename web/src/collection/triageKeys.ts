@@ -71,7 +71,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
   } = deps;
   let pendingVimG = 0;
 
-  const OWN_FOCUS_VIEWS = new Set(["calendar", "timeline", "tracker", "chart"]);
+  const OWN_FOCUS_VIEWS = new Set(["calendar", "timeline", "chronicle", "tracker", "chart"]);
 
   // A row is focused or selected. The calendar, timeline, tracker and chart keep their own
   // highlight, which is live while focus is inside the collection.
@@ -173,6 +173,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (
         vType === "calendar" ||
         vType === "timeline" ||
+        vType === "chronicle" ||
         vType === "tracker" ||
         vType === "chart"
       ) {
@@ -458,10 +459,11 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     }
 
-    // Specialized views (Calendar / Timeline / Tracker / Chart) handle their own rich 2D navigation
+    // Specialized views (Calendar / Timeline / Chronicle / Tracker / Chart) handle their own rich 2D navigation
     if (
       vType === "calendar" ||
       vType === "timeline" ||
+      vType === "chronicle" ||
       vType === "tracker" ||
       vType === "chart"
     ) {
