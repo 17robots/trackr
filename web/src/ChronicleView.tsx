@@ -737,8 +737,19 @@ export function ChronicleView(props: ChronicleViewProps) {
         }
       }
     };
+    const wrap = rootRef?.closest(".base-wrap");
+    const onFocusItem = (ev: Event) => {
+      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
+      if (typeof nodeId === "number") {
+        queueMicrotask(() => selectAndFocusNode(nodeId, true, true));
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
+    };
   });
 
   // Reset open overlays on resetTick

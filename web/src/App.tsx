@@ -578,7 +578,7 @@ export function App() {
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
     blueprintModal, setBlueprintModal, importModalSource, setImportModalSource, pageMenu,
     setPageMenu, modalError, setModalError, extractDockHover, setExtractDockHover, hasOpenModal,
-    onDocPointerDown, setPeekReturnFocusEl,
+    onDocPointerDown, setPeekReturnFocusEl, setCreateFocusNodeId,
   } = createOverlayState({
     currentPageId, runAutoPrompt, newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen,
     setSplitPickerOpen,
@@ -1043,7 +1043,7 @@ export function App() {
   const { submitNewPageModal, submitCreateNodeModal, saveModelModal } = createModalSubmitActions({
     allBlocks, client, commitBlock, formsByModelId,
     models, nodes, openNode, setAllBlocks,
-    setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
+    setNewPageModal, setCreateModal, setCreateFocusNodeId, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
     createFromTemplate,
   });

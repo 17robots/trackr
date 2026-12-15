@@ -37,6 +37,7 @@ export interface ModalSubmitDeps {
   setAllBlocks: Setter<PageBlock[]>;
   setNewPageModal: Setter<NewPageModalState | null>;
   setCreateModal: Setter<CreateModalState | null>;
+  setCreateFocusNodeId?: (id: number | null) => void;
   setExpanded: Setter<Record<number, boolean>>;
   setFormsByModelId: Setter<Record<number, ModelForm>>;
   setModalError: Setter<string>;
@@ -53,7 +54,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
   const {
     allBlocks, client, commitBlock,
     nodes, openNode, setAllBlocks,
-    setNewPageModal, setCreateModal, setExpanded, setFormsByModelId, setModalError,
+    setNewPageModal, setCreateModal, setCreateFocusNodeId, setExpanded, setFormsByModelId, setModalError,
     setModelModal, setModels, setNodes, showToast, workspace, pageTemplates,
     createFromTemplate,
   } = deps;
@@ -116,7 +117,10 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           view: data.view ?? null,
           open: false,
         });
-        if (made && !opts?.keepOpen) setCreateModal(null);
+        if (made) {
+          setCreateFocusNodeId?.(made.id);
+          if (!opts?.keepOpen) setCreateModal(null);
+        }
         return;
       }
       const finalProps: Record<string, PropValue> = { ...data.props };
@@ -142,6 +146,7 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
       const created = made.node;
       setNodes((prev) => [...prev, created, ...made.pages]);
       if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
+      setCreateFocusNodeId?.(created.id);
       if (!opts?.keepOpen) setCreateModal(null);
       showToast(`Created "${created.title}"`);
     } catch (e) {

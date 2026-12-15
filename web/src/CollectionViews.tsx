@@ -248,12 +248,31 @@ export function CollectionViews(rawProps: CollectionProps) {
       }
       triggerQuickAddFocus();
     };
+    const onFocusItem = (ev: Event) => {
+      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
+      const vType = activeView().type;
+      if (
+        typeof nodeId === "number" &&
+        vType !== "calendar" &&
+        vType !== "timeline" &&
+        vType !== "chronicle" &&
+        vType !== "tracker" &&
+        vType !== "chart" &&
+        navRows().some((r) => r.id === nodeId)
+      ) {
+        focusItemId(nodeId, 0);
+        return;
+      }
+      refocusCollection();
+    };
     const root = refs.root;
     root?.addEventListener("trackr:collection-focus-edge", onFocusEdge);
     root?.addEventListener("trackr:collection-add", onAddRequest);
+    root?.addEventListener("trackr:collection-focus-item", onFocusItem);
     return () => {
       root?.removeEventListener("trackr:collection-focus-edge", onFocusEdge);
       root?.removeEventListener("trackr:collection-add", onAddRequest);
+      root?.removeEventListener("trackr:collection-focus-item", onFocusItem);
     };
   });
 
@@ -279,6 +298,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     <div
       ref={refs.root}
       class="base-wrap"
+      data-collection-block-id={props.sourceBlockId ?? undefined}
       tabindex={-1}
       onPointerDown={(e) => {
         const t = e.target as HTMLElement | null;

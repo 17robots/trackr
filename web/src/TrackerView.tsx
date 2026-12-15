@@ -200,8 +200,23 @@ export function TrackerView(props: TrackerViewProps) {
     ev.preventDefault();
     const t = quickTitle().trim();
     if (!t || !props.onQuickCreate) return;
+    const input = ev.currentTarget instanceof HTMLFormElement ? ev.currentTarget.querySelector("input") : null;
     setQuickTitle("");
     await props.onQuickCreate(t);
+    const restore = () => {
+      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      if (input instanceof HTMLInputElement && input.isConnected) {
+        input.focus({ preventScroll: true });
+      } else {
+        const wrap = trackerRootEl?.closest(".base-wrap");
+        if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
+      }
+    };
+    queueMicrotask(restore);
+    requestAnimationFrame(() => {
+      const wrap = trackerRootEl?.closest(".base-wrap");
+      if (wrap && !wrap.contains(document.activeElement)) restore();
+    });
   }
 
   const rangeLabel = () => {

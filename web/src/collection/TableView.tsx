@@ -76,7 +76,6 @@ export function TableView(p: { ctx: CollectionCtx }) {
     reorderRowDrop,
     setColSummary,
     currentOptionsForCol,
-    inferInitialPropsFromView,
     openTableQuickAdd,
     submitQuickAdd,
     handleQuickAddKeyDown,
@@ -595,8 +594,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         }}
                         value={quickAddText()}
                         onFocus={() => {
-                          setQuickAddProps(inferInitialPropsFromView());
-                          setQuickAddExpanded(true);
+                          openTableQuickAdd();
                         }}
                         onInput={(e) => setQuickAddText(e.currentTarget.value)}
                         onKeyDown={(e) => handleQuickAddKeyDown(e)}
@@ -639,6 +637,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         setQuickAddExpanded(false);
                         setQuickAddText("");
                         setQuickAddProps({});
+                        refocusCollection();
                       }}
                     >
                       ×

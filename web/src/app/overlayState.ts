@@ -109,7 +109,74 @@ export function createOverlayState(deps: OverlayStateDeps) {
     setAddBlockKind(kind);
   }
   const [newPageModal, setNewPageModal] = createSignal<NewPageModalState | null>(null);
-  const [createModal, setCreateModal] = createSignal<CreateModalState | null>(null);
+  const [createModal, setCreateModalRaw] = createSignal<CreateModalState | null>(null);
+  let createReturnFocusEl: HTMLElement | null = null;
+  let createFocusNodeId: number | null = null;
+
+  function findCollectionFocusTarget(
+    blockId: number | undefined,
+    fallback: HTMLElement | null,
+  ): HTMLElement | null {
+    if (blockId) {
+      const wrap =
+        document.querySelector(`[data-collection-block-id="${blockId}"]`) ??
+        document.querySelector(`[data-block-id="${blockId}"] .base-wrap`);
+      if (wrap instanceof HTMLElement) return wrap;
+    }
+    if (fallback && fallback.isConnected) return fallback;
+    if (blockId) {
+      const slot =
+        document.querySelector(`.cm-embed-slot[data-embed-block-id="${blockId}"]`) ??
+        document.querySelector(`[data-block-id="${blockId}"]`);
+      if (slot instanceof HTMLElement) return slot;
+    }
+    return null;
+  }
+
+  // Keep focus inside the originating (inline or full-page) collection whenever
+  // the Create Item dialog closes after adding an item or canceling.
+  const setCreateModal: Setter<CreateModalState | null> = ((
+    next: CreateModalState | null | ((prev: CreateModalState | null) => CreateModalState | null),
+  ) => {
+    const prev = createModal();
+    const resolved = typeof next === "function" ? next(prev) : next;
+    if (resolved !== null && prev === null) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const activeWrap = active?.closest(".base-wrap") as HTMLElement | null;
+      const activeSlot = active?.closest(".cm-embed-slot") as HTMLElement | null;
+      createReturnFocusEl =
+        activeWrap ??
+        activeSlot ??
+        (active && active !== document.body && active !== document.documentElement ? active : null);
+      createFocusNodeId = null;
+    }
+    const out = setCreateModalRaw(resolved);
+    if (resolved === null && prev !== null) {
+      const colBlockId = prev.collectionBlockId;
+      const ret = createReturnFocusEl;
+      const createdId = createFocusNodeId;
+      createReturnFocusEl = null;
+      createFocusNodeId = null;
+      const openedPageId = currentPageId();
+      const applyRestore = (dispatchItem: boolean) => {
+        if (currentPageId() !== openedPageId) return;
+        if (document.querySelector(".peek-backdrop, .modal-backdrop")) return;
+        const target = findCollectionFocusTarget(colBlockId, ret);
+        if (!target) return;
+        if (dispatchItem && createdId !== null && target.classList.contains("base-wrap")) {
+          target.dispatchEvent(
+            new CustomEvent("trackr:collection-focus-item", { detail: { nodeId: createdId } }),
+          );
+        }
+        if (!target.contains(document.activeElement)) {
+          target.focus({ preventScroll: true });
+        }
+      };
+      queueMicrotask(() => applyRestore(true));
+      requestAnimationFrame(() => applyRestore(false));
+    }
+    return out;
+  }) as Setter<CreateModalState | null>;
   const [modelModal, setModelModal] = createSignal<ModelModalState | null>(null);
   const [peekState, setPeekState] = createSignal<PeekState | null>(null);
 
@@ -215,6 +282,9 @@ export function createOverlayState(deps: OverlayStateDeps) {
     onDocPointerDown,
     setPeekReturnFocusEl: (el: HTMLElement | null) => {
       peekReturnFocusEl = el;
+    },
+    setCreateFocusNodeId: (id: number | null) => {
+      createFocusNodeId = id;
     },
   };
 }

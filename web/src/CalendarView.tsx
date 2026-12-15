@@ -240,8 +240,18 @@ export function CalendarView(props: CalendarViewProps) {
   );
 
   function restoreWrapFocus() {
-    const wrap = calRootEl?.closest(".base-wrap");
-    if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
+    const doFocus = () => {
+      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      const wrap = calRootEl?.closest(".base-wrap");
+      if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
+    };
+    doFocus();
+    requestAnimationFrame(() => {
+      const wrap = calRootEl?.closest(".base-wrap");
+      if (wrap instanceof HTMLElement && !wrap.contains(document.activeElement)) {
+        doFocus();
+      }
+    });
   }
 
   function scrollFocusedIntoView(iso: string, eventId: number | null) {
@@ -830,10 +840,26 @@ export function CalendarView(props: CalendarViewProps) {
       }
     };
     const onRestoreFocus = () => restoreFocusIfRemembered();
+    const onFocusItem = (ev: Event) => {
+      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
+      if (typeof nodeId === "number") {
+        for (const [iso, list] of nodesByDate().map) {
+          if (list.some((n) => n.id === nodeId)) {
+            setFocusedDate(iso);
+            setFocusedEventId(nodeId);
+            syncMonthToIso(iso);
+            scrollFocusedIntoView(iso, nodeId);
+            break;
+          }
+        }
+      }
+      restoreWrapFocus();
+    };
 
     window.addEventListener("keydown", handleCalendarKey);
     window.addEventListener("trackr:restore-calendar-focus", onRestoreFocus);
     wrap?.addEventListener("trackr:enter-calendar", onEnterCalendar);
+    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
 
     // If we just navigated Back from an opened page/item, restore focus right away!
     restoreFocusIfRemembered();
@@ -842,6 +868,7 @@ export function CalendarView(props: CalendarViewProps) {
       window.removeEventListener("keydown", handleCalendarKey);
       window.removeEventListener("trackr:restore-calendar-focus", onRestoreFocus);
       wrap?.removeEventListener("trackr:enter-calendar", onEnterCalendar);
+      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
       props.onFocusDateChange?.(null);
     };
   });

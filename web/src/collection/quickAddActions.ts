@@ -66,10 +66,20 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
   function openTableQuickAdd(groupOverride?: string) {
     setQuickAddProps(inferInitialPropsFromView(groupOverride));
     setQuickAddExpanded(true);
-    queueMicrotask(() => {
-      if (refs.quickAddInput) {
+    const focusInput = () => {
+      if (refs.quickAddInput && refs.quickAddInput.isConnected) {
         refs.quickAddInput.scrollIntoView({ block: "nearest" });
-        refs.quickAddInput.focus();
+        refs.quickAddInput.focus({ preventScroll: true });
+      }
+    };
+    queueMicrotask(focusInput);
+    requestAnimationFrame(() => {
+      if (
+        refs.quickAddInput &&
+        refs.quickAddInput.isConnected &&
+        !refs.root?.contains(document.activeElement)
+      ) {
+        focusInput();
       }
     });
   }
@@ -102,6 +112,24 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     triggerToolbarAddNew();
   }
 
+  function keepQuickAddFocus() {
+    const apply = () => {
+      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      if (refs.quickAddInput && refs.quickAddInput.isConnected) {
+        refs.quickAddInput.focus({ preventScroll: true });
+      } else {
+        refocusCollection();
+      }
+    };
+    queueMicrotask(apply);
+    requestAnimationFrame(() => {
+      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+      if (!refs.root?.contains(document.activeElement)) {
+        apply();
+      }
+    });
+  }
+
   async function submitQuickAdd(ev?: SubmitEvent) {
     ev?.preventDefault();
     const t = quickAddText().trim();
@@ -109,7 +137,7 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     const baseProps = quickAddExpanded() ? quickAddProps() : inferInitialPropsFromView();
     setQuickAddText("");
     await props.onQuickCreate(t, quickAddPropsForCreate(baseProps));
-    queueMicrotask(() => refs.quickAddInput?.focus());
+    keepQuickAddFocus();
   }
 
   function handleQuickAddKeyDown(
@@ -163,6 +191,7 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     for (const line of lines.slice(0, 50)) {
       await props.onQuickCreate(line, initProps ? { ...initProps } : undefined);
     }
+    keepQuickAddFocus();
   }
 
   async function quickCreateInBoardCol(colName: string, title: string) {

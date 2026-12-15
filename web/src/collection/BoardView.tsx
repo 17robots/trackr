@@ -74,7 +74,9 @@ export function BoardView(props: BoardViewProps) {
     if (!t || !props.canQuickCreate) return;
     setQuickAddColText("");
     props.onSetQuickAddCol(null);
+    props.onRefocusCollection();
     await props.onQuickCreateInCol(colName, t);
+    props.onRefocusCollection();
   }
 
   return (
@@ -334,6 +336,7 @@ export function BoardView(props: BoardViewProps) {
                   >
                     <input
                       class="input compact"
+                      ref={(el) => queueMicrotask(() => el.focus({ preventScroll: true }))}
                       autofocus
                       value={quickAddColText()}
                       onInput={(e) => setQuickAddColText(e.currentTarget.value)}
@@ -389,6 +392,7 @@ export function BoardView(props: BoardViewProps) {
                 props.onAddBoardGroup(props.groupKey, clean);
                 setNewBoardGroupText("");
                 setAddingBoardGroup(false);
+                props.onRefocusCollection();
               }}
             >
               <input
@@ -401,6 +405,7 @@ export function BoardView(props: BoardViewProps) {
                     e.preventDefault();
                     e.stopPropagation();
                     setAddingBoardGroup(false);
+                    props.onRefocusCollection();
                   }
                 }}
                 onBlur={() => {

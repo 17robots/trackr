@@ -9676,6 +9676,118 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("173. Adding an item to an inlined collection keeps focus inside the collection until Escape", async () => {
+      const host = (await post(`${wsPath}/nodes`, { title: "Inline Focus Host", view_mode: "text" })) as { id: number };
+      const colId = await tableBlock(host.id, "Inline Focus Col", host.id, 1);
+      await api("PATCH", `${wsPath}/nodes/${host.id}`, {
+        body_md: `Intro line\n\n:::trackr-embed ${colId}:::\n\nOutro line`,
+      });
+      await openPage(host.id);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector('.cm-embed-slot .base-wrap .base-add-btn'); i++) {
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
+
+      // 1. Add item via the New button (CreateNodeModal): after Create, focus must return to the inline collection
+      await cdp.eval(`document.querySelector('.cm-embed-slot .base-wrap .base-add-btn')?.click()`);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.modal-backdrop form input.input'); i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+      })()`);
+      await cdp.send("Input.insertText", { text: "Modal Added Item" });
+      await cdp.eval(`document.querySelector('.modal-backdrop button[type="submit"]')?.click()`);
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40; i++) {
+          const closed = !document.querySelector('.modal-backdrop');
+          const hasItem = (document.querySelector('.cm-embed-slot .base-wrap')?.textContent || '').includes('Modal Added Item');
+          if (closed && hasItem) break;
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
+
+      const afterModalCreate = (await cdp.eval(`(() => {
+        const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+        const active = document.activeElement;
+        const focusedRow = wrap?.querySelector('.row-focused');
+        return {
+          inWrap: Boolean(wrap && active && wrap.contains(active)),
+          focusedText: focusedRow?.textContent?.trim() || '',
+        };
+      })()`)) as { inWrap: boolean; focusedText: string };
+      assert(afterModalCreate.inWrap, `expected focus to stay in inline collection after CreateNodeModal submit: ${JSON.stringify(afterModalCreate)}`);
+      assert(afterModalCreate.focusedText.includes("Modal Added Item"), `expected newly added item to be focused in inline collection: ${JSON.stringify(afterModalCreate)}`);
+
+      // 2. Pressing Shift+N right away re-opens CreateNodeModal for the same inline collection, and Escape returns focus to the collection
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "N", code: "KeyN", modifiers: 8, windowsVirtualKeyCode: 78, text: "N" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "N", code: "KeyN", modifiers: 8, windowsVirtualKeyCode: 78 });
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && !document.querySelector('.modal-backdrop'); i++) await new Promise(r => setTimeout(r, 50));
+      })()`);
+      const reopenedModal = (await cdp.eval(`Boolean(document.querySelector('.modal-backdrop'))`)) as boolean;
+      assert(reopenedModal, "expected Shift+N after modal add to re-open CreateNodeModal because inline collection kept focus");
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.eval(`new Promise(r => setTimeout(r, 150))`);
+      const afterModalCancel = (await cdp.eval(`(() => {
+        const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+        return Boolean(wrap && document.activeElement && wrap.contains(document.activeElement));
+      })()`)) as boolean;
+      assert(afterModalCancel, "expected inline collection to keep focus after canceling CreateNodeModal");
+
+      // 3. Inline Table quick-add: clicking/focusing quick-add keeps focus in the expanded input,
+      // Enter adds the item and keeps focus in quick-add, Escape returns focus to .base-wrap,
+      // and only a subsequent Escape exits to .cm-embed-slot.
+      await cdp.eval(`document.querySelector('.cm-embed-slot .table-quick-add-row input')?.focus()`);
+      await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+      const expandedInputFocused = (await cdp.eval(`(() => {
+        const inp = document.querySelector('.cm-embed-slot .table-quick-add-row.expanded input');
+        return Boolean(inp && document.activeElement === inp);
+      })()`)) as boolean;
+      assert(expandedInputFocused, "expected clicking/focusing Table quick-add input to keep focus on expanded input");
+      await cdp.send("Input.insertText", { text: "Quick Added Item" });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 40; i++) {
+          if ((document.querySelector('.cm-embed-slot .base-wrap')?.textContent || '').includes('Quick Added Item')) break;
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 150));
+      })()`);
+      const afterQuickAdd = (await cdp.eval(`(() => {
+        const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+        const inp = document.querySelector('.cm-embed-slot .table-quick-add-row input');
+        return {
+          inWrap: Boolean(wrap && document.activeElement && wrap.contains(document.activeElement)),
+          inQuickInput: Boolean(inp && document.activeElement === inp),
+        };
+      })()`)) as { inWrap: boolean; inQuickInput: boolean };
+      assert(afterQuickAdd.inWrap && afterQuickAdd.inQuickInput, `expected focus to stay in quick-add inside inline collection: ${JSON.stringify(afterQuickAdd)}`);
+
+      // First Escape exits quick-add back to the collection (.base-wrap), NOT out of the collection
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+      const afterFirstEsc = (await cdp.eval(`(() => {
+        const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+        return Boolean(wrap && document.activeElement === wrap);
+      })()`)) as boolean;
+      assert(afterFirstEsc, "expected first Escape from quick-add to keep focus on inline collection (.base-wrap)");
+
+      // Second Escape exits .base-wrap up to the outer .cm-embed-slot card
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+      const afterSecondEsc = (await cdp.eval(`document.activeElement === document.querySelector('.cm-embed-slot')`)) as boolean;
+      assert(afterSecondEsc, "expected second Escape to exit inline collection up to .cm-embed-slot");
+
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
