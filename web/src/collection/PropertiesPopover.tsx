@@ -47,7 +47,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
               const visible = () => !props.hiddenCols.includes(col);
               const isShared = () => props.isSharedModelField(col);
               const canEditLocal = () =>
-                col !== "page" && !isShared() && props.canEditLocalProps;
+                col !== "page" && col !== "collection" && !isShared() && props.canEditLocalProps;
               return (
                 <div class="popover-prop-row">
                   <label class="popover-check-row" style="flex: 1; min-width: 0">
@@ -112,7 +112,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
                         ❖
                       </button>
                     </Show>
-                    <Show when={col !== "page" && !isShared() && props.canDeleteProperty}>
+                    <Show when={col !== "page" && col !== "collection" && !isShared() && props.canDeleteProperty}>
                       <button
                         type="button"
                         class="icon-btn danger-hover"

@@ -92,6 +92,9 @@ export function QuickReportWizard(props: QuickReportWizardProps) {
     return valid.length > 0 ? valid : availableFields().slice(0, 4);
   });
 
+  const [dragOrderCol, setDragOrderCol] = createSignal<string | null>(null);
+  const [dragOverOrderCol, setDragOverOrderCol] = createSignal<string | null>(null);
+
   function toggleCol(field: string) {
     const cur = effectiveCols();
     if (cur.includes(field)) {
@@ -100,6 +103,27 @@ export function QuickReportWizard(props: QuickReportWizardProps) {
     } else {
       setSelectedCols([...cur, field]);
     }
+  }
+
+  function moveSelectedCol(field: string, dir: -1 | 1) {
+    const cur = [...effectiveCols()];
+    const idx = cur.indexOf(field);
+    const nextIdx = idx + dir;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= cur.length) return;
+    const [item] = cur.splice(idx, 1);
+    cur.splice(nextIdx, 0, item);
+    setSelectedCols(cur);
+  }
+
+  function reorderSelectedCol(src: string, dst: string) {
+    if (!src || !dst || src === dst) return;
+    const cur = [...effectiveCols()];
+    const fromIdx = cur.indexOf(src);
+    const toIdx = cur.indexOf(dst);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [item] = cur.splice(fromIdx, 1);
+    cur.splice(toIdx, 0, item);
+    setSelectedCols(cur);
   }
 
   function pickTemplate(id: QuickReportTemplateId) {
@@ -332,6 +356,73 @@ export function QuickReportWizard(props: QuickReportWizardProps) {
                     }}
                   </For>
                 </div>
+                <Show when={effectiveCols().length > 1}>
+                  <div class="qr-col-order-wrap">
+                    <span class="muted" style="font-size: 11px">Column order (drag or tap arrows)</span>
+                    <div class="qr-col-order-list">
+                      <For each={effectiveCols()}>
+                        {(col, idx) => (
+                          <div
+                            class={[
+                              "qr-col-order-pill",
+                              dragOrderCol() === col ? "dragging" : "",
+                              dragOverOrderCol() === col && dragOrderCol() !== col ? "drop-target" : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                            draggable="true"
+                            onDragStart={(e) => {
+                              setDragOrderCol(col);
+                              e.dataTransfer?.setData("application/x-trackr-qr-col", col);
+                              if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                            }}
+                            onDragOver={(e) => {
+                              if (!dragOrderCol() || dragOrderCol() === col) return;
+                              e.preventDefault();
+                              if (dragOverOrderCol() !== col) setDragOverOrderCol(col);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverOrderCol() === col) setDragOverOrderCol(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const src = dragOrderCol();
+                              setDragOrderCol(null);
+                              setDragOverOrderCol(null);
+                              if (src && src !== col) reorderSelectedCol(src, col);
+                            }}
+                            onDragEnd={() => {
+                              setDragOrderCol(null);
+                              setDragOverOrderCol(null);
+                            }}
+                          >
+                            <button
+                              type="button"
+                              class="qr-order-step"
+                              title={`Move ${col} left`}
+                              aria-label={`Move ${col} left`}
+                              disabled={idx() === 0}
+                              onClick={() => moveSelectedCol(col, -1)}
+                            >
+                              ‹
+                            </button>
+                            <span class="qr-order-name">{col}</span>
+                            <button
+                              type="button"
+                              class="qr-order-step"
+                              title={`Move ${col} right`}
+                              aria-label={`Move ${col} right`}
+                              disabled={idx() === effectiveCols().length - 1}
+                              onClick={() => moveSelectedCol(col, 1)}
+                            >
+                              ›
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
               </div>
 
               <div class="field">

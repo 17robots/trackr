@@ -44,6 +44,9 @@ export interface ColumnMenuPopoverProps {
   onSetPrimarySort: (col: string, dir: "asc" | "desc") => void;
   onAddNestedSort: (col: string, dir: "asc" | "desc") => void;
   onToggleColumn: (col: string) => void;
+  canMoveLeft?: boolean;
+  canMoveRight?: boolean;
+  onMoveColumn?: (col: string, dir: -1 | 1) => void;
 }
 
 export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
@@ -75,7 +78,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
       : (initialField?.default ?? ""),
   );
 
-  const canEditLocal = () => props.col !== "page" && !props.isSharedCol;
+  const canEditLocal = () => props.col !== "page" && props.col !== "collection" && !props.isSharedCol;
 
   return (
     <div
@@ -308,6 +311,30 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
         <span>+</span>
         <span>Then sort by (nested)</span>
       </button>
+      <Show when={props.onMoveColumn && (props.canMoveLeft || props.canMoveRight)}>
+        <div class="row" style="gap: 4px; padding: 2px 2px">
+          <button
+            type="button"
+            class="popover-item"
+            style="flex: 1; justify-content: center"
+            disabled={!props.canMoveLeft}
+            onClick={() => props.onMoveColumn?.(props.col, -1)}
+          >
+            <span>←</span>
+            <span>Move left</span>
+          </button>
+          <button
+            type="button"
+            class="popover-item"
+            style="flex: 1; justify-content: center"
+            disabled={!props.canMoveRight}
+            onClick={() => props.onMoveColumn?.(props.col, 1)}
+          >
+            <span>Move right</span>
+            <span>→</span>
+          </button>
+        </div>
+      </Show>
       <button
         type="button"
         class="popover-item"

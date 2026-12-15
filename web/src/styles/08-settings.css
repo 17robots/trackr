@@ -957,6 +957,45 @@ pre.blueprint {
   border-radius: 7px;
   background: var(--subtle-bg);
   border: 1px solid var(--border);
+  transition: opacity 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.studio-col-row.dragging {
+  opacity: 0.45;
+}
+
+.studio-col-row.drop-target {
+  border-color: var(--accent);
+  box-shadow: 0 -2px 0 0 var(--accent);
+}
+
+.studio-col-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: -1px;
+  padding: 0 2px;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.studio-col-drag-grip:active {
+  cursor: grabbing;
+}
+
+.studio-col-move-btn {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.studio-col-move-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
 }
 
 .studio-live-val {

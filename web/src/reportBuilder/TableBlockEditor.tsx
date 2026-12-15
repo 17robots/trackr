@@ -1,4 +1,4 @@
-import { For, Show, type Accessor } from "solid-js";
+import { createSignal, For, Show, type Accessor } from "solid-js";
 import {
   discoverSourceFields,
   makeStudioId,
@@ -13,6 +13,34 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
   const modal = props.studio.modal;
   const { spec, evaluated, patchBlock } = props.studio;
   const blk = props.blk;
+  const [dragColId, setDragColId] = createSignal<string | null>(null);
+  const [dragOverColId, setDragOverColId] = createSignal<string | null>(null);
+
+  const moveCol = (colId: string, dir: -1 | 1) =>
+    patchBlock(blk().id, (b) => {
+      const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
+      const idx = cur.columns.findIndex((c) => c.id === colId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= cur.columns.length) return cur;
+      const cols = [...cur.columns];
+      const [item] = cols.splice(idx, 1);
+      cols.splice(nextIdx, 0, item);
+      return { ...cur, columns: cols };
+    });
+
+  const reorderColDrop = (srcId: string, dstId: string) => {
+    if (!srcId || !dstId || srcId === dstId) return;
+    patchBlock(blk().id, (b) => {
+      const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
+      const fromIdx = cur.columns.findIndex((c) => c.id === srcId);
+      const toIdx = cur.columns.findIndex((c) => c.id === dstId);
+      if (fromIdx < 0 || toIdx < 0) return cur;
+      const cols = [...cur.columns];
+      const [item] = cols.splice(fromIdx, 1);
+      cols.splice(toIdx, 0, item);
+      return { ...cur, columns: cols };
+    });
+  };
   return (
     <Show when={blk().kind === "table"}>
       {(() => {
@@ -228,19 +256,66 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
               </div>
 
               <For each={tb().columns} keyed={(c) => c.id}>
-                {(col) => (
-                  <div class="studio-col-row">
+                {(col, colIdx) => (
+                  <div
+                    class={[
+                      "studio-col-row",
+                      dragColId() === col().id ? "dragging" : "",
+                      dragOverColId() === col().id && dragColId() !== col().id ? "drop-target" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    draggable="true"
+                    onDragStart={(e) => {
+                      const target = e.target as HTMLElement | null;
+                      if (target && target.closest("input, select, textarea, button")) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setDragColId(col().id);
+                      e.dataTransfer?.setData("application/x-trackr-report-col", col().id);
+                      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(e) => {
+                      if (!dragColId() || dragColId() === col().id) return;
+                      e.preventDefault();
+                      if (dragOverColId() !== col().id) setDragOverColId(col().id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverColId() === col().id) setDragOverColId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const src = dragColId();
+                      setDragColId(null);
+                      setDragOverColId(null);
+                      if (src && src !== col().id) reorderColDrop(src, col().id);
+                    }}
+                    onDragEnd={() => {
+                      setDragColId(null);
+                      setDragOverColId(null);
+                    }}
+                  >
                     <div class="row" style="gap: 4px">
+                      <Show when={tb().columns.length > 1}>
+                        <span
+                          class="studio-col-drag-grip"
+                          title="Drag to reorder column"
+                          aria-hidden="true"
+                        >
+                          ⋮⋮
+                        </span>
+                      </Show>
                       <input
                         class="input compact"
-                        style="width: 34%"
+                        style="width: 30%"
                         value={col().label}
                         placeholder="Header"
                         onInput={(e) => patchCol(col().id, { label: e.currentTarget.value })}
                       />
                       <select
                         class="input compact"
-                        style="width: 78px"
+                        style="width: 74px"
                         value={col().mode}
                         onChange={(e) =>
                           patchCol(col().id, {
@@ -278,9 +353,32 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                           }
                         />
                       </Show>
+                      <Show when={tb().columns.length > 1}>
+                        <button
+                          type="button"
+                          class="icon-btn studio-col-move-btn"
+                          title="Move column up (left)"
+                          aria-label={`Move ${col().label || "column"} up`}
+                          disabled={colIdx() === 0}
+                          onClick={() => moveCol(col().id, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          class="icon-btn studio-col-move-btn"
+                          title="Move column down (right)"
+                          aria-label={`Move ${col().label || "column"} down`}
+                          disabled={colIdx() === tb().columns.length - 1}
+                          onClick={() => moveCol(col().id, 1)}
+                        >
+                          ↓
+                        </button>
+                      </Show>
                       <button
                         type="button"
                         class="icon-btn danger-hover"
+                        title="Remove column"
                         onClick={() =>
                           patchBlock(blk().id, (b) => {
                             const cur = b as Extract<ReportDocBlock, { kind: "table" }>;

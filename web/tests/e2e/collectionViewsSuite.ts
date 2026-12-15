@@ -1001,6 +1001,12 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         Array.from(wiz.querySelectorAll('button')).find(b => b.textContent?.includes('Next'))?.click();
         await sleep(120);
         const colChips = wiz.querySelectorAll('.qr-col-chip').length;
+        // Reorder columns in Quick Report Wizard Step 2
+        const qrBefore = Array.from(wiz.querySelectorAll('.qr-order-name')).map(el => el.textContent?.trim());
+        const firstRightBtn = wiz.querySelector('.qr-col-order-pill .qr-order-step:last-child');
+        firstRightBtn?.click();
+        await sleep(80);
+        const qrAfter = Array.from(wiz.querySelectorAll('.qr-order-name')).map(el => el.textContent?.trim());
         // Step 2 -> Step 3 (Preview)
         Array.from(wiz.querySelectorAll('button')).find(b => b.textContent?.includes('Next'))?.click();
         await sleep(180);
@@ -1010,11 +1016,52 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         for (let i = 0; i < 30 && document.querySelector('.qr-wizard-modal'); i++) await sleep(80);
         const wizardClosed = !document.querySelector('.qr-wizard-modal');
         const savedRows = document.querySelectorAll('.reports-row').length;
-        return { step: 'done', zWiz, colChips, hasPreview, wizardClosed, savedRows };
-      })()`)) as { step: string; zWiz?: number; colChips?: number; hasPreview?: boolean; wizardClosed?: boolean; savedRows?: number };
+
+        // Open saved report in Report Studio and reorder columns in the Data Table block
+        const editBtn = Array.from(document.querySelectorAll('.reports-row button')).find(b => b.textContent?.includes('Edit'));
+        editBtn?.click();
+        const studio = await waitFor('.studio-modal');
+        let dtBefore = [];
+        let dtAfter = [];
+        if (studio) {
+          const dtCard = Array.from(studio.querySelectorAll('.studio-block-card')).find(c => (c.textContent || '').includes('Data Table'));
+          if (dtCard && !dtCard.querySelector('.studio-col-row')) {
+            dtCard.querySelector('.studio-block-head')?.click();
+            await sleep(120);
+          }
+          dtBefore = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Header"]')).map(el => el.value);
+          const firstDown = studio.querySelector('.studio-col-row .studio-col-move-btn:nth-of-type(2)');
+          firstDown?.click();
+          await sleep(100);
+          dtAfter = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Header"]')).map(el => el.value);
+        }
+        return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter };
+      })()`)) as {
+        step: string;
+        zWiz?: number;
+        colChips?: number;
+        qrBefore?: string[];
+        qrAfter?: string[];
+        hasPreview?: boolean;
+        wizardClosed?: boolean;
+        savedRows?: number;
+        dtBefore?: string[];
+        dtAfter?: string[];
+      };
       assert(
-        qrRes.step === "done" && (qrRes.zWiz ?? 0) >= 160 && (qrRes.colChips ?? 0) >= 2 && qrRes.hasPreview && qrRes.wizardClosed && (qrRes.savedRows ?? 0) >= 1,
-        `Quick Report Wizard mobile flow failed: ${JSON.stringify(qrRes)}`,
+        qrRes.step === "done" &&
+          (qrRes.zWiz ?? 0) >= 160 &&
+          (qrRes.colChips ?? 0) >= 2 &&
+          (qrRes.qrBefore?.length ?? 0) >= 2 &&
+          qrRes.qrAfter?.[0] === qrRes.qrBefore?.[1] &&
+          qrRes.qrAfter?.[1] === qrRes.qrBefore?.[0] &&
+          qrRes.hasPreview &&
+          qrRes.wizardClosed &&
+          (qrRes.savedRows ?? 0) >= 1 &&
+          (qrRes.dtBefore?.length ?? 0) >= 2 &&
+          qrRes.dtAfter?.[0] === qrRes.dtBefore?.[1] &&
+          qrRes.dtAfter?.[1] === qrRes.dtBefore?.[0],
+        `Quick Report Wizard & Data Table column reorder failed: ${JSON.stringify(qrRes)}`,
       );
     } finally {
       await cdp.send("Emulation.clearDeviceMetricsOverride");

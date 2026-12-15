@@ -34,6 +34,8 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
     addNestedSort,
     setPrimarySort,
     toggleColumn,
+    visibleColumns,
+    moveVisibleColumnOrder,
     existingChoicesListForCol,
     currentOptionsForCol,
     mutateSelectOptions,
@@ -85,6 +87,14 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
             onSetPrimarySort={setPrimarySort}
             onAddNestedSort={addNestedSort}
             onToggleColumn={toggleColumn}
+            canMoveLeft={visibleColumns().indexOf(cm.col) > 0}
+            canMoveRight={
+              visibleColumns().indexOf(cm.col) >= 0 &&
+              visibleColumns().indexOf(cm.col) < visibleColumns().length - 1
+            }
+            onMoveColumn={(col, dir) => {
+              moveVisibleColumnOrder(col, dir);
+            }}
           />,
           )
         }
