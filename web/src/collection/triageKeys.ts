@@ -245,6 +245,12 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         low === "k" ||
         low === "h" ||
         low === "l";
+      if ((e.key === "ArrowUp" || low === "k") && !e.shiftKey && props.onExitUp) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        props.onExitUp();
+        return;
+      }
       if (isMoveKey && !e.shiftKey) {
         // Stopped outright: a view with its own highlight hears window keys once focus is
         // inside, and enterRows sends it its first step itself.

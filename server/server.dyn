@@ -27,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.20.3"
+pub const Version: str = "0.20.4"
 
 const MaxPresence: usize = 64
 

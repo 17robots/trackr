@@ -15,6 +15,7 @@ import {
   isTypingTarget,
 } from "./shortcuts";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
+import { leaveCollectionEdge } from "./collection/viewKeys";
 import { buildIcsCalendar, extractNodeTime, formatHourLabel, formatMinutesLabel } from "./calendarIcal";
 import { createKeySelector } from "./reactive";
 import { diffIsoDays, isoDate, shiftIsoDay } from "./dates";
@@ -44,6 +45,8 @@ export interface CalendarViewProps {
   onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
   onFocusDateChange?: (iso: string | null) => void;
+  onExitUp?: () => void;
+  onExitDown?: () => void;
   /** Optional live /calendar.ics subscription URL for Apple/Google Calendar. */
   icsFeedUrl?: string;
 }
@@ -483,6 +486,13 @@ export function CalendarView(props: CalendarViewProps) {
     return targetIso;
   }
 
+  function leaveCollection(dir: 1 | -1): boolean {
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => {
+      setFocusedEventId(null);
+      setFocusedDate(null);
+    });
+  }
+
   function stepFocusedDay(deltaDays: number) {
     const cur = focusedDate();
     if (!cur) {
@@ -763,6 +773,8 @@ export function CalendarView(props: CalendarViewProps) {
     if (e.key === "ArrowUp" || low === "k") {
       e.preventDefault();
       e.stopPropagation();
+      // Once unfocused (e.g. after pressing Escape), k / ArrowUp steps up to the page text & title.
+      if (!curIso && leaveCollection(-1)) return;
       stepFocusedDay(-7);
       return;
     }

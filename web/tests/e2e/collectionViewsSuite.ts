@@ -492,6 +492,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       },
       { id: "v_lb", name: "Lightbox", type: "lightbox", filters: [], sortField: "title", sortDir: "asc" },
       { id: "v_tree", name: "Tree", type: "tree", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_cal", name: "Calendar", type: "calendar", filters: [], sortField: "title", sortDir: "asc" },
     ];
     await post(`${wsPath}/containers/${colPage.id}/blocks`, {
       kind: "collection",
@@ -643,9 +644,23 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     const atTopTitle = (await cdp.eval(`Boolean(document.activeElement?.closest('.page-title-input') || document.querySelector('[data-item-slot="0"].item-row-focused'))`)) as boolean;
     assert(inTextEditor && atTopTitle, `Going up from collection rows to top of container page failed: ${JSON.stringify({ inTextEditor, atTopTitle })}`);
 
+    // 4c. Calendar on a Collection Page: j focuses a day -> Escape unfocuses -> k / ArrowUp goes up to the page text & title!
+    await press("Escape");
+    await press("Escape");
+    await switchView("Calendar", ".calendar-view .calendar-cell");
+    await press("j");
+    const calFocused = (await cdp.eval(`Boolean(document.querySelector('.calendar-cell.cell-focused'))`)) as boolean;
+    await press("Escape");
+    const calUnfocused = (await cdp.eval(`!document.querySelector('.calendar-cell.cell-focused')`)) as boolean;
+    await press("ArrowUp");
+    await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+    const calToText = (await cdp.eval(`Boolean(document.activeElement?.closest('.cm-editor, .page-notes-wrap'))`)) as boolean;
+    assert(calFocused && calUnfocused && calToText, `Calendar Escape + ArrowUp to top failed: ${JSON.stringify({ calFocused, calUnfocused, calToText })}`);
+
     // Escape from top returns keys cleanly to collection so Backspace works on a focused row
     await press("Escape");
     await press("Escape");
+    await switchView("Tree", ".tree-view .tree-row");
     await press("j");
 
     // 5. Backspace while a row is focused on a Collection Page bumps straight back to the parent page

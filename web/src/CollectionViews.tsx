@@ -502,6 +502,8 @@ export function CollectionViews(rawProps: CollectionProps) {
         <Show when={activeView().type === "calendar"}>
           <Loading fallback={<div class="muted" style="padding: 16px">Loading calendar...</div>}>
             <CalendarView
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
               resetTick={ctx.leaveTick()}
               nodes={visibleNodes()}
               persistKey={`${activeView().id}:${activeView().dateField || defaultDateField()}`}
