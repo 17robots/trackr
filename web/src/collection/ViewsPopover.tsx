@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { CollectionExportFormat } from "../exporting";
 import type { BaseViewStyle, ChartMetric, SavedBaseView } from "../api";
 import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
@@ -18,6 +18,7 @@ export interface ViewsPopoverProps {
   onChangeViews: (views: SavedBaseView[], activeId: string) => void;
   onPatchViewById: (id: string, patch: Partial<SavedBaseView>) => void;
   onMoveViewOrder: (id: string, dir: -1 | 1) => void;
+  onEditingChange?: (editing: boolean) => void;
   onClose: () => void;
   onExport: (format: CollectionExportFormat) => void;
   onImportCsv: () => void;
@@ -29,13 +30,48 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const [newViewName, setNewViewName] = createSignal("");
   const [newViewType, setNewViewType] = createSignal<BaseViewStyle>("table");
   const [editingViewId, setEditingViewId] = createSignal<string | null>(null);
+  const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
 
-  const editedView = () => {
-    const id = editingViewId();
-    if (!id) return null;
-    return props.viewsList.find((v) => v.id === id) ?? null;
-  };
+  const editedView = () => editDraft();
+
+  function beginEditView(v: SavedBaseView) {
+    setCreatingView(false);
+    setEditingViewId(v.id);
+    setEditDraft({ ...v });
+    setRenameDraft(v.name);
+    props.onEditingChange?.(true);
+  }
+
+  function cancelEditView() {
+    setEditingViewId(null);
+    setEditDraft(null);
+    props.onEditingChange?.(false);
+  }
+
+  function patchDraft(patch: Partial<SavedBaseView>) {
+    setEditDraft((cur) => (cur ? { ...cur, ...patch } : cur));
+  }
+
+  function saveEditView(closePopover = true) {
+    const draft = editDraft();
+    if (!draft) return;
+    const trimmedName = renameDraft().trim();
+    const { id: _id, ...rest } = draft;
+    const patch: Partial<SavedBaseView> = {
+      ...rest,
+      name: trimmedName || draft.name,
+    };
+    props.onPatchViewById(draft.id, patch);
+    setEditingViewId(null);
+    setEditDraft(null);
+    props.onEditingChange?.(false);
+    if (closePopover) props.onClose();
+  }
+
+  onCleanup(() => {
+    props.onEditingChange?.(false);
+  });
 
   function createView(ev: SubmitEvent) {
     ev.preventDefault();
@@ -67,8 +103,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
       hiddenCols: v.hiddenCols ? [...v.hiddenCols] : undefined,
     };
     props.onChangeViews([...props.viewsList, copy], copy.id);
-    setEditingViewId(copy.id);
-    setRenameDraft(copy.name);
+    beginEditView(copy);
   }
 
   function deleteViewById(id: string) {
@@ -77,12 +112,28 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     const remaining = list.filter((v) => v.id !== id);
     const nextActive = props.activeView.id === id ? remaining[0].id : props.activeView.id;
     props.onChangeViews(remaining, nextActive);
-    if (editingViewId() === id) setEditingViewId(null);
+    if (editingViewId() === id) cancelEditView();
   }
 
   return (
-    <div class="base-popover" style="left: 0; min-width: 290px">
-      <div class="popover-label">Views</div>
+    <div
+      class="base-popover"
+      style="left: 0; min-width: 296px; max-height: min(82vh, 660px); overflow-y: auto"
+    >
+      <div class="row" style="justify-content: space-between; align-items: center; padding-right: 4px">
+        <div class="popover-label">Views</div>
+        <button
+          type="button"
+          class="icon-btn"
+          title="Close views menu"
+          onClick={() => {
+            cancelEditView();
+            props.onClose();
+          }}
+        >
+          ×
+        </button>
+      </div>
 
       <div class="popover-list">
         <For each={props.viewsList}>
@@ -96,7 +147,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   class="popover-view-select"
                   onClick={() => {
                     props.onChangeViews(props.viewsList, v.id);
-                    setEditingViewId(null);
+                    cancelEditView();
                     setCreatingView(false);
                     props.onClose();
                   }}
@@ -135,11 +186,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     title={`Edit "${v.name}" view`}
                     onClick={() => {
                       if (isEditingThis()) {
-                        setEditingViewId(null);
+                        cancelEditView();
                       } else {
-                        setCreatingView(false);
-                        setEditingViewId(v.id);
-                        setRenameDraft(v.name);
+                        beginEditView(v);
                       }
                     }}
                   >
@@ -188,16 +237,10 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 class="input compact"
                 value={renameDraft()}
                 onInput={(e) => setRenameDraft(e.currentTarget.value)}
-                onBlur={() => {
-                  const n = renameDraft().trim();
-                  if (n && n !== ev().name) props.onPatchViewById(ev().id, { name: n });
-                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    const n = renameDraft().trim();
-                    if (n) props.onPatchViewById(ev().id, { name: n });
-                    setEditingViewId(null);
+                    saveEditView(true);
                   }
                 }}
                 placeholder="View name..."
@@ -209,7 +252,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <button
                       type="button"
                       class={ev().type === vt.type ? "layout-pill active" : "layout-pill"}
-                      onClick={() => props.onPatchViewById(ev().id, { type: vt.type })}
+                      onClick={() => patchDraft({ type: vt.type })}
                     >
                       <span>{vt.icon}</span>
                       <span>{vt.label}</span>
@@ -225,9 +268,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   <select
                     class="input compact"
                     value={ev().groupBy || props.defaultBoardGroupKey}
-                    onChange={(e) =>
-                      props.onPatchViewById(ev().id, { groupBy: e.currentTarget.value })
-                    }
+                    onChange={(e) => patchDraft({ groupBy: e.currentTarget.value })}
                   >
                     <For each={props.allColumns}>
                       {(c) => <option value={c}>{c}</option>}
@@ -247,9 +288,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   <select
                     class="input compact"
                     value={ev().dateField || props.defaultDateField}
-                    onChange={(e) =>
-                      props.onPatchViewById(ev().id, { dateField: e.currentTarget.value })
-                    }
+                    onChange={(e) => patchDraft({ dateField: e.currentTarget.value })}
                   >
                     <For each={props.allColumns.filter((c) => c !== "page")}>
                       {(c) => <option value={c}>{c}</option>}
@@ -267,9 +306,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <select
                       class="input compact"
                       value={ev().startDateField || props.defaultDateField}
-                      onChange={(e) =>
-                        props.onPatchViewById(ev().id, { startDateField: e.currentTarget.value })
-                      }
+                      onChange={(e) => patchDraft({ startDateField: e.currentTarget.value })}
                     >
                       <For each={props.allColumns.filter((c) => c !== "page")}>
                         {(c) => <option value={c}>{c}</option>}
@@ -282,9 +319,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <select
                       class="input compact"
                       value={ev().endDateField ?? props.defaultEndDateField}
-                      onChange={(e) =>
-                        props.onPatchViewById(ev().id, { endDateField: e.currentTarget.value })
-                      }
+                      onChange={(e) => patchDraft({ endDateField: e.currentTarget.value })}
                     >
                       <option value="">None (3-day bar)</option>
                       <For each={props.allColumns.filter((c) => c !== "page")}>
@@ -303,14 +338,14 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <button
                       type="button"
                       class={(ev().chronicleOrientation ?? "horizontal") === "horizontal" ? "active" : ""}
-                      onClick={() => props.onPatchViewById(ev().id, { chronicleOrientation: "horizontal" })}
+                      onClick={() => patchDraft({ chronicleOrientation: "horizontal" })}
                     >
                       Horizontal
                     </button>
                     <button
                       type="button"
                       class={ev().chronicleOrientation === "vertical" ? "active" : ""}
-                      onClick={() => props.onPatchViewById(ev().id, { chronicleOrientation: "vertical" })}
+                      onClick={() => patchDraft({ chronicleOrientation: "vertical" })}
                     >
                       Vertical
                     </button>
@@ -322,14 +357,14 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <button
                       type="button"
                       class={(ev().chronicleScale ?? "proportional") === "proportional" ? "active" : ""}
-                      onClick={() => props.onPatchViewById(ev().id, { chronicleScale: "proportional" })}
+                      onClick={() => patchDraft({ chronicleScale: "proportional" })}
                     >
                       Proportional
                     </button>
                     <button
                       type="button"
                       class={ev().chronicleScale === "even" ? "active" : ""}
-                      onClick={() => props.onPatchViewById(ev().id, { chronicleScale: "even" })}
+                      onClick={() => patchDraft({ chronicleScale: "even" })}
                     >
                       Even
                     </button>
@@ -341,9 +376,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <select
                       class="input compact"
                       value={ev().chronicleDateField ?? props.defaultDateField}
-                      onChange={(e) =>
-                        props.onPatchViewById(ev().id, { chronicleDateField: e.currentTarget.value })
-                      }
+                      onChange={(e) => patchDraft({ chronicleDateField: e.currentTarget.value })}
                     >
                       <option value="">Collection order</option>
                       <For each={props.allColumns.filter((c) => c !== "page")}>
@@ -358,7 +391,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       class="input compact"
                       value={ev().chronicleLabelField || ""}
                       onChange={(e) =>
-                        props.onPatchViewById(ev().id, { chronicleLabelField: e.currentTarget.value || undefined })
+                        patchDraft({ chronicleLabelField: e.currentTarget.value || undefined })
                       }
                     >
                       <option value="">Same as axis</option>
@@ -375,7 +408,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       class="input compact"
                       value={ev().chronicleEraField || ""}
                       onChange={(e) =>
-                        props.onPatchViewById(ev().id, { chronicleEraField: e.currentTarget.value || undefined })
+                        patchDraft({ chronicleEraField: e.currentTarget.value || undefined })
                       }
                     >
                       <option value="">Auto / None</option>
@@ -390,7 +423,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       class="input compact"
                       value={ev().chronicleSummaryField || ""}
                       onChange={(e) =>
-                        props.onPatchViewById(ev().id, { chronicleSummaryField: e.currentTarget.value || undefined })
+                        patchDraft({ chronicleSummaryField: e.currentTarget.value || undefined })
                       }
                     >
                       <option value="">Page excerpt</option>
@@ -404,9 +437,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   <input
                     type="checkbox"
                     checked={ev().showExcerpt !== false}
-                    onChange={(e) =>
-                      props.onPatchViewById(ev().id, { showExcerpt: e.currentTarget.checked })
-                    }
+                    onChange={(e) => patchDraft({ showExcerpt: e.currentTarget.checked })}
                   />
                   <span>Show spotlight description</span>
                 </label>
@@ -423,7 +454,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                           type="button"
                           style="flex: 1"
                           class={(ev().chartKind ?? "bar") === ck.kind ? "active" : ""}
-                          onClick={() => props.onPatchViewById(ev().id, { chartKind: ck.kind })}
+                          onClick={() => patchDraft({ chartKind: ck.kind })}
                         >
                           {ck.label}
                         </button>
@@ -436,9 +467,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   <select
                     class="input compact"
                     value={ev().chartGroupBy || props.defaultChartGroupBy}
-                    onChange={(e) =>
-                      props.onPatchViewById(ev().id, { chartGroupBy: e.currentTarget.value })
-                    }
+                    onChange={(e) => patchDraft({ chartGroupBy: e.currentTarget.value })}
                   >
                     <For each={props.allColumns}>
                       {(c) => <option value={c}>{c}</option>}
@@ -456,9 +485,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       class="input compact"
                       value={ev().chartMetric ?? "count"}
                       onChange={(e) =>
-                        props.onPatchViewById(ev().id, {
-                          chartMetric: e.currentTarget.value as ChartMetric,
-                        })
+                        patchDraft({ chartMetric: e.currentTarget.value as ChartMetric })
                       }
                     >
                       <option value="count">Count pages</option>
@@ -474,11 +501,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       <select
                         class="input compact"
                         value={ev().chartValueField || props.numericColumns[0] || ""}
-                        onChange={(e) =>
-                          props.onPatchViewById(ev().id, {
-                            chartValueField: e.currentTarget.value,
-                          })
-                        }
+                        onChange={(e) => patchDraft({ chartValueField: e.currentTarget.value })}
                       >
                         <For each={props.numericColumns.length > 0 ? props.numericColumns : props.allColumns}>
                           {(c) => <option value={c}>{c}</option>}
@@ -497,14 +520,14 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <button
                       type="button"
                       class={(ev().cardSize ?? "md") === "md" ? "active" : ""}
-                      onClick={() => props.onPatchViewById(ev().id, { cardSize: "md" })}
+                      onClick={() => patchDraft({ cardSize: "md" })}
                     >
                       Medium
                     </button>
                     <button
                       type="button"
                       class={ev().cardSize === "lg" ? "active" : ""}
-                      onClick={() => props.onPatchViewById(ev().id, { cardSize: "lg" })}
+                      onClick={() => patchDraft({ cardSize: "lg" })}
                     >
                       Large
                     </button>
@@ -514,9 +537,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   <input
                     type="checkbox"
                     checked={ev().showExcerpt !== false}
-                    onChange={(e) =>
-                      props.onPatchViewById(ev().id, { showExcerpt: e.currentTarget.checked })
-                    }
+                    onChange={(e) => patchDraft({ showExcerpt: e.currentTarget.checked })}
                   />
                   <span>Show notes excerpt</span>
                 </label>
@@ -540,11 +561,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                           type="button"
                           style="flex: 1; padding: 4px 2px"
                           class={(ev().pageLimit ?? 0) === lim ? "active" : ""}
-                          onClick={() =>
-                            props.onPatchViewById(ev().id, {
-                              pageLimit: lim > 0 ? lim : undefined,
-                            })
-                          }
+                          onClick={() => patchDraft({ pageLimit: lim > 0 ? lim : undefined })}
                         >
                           {lim === 0 ? "All" : String(lim)}
                         </button>
@@ -554,7 +571,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 </div>
               </Show>
 
-              <div class="row" style="justify-content: space-between; margin-top: 2px">
+              <div class="row" style="justify-content: space-between; margin-top: 4px; gap: 6px">
                 <Show
                   when={props.viewsList.length > 1}
                   fallback={<span class="muted" style="font-size: 11.5px">Only view</span>}
@@ -564,20 +581,25 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     class="popover-ghost danger"
                     onClick={() => deleteViewById(ev().id)}
                   >
-                    Delete view
+                    Delete
                   </button>
                 </Show>
-                <button
-                  type="button"
-                  class="popover-ghost accent"
-                  onClick={() => {
-                    const n = renameDraft().trim();
-                    if (n && n !== ev().name) props.onPatchViewById(ev().id, { name: n });
-                    setEditingViewId(null);
-                  }}
-                >
-                  Done
-                </button>
+                <div class="row" style="gap: 4px">
+                  <button
+                    type="button"
+                    class="popover-ghost"
+                    onClick={() => cancelEditView()}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    class="btn primary compact"
+                    onClick={() => saveEditView(true)}
+                  >
+                    Save
+                  </button>
+                </div>
               </div>
             </div>
           </>

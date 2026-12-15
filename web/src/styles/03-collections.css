@@ -3544,19 +3544,41 @@ tr.row-drag-over,
   gap: 5px;
 }
 
-.chr-unsched-chip {
+.chr-unsched-chip-group {
+  display: inline-flex;
+  align-items: center;
   border: 1px solid var(--border);
   background: var(--surface);
-  color: var(--text);
   border-radius: 6px;
+  overflow: hidden;
+}
+
+.chr-unsched-chip {
+  border: none;
+  background: transparent;
+  color: var(--text);
   padding: 2px 8px;
   font-size: 11.5px;
   cursor: pointer;
 }
 
 .chr-unsched-chip:hover {
-  border-color: var(--accent-border);
   color: var(--accent);
+}
+
+.chr-unsched-del {
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  padding: 2px 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chr-unsched-del:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .chr-empty {
@@ -4184,12 +4206,30 @@ tr.row-drag-over,
 .chr-card-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
 
+.chr-delete-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.chr-delete-btn:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
 .chr-open-btn {
+  margin-left: auto;
   border: none;
   background: transparent;
   color: var(--chr-accent, var(--accent));
@@ -4360,8 +4400,21 @@ tr.row-drag-over,
   padding: 4px;
 }
 
+.chr-stack-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+
+.chr-stack-picker-row:hover,
+.chr-stack-picker-row.active {
+  background: var(--surface-hover);
+}
+
 .chr-stack-picker-item {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -4375,9 +4428,21 @@ tr.row-drag-over,
   cursor: pointer;
 }
 
-.chr-stack-picker-item:hover,
-.chr-stack-picker-item.active {
-  background: var(--surface-hover);
+.chr-sp-delete {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.chr-sp-delete:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .chr-sp-date {

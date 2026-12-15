@@ -29,6 +29,8 @@ export function createOverlayActions(deps: CollectionState) {
     setRowMenu,
     tplMenuOpen,
     setTplMenuOpen,
+    viewsEditPinned,
+    setViewsEditPinned,
     fieldByCol,
   } = deps;
 
@@ -148,6 +150,7 @@ export function createOverlayActions(deps: CollectionState) {
       setTplMenuOpen(false);
     }
     if (openMenu() === null) return;
+    if (openMenu() === "views" && viewsEditPinned()) return;
     if (
       refs.root &&
       !refs.root.contains(e.target as Node) &&
@@ -172,7 +175,9 @@ export function createOverlayActions(deps: CollectionState) {
       if (addPropMenu() !== null) setAddPropMenu(null);
       if (colMenu() !== null) setColMenu(null);
       if (openMenu() !== null) {
+        if (openMenu() === "views" && viewsEditPinned()) return;
         setOpenMenu(null);
+        setViewsEditPinned(false);
       }
       if (editingCell() !== null) setEditingCell(null);
       if (renamingNode() !== null) setRenamingNode(null);

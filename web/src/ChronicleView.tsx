@@ -84,6 +84,7 @@ export interface ChronicleViewProps {
   /** Render a compact badge for inactive preview. */
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   onOpenNode: (node: TrackrNode) => void;
+  onDeleteNode?: (node: TrackrNode) => void;
   onQuickCreate?: (title: string) => Promise<void>;
   addLabel?: string;
   keyboardActive?: boolean;
@@ -416,6 +417,22 @@ export function ChronicleView(props: ChronicleViewProps) {
     setExpandedStackNodeId(next.node.id);
   }
 
+  function deleteChronicleNode(node: TrackrNode) {
+    if (!props.onDeleteNode) return;
+    const items = layout().items;
+    const idx = items.findIndex((it) => it.node.id === node.id);
+    const fallback =
+      idx >= 0 ? (items[idx + 1]?.node.id ?? items[idx - 1]?.node.id ?? null) : focusedNodeId();
+    if (expandedStackNodeId() === node.id) {
+      setExpandedStackNodeId(null);
+    }
+    setOpenStackPickerId(null);
+    props.onDeleteNode(node);
+    if (focusedNodeId() === node.id) {
+      setFocusedNodeId(fallback);
+    }
+  }
+
   // Track viewport size with ResizeObserver (Solid 2.0 onSettled)
   onSettled(() => {
     const el = stageRef;
@@ -662,6 +679,13 @@ export function ChronicleView(props: ChronicleViewProps) {
             e.preventDefault();
             props.onOpenNode(cur.node);
           }
+        } else if (e.key === "Delete" && props.onDeleteNode) {
+          const cur = activeItem();
+          if (cur) {
+            e.preventDefault();
+            e.stopPropagation();
+            deleteChronicleNode(cur.node);
+          }
         } else if (e.key === "/") {
           e.preventDefault();
           setSearchOpen(true);
@@ -830,13 +854,28 @@ export function ChronicleView(props: ChronicleViewProps) {
           <div class="chr-unsched-chips">
             <For each={layout().unscheduled}>
               {(n) => (
-                <button
-                  type="button"
-                  class="chr-unsched-chip"
-                  onClick={() => props.onOpenNode(n)}
-                >
-                  {n.title || "Untitled"}
-                </button>
+                <span class="chr-unsched-chip-group">
+                  <button
+                    type="button"
+                    class="chr-unsched-chip"
+                    onClick={() => props.onOpenNode(n)}
+                  >
+                    {n.title || "Untitled"}
+                  </button>
+                  <Show when={props.onDeleteNode}>
+                    <button
+                      type="button"
+                      class="chr-unsched-del"
+                      title={`Delete "${n.title || "Untitled"}"`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteChronicleNode(n);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </Show>
+                </span>
               )}
             </For>
           </div>
@@ -1140,6 +1179,19 @@ export function ChronicleView(props: ChronicleViewProps) {
                               </Show>
 
                               <div class="chr-card-footer">
+                                <Show when={props.onDeleteNode}>
+                                  <button
+                                    type="button"
+                                    class="chr-delete-btn"
+                                    title="Move to Trash (Delete)"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteChronicleNode(currentItem().node);
+                                    }}
+                                  >
+                                    Delete
+                                  </button>
+                                </Show>
                                 <button
                                   type="button"
                                   class="chr-open-btn"
@@ -1208,14 +1260,29 @@ export function ChronicleView(props: ChronicleViewProps) {
                           <div class="chr-stack-picker-list">
                             <For each={cluster.items}>
                               {(it) => (
-                                <button
-                                  type="button"
-                                  class={`chr-stack-picker-item${expandedStackNodeId() === it.node.id ? " active" : ""}`}
-                                  onClick={() => selectAndFocusNode(it.node.id, true, true)}
-                                >
-                                  <span class="chr-sp-date">{it.dateLabel}</span>
-                                  <span class="chr-sp-title">{it.node.title || "Untitled"}</span>
-                                </button>
+                                <div class={`chr-stack-picker-row${expandedStackNodeId() === it.node.id ? " active" : ""}`}>
+                                  <button
+                                    type="button"
+                                    class="chr-stack-picker-item"
+                                    onClick={() => selectAndFocusNode(it.node.id, true, true)}
+                                  >
+                                    <span class="chr-sp-date">{it.dateLabel}</span>
+                                    <span class="chr-sp-title">{it.node.title || "Untitled"}</span>
+                                  </button>
+                                  <Show when={props.onDeleteNode}>
+                                    <button
+                                      type="button"
+                                      class="chr-sp-delete"
+                                      title={`Move "${it.node.title || "Untitled"}" to Trash`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteChronicleNode(it.node);
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </Show>
+                                </div>
                               )}
                             </For>
                           </div>

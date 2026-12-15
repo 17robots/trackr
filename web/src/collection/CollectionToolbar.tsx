@@ -60,6 +60,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     setSearchQuery,
     tplMenuOpen,
     setTplMenuOpen,
+    viewsEditPinned,
+    setViewsEditPinned,
     setFocusedNodeId,
     setFocusedColIdx,
     isSharedModelField,
@@ -178,7 +180,12 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </button>
 
           <Show when={openMenu() === "views" || openMenu() === "newView"}>
-            <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+            <MobileToolbarPopover
+              onClose={() => {
+                if (viewsEditPinned()) return;
+                setOpenMenu(null);
+              }}
+            >
               <ViewsPopover
                 startCreating={openMenu() === "newView"}
                 viewsList={viewsList()}
@@ -193,9 +200,11 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 onChangeViews={props.onChangeViews}
                 onPatchViewById={patchViewById}
                 onMoveViewOrder={moveViewOrder}
+                onEditingChange={setViewsEditPinned}
                 onClose={() => {
                   // Opened with Alt+V: hand the keys back to the collection.
                   const fromKeyboard = openMenu() === "newView";
+                  setViewsEditPinned(false);
                   setOpenMenu(null);
                   if (fromKeyboard) refocusCollection();
                 }}

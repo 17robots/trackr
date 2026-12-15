@@ -9576,22 +9576,35 @@ async function run() {
       assert(spotlightState.stackBar === "Stack 2 / 2", `expected Stack 2 / 2 bar, got ${JSON.stringify(spotlightState)}`);
       assert(Boolean(spotlightState.propsText?.includes("Harbor")), `expected Location property rendered: ${JSON.stringify(spotlightState)}`);
 
-      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and Vertical layout via the View settings popover
+      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and View settings stay-open-until-Save flow
       await cdp.eval(`(() => {
         document.querySelectorAll('.chr-zoom-btn')[1]?.click();
         const stage = document.querySelector('.chr-stage');
         stage?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: 360, clientY: 200, bubbles: true, cancelable: true }));
         // Open the collection's View settings popover and click Edit on Chronicle
-        const viewBtn = [...document.querySelectorAll('.base-view-switcher, .base-view-btn, button')].find(b => b.textContent?.includes('Chronicle'));
+        const viewBtn = [...document.querySelectorAll('.base-view-trigger, button')].find(b => b.textContent?.includes('Chronicle'));
         viewBtn?.click();
       })()`);
       await cdp.eval(`(async () => {
         for (let i = 0; i < 20 && !document.querySelector('.base-popover'); i++) await new Promise(r => setTimeout(r, 40));
-        const editBtn = document.querySelector('.base-popover button[title*="Edit"], .base-popover .view-edit-btn');
+        const editBtn = document.querySelector('.base-popover button[title*="Edit"]');
         editBtn?.click();
         await new Promise(r => setTimeout(r, 80));
         const vertBtn = [...document.querySelectorAll('.base-popover .segmented button')].find(b => b.textContent?.trim() === 'Vertical');
         vertBtn?.click();
+        await new Promise(r => setTimeout(r, 60));
+        // Clicking outside while editing must NOT close the view settings popover
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 60));
+      })()`);
+
+      const stayedOpen = (await cdp.eval(`Boolean(document.querySelector('.base-popover .popover-subform'))`)) as boolean;
+      assert(stayedOpen, "expected View edit settings popover to stay open until Save/Cancel");
+
+      // Now click Save to apply Vertical layout and close the popover
+      await cdp.eval(`(async () => {
+        const saveBtn = [...document.querySelectorAll('.base-popover button')].find(b => b.textContent?.trim() === 'Save');
+        saveBtn?.click();
         await new Promise(r => setTimeout(r, 150));
       })()`);
 
@@ -9599,10 +9612,25 @@ async function run() {
         orient: document.querySelector('.chr-root')?.getAttribute('data-orientation'),
         zoom: document.querySelector('.chr-zoom-readout')?.textContent?.trim(),
         hasVertSpine: Boolean(document.querySelector('.chr-spine-v')),
-      }))()`)) as { orient: string; zoom: string; hasVertSpine: boolean };
+        popoverClosed: !document.querySelector('.base-popover'),
+      }))()`)) as { orient: string; zoom: string; hasVertSpine: boolean; popoverClosed: boolean };
       assert(afterZoomAndVert.orient === "vertical", `expected vertical orientation: ${JSON.stringify(afterZoomAndVert)}`);
       assert(afterZoomAndVert.hasVertSpine, `expected vertical spine`);
+      assert(afterZoomAndVert.popoverClosed, `expected popover closed after Save`);
       assert(parseInt(afterZoomAndVert.zoom, 10) > 125, `expected zoomed > 125%, got ${afterZoomAndVert.zoom}`);
+
+      // 4. Delete the spotlighted milestone directly from Chronicle view (4 -> 3 items)
+      const countBeforeDel = (await cdp.eval(`document.querySelector('.chr-step-pos')?.textContent?.trim()`)) as string;
+      assert(countBeforeDel?.endsWith("/ 4"), `expected 4 milestones before delete, got ${countBeforeDel}`);
+      await cdp.eval(`(async () => {
+        document.querySelector('.chr-branch.active .chr-delete-btn')?.click();
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelector('.chr-step-pos')?.textContent?.trim().endsWith('/ 3')) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
+      })()`);
+      const countAfterDel = (await cdp.eval(`document.querySelector('.chr-step-pos')?.textContent?.trim()`)) as string;
+      assert(countAfterDel?.endsWith("/ 3"), `expected 3 milestones after delete, got ${countAfterDel}`);
 
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });

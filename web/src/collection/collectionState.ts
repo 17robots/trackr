@@ -114,6 +114,8 @@ export function createCollectionState(props: CollectionProps) {
 
   // Collection Item Templates dropdown (New ▾)
   const [tplMenuOpen, setTplMenuOpen] = createSignal(false);
+  // Keeps the Views popover open while actively editing a view's settings until Save/Cancel
+  const [viewsEditPinned, setViewsEditPinned] = createSignal(false);
 
   // Manual row drag-reordering & full 2D keyboard navigation across Table / List / Cards / Board / etc.
   const [dragRowId, setDragRowId] = createSignal<number | null>(null);
@@ -539,6 +541,8 @@ export function createCollectionState(props: CollectionProps) {
     setColWidthOverrides,
     tplMenuOpen,
     setTplMenuOpen,
+    viewsEditPinned,
+    setViewsEditPinned,
     dragRowId,
     setDragRowId,
     dragOverRowId,

@@ -538,6 +538,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               renderPropBadge={renderCompactPropBadge}
               keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
+              onDeleteNode={props.onDeleteNode}
               onQuickCreate={props.onQuickCreate}
               addLabel={props.addLabel}
             />
