@@ -97,16 +97,28 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     return focusedNodeId() !== null || selectedIds().length > 0;
   }
 
-  // j / k on a page's collection with no row engaged: the first row, or the first step
-  // into a view with its own highlight.
-  function enterRows() {
+  // Movement keys on a page's collection with no row engaged: focus the first row, or focus
+  // a specialized view and forward the movement key directly into it.
+  function enterRows(triggerKey?: string) {
     const vType = activeView().type;
     const root = refs.root;
     if (OWN_FOCUS_VIEWS.has(vType)) {
       if (!root) return;
       root.focus({ preventScroll: true });
-      if (vType === "calendar") root.dispatchEvent(new CustomEvent("trackr:enter-calendar"));
-      else root.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      if (vType === "calendar") {
+        root.dispatchEvent(new CustomEvent("trackr:enter-calendar"));
+      } else {
+        const lowKey = triggerKey?.toLowerCase() ?? "";
+        const forwardKey =
+          triggerKey === "ArrowUp" || lowKey === "k"
+            ? "ArrowUp"
+            : triggerKey === "ArrowLeft" || lowKey === "h"
+              ? "ArrowLeft"
+              : triggerKey === "ArrowRight" || lowKey === "l"
+                ? "ArrowRight"
+                : "ArrowDown";
+        root.dispatchEvent(new KeyboardEvent("keydown", { key: forwardKey, bubbles: true }));
+      }
       return;
     }
     const first =
@@ -221,15 +233,23 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     if (mod) return;
 
     // On a page whose body is this collection, the page keys act on the page until a row
-    // is focused or selected. j / k (or ↑ ↓) are the way into the rows.
+    // is focused or selected. Movement keys (h/j/k/l or arrows) step straight into the view.
     if (props.pageKeys && !e.altKey && !rowsEngaged()) {
-      const upDown = e.key === "ArrowDown" || e.key === "ArrowUp" || low === "j" || low === "k";
-      if (upDown && !e.shiftKey) {
+      const isMoveKey =
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        low === "j" ||
+        low === "k" ||
+        low === "h" ||
+        low === "l";
+      if (isMoveKey && !e.shiftKey) {
         // Stopped outright: a view with its own highlight hears window keys once focus is
         // inside, and enterRows sends it its first step itself.
         e.preventDefault();
         e.stopImmediatePropagation();
-        enterRows();
+        enterRows(e.key);
         return;
       }
       if (runPageKey(e, props.pageKeys())) return;

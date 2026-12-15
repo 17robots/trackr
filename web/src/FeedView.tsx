@@ -93,11 +93,17 @@ export function FeedView(props: FeedViewProps) {
           return;
         }
         const idx = list.findIndex((n) => n.id === focusedId());
-        if (idx <= 0) leaveCollection(-1);
-        else focusEntry(list[idx - 1].id);
+        if (idx < 0) {
+          if (!leaveCollection(-1)) focusEntry(list[list.length - 1].id);
+        } else if (idx === 0) {
+          leaveCollection(-1);
+        } else {
+          focusEntry(list[idx - 1].id);
+        }
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || low === "h" || low === "l") {
         e.preventDefault();
         e.stopPropagation();
+        if (focusedId() === null && list.length > 0) focusEntry(list[0].id);
       } else if (e.key === "Enter") {
         const cur = list.find((n) => n.id === focusedId());
         if (cur) {

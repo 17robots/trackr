@@ -1044,7 +1044,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }
       }
 
-      if (props.mode !== "live") return;
       const validIds = props.embedBlockIds ?? [];
       if (validIds.length === 0) {
         if (wantDown && curLine.number === doc.lines && props.onExitDown) {
@@ -1060,6 +1059,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }
         return;
       }
+      if (props.mode !== "live") return;
 
       const rows = docRows(doc, validIds);
       const curId = rowAtLine(rows, curLine.number)?.lead ?? null;

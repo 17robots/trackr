@@ -124,13 +124,21 @@ export function TreeView(props: TreeViewProps) {
           return;
         }
         const idx = list.findIndex((r) => r.node.id === focusedId());
-        if (idx <= 0) leaveCollection(-1);
-        else focusRow(list[idx - 1].node.id);
+        if (idx < 0) {
+          if (!leaveCollection(-1)) focusRow(list[list.length - 1].node.id);
+        } else if (idx === 0) {
+          leaveCollection(-1);
+        } else {
+          focusRow(list[idx - 1].node.id);
+        }
       } else if (e.key === "ArrowLeft" || low === "h") {
         e.preventDefault();
         e.stopPropagation();
         const cur = list.find((r) => r.node.id === focusedId());
-        if (!cur) return;
+        if (!cur) {
+          if (list.length > 0) focusRow(list[0].node.id);
+          return;
+        }
         if (cur.hasChildren && !collapsedIds().has(cur.node.id)) {
           toggleCollapse(cur.node.id);
         } else if (cur.parentId !== null) {
@@ -140,7 +148,10 @@ export function TreeView(props: TreeViewProps) {
         e.preventDefault();
         e.stopPropagation();
         const curIdx = list.findIndex((r) => r.node.id === focusedId());
-        if (curIdx < 0) return;
+        if (curIdx < 0) {
+          if (list.length > 0) focusRow(list[0].node.id);
+          return;
+        }
         const cur = list[curIdx];
         if (cur.hasChildren && collapsedIds().has(cur.node.id)) {
           toggleCollapse(cur.node.id);

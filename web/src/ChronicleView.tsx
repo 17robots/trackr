@@ -674,8 +674,8 @@ export function ChronicleView(props: ChronicleViewProps) {
             if (leaveCollection(1)) return;
           }
           stepEvent(1);
-        } else {
-          leaveCollection(1);
+        } else if (!leaveCollection(1)) {
+          stepEvent(1);
         }
       } else if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
@@ -685,8 +685,8 @@ export function ChronicleView(props: ChronicleViewProps) {
             if (leaveCollection(-1)) return;
           }
           stepEvent(-1);
-        } else {
-          leaveCollection(-1);
+        } else if (!leaveCollection(-1)) {
+          stepEvent(-1);
         }
       } else if (e.key === "=" || e.key === "+") {
         e.preventDefault();

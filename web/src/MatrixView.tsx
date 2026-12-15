@@ -131,8 +131,13 @@ export function MatrixView(props: MatrixViewProps) {
       } else if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
         e.stopPropagation();
-        if (!cur || cur.r <= 0) leaveCollection(-1);
-        else setFocusedCell({ r: cur.r - 1, c: cur.c });
+        if (!cur) {
+          if (!leaveCollection(-1)) setFocusedCell({ r: rows - 1, c: 0 });
+        } else if (cur.r <= 0) {
+          leaveCollection(-1);
+        } else {
+          setFocusedCell({ r: cur.r - 1, c: cur.c });
+        }
       } else if (e.key === "ArrowRight" || low === "l") {
         e.preventDefault();
         e.stopPropagation();

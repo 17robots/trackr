@@ -136,6 +136,10 @@ export function SplitView(props: SplitViewProps) {
           return;
         }
         const curIdx = list.findIndex((n) => n.id === activeNode()?.id);
+        if (curIdx < 0) {
+          selectNode(list[0].id);
+          return;
+        }
         if (curIdx >= list.length - 1) {
           leaveCollection(1);
           return;
@@ -149,7 +153,11 @@ export function SplitView(props: SplitViewProps) {
           return;
         }
         const curIdx = list.findIndex((n) => n.id === activeNode()?.id);
-        if (curIdx <= 0) {
+        if (curIdx < 0) {
+          if (!leaveCollection(-1)) selectNode(list[list.length - 1].id);
+          return;
+        }
+        if (curIdx === 0) {
           leaveCollection(-1);
           return;
         }

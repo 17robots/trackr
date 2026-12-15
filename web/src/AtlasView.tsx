@@ -238,11 +238,17 @@ export function AtlasView(props: AtlasViewProps) {
       } else if (e.key === "ArrowDown" || low === "j") {
         e.preventDefault();
         e.stopPropagation();
-        leaveCollection(1);
+        if (!leaveCollection(1) && list.length > 0) {
+          const idx = list.findIndex((p) => p.node.id === activePin()?.node.id);
+          setSelectedId(list[(idx + 1) % list.length].node.id);
+        }
       } else if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
         e.stopPropagation();
-        leaveCollection(-1);
+        if (!leaveCollection(-1) && list.length > 0) {
+          const idx = list.findIndex((p) => p.node.id === activePin()?.node.id);
+          setSelectedId(list[(idx - 1 + list.length) % list.length].node.id);
+        }
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         e.stopPropagation();

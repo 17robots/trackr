@@ -99,11 +99,11 @@ export function LightboxView(props: LightboxViewProps) {
       } else if (e.key === "ArrowDown" || low === "j") {
         e.preventDefault();
         e.stopPropagation();
-        leaveCollection(1);
+        if (!leaveCollection(1)) selectIdx(activeIdx() + 1);
       } else if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
         e.stopPropagation();
-        leaveCollection(-1);
+        if (!leaveCollection(-1)) selectIdx(activeIdx() - 1);
       } else if (e.key === "Enter") {
         const cur = activeItem();
         if (cur) {

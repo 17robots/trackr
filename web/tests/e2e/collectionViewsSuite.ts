@@ -464,4 +464,145 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
 
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
+
+  await test("175. Movement keys (h/j/k/l & arrows) work directly on a Collection Page across Table and specialized views", async () => {
+    const colPage = (await post(`${wsPath}/nodes`, {
+      title: "Collection Page Nav",
+      view_mode: "collection",
+      own_blocks: true,
+    })) as { id: number };
+    const tag = "colpage175";
+    const views = [
+      { id: "v_tbl", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
+      {
+        id: "v_chr",
+        name: "Chronicle",
+        type: "chronicle",
+        filters: [],
+        sortField: "title",
+        sortDir: "asc",
+        chronicleDateField: "Epoch",
+        chronicleOrientation: "horizontal",
+      },
+      { id: "v_lb", name: "Lightbox", type: "lightbox", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_tree", name: "Tree", type: "tree", filters: [], sortField: "title", sortDir: "asc" },
+    ];
+    await post(`${wsPath}/containers/${colPage.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "Collection Page Nav",
+        collection_tag: tag,
+        scope: "local",
+        view: "table",
+        active_view: "v_tbl",
+        views_json: JSON.stringify(views),
+      }),
+    });
+    for (const [title, epoch] of [
+      ["First Item", "1E 100"],
+      ["Second Item", "1E 200"],
+      ["Third Item", "1E 300"],
+    ]) {
+      await post(`${wsPath}/nodes`, {
+        title,
+        parent_id: colPage.id,
+        props: { _collection: tag, Epoch: epoch, status: "open", cover: "gradient:aurora" },
+      });
+    }
+
+    const press = async (key: string) => {
+      const named: Record<string, [string, number]> = {
+        ArrowDown: ["ArrowDown", 40],
+        ArrowUp: ["ArrowUp", 38],
+        ArrowLeft: ["ArrowLeft", 37],
+        ArrowRight: ["ArrowRight", 39],
+        Escape: ["Escape", 27],
+      };
+      const [code, vk] = named[key] ?? [`Key${key.toUpperCase()}`, key.toUpperCase().charCodeAt(0)];
+      const text = key.length === 1 ? key : "";
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key,
+        code,
+        windowsVirtualKeyCode: vk,
+        ...(text ? { text } : {}),
+      });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
+      await new Promise((r) => setTimeout(r, 120));
+    };
+
+    const waitSel = async (sel: string) => {
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector(${JSON.stringify(sel)}); i++) {
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 120));
+      })()`);
+    };
+
+    const switchView = async (label: string, expectedSel: string) => {
+      await cdp.eval(`(async () => {
+        document.querySelector('.base-view-trigger')?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const btn = [...document.querySelectorAll('.views-popover .view-row-main, .base-popover .view-row-main, .base-popover button')].find(
+          (b) => (b.textContent || '').includes(${JSON.stringify(label)})
+        );
+        btn?.click();
+      })()`);
+      await waitSel(expectedSel);
+      // Simulate real-world unfocused state right after closing the popover
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await new Promise((r) => setTimeout(r, 80));
+    };
+
+    await openPage(colPage.id);
+    await waitSel(".notion-fullpage-db .base-wrap tbody tr");
+    await cdp.eval(`document.activeElement?.blur?.()`);
+
+    // 1. Table on a Collection Page: h/l/j/k & arrows enter and move cleanly without clicking first
+    await press("l");
+    const tblRow1 = (await cdp.eval(`document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent?.trim()`)) as string;
+    await press("j");
+    const tblRow2 = (await cdp.eval(`document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent?.trim()`)) as string;
+    await press("ArrowRight");
+    const tblCol = (await cdp.eval(`document.querySelector('.base-wrap tr.row-focused td.cell-focused')?.getAttribute('data-col-idx')`)) as string;
+    assert(tblRow1 === "First Item" && tblRow2 === "Second Item" && Number(tblCol) >= 1, `Table collection page nav failed: ${JSON.stringify({ tblRow1, tblRow2, tblCol })}`);
+
+    // 2. Chronicle (horizontal) on a Collection Page: h / j / l / k work immediately from unfocused state
+    await switchView("Chronicle", ".chr-root .chr-branch");
+    const chr0 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
+    await press("h");
+    const chr1 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
+    await press("j");
+    const chr2 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
+    await press("l");
+    const chr3 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
+    await press("k");
+    const chr4 = (await cdp.eval(`document.querySelector('.chr-branch.active .chr-card-title')?.textContent?.trim()`)) as string;
+    assert(
+      chr0 === "Second Item" && chr1 === "First Item" && chr2 === "Second Item" && chr3 === "Third Item" && chr4 === "Second Item",
+      `Chronicle collection page nav failed: ${JSON.stringify({ chr0, chr1, chr2, chr3, chr4 })}`,
+    );
+
+    // 3. Lightbox on a Collection Page: l / j / k work immediately from unfocused state
+    await switchView("Lightbox", ".lightbox-view .lb-thumb");
+    const lb0 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+    await press("l");
+    const lb1 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+    await press("j");
+    const lb2 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+    await press("k");
+    const lb3 = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+    assert(lb0 === "1 / 3" && lb1 === "2 / 3" && lb2 === "3 / 3" && lb3 === "2 / 3", `Lightbox collection page nav failed: ${JSON.stringify({ lb0, lb1, lb2, lb3 })}`);
+
+    // 4. Tree on a Collection Page: k / j / ArrowDown work immediately from unfocused state
+    await switchView("Tree", ".tree-view .tree-row");
+    await press("k");
+    const tree1 = (await cdp.eval(`document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.trim()`)) as string;
+    await press("ArrowUp");
+    const tree2 = (await cdp.eval(`document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.trim()`)) as string;
+    assert(tree1.includes("Third Item") && tree2.includes("Second Item"), `Tree collection page nav failed: ${JSON.stringify({ tree1, tree2 })}`);
+
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
 }
