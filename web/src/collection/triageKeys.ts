@@ -256,6 +256,21 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (runPageKey(e, props.pageKeys())) return;
     }
 
+    // Backspace on a collection page always bumps back to the parent page (even when a row
+    // is focused), except when deleting a selected Calendar event or editing an input/popover.
+    if (
+      e.key === "Backspace" &&
+      !e.shiftKey &&
+      !e.altKey &&
+      props.pageKeys &&
+      !(vType === "calendar" && refs.root?.querySelector(".calendar-view[data-cal-focus='event']"))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.pageKeys().openParent();
+      return;
+    }
+
     // Add item shortcuts: n / a / i focus inline quick-add; Shift+N opens full prefilled Create Modal
     // CalendarView handles n / a / i / Shift+N itself so it can pre-fill the focused day's date!
     if (!e.altKey && (low === "n" || low === "a" || low === "i")) {

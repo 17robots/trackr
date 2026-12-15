@@ -17,6 +17,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
+import { isTypingTarget } from "./shortcuts";
 import {
   downloadCanvasFile,
   isCanvasPageNode,
@@ -479,7 +480,26 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    if (mod || e.altKey || typing) return;
+    if (mod || e.altKey) return;
+
+    // Backspace bumps back to the parent page even when focus is on an inline embed slot or
+    // inside an embedded collection (unless typing, in a popover, diagram, or calendar event).
+    if (
+      e.key === "Backspace" &&
+      !e.shiftKey &&
+      expandedDocBlock() === null &&
+      !isCollectionPage(props.node) &&
+      !isTypingTarget(t) &&
+      !t?.closest(".base-popover, .cd-viewport, .calendar-view[data-cal-focus='event']") &&
+      !(isCanvasPageNode(props.node) && document.activeElement instanceof HTMLElement && document.activeElement.closest(".cd-viewport"))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      pageKeyActions().openParent();
+      return;
+    }
+
+    if (typing) return;
 
     // A canvas page's diagram owns the keys while it has focus; around it the page keys apply.
     if (isCanvasPageNode(props.node)) {

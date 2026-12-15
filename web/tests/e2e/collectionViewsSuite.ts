@@ -466,8 +466,13 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
   });
 
   await test("175. Movement keys (h/j/k/l & arrows) work directly on a Collection Page across Table and specialized views", async () => {
+    const parentPage = (await post(`${wsPath}/nodes`, {
+      title: "Collection Nav Parent",
+      view_mode: "text",
+    })) as { id: number };
     const colPage = (await post(`${wsPath}/nodes`, {
       title: "Collection Page Nav",
+      parent_id: parentPage.id,
       view_mode: "collection",
       own_blocks: true,
     })) as { id: number };
@@ -518,6 +523,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         ArrowLeft: ["ArrowLeft", 37],
         ArrowRight: ["ArrowRight", 39],
         Escape: ["Escape", 27],
+        Backspace: ["Backspace", 8],
       };
       const [code, vk] = named[key] ?? [`Key${key.toUpperCase()}`, key.toUpperCase().charCodeAt(0)];
       const text = key.length === 1 ? key : "";
@@ -623,6 +629,16 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     await press("ArrowUp");
     const tree2 = (await cdp.eval(`document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.trim()`)) as string;
     assert(tree1.includes("Third Item") && tree2.includes("Second Item"), `Tree collection page nav failed: ${JSON.stringify({ tree1, tree2 })}`);
+
+    // 5. Backspace while a row is focused on a Collection Page bumps straight back to the parent page
+    await press("Backspace");
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 30 && location.hash !== '#node/${parentPage.id}'; i++) {
+        await new Promise(r => setTimeout(r, 80));
+      }
+    })()`);
+    const backHash = (await cdp.eval(`location.hash`)) as string;
+    assert(backHash === `#node/${parentPage.id}`, `expected Backspace to bump back to parent page #node/${parentPage.id}, got ${backHash}`);
 
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
