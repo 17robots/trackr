@@ -1030,7 +1030,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
             await sleep(120);
           }
           dtBefore = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Column Header"]')).map(el => el.value);
-          const firstDown = studio.querySelector('.studio-col-row .studio-col-move-btn:nth-of-type(2)');
+          const firstDown = studio.querySelectorAll('.studio-col-row .studio-col-move-btn')[1];
           firstDown?.click();
           await sleep(100);
           dtAfter = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Column Header"]')).map(el => el.value);

@@ -6,6 +6,7 @@ import {
   isTemplateNode,
   isTrashedNode,
   parseCollectionFields,
+  parseDateRange,
   parseFlatDcf,
   resolveCollectionNodes,
   type PageBlock,
@@ -73,8 +74,10 @@ function studioExprEnv(env: ReportEvalEnv, row?: TrackrNode): ExprEnv {
       }
       if (Object.prototype.hasOwnProperty.call(env.vars, name)) return env.vars[name];
       const low = name.toLowerCase();
+      const norm = low.replace(/[\s_-]+/g, "");
       for (const [k, v] of Object.entries(env.vars)) {
-        if (k.toLowerCase() === low) return v;
+        const kl = k.toLowerCase();
+        if (kl === low || kl.replace(/[\s_-]+/g, "") === norm) return v;
       }
       return null;
     },
@@ -197,10 +200,13 @@ function resolveReportSourceRows(
     const endIso = isoDayPrefix(endVal);
     if (startIso || endIso) {
       rows = rows.filter((n) => {
-        const day = isoDayPrefix(readNodeField(n, df, fieldCtx));
-        if (!day) return false;
-        if (startIso && day < startIso) return false;
-        if (endIso && day > endIso) return false;
+        const rawDate = readNodeField(n, df, fieldCtx);
+        const span = parseDateRange(rawDate);
+        const dayStart = span?.start ?? isoDayPrefix(rawDate);
+        const dayEnd = span?.end || dayStart;
+        if (!dayStart) return false;
+        if (startIso && (dayEnd ?? dayStart) < startIso) return false;
+        if (endIso && dayStart > endIso) return false;
         return true;
       });
     }

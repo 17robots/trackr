@@ -1070,6 +1070,54 @@ pre.blueprint {
   color: var(--accent);
 }
 
+.expr-chip.param {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.studio-col-mode-btn {
+  width: 26px;
+  height: 26px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+  border-radius: 6px;
+}
+
+.studio-col-mode-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
+.studio-col-fmt-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(88px, auto) minmax(0, 1fr);
+  gap: 5px;
+  width: 100%;
+}
+
+.studio-col-fmt-grid select {
+  width: 100%;
+  min-width: 0;
+}
+
+.studio-date-bind-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text-soft);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-bottom: 1px solid var(--border);
+}
+
 .studio-live-val {
   font-family: var(--mono);
   font-size: 11px;

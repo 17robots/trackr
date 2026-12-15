@@ -157,7 +157,7 @@ export function InlineSelectEditor(p: {
   );
 }
 
-/** Controlled date / date-range editor for Page properties and Modal forms. */
+/** Controlled date / date-range / optional time editor for Page properties and Modal forms. */
 export function DateRangeInput(p: {
   value: string;
   compact?: boolean;
@@ -166,12 +166,29 @@ export function DateRangeInput(p: {
   const parsed = () => parseDateRange(p.value);
   const startVal = () => parsed()?.start ?? "";
   const endVal = () => parsed()?.end ?? "";
+  const startTimeVal = () => parsed()?.startTime ?? "";
+  const endTimeVal = () => parsed()?.endTime ?? "";
   const [showEnd, setShowEnd] = createSignal(Boolean(parseDateRange(p.value)?.end));
+  const [showTime, setShowTime] = createSignal(
+    Boolean(parseDateRange(p.value)?.startTime || parseDateRange(p.value)?.endTime),
+  );
   let endEl: HTMLInputElement | undefined;
+  let startTimeEl: HTMLInputElement | undefined;
 
   const hasEndRow = () => showEnd() || Boolean(endVal());
+  const hasTimeRow = () => showTime() || Boolean(startTimeVal() || endTimeVal());
   const inputCls = () =>
     p.compact ? "input compact date-range-field" : "page-prop-input date-range-field";
+
+  function emit(s: string, e: string, st: string, et: string) {
+    if (!s) {
+      setShowEnd(false);
+      setShowTime(false);
+      p.onChange("");
+      return;
+    }
+    p.onChange(formatDateRangeValue(s, e, st, et));
+  }
 
   return (
     <div class="date-range-wrap" onClick={(e) => e.stopPropagation()}>
@@ -188,19 +205,61 @@ export function DateRangeInput(p: {
         }}
         onChange={(e) => {
           const nextStart = e.currentTarget.value.trim();
-          if (!nextStart) {
-            setShowEnd(false);
-            p.onChange("");
-            return;
-          }
           const curEnd = endVal();
-          p.onChange(formatDateRangeValue(nextStart, curEnd && curEnd >= nextStart ? curEnd : ""));
+          emit(
+            nextStart,
+            curEnd && curEnd >= nextStart ? curEnd : "",
+            startTimeVal(),
+            endTimeVal(),
+          );
         }}
       />
+      <Show when={hasTimeRow()}>
+        <input
+          ref={(el) => {
+            startTimeEl = el;
+          }}
+          class={`${inputCls()} date-time-field`}
+          type="time"
+          title="Start time"
+          value={startTimeVal()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              e.currentTarget.blur();
+            }
+          }}
+          onChange={(e) => {
+            const nextSt = e.currentTarget.value.trim();
+            emit(startVal(), endVal(), nextSt, endTimeVal());
+          }}
+        />
+      </Show>
       <Show
         when={hasEndRow()}
         fallback={
           <Show when={Boolean(startVal())}>
+            <Show when={hasTimeRow()}>
+              <span class="date-range-arrow">→</span>
+              <input
+                class={`${inputCls()} date-time-field`}
+                type="time"
+                title="End time (same day)"
+                value={endTimeVal()}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                  }
+                }}
+                onChange={(e) => {
+                  const nextEt = e.currentTarget.value.trim();
+                  emit(startVal(), nextEt ? startVal() : "", startTimeVal(), nextEt);
+                }}
+              />
+            </Show>
             <button
               type="button"
               class="date-range-toggle"
@@ -238,27 +297,76 @@ export function DateRangeInput(p: {
               p.onChange(nextEnd);
               return;
             }
-            p.onChange(formatDateRangeValue(curStart, nextEnd));
+            emit(curStart, nextEnd, startTimeVal(), endTimeVal());
           }}
         />
+        <Show when={hasTimeRow()}>
+          <input
+            class={`${inputCls()} date-time-field`}
+            type="time"
+            title="End time"
+            value={endTimeVal()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                e.currentTarget.blur();
+              }
+            }}
+            onChange={(e) => {
+              const nextEt = e.currentTarget.value.trim();
+              emit(startVal(), endVal() || startVal(), startTimeVal(), nextEt);
+            }}
+          />
+        </Show>
         <button
           type="button"
           class="date-range-clear"
           title="Remove end date"
           onClick={() => {
             setShowEnd(false);
-            const curStart = startVal();
-            p.onChange(curStart);
+            emit(startVal(), "", startTimeVal(), "");
           }}
         >
           ×
         </button>
       </Show>
+      <Show when={Boolean(startVal())}>
+        <Show
+          when={hasTimeRow()}
+          fallback={
+            <button
+              type="button"
+              class="date-range-toggle"
+              title="Add start/end time"
+              onClick={() => {
+                setShowTime(true);
+                queueMicrotask(() => startTimeEl?.focus());
+              }}
+            >
+              + Time
+            </button>
+          }
+        >
+          <button
+            type="button"
+            class="date-range-toggle"
+            title="Remove times"
+            onClick={() => {
+              setShowTime(false);
+              const curEnd = endVal();
+              emit(startVal(), curEnd > startVal() ? curEnd : "", "", "");
+            }}
+          >
+            − Time
+          </button>
+        </Show>
+      </Show>
     </div>
   );
 }
 
-/** Inline cell/chip date + optional end date editor for Collection views. */
+/** Inline cell/chip date + optional end date & time editor for Collection views. */
 export function InlineDateRangeEditor(p: {
   initialValue: string;
   onCommit: (val: string) => void;
@@ -270,14 +378,22 @@ export function InlineDateRangeEditor(p: {
   let wrapEl: HTMLDivElement | undefined;
   let startEl: HTMLInputElement | undefined;
   let endEl: HTMLInputElement | undefined;
+  let startTimeEl: HTMLInputElement | undefined;
 
   const init = parseDateRange(p.initialValue);
   const [start, setStart] = createSignal(init?.start ?? "");
   const [end, setEnd] = createSignal(init?.end ?? "");
-  const [showEnd, setShowEnd] = createSignal(Boolean(init?.end));
+  const [startTime, setStartTime] = createSignal(init?.startTime ?? "");
+  const [endTime, setEndTime] = createSignal(init?.endTime ?? "");
+  const [showEnd, setShowEnd] = createSignal(Boolean(init?.end && init.end > init.start));
+  const [showTime, setShowTime] = createSignal(Boolean(init?.startTime || init?.endTime));
 
   function currentSerialized(): string {
-    return formatDateRangeValue(start(), showEnd() ? end() : "");
+    const s = start();
+    const st = showTime() ? startTime() : "";
+    const et = showTime() ? endTime() : "";
+    const e = showEnd() ? end() : et ? s : "";
+    return formatDateRangeValue(s, e, st, et);
   }
 
   function commit(nav?: "next" | "prev" | "down") {
@@ -345,10 +461,34 @@ export function InlineDateRangeEditor(p: {
         }}
         onKeyDown={handleKeyDown}
       />
+      <Show when={showTime()}>
+        <input
+          ref={(el) => {
+            startTimeEl = el;
+          }}
+          class="inline-cell-input inline-time-input"
+          type="time"
+          title="Start time"
+          value={startTime()}
+          onInput={(e) => setStartTime(e.currentTarget.value)}
+          onKeyDown={handleKeyDown}
+        />
+      </Show>
       <Show
         when={showEnd()}
         fallback={
           <Show when={Boolean(start())}>
+            <Show when={showTime()}>
+              <span class="date-range-arrow">→</span>
+              <input
+                class="inline-cell-input inline-time-input"
+                type="time"
+                title="End time (same day)"
+                value={endTime()}
+                onInput={(e) => setEndTime(e.currentTarget.value)}
+                onKeyDown={handleKeyDown}
+              />
+            </Show>
             <button
               type="button"
               class="date-range-toggle"
@@ -376,6 +516,16 @@ export function InlineDateRangeEditor(p: {
           onInput={(e) => setEnd(e.currentTarget.value)}
           onKeyDown={handleKeyDown}
         />
+        <Show when={showTime()}>
+          <input
+            class="inline-cell-input inline-time-input"
+            type="time"
+            title="End time"
+            value={endTime()}
+            onInput={(e) => setEndTime(e.currentTarget.value)}
+            onKeyDown={handleKeyDown}
+          />
+        </Show>
         <button
           type="button"
           class="date-range-clear"
@@ -384,11 +534,46 @@ export function InlineDateRangeEditor(p: {
           onClick={() => {
             setShowEnd(false);
             setEnd("");
+            setEndTime("");
             queueMicrotask(() => startEl?.focus());
           }}
         >
           ×
         </button>
+      </Show>
+      <Show when={Boolean(start())}>
+        <Show
+          when={showTime()}
+          fallback={
+            <button
+              type="button"
+              class="date-range-toggle"
+              title="Add start/end time"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setShowTime(true);
+                queueMicrotask(() => startTimeEl?.focus());
+              }}
+            >
+              + Time
+            </button>
+          }
+        >
+          <button
+            type="button"
+            class="date-range-toggle"
+            title="Remove times"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setShowTime(false);
+              setStartTime("");
+              setEndTime("");
+              queueMicrotask(() => startEl?.focus());
+            }}
+          >
+            − Time
+          </button>
+        </Show>
       </Show>
     </div>
   );

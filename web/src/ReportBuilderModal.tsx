@@ -522,6 +522,70 @@ export function ReportStudioModal(props: StudioModalProps) {
               onChange={(k, v) => setRuntimeParams((prev) => ({ ...prev, [k]: v }))}
             />
 
+            {(() => {
+              const unboundDateHint = () => {
+                const dateParams = spec().params.filter((p) => p.type === "date" && p.key.trim());
+                if (dateParams.length === 0) return null;
+                const startP =
+                  dateParams.find((p) => /start|from/i.test(p.key)) ?? dateParams[0];
+                const endP =
+                  dateParams.find((p) => p.key !== startP.key && /end|to/i.test(p.key)) ??
+                  dateParams.find((p) => p.key !== startP.key);
+                for (const s of spec().sources) {
+                  if (s.dateField?.trim()) continue;
+                  const flds = discoverSourceFields(
+                    s,
+                    props.container,
+                    props.allNodes,
+                    props.allBlocks,
+                    props.formsByModel,
+                  );
+                  const candidate = flds.find((f) => /^date$/i.test(f)) ?? flds.find((f) => /date|due/i.test(f));
+                  if (candidate) {
+                    return {
+                      source: s,
+                      field: candidate,
+                      startKey: startP.key,
+                      endKey: endP?.key,
+                    };
+                  }
+                }
+                return null;
+              };
+              return (
+                <Show when={unboundDateHint()}>
+                  {(hint) => (
+                    <div class="studio-date-bind-hint">
+                      <span>
+                        Date range params aren't filtering <strong>{hint().source.name}</strong> yet.
+                      </span>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        onClick={() =>
+                          updateSpec((prev) => ({
+                            ...prev,
+                            sources: prev.sources.map((s) =>
+                              s.id === hint().source.id
+                                ? {
+                                    ...s,
+                                    dateField: hint().field,
+                                    startDateParam: hint().startKey,
+                                    endDateParam: hint().endKey,
+                                  }
+                                : s,
+                            ),
+                          }))
+                        }
+                      >
+                        Filter by {hint().field}
+                      </button>
+                    </div>
+                  )}
+                </Show>
+              );
+            })()}
+
             <div class="studio-preview-bar">
               <span class="muted" style="font-size: 11.5px">
                 Live preview · {kind() === "pdf" ? "prints as PDF" : rendered().filename} · {rendered().itemCount}{" "}

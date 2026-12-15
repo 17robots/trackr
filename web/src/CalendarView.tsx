@@ -203,10 +203,18 @@ export function CalendarView(props: CalendarViewProps) {
     const deltaDays = oldStart ? diffIsoDays(targetIso, oldStart) : 0;
     if (inline?.end) {
       const nextEnd = shiftIsoDay(inline.end, deltaDays).iso;
-      props.onQuickPropChange?.(node, props.dateField, formatDateRangeValue(targetIso, nextEnd));
+      props.onQuickPropChange?.(
+        node,
+        props.dateField,
+        formatDateRangeValue(targetIso, nextEnd, inline.startTime, inline.endTime),
+      );
       return;
     }
-    props.onQuickPropChange?.(node, props.dateField, targetIso);
+    props.onQuickPropChange?.(
+      node,
+      props.dateField,
+      formatDateRangeValue(targetIso, "", inline?.startTime),
+    );
     if (endField && deltaDays !== 0) {
       const sepEnd = extractDateKey(node, endField);
       if (sepEnd) {

@@ -378,10 +378,14 @@ export function TimelineView(props: TimelineViewProps) {
           props.onQuickPropChange?.(
             item.node,
             props.startDateField,
-            formatDateRangeValue(newStart, newEnd),
+            formatDateRangeValue(newStart, newEnd, inlineRange.startTime, inlineRange.endTime),
           );
         } else {
-          props.onQuickPropChange?.(item.node, props.startDateField, newStart);
+          props.onQuickPropChange?.(
+            item.node,
+            props.startDateField,
+            formatDateRangeValue(newStart, "", inlineRange?.startTime),
+          );
           if (hasSeparateEndField() && nodeDate(item.node, props.endDateField)) {
             const newEnd = isoDate(addDays(item.end, final.deltaEnd));
             props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
@@ -396,7 +400,7 @@ export function TimelineView(props: TimelineViewProps) {
           props.onQuickPropChange?.(
             item.node,
             props.startDateField,
-            formatDateRangeValue(isoDate(item.start), newEnd),
+            formatDateRangeValue(isoDate(item.start), newEnd, inlineRange?.startTime, inlineRange?.endTime),
           );
         }
       }

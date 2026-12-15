@@ -50,9 +50,9 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
         const tb = () => blk() as Extract<ReportDocBlock, { kind: "table" }>;
         const boundSrc = () =>
           spec().sources.find((s) => s.id === tb().sourceId) ?? spec().sources[0];
-        const sampleRow = () => {
+        const sourceRows = () => {
           const s = boundSrc();
-          return s ? (evaluated().sourcesById[s.id]?.[0] ?? undefined) : undefined;
+          return s ? (evaluated().sourcesById[s.id] ?? []) : [];
         };
         const srcFields = () =>
           boundSrc()
@@ -320,19 +320,42 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                         placeholder="Column Header"
                         onInput={(e) => patchCol(col().id, { label: e.currentTarget.value })}
                       />
-                      <select
-                        class="input compact"
-                        style="width: 82px; flex-shrink: 0"
-                        value={col().mode}
-                        onChange={(e) =>
+                      <Show when={col().mode === "field"}>
+                        <select
+                          class="input compact"
+                          style="flex: 1; min-width: 0"
+                          aria-label="Column source field"
+                          title="Source field"
+                          value={col().field ?? "title"}
+                          onChange={(e) =>
+                            patchCol(col().id, { field: e.currentTarget.value })
+                          }
+                        >
+                          <For each={srcFields()}>
+                            {(f) => <option value={f}>{f}</option>}
+                          </For>
+                        </select>
+                      </Show>
+                      <button
+                        type="button"
+                        class={
+                          col().mode === "formula"
+                            ? "icon-btn studio-col-mode-btn active"
+                            : "icon-btn studio-col-mode-btn"
+                        }
+                        title={
+                          col().mode === "formula"
+                            ? "Switch to plain field column"
+                            : "Switch to ƒ formula expression"
+                        }
+                        onClick={() =>
                           patchCol(col().id, {
-                            mode: e.currentTarget.value as "field" | "formula",
+                            mode: col().mode === "formula" ? "field" : "formula",
                           })
                         }
                       >
-                        <option value="field">Field</option>
-                        <option value="formula">ƒ Expr</option>
-                      </select>
+                        ƒ
+                      </button>
                       <Show when={tb().columns.length > 1}>
                         <button
                           type="button"
@@ -373,25 +396,8 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                       </button>
                     </div>
 
-                    {/* Dedicated full-width Field selector OR Formula Expression editor */}
-                    <Show
-                      when={col().mode === "formula"}
-                      fallback={
-                        <select
-                          class="input compact"
-                          style="width: 100%"
-                          aria-label="Column source field"
-                          value={col().field ?? "title"}
-                          onChange={(e) =>
-                            patchCol(col().id, { field: e.currentTarget.value })
-                          }
-                        >
-                          <For each={srcFields()}>
-                            {(f) => <option value={f}>{f}</option>}
-                          </For>
-                        </select>
-                      }
-                    >
+                    {/* Dedicated full-width Formula Expression editor when mode === "formula" */}
+                    <Show when={col().mode === "formula"}>
                       {(() => {
                         let exprEl: HTMLTextAreaElement | undefined;
                         const insertSnippet = (snippet: string) => {
@@ -411,21 +417,52 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                         const preview = () => {
                           const expr = (col().formula ?? "").trim();
                           if (!expr) return null;
-                          const row = sampleRow();
-                          const res = evalReportExpr(expr, evaluated().env, row);
-                          if (!res.ok) return { ok: false as const, text: res.error };
-                          const fmt = formatReportValue(
-                            res.value,
-                            col().format,
-                            evaluated().env.currencySymbol,
-                          );
+                          const rows = sourceRows();
+                          const env = evaluated().env;
+                          if (rows.length === 0) {
+                            const res = evalReportExpr(expr, env);
+                            if (!res.ok) return { ok: false as const, text: res.error };
+                            const fmt = formatReportValue(res.value, col().format, env.currencySymbol);
+                            return { ok: true as const, text: `Result → ${fmt === "" ? "(blank)" : fmt}` };
+                          }
+                          const firstRes = evalReportExpr(expr, env, rows[0]);
+                          if (!firstRes.ok) return { ok: false as const, text: firstRes.error };
+                          const firstFmt = formatReportValue(firstRes.value, col().format, env.currencySymbol);
+                          let filledCount = 0;
+                          let firstNonZeroIdx = -1;
+                          let firstNonZeroFmt = "";
+                          const scanLimit = Math.min(rows.length, 200);
+                          for (let i = 0; i < scanLimit; i++) {
+                            const r = evalReportExpr(expr, env, rows[i]);
+                            if (!r.ok) continue;
+                            const v = r.value;
+                            const nonBlank = v !== null && v !== "" && v !== 0;
+                            if (nonBlank) {
+                              filledCount++;
+                              if (firstNonZeroIdx < 0) {
+                                firstNonZeroIdx = i;
+                                firstNonZeroFmt = formatReportValue(v, col().format, env.currencySymbol);
+                              }
+                            }
+                          }
+                          const suffix =
+                            scanLimit === rows.length
+                              ? ` · ${filledCount}/${rows.length} non-zero`
+                              : ` · ${filledCount}/${scanLimit}+ non-zero`;
+                          if (firstNonZeroIdx > 0) {
+                            const sampleTitle = rows[firstNonZeroIdx].title || `Row ${firstNonZeroIdx + 1}`;
+                            return {
+                              ok: true as const,
+                              text: `Row 1 → ${firstFmt || "(blank)"} · Row ${firstNonZeroIdx + 1} (${sampleTitle}) → ${firstNonZeroFmt}${suffix}`,
+                            };
+                          }
                           return {
                             ok: true as const,
-                            text: row
-                              ? `Row 1 → ${fmt === "" ? "(blank)" : fmt}`
-                              : `Result → ${fmt === "" ? "(blank)" : fmt}`,
+                            text: `Row 1 → ${firstFmt === "" ? "(blank)" : firstFmt}${suffix}`,
                           };
                         };
+                        const paramChips = () =>
+                          spec().params.filter((pm) => pm.key.trim().length > 0);
                         return (
                           <div class="expr-editor-box">
                             <textarea
@@ -434,7 +471,7 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                               rows={2}
                               spellcheck={false}
                               value={col().formula ?? ""}
-                              placeholder="e.g. days([End Date] - [Start Date])  or  Hours * Rate"
+                              placeholder="e.g. days(Date) * hourly_rate  or  days([End Date] - [Start Date])"
                               onInput={(e) =>
                                 patchCol(col().id, { formula: e.currentTarget.value })
                               }
@@ -446,31 +483,44 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                                 </div>
                               )}
                             </Show>
-                            <div class="expr-chips" title="Click to insert a field or helper at the cursor">
+                            <div class="expr-chips" title="Click to insert a field, report param, or helper at the cursor">
                               <For each={srcFields()}>
                                 {(fld) => (
                                   <button
                                     type="button"
                                     class="expr-chip"
+                                    title={`Insert row field "${fld}"`}
                                     onClick={() => insertSnippet(formatFieldRef(fld))}
                                   >
                                     {fld}
                                   </button>
                                 )}
                               </For>
+                              <For each={paramChips()}>
+                                {(pm) => (
+                                  <button
+                                    type="button"
+                                    class="expr-chip param"
+                                    title={`Insert report param "${pm.label || pm.key}" (current: ${String(evaluated().env.vars[pm.key] ?? "")})`}
+                                    onClick={() => insertSnippet(formatFieldRef(pm.key))}
+                                  >
+                                    @{pm.key}
+                                  </button>
+                                )}
+                              </For>
                               <button
                                 type="button"
                                 class="expr-chip fn"
-                                title="Days between two dates (or end - start)"
-                                onClick={() => insertSnippet("days( - )")}
+                                title="Days of a date/range or difference (end - start)"
+                                onClick={() => insertSnippet("days(Date)")}
                               >
-                                days(a - b)
+                                days()
                               </button>
                               <button
                                 type="button"
                                 class="expr-chip fn"
-                                title="Hours between two dates/times"
-                                onClick={() => insertSnippet("hours( , )")}
+                                title="Hours of a date+time range or difference"
+                                onClick={() => insertSnippet("hours(Date)")}
                               >
                                 hours()
                               </button>
@@ -493,10 +543,9 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                         );
                       })()}
                     </Show>
-                    <div class="row" style="gap: 4px">
+                    <div class="studio-col-fmt-grid">
                       <select
                         class="input compact"
-                        style="flex: 1"
                         title="Value format"
                         value={col().format}
                         onChange={(e) =>
@@ -513,7 +562,6 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                       </select>
                       <select
                         class="input compact"
-                        style="width: 72px"
                         title="Alignment"
                         value={col().align}
                         onChange={(e) =>
@@ -528,7 +576,6 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                       </select>
                       <select
                         class="input compact"
-                        style="flex: 1"
                         title="Footer summary"
                         value={col().summary}
                         onChange={(e) =>

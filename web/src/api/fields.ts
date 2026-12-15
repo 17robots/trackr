@@ -712,39 +712,91 @@ export function isComputedField(field: FormField): boolean {
   return formulaExprOf(field) !== null || rollupSpecOf(field) !== null;
 }
 
-interface DateRangeValue {
+export interface DateRangeValue {
   start: string;
   end: string;
+  startTime?: string;
+  endTime?: string;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_TIME_RE = /^\d{2}:\d{2}$/;
 
-/** Parse a single ISO date ("2026-12-10") or date range ("2026-12-10 -> 2026-12-14"). */
+/**
+ * Parse a single ISO date ("2026-12-10"), date+time ("2026-12-10T09:00"),
+ * or date/time range ("2026-12-10T09:00 -> 2026-12-14T17:30").
+ */
 export function parseDateRange(raw: unknown): DateRangeValue | null {
   if (raw === undefined || raw === null) return null;
   const s = String(raw).trim();
   if (!s) return null;
   const rangeMatch = s.match(
-    /^(\d{4}-\d{2}-\d{2})(?:\s*(?:->|→|\.\.|\/)\s*(\d{4}-\d{2}-\d{2}))?/,
+    /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2})?)?(?:\s*(?:->|→|\.\.|\/)\s*(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2})?)?)?/,
   );
   if (!rangeMatch) return null;
   const start = rangeMatch[1];
-  const end = rangeMatch[2] && rangeMatch[2] >= start ? rangeMatch[2] : "";
-  return { start, end };
+  const startTime = rangeMatch[2] || "";
+  const rawEnd = rangeMatch[3] || "";
+  const rawEndTime = rangeMatch[4] || "";
+  let end = "";
+  let endTime = "";
+  if (rawEnd) {
+    if (rawEnd > start) {
+      end = rawEnd;
+      endTime = rawEndTime;
+    } else if (rawEnd === start && rawEndTime && (!startTime || rawEndTime > startTime)) {
+      end = rawEnd;
+      endTime = rawEndTime;
+    }
+  }
+  return {
+    start,
+    end,
+    ...(startTime ? { startTime } : {}),
+    ...(endTime ? { endTime } : {}),
+  };
 }
 
-/** Serialize start + optional end date back into a property string. */
-export function formatDateRangeValue(start: string, end?: string): string {
+/** Serialize start + optional end date and optional HH:MM times back into a property string. */
+export function formatDateRangeValue(
+  start: string,
+  end?: string,
+  startTime?: string,
+  endTime?: string,
+): string {
   const s = (start || "").trim();
   if (!ISO_DATE_RE.test(s)) return "";
+  const st = (startTime || "").trim();
+  const validSt = ISO_TIME_RE.test(st) ? st : "";
+  const startPart = validSt ? `${s}T${validSt}` : s;
+
   const e = (end || "").trim();
-  if (!e || !ISO_DATE_RE.test(e) || e <= s) return s;
-  return `${s} -> ${e}`;
+  const et = (endTime || "").trim();
+  const validEt = ISO_TIME_RE.test(et) ? et : "";
+
+  if (e && ISO_DATE_RE.test(e)) {
+    if (e > s) {
+      return `${startPart} -> ${validEt ? `${e}T${validEt}` : e}`;
+    }
+    if (e === s && validEt && (!validSt || validEt > validSt)) {
+      return `${startPart} -> ${e}T${validEt}`;
+    }
+  } else if (!e && validEt && (!validSt || validEt > validSt)) {
+    // Same-day end time without repeating an explicit end date
+    return `${startPart} -> ${s}T${validEt}`;
+  }
+  return startPart;
 }
 
 /** Pretty display string for table cells, chips, and badges. */
 export function formatDateRangeDisplay(raw: unknown): string {
   const parsed = parseDateRange(raw);
   if (!parsed) return raw !== undefined && raw !== null ? String(raw) : "";
-  return parsed.end ? `${parsed.start} → ${parsed.end}` : parsed.start;
+  const startLabel = parsed.startTime ? `${parsed.start} ${parsed.startTime}` : parsed.start;
+  if (!parsed.end) return startLabel;
+  if (parsed.end === parsed.start && parsed.endTime) {
+    return `${startLabel} → ${parsed.endTime}`;
+  }
+  const endLabel = parsed.endTime ? `${parsed.end} ${parsed.endTime}` : parsed.end;
+  return `${startLabel} → ${endLabel}`;
 }

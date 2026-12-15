@@ -296,7 +296,9 @@ function cleanFloat(n: number): number {
 function splitDateRangeRaw(raw: FormulaVal): [string, string] | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim();
-  const m = s.match(/^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)\s*(?:\.\.|->|—|–|to)\s*(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)$/i);
+  const m = s.match(
+    /^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)\s*(?:\.\.|->|→|—|–|to)\s*(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)$/i,
+  );
   if (!m) return null;
   return [m[1].trim(), m[2].trim()];
 }
@@ -347,6 +349,9 @@ function diffInUnit(a: FormulaVal, b: FormulaVal | undefined, unit: string): num
       bMs = parseDateTimeMs(range[0]);
       aMs = parseDateTimeMs(range[1]);
       if (aMs !== null && bMs !== null) daysDiff = (aMs - bMs) / 86400000;
+    } else if (parseDateTimeMs(a) !== null) {
+      // A single date (no end date/time) represents a 1-day event.
+      daysDiff = 1;
     } else {
       const n = toNumber(a);
       if (Number.isFinite(n)) daysDiff = n;

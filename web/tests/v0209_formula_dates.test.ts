@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { evaluateExpr, formatFieldRef, readNodeField, type ExprEnv } from "../src/formulas";
-import type { TrackrNode } from "../src/api";
+import {
+  formatDateRangeDisplay,
+  formatDateRangeValue,
+  parseDateRange,
+  type TrackrNode,
+} from "../src/api";
 
 function mkNode(props: Record<string, string | number | boolean>): TrackrNode {
   return {
@@ -74,5 +79,41 @@ describe("v0.20.9 formula date math & multi-word field references", () => {
     expect(formatFieldRef("Hours")).toBe("Hours");
     expect(formatFieldRef("start_date")).toBe("start_date");
     expect(formatFieldRef("End Date")).toBe("[End Date]");
+  });
+
+  it("supports optional times in date/range fields and factors time into days() and hours()", () => {
+    // Round-trip serialization & display
+    const sameDay = formatDateRangeValue("2026-12-15", "2026-12-15", "09:00", "17:30");
+    expect(sameDay).toBe("2026-12-15T09:00 -> 2026-12-15T17:30");
+    expect(parseDateRange(sameDay)).toEqual({
+      start: "2026-12-15",
+      end: "2026-12-15",
+      startTime: "09:00",
+      endTime: "17:30",
+    });
+    expect(formatDateRangeDisplay(sameDay)).toBe("2026-12-15 09:00 → 17:30");
+
+    const multiDay = formatDateRangeValue("2026-12-10", "2026-12-12", "09:00", "21:00");
+    expect(multiDay).toBe("2026-12-10T09:00 -> 2026-12-12T21:00");
+    expect(formatDateRangeDisplay(multiDay)).toBe("2026-12-10 09:00 → 2026-12-12 21:00");
+
+    const singleWithTime = formatDateRangeValue("2026-12-15", "", "09:00");
+    expect(singleWithTime).toBe("2026-12-15T09:00");
+    expect(formatDateRangeDisplay(singleWithTime)).toBe("2026-12-15 09:00");
+
+    // Formula evaluation with time-aware ranges & single-day dates
+    const node = mkNode({
+      SingleDay: "2026-12-15",
+      SameDayShift: sameDay,
+      MultiDayTrip: multiDay,
+      Rate: 100,
+    });
+    const env = envFor(node);
+
+    expect(evaluateExpr("days(SingleDay)", env)).toEqual({ ok: true, value: 1 });
+    expect(evaluateExpr("days(MultiDayTrip)", env)).toEqual({ ok: true, value: 2.5 });
+    expect(evaluateExpr("hours(SameDayShift)", env)).toEqual({ ok: true, value: 8.5 });
+    expect(evaluateExpr("round(days(SameDayShift) * 24, 2)", env)).toEqual({ ok: true, value: 8.5 });
+    expect(evaluateExpr("days(MultiDayTrip) * Rate * 2", env)).toEqual({ ok: true, value: 500 });
   });
 });
