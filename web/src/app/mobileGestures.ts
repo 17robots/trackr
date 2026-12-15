@@ -33,8 +33,8 @@ export function computeRubberBandPull(rawDy: number, maxPull = 112): number {
 /** Decide whether a sheet drag should dismiss based on distance or flick velocity. */
 export function shouldDismissSheet(dy: number, velocityPxPerMs: number, sheetHeight: number): boolean {
   if (dy <= 0) return false;
-  const threshold = Math.min(110, Math.max(68, sheetHeight * 0.24));
-  return dy >= threshold || (dy > 32 && velocityPxPerMs >= 0.52);
+  const threshold = Math.min(84, Math.max(56, sheetHeight * 0.16));
+  return dy >= threshold || (dy > 28 && velocityPxPerMs >= 0.35);
 }
 
 /** Decide whether a sidebar drawer drag should settle open or closed. */
@@ -69,16 +69,31 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
   let lastY = 0;
   let lastTime = 0;
   let velocityY = 0;
+  let peakDownVelocity = 0;
   let dragging = false;
   let lockedOut = false;
+  let suppressGhostClicksUntil = 0;
+  let internalDismissing = false;
 
   const resetStyles = (sheet: HTMLElement, backdrop: HTMLElement | null) => {
     sheet.style.transition = "";
     sheet.style.transform = "";
+    sheet.style.pointerEvents = "";
+    delete sheet.dataset.dismissing;
     sheet.classList.remove("sheet-dragging");
     if (backdrop) {
       backdrop.style.transition = "";
       backdrop.style.opacity = "";
+      backdrop.style.pointerEvents = "";
+    }
+  };
+
+  const runInternal = (fn: () => void) => {
+    internalDismissing = true;
+    try {
+      fn();
+    } finally {
+      internalDismissing = false;
     }
   };
 
@@ -92,30 +107,49 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     document.documentElement.classList.remove("mobile-editing-open");
     const tryFallbackClose = () => {
       if (!sheet.isConnected) return;
-      const closeBtn = sheet.querySelector(
-        ".qc-close-btn, .studio-mobile-close-btn, .modal-head .icon-btn, button[aria-label='Close'], button[title*='Close']",
-      ) as HTMLElement | null;
-      if (closeBtn) {
-        closeBtn.click();
-        return;
-      }
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      runInternal(() => {
+        const closeBtn = sheet.querySelector(
+          ".qc-close-btn, .studio-mobile-close-btn, .modal-head .icon-btn, button[aria-label='Close'], button[title*='Close']",
+        ) as HTMLElement | null;
+        if (closeBtn) {
+          closeBtn.click();
+          return;
+        }
+        // Popovers without a backdrop sibling close on outside pointerdown or Escape.
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      // Only restore visibility if a modal intentionally stayed mounted (e.g. unsaved-changes confirm).
+      window.setTimeout(() => {
+        if (sheet.isConnected) resetStyles(sheet, backdrop);
+      }, 120);
     };
 
     // Prefer clicking the backdrop (closest parent or preceding sibling) so the
-    // component's exact onClose handler runs cleanly; fall back to close button / Escape.
+    // component's exact onClose handler runs cleanly; fall back to close button / pointerdown / Escape.
     if (backdrop && backdrop.isConnected) {
-      backdrop.click();
+      runInternal(() => backdrop.click());
       window.requestAnimationFrame(tryFallbackClose);
       return;
     }
     const prev = sheet.previousElementSibling;
     if (prev instanceof HTMLElement && prev.matches(SHEET_BACKDROP_SELECTOR)) {
-      prev.click();
+      runInternal(() => prev.click());
       window.requestAnimationFrame(tryFallbackClose);
       return;
     }
     tryFallbackClose();
+  };
+
+  // Swallow stray mobile ghost clicks right after a swipe-down dismiss so lifting the
+  // finger cannot accidentally re-tap the collection card underneath and reopen the peek!
+  const onCaptureClick = (e: MouseEvent) => {
+    if (internalDismissing) return;
+    if (performance.now() < suppressGhostClicksUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
   };
 
   const onTouchStart = (e: TouchEvent) => {
@@ -135,7 +169,7 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     backdropTapTarget = null;
 
     const sheet = target.closest(MOBILE_SHEET_SELECTOR) as HTMLElement | null;
-    if (!sheet || sheet.classList.contains("studio-modal")) return;
+    if (!sheet || sheet.classList.contains("studio-modal") || sheet.dataset.dismissing === "1") return;
     // Don't hijack drag gestures inside inputs/sliders or code editors
     if (target.closest('input[type="range"], .cm-content')) return;
 
@@ -170,6 +204,7 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     lastY = t.clientY;
     lastTime = performance.now();
     velocityY = 0;
+    peakDownVelocity = 0;
     dragging = false;
     lockedOut = false;
   };
@@ -210,7 +245,15 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
       e.preventDefault();
       const now = performance.now();
       const dt = Math.max(1, now - lastTime);
-      velocityY = (t.clientY - lastY) / dt;
+      const instVy = (t.clientY - lastY) / dt;
+      // Smooth velocity + retain recent downward flick peak so lifting the thumb
+      // off the screen (0px or -1px last sample) doesn't zero out a clear downward swipe.
+      velocityY = velocityY * 0.45 + instVy * 0.55;
+      if (instVy > 0) {
+        peakDownVelocity = Math.max(peakDownVelocity * 0.85, instVy);
+      } else if (t.clientY < lastY - 4) {
+        peakDownVelocity *= 0.4;
+      }
       lastY = t.clientY;
       lastTime = now;
 
@@ -229,7 +272,7 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     const backdrop = activeBackdrop;
     const wasDragging = dragging;
     const dy = Math.max(0, lastY - startY);
-    const vy = velocityY;
+    const vy = Math.max(velocityY, peakDownVelocity);
     activeSheet = null;
     activeBackdrop = null;
     dragging = false;
@@ -243,16 +286,21 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
       if (active instanceof HTMLElement && sheet.contains(active)) {
         active.blur();
       }
-      sheet.style.transition = "transform 180ms cubic-bezier(0.32, 0.72, 0, 1)";
+      sheet.dataset.dismissing = "1";
+      sheet.style.pointerEvents = "none";
+      sheet.style.transition = "transform 165ms cubic-bezier(0.32, 0.72, 0, 1)";
       sheet.style.transform = `translate3d(0, ${Math.round(h + 24)}px, 0)`;
       if (backdrop) {
-        backdrop.style.transition = "opacity 160ms ease-out";
+        backdrop.style.pointerEvents = "none";
+        backdrop.style.transition = "opacity 150ms ease-out";
         backdrop.style.opacity = "0";
       }
+      // Block any ghost click on underlying cards while the sheet slides out and unmounts.
+      suppressGhostClicksUntil = performance.now() + 450;
+      // Keep the sheet off-screen while dismissSheet unmounts it (never resetStyles before unmount!).
       window.setTimeout(() => {
-        resetStyles(sheet, backdrop);
         dismissSheet(sheet, backdrop);
-      }, 170);
+      }, 160);
     } else {
       sheet.style.transition = "transform 220ms cubic-bezier(0.32, 0.72, 0, 1)";
       sheet.style.transform = "translate3d(0, 0, 0)";
@@ -293,12 +341,14 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
   document.addEventListener("touchmove", onTouchMove, { passive: false });
   document.addEventListener("touchend", onTouchEnd, { passive: true });
   document.addEventListener("touchcancel", onTouchCancel, { passive: true });
+  document.addEventListener("click", onCaptureClick, true);
 
   return () => {
     document.removeEventListener("touchstart", onTouchStart);
     document.removeEventListener("touchmove", onTouchMove);
     document.removeEventListener("touchend", onTouchEnd);
     document.removeEventListener("touchcancel", onTouchCancel);
+    document.removeEventListener("click", onCaptureClick, true);
   };
 }
 

@@ -864,6 +864,36 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         `Mobile Quick Capture close checks failed: ${JSON.stringify(qcRes)}`,
       );
 
+      // 1b. Open a card peek window on mobile -> swipe down on the peek tray -> verify it stays closed and doesn't reopen!
+      const peekSwipeRes = (await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const row = document.querySelector('.base-wrap tbody tr td');
+        if (!row) return { step: 'no-row' };
+        row.click();
+        for (let i = 0; i < 30 && !document.querySelector('.peek-panel'); i++) await sleep(60);
+        const panel = document.querySelector('.peek-panel');
+        if (!panel) return { step: 'no-peek' };
+        const rect = panel.getBoundingClientRect();
+        const mkTouch = (y) => new Touch({ identifier: 1, target: panel, clientX: rect.left + 80, clientY: y, pageX: rect.left + 80, pageY: y });
+        const startY = rect.top + 16;
+        panel.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [mkTouch(startY)], changedTouches: [mkTouch(startY)] }));
+        await sleep(20);
+        panel.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(startY + 45)], changedTouches: [mkTouch(startY + 45)] }));
+        await sleep(20);
+        panel.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(startY + 95)], changedTouches: [mkTouch(startY + 95)] }));
+        await sleep(20);
+        // Simulate thumb-lift jitter (0px delta on last touchmove)
+        panel.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(startY + 95)], changedTouches: [mkTouch(startY + 95)] }));
+        panel.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: [mkTouch(startY + 95)] }));
+        await sleep(320);
+        const stillOpen = Boolean(document.querySelector('.peek-panel'));
+        return { step: 'done', stillOpen };
+      })()`)) as { step: string; stillOpen?: boolean };
+      assert(
+        peekSwipeRes.step === "done" && !peekSwipeRes.stillOpen,
+        `Swiping down on mobile card peek should dismiss and stay closed: ${JSON.stringify(peekSwipeRes)}`,
+      );
+
       // 2. Open Page Settings -> Reports -> + Quick report -> walk all 3 steps -> Save Report
       const qrRes = (await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
