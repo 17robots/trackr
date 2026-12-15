@@ -44,11 +44,10 @@ extern fn web_view_set_background_color "webkit_web_view_set_background_color"(v
 extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
 extern fn web_context_set_cache_model "webkit_web_context_set_cache_model"(ctx: rawptr, model: c.int)
 extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"(ctx: rawptr) rawptr
-extern fn web_context_get_website_data_manager "webkit_web_context_get_website_data_manager"(ctx: rawptr) rawptr
 extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() rawptr
 extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
 extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
-extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(mgr: rawptr, settings: rawptr)
+extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(settings: rawptr)
 extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: c.string, storage: c.int)
 extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
 extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
@@ -108,19 +107,19 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   window_set_default_size(window, 1280, 820)
   // Tune WebKitGTK memory model for a single local SPA and persist session
   // cookies to SQLite across desktop app restarts.
+  // Note: webkit_website_data_manager_set_memory_pressure_settings is a static
+  // 1-arg function that must be called BEFORE the default WebContext/DataManager
+  // is instantiated.
+  mps := memory_pressure_settings_new()
+  if mps != nil {
+    memory_pressure_settings_set_memory_limit(mps, 384)
+    website_data_manager_set_memory_pressure_settings(mps)
+    memory_pressure_settings_free(mps)
+  }
   ctx := web_context_get_default()
   if ctx != nil {
     // 0 == WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER (avoids multi-tab browser RAM bloat)
     web_context_set_cache_model(ctx, 0)
-    wdm := web_context_get_website_data_manager(ctx)
-    if wdm != nil {
-      mps := memory_pressure_settings_new()
-      if mps != nil {
-        memory_pressure_settings_set_memory_limit(mps, 384)
-        website_data_manager_set_memory_pressure_settings(wdm, mps)
-        memory_pressure_settings_free(mps)
-      }
-    }
     cookie_path := platform_cookie_path(arena)
     if cookie_path.len > 0 {
       cm := web_context_get_cookie_manager(ctx)
