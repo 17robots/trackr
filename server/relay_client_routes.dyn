@@ -104,6 +104,114 @@ fn download_missing_encrypted_blobs(
   }
 }
 
+fn record_relay_sync_err(arena: *mem.Arena, app: *ServerApp, pulled: i64, msg: str) str {
+  sync.lock(&app.lock)
+  _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
+  sync.unlock(&app.lock)
+  return msg
+}
+
+fn relay_hydrate_snapshot(arena: *mem.Arena, app: *ServerApp, cfg: *const core.RelaySyncConfig, keys: *const core.VaultKeys, pulled: *i64) str {
+  if pulled.* != 0 { return "" }
+  snap_path := strings.format(arena, "/relay/v1/vaults/{}/snapshot", cfg.vault_uid)
+  sresp := relay_http_call(arena, cfg.relay_url, cfg.token, "GET", snap_path, "application/json", "") catch {
+    return ""
+  }
+  if sresp.status != 200 || sresp.body.len == 0 { return "" }
+  sdoc := json.parse_borrowed_bytes(arena, sresp.body) catch &json.Nil
+  snap_seq := json.get<i64>(sdoc, "through_seq") catch 0
+  snap_dev := json.get<i64>(sdoc, "device_id") catch 0
+  snap_env := json.get<str>(sdoc, "envelope_b64") catch ""
+  if snap_env.len == 0 || snap_dev <= 0 { return "" }
+  plain_snap := core.open_envelope_b64(arena, keys, cfg.vault_uid, snap_dev, snap_env) catch {
+    return record_relay_sync_err(arena, app, pulled.*, "snapshot decryption failed (wrong passphrase or corrupted snapshot)")
+  }
+  sync.lock(&app.lock)
+  _ = core.relay_apply_remote_batch(arena, app.engine, snap_dev, plain_snap) catch {
+    sync.unlock(&app.lock)
+    return "failed to apply encrypted checkpoint snapshot"
+  }
+  sync.unlock(&app.lock)
+  if snap_seq > pulled.* { pulled.* = snap_seq }
+  return ""
+}
+
+fn relay_pull_deltas(arena: *mem.Arena, app: *ServerApp, cfg: *const core.RelaySyncConfig, keys: *const core.VaultKeys, pulled: *i64) str {
+  for _ in 0..20 {
+    pull_path := strings.format(arena, "/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled.*)
+    resp := relay_http_call(arena, cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
+      return record_relay_sync_err(arena, app, pulled.*, strings.format(arena, "relay unreachable ({})", err))
+    }
+    if resp.status != 200 {
+      return record_relay_sync_err(arena, app, pulled.*, relay_err_msg(arena, "pull failed", &resp))
+    }
+    doc := json.parse_borrowed_bytes(arena, resp.body) catch &json.Nil
+    deltas := json.object_get(doc, "deltas")
+    count := json.count(deltas)
+    if count == 0 { break }
+    for i in 0..count {
+      d := json.at(deltas, i)
+      seq := json.get<i64>(d, "seq") catch 0
+      sender_dev := json.get<i64>(d, "device_id") catch 0
+      env_b64 := json.get<str>(d, "envelope_b64") catch ""
+      if sender_dev != cfg.device_id && env_b64.len > 0 {
+        plain := core.open_envelope_b64(arena, keys, cfg.vault_uid, sender_dev, env_b64) catch {
+          return record_relay_sync_err(arena, app, pulled.*, "decryption failed (wrong passphrase or corrupted delta)")
+        }
+        sync.lock(&app.lock)
+        _ = core.relay_apply_remote_batch(arena, app.engine, sender_dev, plain) catch {
+          sync.unlock(&app.lock)
+          return "failed to apply remote delta"
+        }
+        sync.unlock(&app.lock)
+      }
+      if seq > pulled.* { pulled.* = seq }
+    }
+    if count < 50 { break }
+  }
+  return ""
+}
+
+fn relay_push_pending(arena: *mem.Arena, app: *ServerApp, cfg: *const core.RelaySyncConfig, keys: *const core.VaultKeys, pulled: *i64) str {
+  batch: core.RelayPushPayload
+  blob_hashes: []str
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    batch = core.relay_take_push_batch(arena, app.engine, 250) catch { break core.RelayPushPayload{} }
+    if batch.count > 0 {
+      blob_hashes = core.pending_blob_hashes(arena, app.engine)
+    }
+  }
+  if batch.count == 0 { return "" }
+
+  upload_encrypted_blobs_for(arena, app, cfg, keys, blob_hashes) catch {
+    return record_relay_sync_err(arena, app, pulled.*, "encrypted blob upload failed")
+  }
+  env_b64 := core.seal_envelope_b64(arena, keys, cfg.vault_uid, cfg.device_id, batch.json) catch {
+    return "encryption failed"
+  }
+  w := json.writer(mem.push_bytes(arena, env_b64.len + 128))
+  json.object_begin(&w)
+  json.field(&w, "device_id", cfg.device_id)
+  json.field(&w, "envelope_b64", env_b64)
+  json.object_end(&w)
+  push_path := strings.format(arena, "/relay/v1/vaults/{}/deltas", cfg.vault_uid)
+  resp := relay_http_call(arena, cfg.relay_url, cfg.token, "POST", push_path, "application/json", json.finish(&w) catch "{}") catch err {
+    return record_relay_sync_err(arena, app, pulled.*, strings.format(arena, "relay push failed ({})", err))
+  }
+  if resp.status != 200 {
+    return record_relay_sync_err(arena, app, pulled.*, relay_err_msg(arena, "push failed", &resp))
+  }
+  pdoc := json.parse_borrowed_bytes(arena, resp.body) catch &json.Nil
+  pushed_seq := json.get<i64>(pdoc, "seq") catch 0
+  if pushed_seq > pulled.* { pulled.* = pushed_seq }
+  sync.lock(&app.lock)
+  _ = core.relay_ack_push(arena, app.engine, batch.max_log_seq, batch.last_event) catch {}
+  sync.unlock(&app.lock)
+  return ""
+}
+
 // Runs one full zero-knowledge pull + blob fetch + encrypted push round.
 // Safe to call from both automation_worker and POST /api/v1/relay/sync.
 pub fn run_relay_sync_round(arena: *mem.Arena, app: *ServerApp) str {
@@ -120,10 +228,7 @@ pub fn run_relay_sync_round(arena: *mem.Arena, app: *ServerApp) str {
     app.relay_state = 1
   }
   keys := core.vault_keys_from_master_hex(arena, cfg.master_key_hex, cfg.salt_hex) catch {
-    sync.lock(&app.lock)
-    _ = core.update_relay_sync_progress(arena, app.engine, cfg.pulled_seq, 0, "invalid local encryption key") catch {}
-    sync.unlock(&app.lock)
-    return "invalid local encryption key"
+    return record_relay_sync_err(arena, app, cfg.pulled_seq, "invalid local encryption key")
   }
 
   pulled := cfg.pulled_seq
@@ -139,11 +244,7 @@ pub fn run_relay_sync_round(arena: *mem.Arena, app: *ServerApp) str {
   }
   head_path := strings.format(arena, "/relay/v1/vaults/{}/head", cfg.vault_uid)
   head_resp := relay_http_call(arena, cfg.relay_url, cfg.token, "GET", head_path, "application/json", "") catch err {
-    msg := strings.format(arena, "relay unreachable ({})", err)
-    sync.lock(&app.lock)
-    _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-    sync.unlock(&app.lock)
-    return msg
+    return record_relay_sync_err(arena, app, pulled, strings.format(arena, "relay unreachable ({})", err))
   }
   if head_resp.status == 200 {
     hdoc := json.parse_borrowed_bytes(arena, head_resp.body) catch &json.Nil
@@ -161,135 +262,20 @@ pub fn run_relay_sync_round(arena: *mem.Arena, app: *ServerApp) str {
     }
   }
 
-  // 0. If this device is fresh (pulled == 0), hydrate from the compacted
-  //    encrypted checkpoint snapshot first if one exists!
-  if pulled == 0 {
-    snap_path := strings.format(arena, "/relay/v1/vaults/{}/snapshot", cfg.vault_uid)
-    sresp := relay_http_call(arena, cfg.relay_url, cfg.token, "GET", snap_path, "application/json", "") catch {
-      break http.ClientResponse{}
-    }
-    if sresp.status == 200 && sresp.body.len > 0 {
-      sdoc := json.parse_borrowed_bytes(arena, sresp.body) catch &json.Nil
-      snap_seq := json.get<i64>(sdoc, "through_seq") catch 0
-      snap_dev := json.get<i64>(sdoc, "device_id") catch 0
-      snap_env := json.get<str>(sdoc, "envelope_b64") catch ""
-      if snap_env.len > 0 && snap_dev > 0 {
-        plain_snap := core.open_envelope_b64(arena, &keys, cfg.vault_uid, snap_dev, snap_env) catch {
-          msg := "snapshot decryption failed (wrong passphrase or corrupted snapshot)"
-          sync.lock(&app.lock)
-          _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-          sync.unlock(&app.lock)
-          return msg
-        }
-        sync.lock(&app.lock)
-        _ = core.relay_apply_remote_batch(arena, app.engine, snap_dev, plain_snap) catch {
-          sync.unlock(&app.lock)
-          return "failed to apply encrypted checkpoint snapshot"
-        }
-        sync.unlock(&app.lock)
-        if snap_seq > pulled { pulled = snap_seq }
-      }
-    }
-  }
+  // 0. Hydrate from compacted encrypted checkpoint snapshot if fresh.
+  snap_err := relay_hydrate_snapshot(arena, app, &cfg, &keys, &pulled)
+  if snap_err.len > 0 { return snap_err }
 
-  // 1. Pull newer encrypted deltas from Relay (loop up to 20 pages per round).
-  for _ in 0..20 {
-    pull_path := strings.format(arena, "/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled)
-    resp := relay_http_call(arena, cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
-      msg := strings.format(arena, "relay unreachable ({})", err)
-      sync.lock(&app.lock)
-      _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-      sync.unlock(&app.lock)
-      return msg
-    }
-    if resp.status != 200 {
-      msg := relay_err_msg(arena, "pull failed", &resp)
-      sync.lock(&app.lock)
-      _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-      sync.unlock(&app.lock)
-      return msg
-    }
-    doc := json.parse_borrowed_bytes(arena, resp.body) catch &json.Nil
-    deltas := json.object_get(doc, "deltas")
-    count := json.count(deltas)
-    if count == 0 { break }
-    for i in 0..count {
-      d := json.at(deltas, i)
-      seq := json.get<i64>(d, "seq") catch 0
-      sender_dev := json.get<i64>(d, "device_id") catch 0
-      env_b64 := json.get<str>(d, "envelope_b64") catch ""
-      if sender_dev != cfg.device_id && env_b64.len > 0 {
-        plain := core.open_envelope_b64(arena, &keys, cfg.vault_uid, sender_dev, env_b64) catch {
-          msg := "decryption failed (wrong passphrase or corrupted delta)"
-          sync.lock(&app.lock)
-          _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-          sync.unlock(&app.lock)
-          return msg
-        }
-        sync.lock(&app.lock)
-        _ = core.relay_apply_remote_batch(arena, app.engine, sender_dev, plain) catch {
-          sync.unlock(&app.lock)
-          return "failed to apply remote delta"
-        }
-        sync.unlock(&app.lock)
-      }
-      if seq > pulled { pulled = seq }
-    }
-    if count < 50 { break }
-  }
+  // 1. Pull newer encrypted deltas from Relay.
+  pull_err := relay_pull_deltas(arena, app, &cfg, &keys, &pulled)
+  if pull_err.len > 0 { return pull_err }
 
   // 2. Fetch any missing encrypted attachments referenced by pulled rows.
   download_missing_encrypted_blobs(arena, app, &cfg, &keys)
 
   // 3. Push local pending changes (encrypted) + any referenced blobs.
-  batch: core.RelayPushPayload
-  blob_hashes: []str
-  {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    batch = core.relay_take_push_batch(arena, app.engine, 250) catch { break core.RelayPushPayload{} }
-    if batch.count > 0 {
-      blob_hashes = core.pending_blob_hashes(arena, app.engine)
-    }
-  }
-  if batch.count > 0 {
-    upload_encrypted_blobs_for(arena, app, &cfg, &keys, blob_hashes) catch {
-      msg := "encrypted blob upload failed"
-      sync.lock(&app.lock)
-      _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-      sync.unlock(&app.lock)
-      return msg
-    }
-    env_b64 := core.seal_envelope_b64(arena, &keys, cfg.vault_uid, cfg.device_id, batch.json) catch {
-      return "encryption failed"
-    }
-    w := json.writer(mem.push_bytes(arena, env_b64.len + 128))
-    json.object_begin(&w)
-    json.field(&w, "device_id", cfg.device_id)
-    json.field(&w, "envelope_b64", env_b64)
-    json.object_end(&w)
-    push_path := strings.format(arena, "/relay/v1/vaults/{}/deltas", cfg.vault_uid)
-    resp := relay_http_call(arena, cfg.relay_url, cfg.token, "POST", push_path, "application/json", json.finish(&w) catch "{}") catch err {
-      msg := strings.format(arena, "relay push failed ({})", err)
-      sync.lock(&app.lock)
-      _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-      sync.unlock(&app.lock)
-      return msg
-    }
-    if resp.status != 200 {
-      msg := relay_err_msg(arena, "push failed", &resp)
-      sync.lock(&app.lock)
-      _ = core.update_relay_sync_progress(arena, app.engine, pulled, 0, msg) catch {}
-      sync.unlock(&app.lock)
-      return msg
-    }
-    pdoc := json.parse_borrowed_bytes(arena, resp.body) catch &json.Nil
-    pushed_seq := json.get<i64>(pdoc, "seq") catch 0
-    if pushed_seq > pulled { pulled = pushed_seq }
-    sync.lock(&app.lock)
-    _ = core.relay_ack_push(arena, app.engine, batch.max_log_seq, batch.last_event) catch {}
-    sync.unlock(&app.lock)
-  }
+  push_err := relay_push_pending(arena, app, &cfg, &keys, &pulled)
+  if push_err.len > 0 { return push_err }
 
   now := time.realtime_now().seconds
   sync.lock(&app.lock)
@@ -327,106 +313,82 @@ fn handle_vault_relay_status(res: *http.Response, req: *const http.Request, app:
   try send_json(res, 200, write_relay_status_json(arena, app))
 }
 
-fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
-  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
-  relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
-  email := strings.trim(json.get<str>(doc, "email") catch "")
-  pw := json.get<str>(doc, "password") catch ""
-  passphrase := json.get<str>(doc, "passphrase") catch ""
-  vault_uid_in := strings.trim(json.get<str>(doc, "vault_uid") catch "")
-  device_name := strings.trim(json.get<str>(doc, "device_name") catch "")
-  mode := strings.trim(json.get<str>(doc, "mode") catch "create")
-  want_register := json.get<bool>(doc, "register") catch false
+fn handle_vault_relay_join(
+  res: *http.Response,
+  arena: *mem.Arena,
+  app: *ServerApp,
+  relay_url: str,
+  token: str,
+  passphrase: str,
+  vault_uid_in: str,
+  device_name: str,
+) !io.IoErr {
+  if vault_uid_in.len == 0 {
+    try send_json(res, 400, encode_error(arena, "vault_uid is required to join an existing encrypted vault"))
+    return
+  }
+  jpath := strings.format(arena, "/relay/v1/vaults/{}/devices", vault_uid_in)
+  jw := json.writer(mem.push_bytes(arena, 128 + device_name.len * 2))
+  json.object_begin(&jw)
+  if device_name.len > 0 { json.field(&jw, "device_name", device_name) }
+  json.object_end(&jw)
+  jresp := relay_http_call(arena, relay_url, token, "POST", jpath, "application/json", json.finish(&jw) catch "{}") catch err {
+    try send_json(res, 502, encode_error(arena, strings.format(arena, "relay join failed ({})", err)))
+    return
+  }
+  if jresp.status != 200 {
+    try send_json(res, 400, encode_error(arena, relay_err_msg(arena, "could not join vault", &jresp)))
+    return
+  }
+  jdoc := json.parse_borrowed_bytes(arena, jresp.body) catch &json.Nil
+  dev_id := json.get<i64>(jdoc, "device_id") catch 0
+  salt_hex := json.get<str>(jdoc, "salt_hex") catch ""
+  key_check := json.get<str>(jdoc, "key_check_hex") catch ""
+  keys := core.derive_vault_keys(arena, passphrase, salt_hex) catch {
+    try send_json(res, 400, encode_error(arena, "failed to derive vault encryption key"))
+    return
+  }
+  if !core.verify_key_check(&keys, key_check) {
+    try send_json(res, 403, encode_error(arena, "wrong sync passphrase for this encrypted vault"))
+    return
+  }
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    core.configure_relay_sync(arena, app.engine, core.RelaySyncConfig{
+      enabled: 1,
+      relay_url: relay_url,
+      token: token,
+      vault_uid: vault_uid_in,
+      device_id: dev_id,
+      salt_hex: salt_hex,
+      key_check_hex: key_check,
+      master_key_hex: core.master_key_hex(arena, &keys),
+      pulled_seq: 0,
+    }) catch {
+      try send_json(res, 500, encode_error(arena, "failed to save local relay sync config"))
+      return
+    }
+    app.relay_state = 0
+  }
+  err_msg := run_relay_sync_round(arena, app)
+  if err_msg.len > 0 {
+    try send_json(res, 502, encode_error(arena, err_msg))
+    return
+  }
+  try send_json(res, 200, write_relay_status_json(arena, app))
+}
 
-  if relay_url.len == 0 || email.len == 0 || pw.len == 0 || passphrase.len == 0 {
-    try send_json(res, 400, encode_error(arena, "relay_url, email, password, and sync passphrase are required"))
-    return
-  }
-
-  // 1. Authenticate (or register) on the Relay server.
-  auth_w := json.writer(mem.push_bytes(arena, email.len * 2 + pw.len * 2 + 128))
-  json.object_begin(&auth_w)
-  json.field(&auth_w, "email", email)
-  json.field(&auth_w, "password", pw)
-  json.object_end(&auth_w)
-  auth_path: str = "/relay/v1/accounts/login"
-  if want_register { auth_path = "/relay/v1/accounts/register" }
-  auth_resp := relay_http_call(arena, relay_url, "", "POST", auth_path, "application/json", json.finish(&auth_w) catch "{}") catch err {
-    try send_json(res, 502, encode_error(arena, strings.format(arena, "could not reach relay ({})", err)))
-    return
-  }
-  if auth_resp.status != 200 && auth_resp.status != 201 {
-    try send_json(res, 401, encode_error(arena, relay_err_msg(arena, "relay auth failed", &auth_resp)))
-    return
-  }
-  auth_doc := json.parse_borrowed_bytes(arena, auth_resp.body) catch &json.Nil
-  token := strings.trim(json.get<str>(auth_doc, "token") catch "")
-  if token.len == 0 {
-    try send_json(res, 502, encode_error(arena, "relay returned empty session token"))
-    return
-  }
-
-  if mode == "join" {
-    if vault_uid_in.len == 0 {
-      try send_json(res, 400, encode_error(arena, "vault_uid is required to join an existing encrypted vault"))
-      return
-    }
-    jpath := strings.format(arena, "/relay/v1/vaults/{}/devices", vault_uid_in)
-    jw := json.writer(mem.push_bytes(arena, 128 + device_name.len * 2))
-    json.object_begin(&jw)
-    if device_name.len > 0 { json.field(&jw, "device_name", device_name) }
-    json.object_end(&jw)
-    jresp := relay_http_call(arena, relay_url, token, "POST", jpath, "application/json", json.finish(&jw) catch "{}") catch err {
-      try send_json(res, 502, encode_error(arena, strings.format(arena, "relay join failed ({})", err)))
-      return
-    }
-    if jresp.status != 200 {
-      try send_json(res, 400, encode_error(arena, relay_err_msg(arena, "could not join vault", &jresp)))
-      return
-    }
-    jdoc := json.parse_borrowed_bytes(arena, jresp.body) catch &json.Nil
-    dev_id := json.get<i64>(jdoc, "device_id") catch 0
-    salt_hex := json.get<str>(jdoc, "salt_hex") catch ""
-    key_check := json.get<str>(jdoc, "key_check_hex") catch ""
-    keys := core.derive_vault_keys(arena, passphrase, salt_hex) catch {
-      try send_json(res, 400, encode_error(arena, "failed to derive vault encryption key"))
-      return
-    }
-    if !core.verify_key_check(&keys, key_check) {
-      try send_json(res, 403, encode_error(arena, "wrong sync passphrase for this encrypted vault"))
-      return
-    }
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      core.configure_relay_sync(arena, app.engine, core.RelaySyncConfig{
-        enabled: 1,
-        relay_url: relay_url,
-        token: token,
-        vault_uid: vault_uid_in,
-        device_id: dev_id,
-        salt_hex: salt_hex,
-        key_check_hex: key_check,
-        master_key_hex: core.master_key_hex(arena, &keys),
-        pulled_seq: 0,
-      }) catch {
-        try send_json(res, 500, encode_error(arena, "failed to save local relay sync config"))
-        return
-      }
-      app.relay_state = 0
-    }
-    err_msg := run_relay_sync_round(arena, app)
-    if err_msg.len > 0 {
-      try send_json(res, 502, encode_error(arena, err_msg))
-      return
-    }
-    try send_json(res, 200, write_relay_status_json(arena, app))
-    return
-  }
-
-  // Mode: "create" — generate fresh uid + salt + E2EE keys, encrypt vault name,
-  // create Relay vault, and upload encrypted seed!
+fn handle_vault_relay_create(
+  res: *http.Response,
+  arena: *mem.Arena,
+  app: *ServerApp,
+  relay_url: str,
+  token: str,
+  passphrase: str,
+  vault_uid_in: str,
+  device_name: str,
+) !io.IoErr {
   uid_gen := vault_uid_in
   if uid_gen.len == 0 {
     uid_gen = core.generate_vault_uid(arena) catch {
@@ -540,6 +502,53 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
   }
 
   try send_json(res, 200, write_relay_status_json(arena, app))
+}
+
+fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := evented.arena(res)
+  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
+  email := strings.trim(json.get<str>(doc, "email") catch "")
+  pw := json.get<str>(doc, "password") catch ""
+  passphrase := json.get<str>(doc, "passphrase") catch ""
+  vault_uid_in := strings.trim(json.get<str>(doc, "vault_uid") catch "")
+  device_name := strings.trim(json.get<str>(doc, "device_name") catch "")
+  mode := strings.trim(json.get<str>(doc, "mode") catch "create")
+  want_register := json.get<bool>(doc, "register") catch false
+
+  if relay_url.len == 0 || email.len == 0 || pw.len == 0 || passphrase.len == 0 {
+    try send_json(res, 400, encode_error(arena, "relay_url, email, password, and sync passphrase are required"))
+    return
+  }
+
+  // 1. Authenticate (or register) on the Relay server.
+  auth_w := json.writer(mem.push_bytes(arena, email.len * 2 + pw.len * 2 + 128))
+  json.object_begin(&auth_w)
+  json.field(&auth_w, "email", email)
+  json.field(&auth_w, "password", pw)
+  json.object_end(&auth_w)
+  auth_path: str = "/relay/v1/accounts/login"
+  if want_register { auth_path = "/relay/v1/accounts/register" }
+  auth_resp := relay_http_call(arena, relay_url, "", "POST", auth_path, "application/json", json.finish(&auth_w) catch "{}") catch err {
+    try send_json(res, 502, encode_error(arena, strings.format(arena, "could not reach relay ({})", err)))
+    return
+  }
+  if auth_resp.status != 200 && auth_resp.status != 201 {
+    try send_json(res, 401, encode_error(arena, relay_err_msg(arena, "relay auth failed", &auth_resp)))
+    return
+  }
+  auth_doc := json.parse_borrowed_bytes(arena, auth_resp.body) catch &json.Nil
+  token := strings.trim(json.get<str>(auth_doc, "token") catch "")
+  if token.len == 0 {
+    try send_json(res, 502, encode_error(arena, "relay returned empty session token"))
+    return
+  }
+
+  if mode == "join" {
+    try handle_vault_relay_join(res, arena, app, relay_url, token, passphrase, vault_uid_in, device_name)
+    return
+  }
+  try handle_vault_relay_create(res, arena, app, relay_url, token, passphrase, vault_uid_in, device_name)
 }
 
 fn handle_vault_relay_sync_now(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

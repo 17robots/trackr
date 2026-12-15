@@ -3,7 +3,6 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
@@ -14,9 +13,9 @@ import {
   type NotionColor,
   type TrackrNode,
 } from "./api";
-import { extractChronicleExcerpt } from "./chronicleEngine";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { buildCollectionGraph } from "./collectionViewsEngine";
-import { isTypingTarget } from "./shortcuts";
+import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
 
 export interface GraphViewProps {
   nodes: TrackrNode[];
@@ -175,12 +174,7 @@ export function GraphView(props: GraphViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    setSelectedId(null);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setSelectedId(null));
   }
 
   createEffect(
@@ -191,18 +185,11 @@ export function GraphView(props: GraphViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onFocusItem = (ev: Event) => {
-      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
-      if (typeof nodeId === "number") setSelectedId(nodeId);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onFocusItem: (nodeId) => setSelectedId(nodeId),
+    onKeyDown: (e) => {
       const list = graph().nodes;
       const low = e.key.toLowerCase();
       if (e.key === "ArrowRight" || low === "l") {
@@ -246,13 +233,7 @@ export function GraphView(props: GraphViewProps) {
           props.onOpenNode(cur.node);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
-    };
+    },
   });
 
   return (
@@ -455,7 +436,7 @@ export function GraphView(props: GraphViewProps) {
                     </For>
                   </div>
                 </Show>
-                <Show when={extractChronicleExcerpt(sn().node)}>
+                <Show when={extractPlainMarkdownExcerpt(sn().node.body_md, 96)}>
                   {(ex) => <p class="atlas-spotlight-excerpt">{ex()}</p>}
                 </Show>
                 <div class="atlas-spotlight-foot">

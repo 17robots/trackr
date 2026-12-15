@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import type { PropValue, TrackrNode } from "./api";
+import { leaveCollectionEdge } from "./collection/viewKeys";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, isoDate } from "./dates";
 
@@ -55,12 +56,7 @@ export function TrackerView(props: TrackerViewProps) {
 
   // Hand j/k past the ends to the page around the collection, as tables do.
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    setFocusedRowIdx(-1);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setFocusedRowIdx(-1));
   }
 
   // Escape out of the collection drops this view's cursor, as tables drop their row.

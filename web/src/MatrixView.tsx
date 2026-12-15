@@ -3,7 +3,6 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
 } from "solid-js";
 import {
@@ -15,8 +14,8 @@ import {
   type TrackrNode,
 } from "./api";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "./collectionEngine";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { buildMatrixGrid, matrixCellKey } from "./collectionViewsEngine";
-import { isTypingTarget } from "./shortcuts";
 
 export interface MatrixViewProps {
   nodes: TrackrNode[];
@@ -100,12 +99,7 @@ export function MatrixView(props: MatrixViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    setFocusedCell(null);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setFocusedCell(null));
   }
 
   createEffect(
@@ -116,14 +110,10 @@ export function MatrixView(props: MatrixViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onKeyDown: (e) => {
       const g = grid();
       const rows = g.rowKeys.length;
       const cols = g.colKeys.length;
@@ -160,9 +150,7 @@ export function MatrixView(props: MatrixViewProps) {
           props.onOpenNode(cell.items[0]);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    },
   });
 
   return (

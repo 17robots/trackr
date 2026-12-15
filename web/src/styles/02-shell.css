@@ -76,6 +76,8 @@
   font: inherit;
   font-size: var(--fs-sm);
   transition: background 110ms ease, color 110ms ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
 }
 
 .tree-item:hover {

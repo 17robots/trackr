@@ -341,7 +341,6 @@
   .tree-item,
   .ws-tab,
   .list-row,
-  .card-item,
   .popover-item,
   .tab-switcher-row {
     -webkit-tap-highlight-color: transparent;
@@ -370,7 +369,6 @@
 
   .tree-item:active,
   .list-row:active,
-  .card-item:active,
   .popover-item:active,
   .tab-switcher-row:active,
   .calendar-mobile-agenda-item:active {
@@ -850,7 +848,6 @@
     padding-bottom: 0;
   }
 
-  .collection-host,
   .base-body {
     padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
   }
@@ -1419,7 +1416,6 @@
     box-shadow: 2px 0 6px rgba(0, 0, 0, 0.22), inset -1px 0 0 var(--border);
   }
 
-  .col-resize-handle,
   .th-resize-handle {
     display: none !important;
   }

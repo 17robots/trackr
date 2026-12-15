@@ -3,13 +3,12 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
 import { type PropValue, type TrackrNode } from "./api";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { buildTreeHierarchy } from "./collectionViewsEngine";
-import { isTypingTarget } from "./shortcuts";
 
 export interface TreeViewProps {
   nodes: TrackrNode[];
@@ -87,12 +86,7 @@ export function TreeView(props: TreeViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    setFocusedId(null);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setFocusedId(null));
   }
 
   createEffect(
@@ -103,18 +97,11 @@ export function TreeView(props: TreeViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onFocusItem = (ev: Event) => {
-      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
-      if (typeof nodeId === "number") focusRow(nodeId);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onFocusItem: (nodeId) => focusRow(nodeId),
+    onKeyDown: (e) => {
       const list = rows();
       const low = e.key.toLowerCase();
       if (e.key === "ArrowDown" || low === "j") {
@@ -174,13 +161,7 @@ export function TreeView(props: TreeViewProps) {
           props.onDeleteNode(cur.node);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
-    };
+    },
   });
 
   const shownCols = () => props.visibleCols.filter((c) => c !== props.parentField).slice(0, 4);

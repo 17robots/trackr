@@ -28,6 +28,7 @@ import {
   parseWikilinkRef,
   slugifyHeading,
   toggleCalloutFoldLine,
+  toggleMarkdownTaskLine,
 } from "./markdownHelpers";
 import {
   createEditorAutocomplete,
@@ -1268,12 +1269,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   );
 
   function toggleTaskCheckboxInPreview(lineIdx: number) {
-    const lines = props.value.split(/\r?\n/);
-    if (lineIdx < 0 || lineIdx >= lines.length) return;
-    lines[lineIdx] = lines[lineIdx].replace(/\[([ xX])\]/, (_, c: string) =>
-      c.toLowerCase() === "x" ? "[ ]" : "[x]",
-    );
-    const next = lines.join("\n");
+    const next = toggleMarkdownTaskLine(props.value, lineIdx);
+    if (next === props.value) return;
     lastEmittedValue = next;
     props.onChange(next);
     props.onSave(next);

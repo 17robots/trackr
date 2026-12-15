@@ -3,15 +3,14 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
 import { type TrackrNode } from "./api";
-import { extractChronicleExcerpt } from "./chronicleEngine";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { resolveLightboxMedia } from "./collectionViewsEngine";
+import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
 import { COVER_GRADIENTS } from "./pageCovers";
-import { isTypingTarget } from "./shortcuts";
 
 export interface LightboxViewProps {
   nodes: TrackrNode[];
@@ -71,11 +70,7 @@ export function LightboxView(props: LightboxViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown);
   }
 
   createEffect(
@@ -86,18 +81,11 @@ export function LightboxView(props: LightboxViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onFocusItem = (ev: Event) => {
-      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
-      if (typeof nodeId === "number") setSelectedId(nodeId);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onFocusItem: (nodeId) => setSelectedId(nodeId),
+    onKeyDown: (e) => {
       const low = e.key.toLowerCase();
       if (e.key === "ArrowRight" || low === "l") {
         e.preventDefault();
@@ -130,13 +118,7 @@ export function LightboxView(props: LightboxViewProps) {
           props.onDeleteNode(cur.node);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
-    };
+    },
   });
 
   return (
@@ -162,7 +144,7 @@ export function LightboxView(props: LightboxViewProps) {
                 fallback={
                   <div class="lb-fallback-card">
                     <div class="lb-fallback-title">{item().node.title || "Untitled"}</div>
-                    <Show when={extractChronicleExcerpt(item().node)}>
+                    <Show when={extractPlainMarkdownExcerpt(item().node.body_md, 160)}>
                       {(ex) => <p class="lb-fallback-excerpt">{ex()}</p>}
                     </Show>
                   </div>

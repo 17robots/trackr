@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { getNodeTitleSet, isTemplateNode, type TrackrNode } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
@@ -102,7 +103,7 @@ export function WikilinkInput(props: {
   value: string;
   allNodes?: TrackrNode[];
   class?: string;
-  style?: Record<string, string> | string;
+  style?: JSX.CSSProperties | string;
   placeholder?: string;
   autoFocus?: boolean;
   selectOnFocus?: boolean;
@@ -233,7 +234,7 @@ export function WikilinkInput(props: {
           inputEl = el;
         }}
         class={props.class ?? "inline-cell-input"}
-        style={props.style as any}
+        style={props.style}
         type="text"
         value={draft()}
         placeholder={props.placeholder}

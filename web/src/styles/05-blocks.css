@@ -553,38 +553,6 @@
   color: var(--text);
 }
 
-.doc-embedded-node-md {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--text);
-}
-
-.doc-embedded-md-line {
-  word-wrap: break-word;
-}
-
-.doc-embedded-node-editor {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13.5px;
-  line-height: 1.6;
-  padding: 10px 12px;
-  resize: vertical;
-  outline: none;
-}
-
-.doc-embedded-node-editor:focus {
-  border-color: var(--accent);
-}
-
 .doc-embedded-diagram-wrap {
   position: relative;
   height: 460px;

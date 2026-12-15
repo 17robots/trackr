@@ -2,13 +2,13 @@ import {
   createEffect,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
 import { type PropValue, type TrackrNode } from "./api";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { MarkdownPreview } from "./editor/ReadingView";
-import { isTypingTarget } from "./shortcuts";
+import { toggleMarkdownTaskLine } from "./markdownHelpers";
 
 export interface FeedViewProps {
   nodes: TrackrNode[];
@@ -28,17 +28,6 @@ export interface FeedViewProps {
   onDeleteNode?: (node: TrackrNode) => void;
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
-}
-
-function toggleTaskAt(md: string, lineIdx: number): string {
-  const lines = md.split("\n");
-  if (lineIdx < 0 || lineIdx >= lines.length) return md;
-  const line = lines[lineIdx];
-  if (/^\s*[-*+]\s+\[[ xX]\]/.test(line)) {
-    lines[lineIdx] = line.replace(/\[([ xX])\]/, (_, ch) => (ch === " " ? "[x]" : "[ ]"));
-    return lines.join("\n");
-  }
-  return md;
 }
 
 export function FeedView(props: FeedViewProps) {
@@ -66,12 +55,7 @@ export function FeedView(props: FeedViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    setFocusedId(null);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setFocusedId(null));
   }
 
   createEffect(
@@ -82,18 +66,11 @@ export function FeedView(props: FeedViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onFocusItem = (ev: Event) => {
-      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
-      if (typeof nodeId === "number") focusEntry(nodeId);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onFocusItem: (nodeId) => focusEntry(nodeId),
+    onKeyDown: (e) => {
       const list = props.nodes;
       const low = e.key.toLowerCase();
       if (e.key === "ArrowDown" || low === "j") {
@@ -142,13 +119,7 @@ export function FeedView(props: FeedViewProps) {
           props.onDeleteNode(cur);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
-    };
+    },
   });
 
   async function submitQuick(ev: SubmitEvent) {
@@ -259,7 +230,7 @@ export function FeedView(props: FeedViewProps) {
                         onOpenLightbox={() => {}}
                         onToggleTask={(lineIdx) => {
                           if (!props.onUpdateBody) return;
-                          const next = toggleTaskAt(n.body_md || "", lineIdx);
+                          const next = toggleMarkdownTaskLine(n.body_md || "", lineIdx);
                           if (next !== n.body_md) props.onUpdateBody(n, next);
                         }}
                         onToggleCalloutFold={() => {}}

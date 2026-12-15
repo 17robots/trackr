@@ -3,14 +3,13 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
 import { type PropValue, type TrackrNode } from "./api";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { buildYearHeatmap } from "./collectionViewsEngine";
 import { todayIso } from "./dates";
-import { isTypingTarget } from "./shortcuts";
 
 export interface HeatmapViewProps {
   nodes: TrackrNode[];
@@ -65,11 +64,7 @@ export function HeatmapView(props: HeatmapViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown);
   }
 
   createEffect(
@@ -80,14 +75,10 @@ export function HeatmapView(props: HeatmapViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onKeyDown: (e) => {
       const low = e.key.toLowerCase();
       if (e.key === "ArrowRight" || low === "l") {
         e.preventDefault();
@@ -119,9 +110,7 @@ export function HeatmapView(props: HeatmapViewProps) {
           props.onOpenNode(cur.items[0]);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    },
   });
 
   async function submitDayQuickAdd(ev: SubmitEvent, iso: string) {

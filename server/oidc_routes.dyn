@@ -367,6 +367,115 @@ fn fetch_userinfo_body(arena: *mem.Arena, url: str, access_token: str) []const u
   return ui_reply.body
 }
 
+struct OAuthExchangeResult {
+  claims: OAuthClaims,
+  err_msg: str,
+}
+
+struct OAuthLoginResult {
+  user_id: i64,
+  token: str,
+  err_msg: str,
+}
+
+fn exchange_oauth_claims(arena: *mem.Arena, prov: core.AuthProvider, code: str, pending: PendingOAuthState) OAuthExchangeResult {
+  form := strings.format(
+    arena,
+    "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+    url_encode_component(arena, code),
+    url_encode_component(arena, pending.redirect_uri),
+    url_encode_component(arena, prov.client_id),
+    url_encode_component(arena, pending.verifier),
+  )
+  if prov.client_secret.len > 0 {
+    form = strings.format(arena, "{}&client_secret={}", form, url_encode_component(arena, prov.client_secret))
+  }
+  tok_hdrs: [2]http.Header = [
+    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    http.Header{ name: "Accept", value: "application/json" },
+  ]
+  tok_reply := http.client_request(arena, prov.token_url, "POST", tok_hdrs[..], form) catch {
+    return OAuthExchangeResult{ err_msg: "Could not reach sign-in provider token endpoint." }
+  }
+  if tok_reply.status < 200 || tok_reply.status >= 300 {
+    return OAuthExchangeResult{ err_msg: "Sign-in provider rejected the authorization code." }
+  }
+  tok_doc := json.parse_borrowed_bytes(arena, tok_reply.body) catch &json.Nil
+  access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
+  id_token := strings.trim(json.get<str>(tok_doc, "id_token") catch "")
+
+  claims := OAuthClaims{}
+  if prov.userinfo_url.len > 0 && access_token.len > 0 {
+    ui_body := fetch_userinfo_body(arena, prov.userinfo_url, access_token)
+    if ui_body.len > 0 {
+      ui_doc := json.parse_borrowed_bytes(arena, ui_body) catch &json.Nil
+      claims.subject = strings.trim(json.get<str>(ui_doc, "sub") catch "")
+      claims.email = strings.trim(json.get<str>(ui_doc, "email") catch "")
+      claims.preferred_username = strings.trim(json.get<str>(ui_doc, "preferred_username") catch "")
+      claims.display_name = strings.trim(json.get<str>(ui_doc, "name") catch "")
+    }
+  }
+  if claims.subject.len == 0 && id_token.len > 0 {
+    jwt_claims := parse_jwt_payload_claims(arena, id_token)
+    if claims.subject.len == 0 { claims.subject = jwt_claims.subject }
+    if claims.email.len == 0 { claims.email = jwt_claims.email }
+    if claims.preferred_username.len == 0 { claims.preferred_username = jwt_claims.preferred_username }
+    if claims.display_name.len == 0 { claims.display_name = jwt_claims.display_name }
+  }
+  if claims.subject.len == 0 {
+    return OAuthExchangeResult{ err_msg: "Sign-in provider did not return a user identifier." }
+  }
+  return OAuthExchangeResult{ claims: claims }
+}
+
+fn complete_oauth_login(
+  arena: *mem.Arena,
+  req: *const http.Request,
+  prov: core.AuthProvider,
+  provider_id: str,
+  pending: PendingOAuthState,
+  claims: OAuthClaims,
+) OAuthLoginResult {
+  out := OAuthLoginResult{}
+  sync.lock(&accounts_lock)
+  defer sync.unlock(&accounts_lock)
+
+  user := core.find_user_by_identity(arena, accounts, prov.id, claims.subject) catch { break core.User{} }
+  if user.id == 0 {
+    allow_open := allow_signup_flag || core.open_signup_enabled(arena, accounts)
+    has_inv := pending.invite.len > 0
+    inv := core.Invite{}
+    if has_inv {
+      inv = core.find_active_invite(arena, accounts, pending.invite) catch { break core.Invite{} }
+    }
+    if !allow_open && inv.code.len == 0 {
+      out.err_msg = "No account on this server is linked to that login yet. Sign in with your password to link it, or use an invite link."
+      return out
+    }
+    can_create := inv.can_create_vaults != 0
+    pref := claims.preferred_username
+    if pref.len == 0 { pref = claims.display_name }
+    user = core.create_external_user(arena, accounts, pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
+      out.err_msg = "Could not create account from external sign-in."
+      return out
+    }
+    if user.id > 0 && inv.code.len > 0 {
+      _ = core.consume_invite(arena, accounts, inv.code) catch { break core.Invite{} }
+      if inv.vault.len > 0 && inv.role.len > 0 {
+        core.set_member(arena, accounts, inv.vault, user.id, inv.role) catch {}
+      }
+    }
+  }
+  if user.id > 0 {
+    out.user_id = user.id
+    out.token = core.start_session(arena, accounts, user.id) catch ""
+    if out.token.len > 0 {
+      core.record_audit(arena, accounts, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", request_client_ip(req))
+    }
+  }
+  return out
+}
+
 fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *mem.Arena, provider_id: str) !io.IoErr {
   code_buf := mem.push_bytes(arena, 1024)
   state_buf := mem.push_bytes(arena, 128)
@@ -397,56 +506,12 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *
   }
   prov = resolve_oidc_endpoints(arena, prov)
 
-  // Exchange authorization code for tokens.
-  form := strings.format(
-    arena,
-    "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
-    url_encode_component(arena, code),
-    url_encode_component(arena, pending.redirect_uri),
-    url_encode_component(arena, prov.client_id),
-    url_encode_component(arena, pending.verifier),
-  )
-  if prov.client_secret.len > 0 {
-    form = strings.format(arena, "{}&client_secret={}", form, url_encode_component(arena, prov.client_secret))
-  }
-  tok_hdrs: [2]http.Header = [
-    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
-    http.Header{ name: "Accept", value: "application/json" },
-  ]
-  tok_reply := http.client_request(arena, prov.token_url, "POST", tok_hdrs[..], form) catch {
-    try redirect_auth_error(res, arena, pending.return_to, "Could not reach sign-in provider token endpoint.")
+  exch := exchange_oauth_claims(arena, prov, code, pending)
+  if exch.err_msg.len > 0 {
+    try redirect_auth_error(res, arena, pending.return_to, exch.err_msg)
     return
   }
-  if tok_reply.status < 200 || tok_reply.status >= 300 {
-    try redirect_auth_error(res, arena, pending.return_to, "Sign-in provider rejected the authorization code.")
-    return
-  }
-  tok_doc := json.parse_borrowed_bytes(arena, tok_reply.body) catch &json.Nil
-  access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
-  id_token := strings.trim(json.get<str>(tok_doc, "id_token") catch "")
-
-  claims := OAuthClaims{}
-  if prov.userinfo_url.len > 0 && access_token.len > 0 {
-    ui_body := fetch_userinfo_body(arena, prov.userinfo_url, access_token)
-    if ui_body.len > 0 {
-      ui_doc := json.parse_borrowed_bytes(arena, ui_body) catch &json.Nil
-      claims.subject = strings.trim(json.get<str>(ui_doc, "sub") catch "")
-      claims.email = strings.trim(json.get<str>(ui_doc, "email") catch "")
-      claims.preferred_username = strings.trim(json.get<str>(ui_doc, "preferred_username") catch "")
-      claims.display_name = strings.trim(json.get<str>(ui_doc, "name") catch "")
-    }
-  }
-  if claims.subject.len == 0 && id_token.len > 0 {
-    jwt_claims := parse_jwt_payload_claims(arena, id_token)
-    if claims.subject.len == 0 { claims.subject = jwt_claims.subject }
-    if claims.email.len == 0 { claims.email = jwt_claims.email }
-    if claims.preferred_username.len == 0 { claims.preferred_username = jwt_claims.preferred_username }
-    if claims.display_name.len == 0 { claims.display_name = jwt_claims.display_name }
-  }
-  if claims.subject.len == 0 {
-    try redirect_auth_error(res, arena, pending.return_to, "Sign-in provider did not return a user identifier.")
-    return
-  }
+  claims := exch.claims
 
   // Mode 1: Link external identity to an already signed-in user.
   if pending.mode == "link" && pending.user_id > 0 {
@@ -469,47 +534,9 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *
   }
 
   // Mode 2: Sign in existing linked user, OR register via invite / open signup.
-  user: core.User
-  token: str = ""
-  err_msg: str = ""
-  {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
-    user = core.find_user_by_identity(arena, accounts, prov.id, claims.subject) catch { break core.User{} }
-    if user.id == 0 {
-      allow_open := allow_signup_flag || core.open_signup_enabled(arena, accounts)
-      has_inv := pending.invite.len > 0
-      inv := core.Invite{}
-      if has_inv {
-        inv = core.find_active_invite(arena, accounts, pending.invite) catch { break core.Invite{} }
-      }
-      if !allow_open && inv.code.len == 0 {
-        err_msg = "No account on this server is linked to that login yet. Sign in with your password to link it, or use an invite link."
-      } else {
-        can_create := inv.can_create_vaults != 0
-        pref := claims.preferred_username
-        if pref.len == 0 { pref = claims.display_name }
-        user = core.create_external_user(arena, accounts, pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
-          err_msg = "Could not create account from external sign-in."
-          break core.User{}
-        }
-        if user.id > 0 && inv.code.len > 0 {
-          _ = core.consume_invite(arena, accounts, inv.code) catch { break core.Invite{} }
-          if inv.vault.len > 0 && inv.role.len > 0 {
-            core.set_member(arena, accounts, inv.vault, user.id, inv.role) catch {}
-          }
-        }
-      }
-    }
-    if user.id > 0 {
-      token = core.start_session(arena, accounts, user.id) catch ""
-      if token.len > 0 {
-        core.record_audit(arena, accounts, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", request_client_ip(req))
-      }
-    }
-  }
-
-  if err_msg.len > 0 || user.id == 0 || token.len == 0 {
+  login := complete_oauth_login(arena, req, prov, provider_id, pending, claims)
+  if login.err_msg.len > 0 || login.user_id == 0 || login.token.len == 0 {
+    err_msg := login.err_msg
     if err_msg.len == 0 { err_msg = "Could not complete external sign-in." }
     try redirect_auth_error(res, arena, pending.return_to, err_msg)
     return
@@ -520,7 +547,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *
     cbuf: [http.CookieLength]u8
     cookie_val: str = http.set_cookie(cbuf[..], http.Cookie{
       name: SessionCookie,
-      value: token,
+      value: login.token,
       path: "/",
       max_age: 365 * 86400,
       http_only: true,
@@ -529,7 +556,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, arena: *
     try send_oauth_redirect(res, pending.return_to, cookie_val)
     return
   }
-  loc := strings.format(arena, "{}#trackr-token={}", pending.return_to, url_encode_component(arena, token))
+  loc := strings.format(arena, "{}#trackr-token={}", pending.return_to, url_encode_component(arena, login.token))
   try send_oauth_redirect(res, loc, "")
 }
 

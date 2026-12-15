@@ -6,7 +6,6 @@ import { For, Show, createSignal, onSettled } from "solid-js";
 import {
   foreignBearerFor,
   isForeignUrl,
-  oauthStartUrl,
   saveServerToken,
   serverCall,
   type PublicAuthProvider,
@@ -15,7 +14,15 @@ import {
 } from "../servers";
 
 import { TeamsOrgsPanel } from "./TeamsOrgsPanel";
-import { EnterpriseAuditPanel, type EnterpriseLicenseInfo } from "./EnterpriseAuditPanel";
+import { EnterpriseAuditPanel } from "./EnterpriseAuditPanel";
+import { PlansBillingPanel, type PlansPayload } from "./PlansBillingPanel";
+import { ServerVaultsAdminTab, type VaultMemberRow } from "./ServerVaultsAdminTab";
+import {
+  AccountSecurityTab,
+  type LinkedIdentityRow,
+  type ServerApiKeyRow,
+  type ServerSessionRow,
+} from "./AccountSecurityTab";
 
 export type AccountsTab = "vaults" | "users" | "members" | "invites" | "teams" | "plans" | "enterprise" | "account";
 
@@ -34,78 +41,9 @@ interface AdminAuthProvider {
   allow_linking: boolean;
 }
 
-interface LinkedIdentity {
-  id: number;
-  provider: string;
-  email: string;
-  display_name: string;
-  created_at: string;
-}
-
-interface PlanSpec {
-  id: "free" | "pro" | "team" | "enterprise";
-  name: string;
-  tagline: string;
-  monthly_cents: number;
-  per_seat: boolean;
-  max_vaults: number;
-  max_members: number;
-  quota_bytes: number;
-  offbox_backups: boolean;
-  dedicated_option: boolean;
-}
-
-interface AccountPlanInfo {
-  user_id: number;
-  plan: "free" | "pro" | "team" | "enterprise";
-  seats: number;
-  quota_bytes: number;
-  max_vaults: number;
-  max_members: number;
-  billing_email: string;
-  updated_at: string;
-}
-
-interface PlansPayload {
-  enforce_plans: boolean;
-  enforce_plans_forced: boolean;
-  sso_only?: boolean;
-  stripe_billing: boolean;
-  stripe_checkout?: boolean;
-  has_customer_portal?: boolean;
-  email_enabled?: boolean;
-  s3_backups: boolean;
-  vaults_used: number;
-  storage_used_bytes?: number;
-  enterprise_license?: EnterpriseLicenseInfo;
-  account_plan: AccountPlanInfo;
-  plans: PlanSpec[];
-  user_plans?: AccountPlanInfo[];
-}
-
-function formatBytesGiB(bytes: number): string {
-  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(0)} TiB`;
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(0)} GiB`;
-  return `${Math.round(bytes / (1024 * 1024))} MiB`;
-}
-
-function formatPlanPrice(sp: PlanSpec): string {
-  if (sp.id === "enterprise") return "Custom";
-  if (sp.monthly_cents <= 0) return "$0";
-  const dollars = (sp.monthly_cents / 100).toFixed(0);
-  return sp.per_seat ? `$${dollars}/seat/mo` : `$${dollars}/mo`;
-}
-
-interface ServerApiKey {
-  name: string;
-  created_at: string;
-}
-
-interface ServerSession {
-  id: string;
-  created_at: string;
-  current: boolean;
-}
+type LinkedIdentity = LinkedIdentityRow;
+type ServerApiKey = ServerApiKeyRow;
+type ServerSession = ServerSessionRow;
 
 interface SyncedDevice {
   device: number;
@@ -135,11 +73,7 @@ export interface ServerAccountsModalProps {
   onOpenVault?: (vaultUrl: string) => void;
 }
 
-interface Member {
-  user_id: number;
-  username: string;
-  role: string;
-}
+type Member = VaultMemberRow;
 
 const ROLES = ["owner", "editor", "viewer"] as const;
 type UserFlag = "is_admin" | "can_create_vaults" | "mcp_allowed" | "disabled";
@@ -749,218 +683,51 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
         </div>
 
         <Show when={tab() === "vaults" && props.isAdmin}>
-          <div class="admin-toolbar-row">
-            <input
-              class="input compact"
-              placeholder="Filter vaults…"
-              value={vaultSearch()}
-              onInput={(e) => setVaultSearch(e.currentTarget.value)}
-            />
-            <form class="admin-inline-create" onSubmit={createServerVault}>
-              <input
-                class="input compact admin-new-vault-input"
-                placeholder="New vault name…"
-                value={newVaultTitle()}
-                onInput={(e) => setNewVaultTitle(e.currentTarget.value)}
-              />
-              <button type="submit" class="btn compact primary" disabled={!newVaultTitle().trim()}>
-                + New vault
-              </button>
-            </form>
-          </div>
-          <div class="admin-vault-list">
-            <Show
-              when={filteredVaults().length > 0}
-              fallback={<div class="muted" style="font-size: 12.5px; padding: 12px 4px">No vaults found.</div>}
-            >
-              <For each={filteredVaults()}>
-                {(v) => {
-                  const isExpanded = () => expandedVaultName() === v.name;
-                  const isRenaming = () => renamingVaultName() === v.name;
-                  const isConfirmingArchive = () => confirmArchiveVault() === v.name;
-                  const vMembers = () => vaultMembersMap()[v.name] ?? [];
-                  const draft = () => vaultMemberDraft()[v.name] ?? { username: "", role: "editor" };
-                  const setDraft = (patch: Partial<{ username: string; role: string }>) =>
-                    setVaultMemberDraft((prev) => ({
-                      ...prev,
-                      [v.name]: { ...(prev[v.name] ?? { username: "", role: "editor" }), ...patch },
-                    }));
-                  return (
-                    <div class="admin-vault-card" data-admin-vault={v.name}>
-                      <div class="admin-vault-card-head">
-                        <div class="admin-vault-meta">
-                          <Show
-                            when={!isRenaming()}
-                            fallback={
-                              <form
-                                class="row"
-                                style="gap: 6px; align-items: center"
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  submitRenameVault(v.name);
-                                }}
-                              >
-                                <input
-                                  class="input compact"
-                                  value={renameVaultTitle()}
-                                  onInput={(e) => setRenameVaultTitle(e.currentTarget.value)}
-                                  autofocus
-                                />
-                                <button type="submit" class="btn compact primary">Save</button>
-                                <button type="button" class="btn compact" onClick={() => setRenamingVaultName(null)}>Cancel</button>
-                              </form>
-                            }
-                          >
-                            <div class="admin-vault-title-row">
-                              <strong>{v.title}</strong>
-                              <code class="accounts-invite-code">/v/{v.name}</code>
-                              <Show when={v.name === props.vault.name}>
-                                <span class="subtle-tag">Active</span>
-                              </Show>
-                              <Show when={v.role}>
-                                <span class="subtle-tag">{v.role}</span>
-                              </Show>
-                            </div>
-                          </Show>
-                        </div>
-                        <div class="admin-vault-actions">
-                          <Show when={props.onOpenVault && v.name !== props.vault.name}>
-                            <button
-                              type="button"
-                              class="btn compact"
-                              onClick={() => {
-                                props.onClose();
-                                props.onOpenVault?.(`${props.origin}/v/${encodeURIComponent(v.name)}`);
-                              }}
-                            >
-                              Open
-                            </button>
-                          </Show>
-                          <button
-                            type="button"
-                            class={isExpanded() ? "btn compact primary" : "btn compact"}
-                            onClick={() => {
-                              if (isExpanded()) {
-                                setExpandedVaultName(null);
-                              } else {
-                                setExpandedVaultName(v.name);
-                                void loadVaultMembers(v.name);
-                              }
-                            }}
-                          >
-                            Members{vaultMembersMap()[v.name] ? ` (${vMembers().length})` : ""}
-                          </button>
-                          <button
-                            type="button"
-                            class="btn compact"
-                            onClick={() => {
-                              setRenamingVaultName(v.name);
-                              setRenameVaultTitle(v.title);
-                            }}
-                          >
-                            Rename
-                          </button>
-                          <Show
-                            when={isConfirmingArchive()}
-                            fallback={
-                              <button
-                                type="button"
-                                class="btn compact danger-hover"
-                                onClick={() => setConfirmArchiveVault(v.name)}
-                              >
-                                Archive
-                              </button>
-                            }
-                          >
-                            <button
-                              type="button"
-                              class="btn compact danger"
-                              onClick={() => void archiveServerVault(v.name)}
-                            >
-                              Confirm archive
-                            </button>
-                            <button
-                              type="button"
-                              class="btn compact"
-                              onClick={() => setConfirmArchiveVault(null)}
-                            >
-                              Cancel
-                            </button>
-                          </Show>
-                        </div>
-                      </div>
-                      <Show when={isExpanded()}>
-                        <div class="admin-vault-members-box">
-                          <Show
-                            when={vMembers().length > 0}
-                            fallback={<div class="muted" style="font-size: 12px; padding: 4px 0">No explicit members yet (admins always have access).</div>}
-                          >
-                            <div class="admin-vault-member-rows">
-                              <For each={vMembers()}>
-                                {(m) => (
-                                  <div class="admin-vault-member-row">
-                                    <span class="accounts-name">{m.username}</span>
-                                    <div class="row" style="gap: 6px; align-items: center">
-                                      <select
-                                        class="input compact"
-                                        value={m.role}
-                                        onChange={(e) => void putVaultMember(v.name, m.username, e.currentTarget.value)}
-                                      >
-                                        <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
-                                      </select>
-                                      <button
-                                        type="button"
-                                        class="vault-link"
-                                        onClick={() => void removeVaultMember(v.name, m.user_id)}
-                                      >
-                                        Remove
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-                              </For>
-                            </div>
-                          </Show>
-                          <form
-                            class="accounts-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const uname = draft().username.trim();
-                              if (!uname) return;
-                              void putVaultMember(v.name, uname, draft().role).then((ok) => {
-                                if (ok) setDraft({ username: "" });
-                              });
-                            }}
-                          >
-                            <input
-                              class="input compact"
-                              list={`admin-users-dl-${v.name}`}
-                              placeholder="Add username…"
-                              value={draft().username}
-                              onInput={(e) => setDraft({ username: e.currentTarget.value })}
-                            />
-                            <datalist id={`admin-users-dl-${v.name}`}>
-                              <For each={users()}>{(u) => <option value={u.username} />}</For>
-                            </datalist>
-                            <select
-                              class="input compact"
-                              value={draft().role}
-                              onChange={(e) => setDraft({ role: e.currentTarget.value })}
-                            >
-                              <For each={ROLES}>{(r) => <option value={r}>{r}</option>}</For>
-                            </select>
-                            <button type="submit" class="btn compact primary" disabled={!draft().username.trim()}>
-                              Grant access
-                            </button>
-                          </form>
-                        </div>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </Show>
-          </div>
+          <ServerVaultsAdminTab
+            origin={props.origin}
+            activeVaultName={props.vault.name}
+            vaultSearch={vaultSearch()}
+            onChangeVaultSearch={setVaultSearch}
+            newVaultTitle={newVaultTitle()}
+            onChangeNewVaultTitle={setNewVaultTitle}
+            onCreateVault={createServerVault}
+            filteredVaults={filteredVaults()}
+            users={users()}
+            roles={ROLES}
+            expandedVaultName={expandedVaultName()}
+            onToggleExpandVault={(name) => {
+              if (expandedVaultName() === name) {
+                setExpandedVaultName(null);
+              } else {
+                setExpandedVaultName(name);
+                void loadVaultMembers(name);
+              }
+            }}
+            renamingVaultName={renamingVaultName()}
+            renameVaultTitle={renameVaultTitle()}
+            onStartRenameVault={(name, title) => {
+              setRenamingVaultName(name);
+              setRenameVaultTitle(title);
+            }}
+            onChangeRenameVaultTitle={setRenameVaultTitle}
+            onSubmitRenameVault={(name) => void submitRenameVault(name)}
+            onCancelRenameVault={() => setRenamingVaultName(null)}
+            confirmArchiveVault={confirmArchiveVault()}
+            onSetConfirmArchiveVault={setConfirmArchiveVault}
+            onArchiveVault={(name) => void archiveServerVault(name)}
+            vaultMembersMap={vaultMembersMap()}
+            vaultMemberDraft={vaultMemberDraft()}
+            onChangeVaultMemberDraft={(vaultName, patch) =>
+              setVaultMemberDraft((prev) => ({
+                ...prev,
+                [vaultName]: { ...(prev[vaultName] ?? { username: "", role: "editor" }), ...patch },
+              }))
+            }
+            onPutVaultMember={(vaultName, username, role) => putVaultMember(vaultName, username, role)}
+            onRemoveVaultMember={(vaultName, userId) => void removeVaultMember(vaultName, userId)}
+            onOpenVault={props.onOpenVault}
+            onCloseModal={props.onClose}
+          />
         </Show>
 
         <Show when={tab() === "users" && props.isAdmin}>
@@ -1451,254 +1218,34 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
         </Show>
 
         <Show when={tab() === "account"}>
-          <Show when={me()}>
-            {(u) => (
-              <div class="accounts-signup-box">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                  <strong>{u().username}</strong>
-                  <span class="muted" style="font-size: 11.5px">
-                    {[
-                      u().is_admin ? "Admin" : "Member",
-                      u().can_create_vaults ? "Can create vaults" : "",
-                      u().mcp_allowed ? "MCP enabled" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </div>
-              </div>
-            )}
-          </Show>
-
-          <div class="accounts-section-title">Recovery &amp; billing email</div>
-          <form class="accounts-form" onSubmit={saveAccountEmail}>
-            <input
-              class="input compact"
-              type="email"
-              placeholder="you@example.com (for password reset & receipts)"
-              autocomplete="email"
-              value={accountEmailDraft()}
-              onInput={(e) => {
-                setAccountEmailTouched(true);
-                setAccountEmailDraft(e.currentTarget.value);
-              }}
-            />
-            <button type="submit" class="btn compact primary">
-              Save email
-            </button>
-          </form>
-
-          <div class="accounts-section-title" style="margin-top: 14px">Change password</div>
-          <form class="accounts-form accounts-change-password" onSubmit={changeOwnPassword}>
-            <input
-              class="input compact accounts-cur-password"
-              type="password"
-              placeholder="Current password"
-              autocomplete="current-password"
-              value={curPassword()}
-              onInput={(e) => setCurPassword(e.currentTarget.value)}
-            />
-            <input
-              class="input compact accounts-next-password"
-              type="password"
-              placeholder="New password (8+ chars)"
-              autocomplete="new-password"
-              value={nextPassword()}
-              onInput={(e) => setNextPassword(e.currentTarget.value)}
-            />
-            <button type="submit" class="btn compact primary" disabled={!curPassword() || nextPassword().length < 8}>
-              Update password
-            </button>
-          </form>
-          <div class="muted" style="font-size: 11.5px; margin-bottom: 14px">
-            Changing your password signs out all active sessions on this server.
-          </div>
-
-          <Show when={linkedIdentities().length > 0 || publicProviders().some((p) => p.allow_linking)}>
-            <div class="accounts-section-title">Linked Sign-In Methods</div>
-            <Show when={linkedIdentities().length > 0}>
-              <table class="data-table accounts-table" style="margin-bottom: 8px">
-                <thead>
-                  <tr>
-                    <th>Provider</th>
-                    <th>Account</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={linkedIdentities()}>
-                    {(ident) => (
-                      <tr data-linked-provider={ident.provider}>
-                        <td class="accounts-name">{ident.provider}</td>
-                        <td class="muted" style="font-size: 12px">
-                          {ident.email || ident.display_name || "Linked"}
-                        </td>
-                        <td class="accounts-actions">
-                          <button
-                            type="button"
-                            class="vault-link accounts-remove"
-                            onClick={() => void unlinkIdentity(ident.provider)}
-                          >
-                            Unlink
-                          </button>
-                        </td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </Show>
-            <div class="row" style="gap: 6px; margin-bottom: 14px; flex-wrap: wrap">
-              <For each={publicProviders().filter((p) => p.allow_linking && !linkedIdentities().some((i) => i.provider === p.id))}>
-                {(prov) => (
-                  <a
-                    class="btn compact"
-                    style="text-decoration: none"
-                    href={oauthStartUrl(props.origin, prov.id, {
-                      mode: "link",
-                      returnTo: typeof window !== "undefined" ? window.location.pathname : "/",
-                    })}
-                  >
-                    Link {prov.label}
-                  </a>
-                )}
-              </For>
-            </div>
-          </Show>
-
-          <div class="accounts-section-title">MCP &amp; API keys</div>
-          <Show
-            when={me()?.mcp_allowed}
-            fallback={
-              <div class="muted" style="font-size: 12px">
-                API keys for MCP and scripts are disabled on your account. Ask an admin to enable <strong>MCP</strong> under Users.
-              </div>
-            }
-          >
-            <Show when={createdKey()}>
-              {(k) => {
-                const mcpJson = () =>
-                  JSON.stringify(
-                    {
-                      mcpServers: {
-                        trackr: {
-                          command: "trackr",
-                          args: ["mcp", "--url", props.origin, "--token", k().key],
-                        },
-                      },
-                    },
-                    null,
-                    2,
-                  );
-                return (
-                  <div class="accounts-created-key">
-                    <div style="font-size: 11.5px; margin-bottom: 4px">
-                      New key <strong>{k().name}</strong> — copy it now, it won't be shown again:
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-                      <code class="accounts-key-value">{k().key}</code>
-                      <button type="button" class="btn compact primary" onClick={() => copyText(k().key, "API key")}>
-                        Copy key
-                      </button>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        title="Copy ready-to-paste MCP client JSON config for Claude, Cursor, or T3 Code"
-                        onClick={() => copyText(mcpJson(), "MCP JSON config")}
-                      >
-                        Copy MCP JSON
-                      </button>
-                    </div>
-                  </div>
-                );
-              }}
-            </Show>
-
-            <Show
-              when={apiKeys().length > 0}
-              fallback={<div class="muted" style="font-size: 12px; padding: 4px 0">No API keys created yet.</div>}
-            >
-              <table class="data-table accounts-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Created</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={apiKeys()}>
-                    {(k) => (
-                      <tr data-key={k.name}>
-                        <td class="accounts-name">{k.name}</td>
-                        <td class="muted" style="font-size: 11.5px">{k.created_at.slice(0, 10)}</td>
-                        <td class="accounts-actions">
-                          <button type="button" class="vault-link accounts-revoke-key" onClick={() => void revokeKey(k.name)}>
-                            Revoke
-                          </button>
-                        </td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </Show>
-
-            <form class="accounts-form accounts-add-key" onSubmit={createKey}>
-              <input
-                class="input compact accounts-key-name"
-                placeholder="Key name (e.g. laptop-mcp)"
-                value={newKeyName()}
-                onInput={(e) => setNewKeyName(e.currentTarget.value)}
-              />
-              <button type="submit" class="btn compact primary accounts-create-key-btn" disabled={!newKeyName().trim()}>
-                Create key
-              </button>
-            </form>
-          </Show>
-
-          <div class="accounts-section-title" style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between">
-            <span>Active sessions ({sessions().length})</span>
-            <Show when={sessions().length > 1}>
-              <button type="button" class="vault-link accounts-revoke-other-sessions" onClick={() => void revokeOtherSessions()}>
-                Sign out other sessions
-              </button>
-            </Show>
-          </div>
-          <Show
-            when={sessions().length > 0}
-            fallback={<div class="muted" style="font-size: 12px">No active sessions found.</div>}
-          >
-            <table class="data-table accounts-table">
-              <thead>
-                <tr>
-                  <th>Session</th>
-                  <th>Started</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                <For each={sessions()}>
-                  {(s) => (
-                    <tr data-session={s.id}>
-                      <td>
-                        <code class="accounts-invite-code">{s.id}</code>
-                        <Show when={s.current}>
-                          <span class="muted" style="font-size: 11px; margin-left: 6px">This session</span>
-                        </Show>
-                      </td>
-                      <td class="muted" style="font-size: 11.5px">{s.created_at.slice(0, 16).replace("T", " ")}</td>
-                      <td class="accounts-actions">
-                        <button type="button" class="vault-link accounts-revoke-session" onClick={() => void revokeSession(s)}>
-                          {s.current ? "Log out" : "Revoke"}
-                        </button>
-                      </td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
-          </Show>
+          <AccountSecurityTab
+            origin={props.origin}
+            me={me()}
+            accountEmailDraft={accountEmailDraft()}
+            onChangeAccountEmail={(val) => {
+              setAccountEmailTouched(true);
+              setAccountEmailDraft(val);
+            }}
+            onSaveAccountEmail={saveAccountEmail}
+            curPassword={curPassword()}
+            nextPassword={nextPassword()}
+            onChangeCurPassword={setCurPassword}
+            onChangeNextPassword={setNextPassword}
+            onChangeOwnPassword={changeOwnPassword}
+            linkedIdentities={linkedIdentities()}
+            publicProviders={publicProviders()}
+            onUnlinkIdentity={(provider) => void unlinkIdentity(provider)}
+            createdKey={createdKey()}
+            apiKeys={apiKeys()}
+            newKeyName={newKeyName()}
+            onChangeNewKeyName={setNewKeyName}
+            onCreateKey={createKey}
+            onRevokeKey={(name) => void revokeKey(name)}
+            onCopyText={copyText}
+            sessions={sessions()}
+            onRevokeOtherSessions={() => void revokeOtherSessions()}
+            onRevokeSession={(s) => void revokeSession(s)}
+          />
         </Show>
 
         <Show when={tab() === "teams"}>
@@ -1725,203 +1272,20 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
         </Show>
 
         <Show when={tab() === "plans"}>
-          <Show
-            when={plansData()}
-            fallback={<div class="muted" style="padding: 16px; font-size: 13px">Loading plans…</div>}
-          >
-            {(pd) => {
-              const myPlan = () => pd().account_plan;
-              const userPlanById = () => {
-                const m = new Map<number, AccountPlanInfo>();
-                for (const p of pd().user_plans ?? []) m.set(p.user_id, p);
-                return m;
-              };
-              return (
-                <div class="plans-panel">
-                  <div class="plans-summary-bar">
-                    <div>
-                      <div class="plans-current-badge">
-                        Current plan: <strong>{myPlan().plan.toUpperCase()}</strong>
-                        <Show when={myPlan().seats > 1}>
-                          <span> · {myPlan().seats} seats</span>
-                        </Show>
-                      </div>
-                      <div class="muted" style="font-size: 12px; margin-top: 3px">
-                        Vaults owned: <strong>{pd().vaults_used}</strong> /{" "}
-                        {myPlan().max_vaults > 0 ? myPlan().max_vaults : "Unlimited"} · Members/vault:{" "}
-                        {myPlan().max_members > 0 ? myPlan().max_members : "Unlimited"} · Storage:{" "}
-                        <strong>{formatBytesGiB(pd().storage_used_bytes ?? 0)}</strong> /{" "}
-                        {formatBytesGiB(myPlan().quota_bytes)}
-                      </div>
-                      <Show when={myPlan().quota_bytes > 0}>
-                        <div class="storage-bar">
-                          <div
-                            class="storage-bar-fill"
-                            style={`width: ${Math.min(100, Math.round(((pd().storage_used_bytes ?? 0) / myPlan().quota_bytes) * 100))}%`}
-                          />
-                        </div>
-                      </Show>
-                    </div>
-                    <div class="plans-status-pills">
-                      <Show when={pd().has_customer_portal}>
-                        <button
-                          type="button"
-                          class="btn compact primary"
-                          disabled={billingBusy() === "portal"}
-                          onClick={() => void openBillingPortal()}
-                        >
-                          {billingBusy() === "portal" ? "Opening…" : "Manage Billing ↗"}
-                        </button>
-                      </Show>
-                      <span class={pd().enforce_plans ? "plans-pill is-on" : "plans-pill"}>
-                        {pd().enforce_plans ? "Quotas Enforced" : "Self-Host (Unrestricted)"}
-                      </span>
-                      <span class={pd().stripe_billing ? "plans-pill is-on" : "plans-pill"}>
-                        {pd().stripe_billing ? "Stripe Active" : "Stripe Off"}
-                      </span>
-                      <span class={pd().s3_backups ? "plans-pill is-on" : "plans-pill"}>
-                        {pd().s3_backups ? "R2/S3 Backups On" : "Local Backups Only"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div class="plans-tier-grid">
-                    <For each={pd().plans}>
-                      {(sp) => (
-                        <div class={myPlan().plan === sp.id ? "plan-tier-card is-current" : "plan-tier-card"}>
-                          <div class="plan-tier-head">
-                            <strong>{sp.name}</strong>
-                            <span class="plan-tier-price">{formatPlanPrice(sp)}</span>
-                          </div>
-                          <div class="muted" style="font-size: 11.5px; min-height: 30px">{sp.tagline}</div>
-                          <ul class="plan-tier-list">
-                            <li>{sp.max_vaults > 0 ? `Up to ${sp.max_vaults} vaults` : "Unlimited vaults"}</li>
-                            <li>{sp.max_members > 0 ? `Up to ${sp.max_members} members / vault` : "Unlimited team seats"}</li>
-                            <li>{formatBytesGiB(sp.quota_bytes)} storage quota</li>
-                            <li>{sp.offbox_backups ? "Nightly S3 / R2 off-box backups" : "Local daily backups"}</li>
-                            <Show when={sp.dedicated_option}>
-                              <li>Dedicated tenant container &amp; custom domain</li>
-                            </Show>
-                          </ul>
-                          <Show when={sp.id !== myPlan().plan && (sp.id === "pro" || sp.id === "team")}>
-                            <div style="margin-top: 8px">
-                              <button
-                                type="button"
-                                class="btn compact primary"
-                                style="width: 100%; justify-content: center"
-                                disabled={!pd().stripe_checkout || billingBusy() === sp.id}
-                                title={
-                                  pd().stripe_checkout
-                                    ? `Upgrade to ${sp.name} via Stripe Checkout`
-                                    : "Configure TRACKR_STRIPE_SECRET_KEY & price IDs on the server to enable self-serve checkout"
-                                }
-                                onClick={() => void startCheckout(sp.id as "pro" | "team", sp.id === "team" ? 5 : 1)}
-                              >
-                                {billingBusy() === sp.id
-                                  ? "Redirecting…"
-                                  : pd().stripe_checkout
-                                    ? `Upgrade to ${sp.name} →`
-                                    : `${sp.name} (Checkout off)`}
-                              </button>
-                            </div>
-                          </Show>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-
-                  <Show when={props.isAdmin}>
-                    <div class="accounts-section-title" style="margin-top: 14px">
-                      Cloud Host Controls
-                    </div>
-                    <div class="plans-admin-controls">
-                      <label class="accounts-flag-label" style="cursor: pointer">
-                        <input
-                          type="checkbox"
-                          checked={pd().enforce_plans}
-                          disabled={pd().enforce_plans_forced}
-                          onChange={(e) => void toggleEnforcePlans(e.currentTarget.checked)}
-                        />
-                        <span>
-                          Enforce plan vault &amp; member limits (HTTP 402 on over-quota)
-                          <Show when={pd().enforce_plans_forced}>
-                            <span class="muted"> (forced by TRACKR_ENFORCE_PLANS=1)</span>
-                          </Show>
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        disabled={offboxBusy()}
-                        onClick={() => void runOffboxBackup()}
-                      >
-                        {offboxBusy() ? "Uploading…" : "☁ Backup All Vaults to S3/R2"}
-                      </button>
-                    </div>
-
-                    <div class="accounts-section-title" style="margin-top: 14px">
-                      Account Plans &amp; Seats ({users().length})
-                    </div>
-                    <table class="data-table accounts-table">
-                      <thead>
-                        <tr>
-                          <th>User</th>
-                          <th>Plan</th>
-                          <th>Seats</th>
-                          <th>Limits</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={users()}>
-                          {(u) => {
-                            const ap = () => userPlanById().get(u.id);
-                            const curPlan = () => ap()?.plan ?? "free";
-                            const curSeats = () => planSeatDraft()[u.id] ?? String(ap()?.seats ?? 1);
-                            return (
-                              <tr data-plan-user={u.username}>
-                                <td class="accounts-name">{u.username}</td>
-                                <td>
-                                  <select
-                                    class="input compact"
-                                    value={curPlan()}
-                                    onChange={(e) => void assignUserPlan(u.id, e.currentTarget.value, curSeats())}
-                                  >
-                                    <option value="free">Free ($0)</option>
-                                    <option value="pro">Pro ($8/mo)</option>
-                                    <option value="team">Team ($15/seat)</option>
-                                    <option value="enterprise">Enterprise (Custom)</option>
-                                  </select>
-                                </td>
-                                <td>
-                                  <input
-                                    type="number"
-                                    min="1"
-                                    max="500"
-                                    class="input compact"
-                                    style="width: 68px"
-                                    value={curSeats()}
-                                    onInput={(e) =>
-                                      setPlanSeatDraft((prev) => ({ ...prev, [u.id]: e.currentTarget.value }))
-                                    }
-                                    onBlur={() => void assignUserPlan(u.id, curPlan(), curSeats())}
-                                  />
-                                </td>
-                                <td class="muted" style="font-size: 11.5px">
-                                  {(ap()?.max_vaults ?? 2) > 0 ? `${ap()?.max_vaults ?? 2}v` : "∞v"} ·{" "}
-                                  {(ap()?.max_members ?? 3) > 0 ? `${ap()?.max_members ?? 3}m` : "∞m"} ·{" "}
-                                  {formatBytesGiB(ap()?.quota_bytes ?? 524288000)}
-                                </td>
-                              </tr>
-                            );
-                          }}
-                        </For>
-                      </tbody>
-                    </table>
-                  </Show>
-                </div>
-              );
-            }}
-          </Show>
+          <PlansBillingPanel
+            plansData={plansData()}
+            isAdmin={props.isAdmin}
+            users={users()}
+            billingBusy={billingBusy()}
+            offboxBusy={offboxBusy()}
+            planSeatDraft={planSeatDraft()}
+            onOpenBillingPortal={() => void openBillingPortal()}
+            onStartCheckout={(plan, seats) => void startCheckout(plan, seats)}
+            onToggleEnforcePlans={(checked) => void toggleEnforcePlans(checked)}
+            onRunOffboxBackup={() => void runOffboxBackup()}
+            onAssignUserPlan={(uid, plan, seats) => void assignUserPlan(uid, plan, seats)}
+            onChangeSeatDraft={(uid, val) => setPlanSeatDraft((prev) => ({ ...prev, [uid]: val }))}
+          />
         </Show>
 
         {notice() && <div class="accounts-notice muted">{notice()}</div>}

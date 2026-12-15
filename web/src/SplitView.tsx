@@ -3,13 +3,13 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
 import { notionColorForValue, type NotionColor, type PropValue, type TrackrNode } from "./api";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { MarkdownPreview } from "./editor/ReadingView";
-import { isTypingTarget } from "./shortcuts";
+import { toggleMarkdownTaskLine } from "./markdownHelpers";
 
 export interface SplitViewProps {
   nodes: TrackrNode[];
@@ -32,17 +32,6 @@ export interface SplitViewProps {
   onDeleteNode?: (node: TrackrNode) => void;
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
-}
-
-function toggleTaskLineAt(md: string, lineIdx: number): string {
-  const lines = md.split("\n");
-  if (lineIdx < 0 || lineIdx >= lines.length) return md;
-  const line = lines[lineIdx];
-  if (/^\s*[-*+]\s+\[[ xX]\]/.test(line)) {
-    lines[lineIdx] = line.replace(/\[([ xX])\]/, (_, ch) => (ch === " " ? "[x]" : "[ ]"));
-    return lines.join("\n");
-  }
-  return md;
 }
 
 export function SplitView(props: SplitViewProps) {
@@ -115,13 +104,10 @@ export function SplitView(props: SplitViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    flushDraft();
-    setEditingBody(false);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => {
+      flushDraft();
+      setEditingBody(false);
+    });
   }
 
   createEffect(
@@ -133,18 +119,12 @@ export function SplitView(props: SplitViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onFocusItem = (ev: Event) => {
-      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
-      if (typeof nodeId === "number") selectNode(nodeId, false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onFocusItem: (nodeId) => selectNode(nodeId, false),
+    onCleanup: () => flushDraft(),
+    onKeyDown: (e) => {
       const list = props.nodes;
       const low = e.key.toLowerCase();
       if (e.key === "ArrowDown" || low === "j") {
@@ -201,14 +181,7 @@ export function SplitView(props: SplitViewProps) {
           if (next) setSelectedId(next.id);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
-    return () => {
-      flushDraft();
-      window.removeEventListener("keydown", onKey);
-      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
-    };
+    },
   });
 
   async function submitQuick(ev: SubmitEvent) {
@@ -381,7 +354,7 @@ export function SplitView(props: SplitViewProps) {
                       onOpenLightbox={() => {}}
                       onToggleTask={(lineIdx) => {
                         if (!props.onUpdateBody) return;
-                        const next = toggleTaskLineAt(node().body_md || "", lineIdx);
+                        const next = toggleMarkdownTaskLine(node().body_md || "", lineIdx);
                         if (next !== node().body_md) props.onUpdateBody(node(), next);
                       }}
                       onToggleCalloutFold={() => {}}

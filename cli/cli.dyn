@@ -486,6 +486,203 @@ fn cmd_model(arena: *mem.Arena, args: []const str) i32 {
   return 2
 }
 
+fn parse_node_id_arg(rest: []const str) i64 {
+  id_s := flag_value(rest, "--id", "")
+  if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
+    id_s = rest[1]
+  }
+  return parse.value<i64>(id_s) catch 0
+}
+
+fn cmd_node_list(arena: *mem.Arena, eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 {
+  q := core.CollectionQuery{
+    workspace_id: ws.id,
+    scope: .Global,
+    limit: 200,
+  }
+  if has_flag(rest, "--has-children") {
+    q.has_children = orm.some<bool>(true)
+  } else if has_flag(rest, "--no-children") {
+    q.has_children = orm.some<bool>(false)
+  }
+  model_f := flag_value(rest, "--model", "")
+  if model_f.len > 0 { q.model = orm.some<str>(model_f) }
+
+  nodes := core.query_collection(arena, eng, q) catch {
+    console.eprintln("trackr: query failed")
+    return 1
+  }
+  if as_json {
+    console.println("{}", srv.encode_nodes(arena, eng, nodes))
+    return 0
+  }
+  if nodes.len == 0 {
+    console.println("(no nodes)")
+    return 0
+  }
+  for n in nodes {
+    if n.parent_id.valid {
+      console.println("  #{} [{}] {} (parent=#{})", n.id, n.kind, n.title, n.parent_id.value)
+    } else {
+      console.println("  #{} [{}] {}", n.id, n.kind, n.title)
+    }
+  }
+  return 0
+}
+
+fn cmd_node_get(arena: *mem.Arena, eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 {
+  id := parse_node_id_arg(rest)
+  if id <= 0 {
+    console.eprintln("usage: trackr node get [DB] --id ID [--workspace W] [--json]")
+    return 2
+  }
+  node := core.get_node(arena, eng, ws.id, id) catch {
+    console.eprintln("trackr: node #{} not found", id)
+    return 1
+  }
+  if as_json {
+    console.println("{}", srv.encode_node(arena, eng, node))
+    return 0
+  }
+  console.println("#{} [{}] {}", node.id, node.kind, node.title)
+  if node.body_md.len > 0 {
+    console.println("")
+    console.println("{}", node.body_md)
+  }
+  return 0
+}
+
+fn cmd_node_add(arena: *mem.Arena, eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 {
+  title := flag_value(rest, "--title", "")
+  if title.len == 0 {
+    console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|canvas|collection] [--parent ID] [--collection BLOCK_ID] [--template PAGE_ID] [--model NAME] [--prop K=V]")
+    return 2
+  }
+  view_f := flag_value(rest, "--view", "")
+  body_f := flag_value(rest, "--body", "")
+  parent_f := flag_value(rest, "--parent", "")
+  model_f := flag_value(rest, "--model", "")
+  actor_f := flag_value(rest, "--actor", "cli")
+  collection_f := flag_value(rest, "--collection", "")
+  template_f := flag_value(rest, "--template", "")
+
+  parent_id := orm.none<i64>()
+  if parent_f.len > 0 {
+    pid := parse.value<i64>(parent_f) catch 0
+    if pid > 0 { parent_id = orm.some<i64>(pid) }
+  }
+
+  models_arr := array.make_in<str>(arena)
+  if model_f.len > 0 { array.push(&models_arr, model_f) }
+  props := parse_prop_flags(arena, rest)
+
+  made := core.create_page(arena, eng, core.NewPage{
+    workspace_id: ws.id,
+    parent_id: parent_id,
+    title: title,
+    body_md: body_f,
+    view: view_f,
+    models: models_arr.items,
+    props: props,
+    actor: actor_f,
+    collection_block: parse.value<i64>(collection_f) catch 0,
+    template: parse.value<i64>(template_f) catch 0,
+  }) catch {
+    msg := core.last_error(eng)
+    if msg.len > 0 {
+      console.eprintln("trackr: {}", msg)
+    } else {
+      console.eprintln("trackr: failed to create node")
+    }
+    return 1
+  }
+  node := made.node
+  if as_json {
+    console.println("{}", srv.encode_node(arena, eng, node))
+    return 0
+  }
+  console.println("created #{} [{}] \"{}\"", node.id, node.kind, node.title)
+  return 0
+}
+
+fn cmd_node_update(arena: *mem.Arena, eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 {
+  id := parse_node_id_arg(rest)
+  if id <= 0 {
+    console.eprintln("usage: trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V]")
+    return 2
+  }
+  existing := core.get_node(arena, eng, ws.id, id) catch {
+    console.eprintln("trackr: node #{} not found", id)
+    return 1
+  }
+  actor_f := flag_value(rest, "--actor", "cli")
+  upd := core.UpdateNode{
+    workspace_id: ws.id,
+    id: id,
+    actor: actor_f,
+  }
+  title_f := flag_value(rest, "--title", "")
+  if title_f.len > 0 { upd.title = orm.some<str>(title_f) }
+  body_f := flag_value(rest, "--body", "")
+  append_f := flag_value(rest, "--append", "")
+  if body_f.len > 0 {
+    upd.body_md = orm.some<str>(body_f)
+  } else if append_f.len > 0 {
+    if existing.body_md.len > 0 {
+      upd.body_md = orm.some<str>(strings.format(arena, "{}\n\n{}", existing.body_md, append_f))
+    } else {
+      upd.body_md = orm.some<str>(append_f)
+    }
+  }
+  props := parse_prop_flags(arena, rest)
+  for p in props {
+    core.set_prop(arena, eng, ws.id, id, p, actor_f) catch {
+      msg := core.last_error(eng)
+      if msg.len > 0 {
+        console.eprintln("trackr: {}", msg)
+      } else {
+        console.eprintln("trackr: failed to update property {}", p.key)
+      }
+      return 1
+    }
+  }
+  updated := core.update_node(arena, eng, upd) catch {
+    console.eprintln("trackr: failed to update node #{}", id)
+    return 1
+  }
+  if as_json {
+    console.println("{}", srv.encode_node(arena, eng, updated))
+    return 0
+  }
+  console.println("updated #{} [{}] \"{}\"", updated.id, updated.kind, updated.title)
+  return 0
+}
+
+fn cmd_node_delete(arena: *mem.Arena, eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 {
+  id := parse_node_id_arg(rest)
+  if id <= 0 {
+    console.eprintln("usage: trackr node delete [DB] --id ID [--workspace W] [--json]")
+    return 2
+  }
+  actor_f := flag_value(rest, "--actor", "cli")
+  // To Trash, as every delete: Trash in the app deletes for good.
+  ids: [1]i64 = [id]
+  _ = core.get_node(arena, eng, ws.id, id) catch {
+    console.eprintln("trackr: node #{} not found", id)
+    return 1
+  }
+  step := core.trash_items(arena, eng, ws.id, ids[..], [], actor_f) catch {
+    console.eprintln("trackr: failed to move node #{} to Trash", id)
+    return 1
+  }
+  if as_json {
+    console.println("{{\"deleted\":true,\"trashed\":true,\"stamp\":\"{}\"}}", step.stamp)
+    return 0
+  }
+  console.println("moved #{} to Trash", id)
+  return 0
+}
+
 fn cmd_node(arena: *mem.Arena, args: []const str) i32 {
   if args.len < 1 {
     console.eprintln("usage: trackr node <list|get|add|update|delete> ...")
@@ -507,206 +704,11 @@ fn cmd_node(arena: *mem.Arena, args: []const str) i32 {
     return 1
   }
 
-  if sub == "list" {
-    q := core.CollectionQuery{
-      workspace_id: ws.id,
-      scope: .Global,
-      limit: 200,
-    }
-    if has_flag(rest, "--has-children") {
-      q.has_children = orm.some<bool>(true)
-    } else if has_flag(rest, "--no-children") {
-      q.has_children = orm.some<bool>(false)
-    }
-    model_f := flag_value(rest, "--model", "")
-    if model_f.len > 0 { q.model = orm.some<str>(model_f) }
-
-    nodes := core.query_collection(arena, eng, q) catch {
-      console.eprintln("trackr: query failed")
-      return 1
-    }
-    if as_json {
-      console.println("{}", srv.encode_nodes(arena, eng, nodes))
-      return 0
-    }
-    if nodes.len == 0 {
-      console.println("(no nodes)")
-      return 0
-    }
-    for n in nodes {
-      if n.parent_id.valid {
-        console.println("  #{} [{}] {} (parent=#{})", n.id, n.kind, n.title, n.parent_id.value)
-      } else {
-        console.println("  #{} [{}] {}", n.id, n.kind, n.title)
-      }
-    }
-    return 0
-  }
-
-  if sub == "get" {
-    id_s := flag_value(rest, "--id", "")
-    if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
-      id_s = rest[1]
-    }
-    id := parse.value<i64>(id_s) catch 0
-    if id <= 0 {
-      console.eprintln("usage: trackr node get [DB] --id ID [--workspace W] [--json]")
-      return 2
-    }
-    node := core.get_node(arena, eng, ws.id, id) catch {
-      console.eprintln("trackr: node #{} not found", id)
-      return 1
-    }
-    if as_json {
-      console.println("{}", srv.encode_node(arena, eng, node))
-      return 0
-    }
-    console.println("#{} [{}] {}", node.id, node.kind, node.title)
-    if node.body_md.len > 0 {
-      console.println("")
-      console.println("{}", node.body_md)
-    }
-    return 0
-  }
-
-  if sub == "add" {
-    title := flag_value(rest, "--title", "")
-    if title.len == 0 {
-      console.eprintln("usage: trackr node add [DB] --title TITLE [--view text|canvas|collection] [--parent ID] [--collection BLOCK_ID] [--template PAGE_ID] [--model NAME] [--prop K=V]")
-      return 2
-    }
-    view_f := flag_value(rest, "--view", "")
-    body_f := flag_value(rest, "--body", "")
-    parent_f := flag_value(rest, "--parent", "")
-    model_f := flag_value(rest, "--model", "")
-    actor_f := flag_value(rest, "--actor", "cli")
-    collection_f := flag_value(rest, "--collection", "")
-    template_f := flag_value(rest, "--template", "")
-
-    parent_id := orm.none<i64>()
-    if parent_f.len > 0 {
-      pid := parse.value<i64>(parent_f) catch 0
-      if pid > 0 { parent_id = orm.some<i64>(pid) }
-    }
-
-    models_arr := array.make_in<str>(arena)
-    if model_f.len > 0 { array.push(&models_arr, model_f) }
-    props := parse_prop_flags(arena, rest)
-
-    made := core.create_page(arena, eng, core.NewPage{
-      workspace_id: ws.id,
-      parent_id: parent_id,
-      title: title,
-      body_md: body_f,
-      view: view_f,
-      models: models_arr.items,
-      props: props,
-      actor: actor_f,
-      collection_block: parse.value<i64>(collection_f) catch 0,
-      template: parse.value<i64>(template_f) catch 0,
-    }) catch {
-      msg := core.last_error(eng)
-      if msg.len > 0 {
-        console.eprintln("trackr: {}", msg)
-      } else {
-        console.eprintln("trackr: failed to create node")
-      }
-      return 1
-    }
-    node := made.node
-    if as_json {
-      console.println("{}", srv.encode_node(arena, eng, node))
-      return 0
-    }
-    console.println("created #{} [{}] \"{}\"", node.id, node.kind, node.title)
-    return 0
-  }
-
-  if sub == "update" {
-    id_s := flag_value(rest, "--id", "")
-    if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
-      id_s = rest[1]
-    }
-    id := parse.value<i64>(id_s) catch 0
-    if id <= 0 {
-      console.eprintln("usage: trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V]")
-      return 2
-    }
-    existing := core.get_node(arena, eng, ws.id, id) catch {
-      console.eprintln("trackr: node #{} not found", id)
-      return 1
-    }
-    actor_f := flag_value(rest, "--actor", "cli")
-    upd := core.UpdateNode{
-      workspace_id: ws.id,
-      id: id,
-      actor: actor_f,
-    }
-    title_f := flag_value(rest, "--title", "")
-    if title_f.len > 0 { upd.title = orm.some<str>(title_f) }
-    body_f := flag_value(rest, "--body", "")
-    append_f := flag_value(rest, "--append", "")
-    if body_f.len > 0 {
-      upd.body_md = orm.some<str>(body_f)
-    } else if append_f.len > 0 {
-      if existing.body_md.len > 0 {
-        upd.body_md = orm.some<str>(strings.format(arena, "{}\n\n{}", existing.body_md, append_f))
-      } else {
-        upd.body_md = orm.some<str>(append_f)
-      }
-    }
-    props := parse_prop_flags(arena, rest)
-    for p in props {
-      core.set_prop(arena, eng, ws.id, id, p, actor_f) catch {
-        msg := core.last_error(eng)
-        if msg.len > 0 {
-          console.eprintln("trackr: {}", msg)
-        } else {
-          console.eprintln("trackr: failed to update property {}", p.key)
-        }
-        return 1
-      }
-    }
-    updated := core.update_node(arena, eng, upd) catch {
-      console.eprintln("trackr: failed to update node #{}", id)
-      return 1
-    }
-    if as_json {
-      console.println("{}", srv.encode_node(arena, eng, updated))
-      return 0
-    }
-    console.println("updated #{} [{}] \"{}\"", updated.id, updated.kind, updated.title)
-    return 0
-  }
-
-  if sub == "delete" {
-    id_s := flag_value(rest, "--id", "")
-    if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
-      id_s = rest[1]
-    }
-    id := parse.value<i64>(id_s) catch 0
-    if id <= 0 {
-      console.eprintln("usage: trackr node delete [DB] --id ID [--workspace W] [--json]")
-      return 2
-    }
-    actor_f := flag_value(rest, "--actor", "cli")
-    // To Trash, as every delete: Trash in the app deletes for good.
-    ids: [1]i64 = [id]
-    _ = core.get_node(arena, eng, ws.id, id) catch {
-      console.eprintln("trackr: node #{} not found", id)
-      return 1
-    }
-    step := core.trash_items(arena, eng, ws.id, ids[..], [], actor_f) catch {
-      console.eprintln("trackr: failed to move node #{} to Trash", id)
-      return 1
-    }
-    if as_json {
-      console.println("{{\"deleted\":true,\"trashed\":true,\"stamp\":\"{}\"}}", step.stamp)
-      return 0
-    }
-    console.println("moved #{} to Trash", id)
-    return 0
-  }
+  if sub == "list" { return cmd_node_list(arena, eng, ws, rest, as_json) }
+  if sub == "get" { return cmd_node_get(arena, eng, ws, rest, as_json) }
+  if sub == "add" { return cmd_node_add(arena, eng, ws, rest, as_json) }
+  if sub == "update" { return cmd_node_update(arena, eng, ws, rest, as_json) }
+  if sub == "delete" { return cmd_node_delete(arena, eng, ws, rest, as_json) }
 
   console.eprintln("unknown node subcommand: {}", sub)
   return 2

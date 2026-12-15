@@ -291,6 +291,20 @@ export function CollectionViews(rawProps: CollectionProps) {
     };
   });
 
+  const labelOfNodeField = (n: TrackrNode, field: string) =>
+    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel);
+
+  const numberOfNodeField = (n: TrackrNode, field: string): number | undefined => {
+    const fld = fieldByCol(field);
+    if (fld && isComputedField(fld)) {
+      return evaluateComputedField(n, fld, poolNodes(), props.formsByModel)?.numeric;
+    }
+    const raw = n.props[field];
+    if (raw === undefined || raw === "" || typeof raw === "boolean") return undefined;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : undefined;
+  };
+
   // The calendar, timeline, tracker and chart listen on window while keyboard-active. On a
   // page's own collection they wait until focus is inside it, so the page keys stay the page's.
   const ownViewKeysActive = () => Boolean(props.keyboardActive) && !props.pageKeys;
@@ -617,19 +631,8 @@ export function CollectionViews(rawProps: CollectionProps) {
                   valueField={activeView().chartValueField || numericColumns()[0] || ""}
                   colorMap={colorsForCol(grp())}
                   keyboardActive={ownViewKeysActive()}
-                  labelOf={(n, field) =>
-                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
-                  }
-                  numberOf={(n, field) => {
-                    const fld = fieldByCol(field);
-                    if (fld && isComputedField(fld)) {
-                      return evaluateComputedField(n, fld, poolNodes(), props.formsByModel)?.numeric;
-                    }
-                    const raw = n.props[field];
-                    if (raw === undefined || raw === "" || typeof raw === "boolean") return undefined;
-                    const num = Number(raw);
-                    return Number.isFinite(num) ? num : undefined;
-                  }}
+                  labelOf={labelOfNodeField}
+                  numberOf={numberOfNodeField}
                   onOpenNode={props.onOpenNode}
                 />
               );
@@ -707,9 +710,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   blobBaseUrl={props.blobBaseUrl}
                   keyboardActive={ownViewKeysActive()}
                   resetTick={ctx.leaveTick()}
-                  labelOf={(n, field) =>
-                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
-                  }
+                  labelOf={labelOfNodeField}
                   onChangeMapUrl={(url) => patchActiveView({ atlasMapUrl: url })}
                   onUploadFile={props.onUploadFile}
                   onQuickPropChange={props.onQuickPropChange}
@@ -757,19 +758,8 @@ export function CollectionViews(rawProps: CollectionProps) {
                   canEditColProp={isEdit(colKey())}
                   keyboardActive={ownViewKeysActive()}
                   resetTick={ctx.leaveTick()}
-                  labelOf={(n, field) =>
-                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
-                  }
-                  numberOf={(n, field) => {
-                    const fld = fieldByCol(field);
-                    if (fld && isComputedField(fld)) {
-                      return evaluateComputedField(n, fld, poolNodes(), props.formsByModel)?.numeric;
-                    }
-                    const raw = n.props[field];
-                    if (raw === undefined || raw === "" || typeof raw === "boolean") return undefined;
-                    const num = Number(raw);
-                    return Number.isFinite(num) ? num : undefined;
-                  }}
+                  labelOf={labelOfNodeField}
+                  numberOf={numberOfNodeField}
                   onChangeMode={(mode) => patchActiveView({ matrixMode: mode })}
                   onExitUp={props.onExitUp}
                   onExitDown={props.onExitDown}
@@ -820,9 +810,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   visibleCols={visibleColumns()}
                   keyboardActive={ownViewKeysActive()}
                   resetTick={ctx.leaveTick()}
-                  labelOf={(n, field) =>
-                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
-                  }
+                  labelOf={labelOfNodeField}
                   onChangeLayout={(graphLayout) => patchActiveView({ graphLayout })}
                   onExitUp={props.onExitUp}
                   onExitDown={props.onExitDown}
@@ -846,16 +834,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               addLabel={props.addLabel}
               keyboardActive={ownViewKeysActive()}
               resetTick={ctx.leaveTick()}
-              numberOf={(n, field) => {
-                const fld = fieldByCol(field);
-                if (fld && isComputedField(fld)) {
-                  return evaluateComputedField(n, fld, poolNodes(), props.formsByModel)?.numeric;
-                }
-                const raw = n.props[field];
-                if (raw === undefined || raw === "" || typeof raw === "boolean") return undefined;
-                const num = Number(raw);
-                return Number.isFinite(num) ? num : undefined;
-              }}
+              numberOf={numberOfNodeField}
               onExitUp={props.onExitUp}
               onExitDown={props.onExitDown}
               onOpenNode={props.onOpenNode}

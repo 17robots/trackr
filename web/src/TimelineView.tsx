@@ -8,6 +8,7 @@ import {
   type TimelineZoom,
   type TrackrNode,
 } from "./api";
+import { leaveCollectionEdge } from "./collection/viewKeys";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
 
@@ -65,12 +66,7 @@ export function TimelineView(props: TimelineViewProps) {
 
   // Hand j/k past the ends to the page around the collection, as tables do.
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    setFocusedNodeId(null);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setFocusedNodeId(null));
   }
 
   // Escape out of the collection drops this view's cursor, as tables drop their row.

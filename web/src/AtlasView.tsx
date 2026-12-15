@@ -3,7 +3,6 @@ import {
   createMemo,
   createSignal,
   For,
-  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
@@ -14,9 +13,9 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
-import { extractChronicleExcerpt } from "./chronicleEngine";
+import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { resolveAtlasPins } from "./collectionViewsEngine";
-import { isTypingTarget } from "./shortcuts";
+import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
 
 export interface AtlasViewProps {
   nodes: TrackrNode[];
@@ -194,11 +193,7 @@ export function AtlasView(props: AtlasViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown);
   }
 
   createEffect(
@@ -209,25 +204,18 @@ export function AtlasView(props: AtlasViewProps) {
     },
   );
 
-  onSettled(() => {
-    const wrap = rootRef?.closest(".base-wrap");
-    const onFocusItem = (ev: Event) => {
-      const nodeId = (ev as CustomEvent<{ nodeId?: number }>).detail?.nodeId;
-      if (typeof nodeId === "number") {
-        if (pinData().placed.some((p) => p.node.id === nodeId)) {
-          setSelectedId(nodeId);
-        } else if (props.onQuickPropChange) {
-          setShowUnplaced(true);
-          setPlacingNodeId(nodeId);
-        }
+  useCollectionViewBindings({
+    getRoot: () => rootRef,
+    isKeyboardActive: () => Boolean(props.keyboardActive),
+    onFocusItem: (nodeId) => {
+      if (pinData().placed.some((p) => p.node.id === nodeId)) {
+        setSelectedId(nodeId);
+      } else if (props.onQuickPropChange) {
+        setShowUnplaced(true);
+        setPlacingNodeId(nodeId);
       }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      const activeInWrap = Boolean(wrap?.contains(document.activeElement));
-      if (!props.keyboardActive && !activeInWrap) return;
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+    },
+    onKeyDown: (e) => {
       const list = pinData().placed;
       const low = e.key.toLowerCase();
       if (e.key === "Escape" && placingNodeId() !== null) {
@@ -281,13 +269,7 @@ export function AtlasView(props: AtlasViewProps) {
           props.onDeleteNode(cur.node);
         }
       }
-    };
-    window.addEventListener("keydown", onKey);
-    wrap?.addEventListener("trackr:collection-focus-item", onFocusItem);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      wrap?.removeEventListener("trackr:collection-focus-item", onFocusItem);
-    };
+    },
   });
 
   const placingNode = () =>
@@ -469,7 +451,7 @@ export function AtlasView(props: AtlasViewProps) {
                   </For>
                 </div>
               </Show>
-              <Show when={extractChronicleExcerpt(pin().node)}>
+              <Show when={extractPlainMarkdownExcerpt(pin().node.body_md, 110)}>
                 {(ex) => <p class="atlas-spotlight-excerpt">{ex()}</p>}
               </Show>
               <div class="atlas-spotlight-foot">

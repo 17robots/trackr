@@ -14,6 +14,7 @@ import type {
   NotionColor,
   TrackrNode,
 } from "./api";
+import { leaveCollectionEdge } from "./collection/viewKeys";
 import {
   extractChronicleExcerpt,
   findNearestCluster,
@@ -639,11 +640,7 @@ export function ChronicleView(props: ChronicleViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    const exit = dir > 0 ? props.onExitDown : props.onExitUp;
-    if (!exit) return false;
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    exit();
-    return true;
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown);
   }
 
   // Keyboard navigation when collection has focus (full-page OR inline inside a page)

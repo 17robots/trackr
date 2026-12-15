@@ -1,0 +1,467 @@
+import { encodeFlatDcf } from "../../src/api";
+import { assert, type E2eSuiteCtx } from "../e2eHarness";
+
+export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
+  const { cdp, wsPath, api, post, openPage, tableBlock, test } = ctx;
+
+  await test("172. Chronicle view: fantasy timelines, minimized stacks, search spotlight, orientation & diagram zoom", async () => {
+    const hub = (await post(`${wsPath}/nodes`, { title: "Chronicle E2E Hub", view_mode: "text" })) as { id: number };
+    const tag = "e143_chronicle";
+    const views = [
+      {
+        id: "v_chron",
+        name: "Chronicle",
+        type: "chronicle",
+        filters: [],
+        sortField: "title",
+        sortDir: "asc",
+        chronicleDateField: "Epoch",
+        chronicleOrientation: "horizontal",
+        chronicleScale: "proportional",
+        showExcerpt: true,
+      },
+    ];
+    const block = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "World History",
+        scope: "local",
+        collection_tag: tag,
+        view: "chronicle",
+        views_json: JSON.stringify(views),
+        active_view: "v_chron",
+      }),
+    })) as { id: number };
+
+    // Seed 4 fantasy-era milestones where 2 share the exact same year ("1E 100") so they form a minimized stack
+    await post(`${wsPath}/nodes`, {
+      title: "Founding of Oasia",
+      parent_id: hub.id,
+      body_md: "The great coastal citadel was raised in the first century.",
+      props: { _collection: tag, Epoch: "1E 100", Location: "Oasia" },
+    });
+    await post(`${wsPath}/nodes`, {
+      title: "Treaty of Tides",
+      parent_id: hub.id,
+      body_md: "Sea captains signed the charter at high tide.",
+      props: { _collection: tag, Epoch: "1E 100", Location: "Harbor" },
+    });
+    await post(`${wsPath}/nodes`, {
+      title: "The Iron Shattering",
+      parent_id: hub.id,
+      body_md: "A meteor split the northern ridge.",
+      props: { _collection: tag, Epoch: "1E 500", Location: "North Ridge" },
+    });
+    await post(`${wsPath}/nodes`, {
+      title: "Return of the Star",
+      parent_id: hub.id,
+      body_md: "The second age began under twin comets.",
+      props: { _collection: tag, Epoch: "2E 40", Location: "Observatory" },
+    });
+
+    await api("PATCH", `${wsPath}/nodes/${hub.id}`, {
+      body_md: `:::trackr-embed ${block.id}:::\n`,
+    });
+    await openPage(hub.id);
+
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector('.chr-root') && document.querySelectorAll('.chr-branch').length >= 3) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    })()`);
+
+    // 1. Verify Chronicle rendered in horizontal mode with era bands ("1E", "2E") and a minimized stack for the two 1E 100 events
+    const initState = (await cdp.eval(`(() => {
+      const root = document.querySelector('.chr-root');
+      const eras = [...document.querySelectorAll('.chr-era-band-h')].map(e => e.textContent?.trim());
+      const stackCount = document.querySelectorAll('.chr-stack-deck').length;
+      const zoomText = document.querySelector('.chr-zoom-readout')?.textContent?.trim();
+      return {
+        orient: root?.getAttribute('data-orientation'),
+        eras,
+        stackCount,
+        zoomText,
+      };
+    })()`)) as { orient: string; eras: string[]; stackCount: number; zoomText: string };
+    assert(initState.orient === "horizontal", `expected horizontal, got ${JSON.stringify(initState)}`);
+    assert(initState.eras.includes("1E") && initState.eras.includes("2E"), `missing fantasy era bands: ${JSON.stringify(initState.eras)}`);
+    assert(initState.stackCount === 1, `expected 1 minimized stack deck for colliding 1E 100 events, got ${initState.stackCount}`);
+    assert(initState.zoomText === "100%", `expected 100% zoom, got ${initState.zoomText}`);
+
+    // 2. Use inline jump-search to search & select "Treaty of Tides" — pops it out of the minimized stack into spotlight with selected properties & excerpt!
+    await cdp.eval(`(() => {
+      const inp = document.querySelector('.chr-search-input');
+      inp.focus();
+      inp.value = 'Treaty';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 20 && !document.querySelector('.chr-search-item'); i++) await new Promise(r => setTimeout(r, 50));
+      document.querySelector('.chr-search-item')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      await new Promise(r => setTimeout(r, 200));
+    })()`);
+
+    const spotlightState = (await cdp.eval(`(() => {
+      const active = document.querySelector('.chr-branch.active');
+      return {
+        title: active?.querySelector('.chr-card-title')?.textContent?.trim(),
+        excerpt: active?.querySelector('.chr-card-excerpt')?.textContent?.trim(),
+        stackBar: active?.querySelector('.chr-stack-bar-label')?.textContent?.trim(),
+        propsText: active?.querySelector('.chr-card-props')?.textContent?.trim(),
+      };
+    })()`)) as { title?: string; excerpt?: string; stackBar?: string; propsText?: string };
+    assert(spotlightState.title === "Treaty of Tides", `expected Treaty of Tides spotlighted, got ${JSON.stringify(spotlightState)}`);
+    assert(Boolean(spotlightState.excerpt?.includes("high tide")), `missing excerpt: ${JSON.stringify(spotlightState)}`);
+    assert(spotlightState.stackBar === "Stack 2 / 2", `expected Stack 2 / 2 bar, got ${JSON.stringify(spotlightState)}`);
+    assert(Boolean(spotlightState.propsText?.includes("Harbor")), `expected Location property rendered: ${JSON.stringify(spotlightState)}`);
+
+    // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and View settings stay-open-until-Save flow
+    await cdp.eval(`(() => {
+      document.querySelectorAll('.chr-zoom-btn')[1]?.click();
+      const stage = document.querySelector('.chr-stage');
+      stage?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: 360, clientY: 200, bubbles: true, cancelable: true }));
+      // Open the collection's View settings popover and click Edit on Chronicle
+      const viewBtn = [...document.querySelectorAll('.base-view-trigger, button')].find(b => b.textContent?.includes('Chronicle'));
+      viewBtn?.click();
+    })()`);
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 20 && !document.querySelector('.base-popover'); i++) await new Promise(r => setTimeout(r, 40));
+      const editBtn = document.querySelector('.base-popover button[title*="Edit"]');
+      editBtn?.click();
+      await new Promise(r => setTimeout(r, 80));
+      const vertBtn = [...document.querySelectorAll('.base-popover .segmented button')].find(b => b.textContent?.trim() === 'Vertical');
+      vertBtn?.click();
+      await new Promise(r => setTimeout(r, 60));
+      // Clicking outside while editing must NOT close the view settings popover
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      await new Promise(r => setTimeout(r, 60));
+    })()`);
+
+    const stayedOpen = (await cdp.eval(`Boolean(document.querySelector('.base-popover .popover-subform'))`)) as boolean;
+    assert(stayedOpen, "expected View edit settings popover to stay open until Save/Cancel");
+
+    // Now click Save to apply Vertical layout and close the popover
+    await cdp.eval(`(async () => {
+      const saveBtn = [...document.querySelectorAll('.base-popover button')].find(b => b.textContent?.trim() === 'Save');
+      saveBtn?.click();
+      await new Promise(r => setTimeout(r, 150));
+    })()`);
+
+    const afterZoomAndVert = (await cdp.eval(`(() => ({
+      orient: document.querySelector('.chr-root')?.getAttribute('data-orientation'),
+      zoom: document.querySelector('.chr-zoom-readout')?.textContent?.trim(),
+      hasVertSpine: Boolean(document.querySelector('.chr-spine-v')),
+      popoverClosed: !document.querySelector('.base-popover'),
+    }))()`)) as { orient: string; zoom: string; hasVertSpine: boolean; popoverClosed: boolean };
+    assert(afterZoomAndVert.orient === "vertical", `expected vertical orientation: ${JSON.stringify(afterZoomAndVert)}`);
+    assert(afterZoomAndVert.hasVertSpine, `expected vertical spine`);
+    assert(afterZoomAndVert.popoverClosed, `expected popover closed after Save`);
+    assert(parseInt(afterZoomAndVert.zoom, 10) > 125, `expected zoomed > 125%, got ${afterZoomAndVert.zoom}`);
+
+    // 4. Delete the spotlighted milestone directly from Chronicle view (4 -> 3 items)
+    const countBeforeDel = (await cdp.eval(`document.querySelector('.chr-step-pos')?.textContent?.trim()`)) as string;
+    assert(countBeforeDel?.endsWith("/ 4"), `expected 4 milestones before delete, got ${countBeforeDel}`);
+    await cdp.eval(`(async () => {
+      document.querySelector('.chr-branch.active .chr-delete-btn')?.click();
+      for (let i = 0; i < 30; i++) {
+        if (document.querySelector('.chr-step-pos')?.textContent?.trim().endsWith('/ 3')) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    })()`);
+    const countAfterDel = (await cdp.eval(`document.querySelector('.chr-step-pos')?.textContent?.trim()`)) as string;
+    assert(countAfterDel?.endsWith("/ 3"), `expected 3 milestones after delete, got ${countAfterDel}`);
+
+    // 5. Regression: pressing h/j/k/l on an inlined collection (outer slot OR inside Chronicle)
+    // must NEVER print 'h'/'j'/'k'/'l' into the text above or below the embed!
+    await api("PATCH", `${wsPath}/nodes/${hub.id}`, {
+      body_md: `Line above\n\n:::trackr-embed ${block.id}:::\n\nLine below`,
+    });
+    await openPage(hub.id);
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 60 && !document.querySelector('.cm-embed-slot .chr-root'); i++) await new Promise(r => setTimeout(r, 80));
+      await new Promise(r => setTimeout(r, 150));
+    })()`);
+    const pressChar = async (k: string) => {
+      const code = `Key${k.toUpperCase()}`;
+      const vk = k.toUpperCase().charCodeAt(0);
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, text: k });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+    };
+    // Focus outer .cm-embed-slot and press h, l, k (exit above), then re-select and press j (exit below)
+    await cdp.eval(`document.querySelector('.cm-embed-slot')?.focus()`);
+    await pressChar("h");
+    await pressChar("l");
+    await pressChar("k");
+    await cdp.eval(`document.querySelector('.cm-embed-slot')?.focus()`);
+    await pressChar("j");
+    // Focus inside the inlined Chronicle (.base-wrap) and press h, l, j, k
+    await cdp.eval(`document.querySelector('.cm-embed-slot .base-wrap')?.focus()`);
+    await pressChar("h");
+    await pressChar("l");
+    await pressChar("j");
+    await cdp.eval(`document.querySelector('.cm-embed-slot .base-wrap')?.focus()`);
+    await pressChar("k");
+    await cdp.eval(`new Promise(r => setTimeout(r, 150))`);
+    const cmLines = (await cdp.eval(`[...document.querySelectorAll('.cm-content .cm-line')].map(el => el.textContent).join('|')`)) as string;
+    assert(
+      cmLines.includes("Line above") && cmLines.includes("Line below") &&
+        !cmLines.includes("Line abovek") && !cmLines.includes("kLine above") &&
+        !cmLines.includes("Line aboveh") && !cmLines.includes("Line abovel") &&
+        !cmLines.includes("jLine below") && !cmLines.includes("Line belowj") &&
+        !cmLines.includes("hLine below") && !cmLines.includes("lLine below"),
+      `h/j/k/l leaked into editor text around inline embed: ${JSON.stringify(cmLines)}`,
+    );
+
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
+
+  await test("173. Adding an item to an inlined collection keeps focus inside the collection until Escape", async () => {
+    const host = (await post(`${wsPath}/nodes`, { title: "Inline Focus Host", view_mode: "text" })) as { id: number };
+    const colId = await tableBlock(host.id, "Inline Focus Col", host.id, 1);
+    await api("PATCH", `${wsPath}/nodes/${host.id}`, {
+      body_md: `Intro line\n\n:::trackr-embed ${colId}:::\n\nOutro line`,
+    });
+    await openPage(host.id);
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 60 && !document.querySelector('.cm-embed-slot .base-wrap .base-add-btn'); i++) {
+        await new Promise(r => setTimeout(r, 80));
+      }
+      await new Promise(r => setTimeout(r, 150));
+    })()`);
+
+    // 1. Add item via the New button (CreateNodeModal): after Create, focus must return to the inline collection
+    await cdp.eval(`document.querySelector('.cm-embed-slot .base-wrap .base-add-btn')?.click()`);
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 40 && !document.querySelector('.modal-backdrop form input.input'); i++) {
+        await new Promise(r => setTimeout(r, 50));
+      }
+    })()`);
+    await cdp.send("Input.insertText", { text: "Modal Added Item" });
+    await cdp.eval(`document.querySelector('.modal-backdrop button[type="submit"]')?.click()`);
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 40; i++) {
+        const closed = !document.querySelector('.modal-backdrop');
+        const hasItem = (document.querySelector('.cm-embed-slot .base-wrap')?.textContent || '').includes('Modal Added Item');
+        if (closed && hasItem) break;
+        await new Promise(r => setTimeout(r, 80));
+      }
+      await new Promise(r => setTimeout(r, 150));
+    })()`);
+
+    const afterModalCreate = (await cdp.eval(`(() => {
+      const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+      const active = document.activeElement;
+      const focusedRow = wrap?.querySelector('.row-focused');
+      return {
+        inWrap: Boolean(wrap && active && wrap.contains(active)),
+        focusedText: focusedRow?.textContent?.trim() || '',
+      };
+    })()`)) as { inWrap: boolean; focusedText: string };
+    assert(afterModalCreate.inWrap, `expected focus to stay in inline collection after CreateNodeModal submit: ${JSON.stringify(afterModalCreate)}`);
+    assert(afterModalCreate.focusedText.includes("Modal Added Item"), `expected newly added item to be focused in inline collection: ${JSON.stringify(afterModalCreate)}`);
+
+    // 2. Pressing Shift+N right away re-opens CreateNodeModal for the same inline collection, and Escape returns focus to the collection
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "N", code: "KeyN", modifiers: 8, windowsVirtualKeyCode: 78, text: "N" });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "N", code: "KeyN", modifiers: 8, windowsVirtualKeyCode: 78 });
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 40 && !document.querySelector('.modal-backdrop'); i++) await new Promise(r => setTimeout(r, 50));
+    })()`);
+    const reopenedModal = (await cdp.eval(`Boolean(document.querySelector('.modal-backdrop'))`)) as boolean;
+    assert(reopenedModal, "expected Shift+N after modal add to re-open CreateNodeModal because inline collection kept focus");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.eval(`new Promise(r => setTimeout(r, 150))`);
+    const afterModalCancel = (await cdp.eval(`(() => {
+      const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+      return Boolean(wrap && document.activeElement && wrap.contains(document.activeElement));
+    })()`)) as boolean;
+    assert(afterModalCancel, "expected inline collection to keep focus after canceling CreateNodeModal");
+
+    // 3. Inline Table quick-add: clicking/focusing quick-add keeps focus in the expanded input,
+    // Enter adds the item and keeps focus in quick-add, Escape returns focus to .base-wrap,
+    // and only a subsequent Escape exits to .cm-embed-slot.
+    await cdp.eval(`document.querySelector('.cm-embed-slot .table-quick-add-row input')?.focus()`);
+    await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+    const expandedInputFocused = (await cdp.eval(`(() => {
+      const inp = document.querySelector('.cm-embed-slot .table-quick-add-row.expanded input');
+      return Boolean(inp && document.activeElement === inp);
+    })()`)) as boolean;
+    assert(expandedInputFocused, "expected clicking/focusing Table quick-add input to keep focus on expanded input");
+    await cdp.send("Input.insertText", { text: "Quick Added Item" });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 40; i++) {
+        if ((document.querySelector('.cm-embed-slot .base-wrap')?.textContent || '').includes('Quick Added Item')) break;
+        await new Promise(r => setTimeout(r, 80));
+      }
+      await new Promise(r => setTimeout(r, 150));
+    })()`);
+    const afterQuickAdd = (await cdp.eval(`(() => {
+      const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+      const inp = document.querySelector('.cm-embed-slot .table-quick-add-row input');
+      return {
+        inWrap: Boolean(wrap && document.activeElement && wrap.contains(document.activeElement)),
+        inQuickInput: Boolean(inp && document.activeElement === inp),
+      };
+    })()`)) as { inWrap: boolean; inQuickInput: boolean };
+    assert(afterQuickAdd.inWrap && afterQuickAdd.inQuickInput, `expected focus to stay in quick-add inside inline collection: ${JSON.stringify(afterQuickAdd)}`);
+
+    // First Escape exits quick-add back to the collection (.base-wrap), NOT out of the collection
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+    const afterFirstEsc = (await cdp.eval(`(() => {
+      const wrap = document.querySelector('.cm-embed-slot .base-wrap');
+      return Boolean(wrap && document.activeElement === wrap);
+    })()`)) as boolean;
+    assert(afterFirstEsc, "expected first Escape from quick-add to keep focus on inline collection (.base-wrap)");
+
+    // Second Escape exits .base-wrap up to the outer .cm-embed-slot card
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+    const afterSecondEsc = (await cdp.eval(`document.activeElement === document.querySelector('.cm-embed-slot')`)) as boolean;
+    assert(afterSecondEsc, "expected second Escape to exit inline collection up to .cm-embed-slot");
+
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
+
+  await test("174. All 8 new collection views (Split, Feed, Atlas, Matrix, Tree, Graph, Heatmap, Lightbox)", async () => {
+    const hub = (await post(`${wsPath}/nodes`, { title: "Views174 Hub", view_mode: "text" })) as { id: number };
+    const tag = "views174_col";
+    const views = [
+      { id: "v_split", name: "Split", type: "split", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_feed", name: "Feed", type: "feed", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_atlas", name: "Atlas", type: "atlas", filters: [], sortField: "title", sortDir: "asc", atlasXField: "map_x", atlasYField: "map_y" },
+      { id: "v_matrix", name: "Matrix", type: "matrix", filters: [], sortField: "title", sortDir: "asc", matrixRowField: "priority", matrixColField: "status" },
+      { id: "v_tree", name: "Tree", type: "tree", filters: [], sortField: "title", sortDir: "asc", treeParentField: "parent_ref" },
+      { id: "v_graph", name: "Graph", type: "graph", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_heatmap", name: "Heatmap", type: "heatmap", filters: [], sortField: "title", sortDir: "asc", heatmapDateField: "date" },
+      { id: "v_lightbox", name: "Lightbox", type: "lightbox", filters: [], sortField: "title", sortDir: "asc" },
+    ];
+    const block = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "World Ledger",
+        collection_tag: tag,
+        scope: "local",
+        view: "split",
+        active_view: "v_split",
+        views_json: JSON.stringify(views),
+      }),
+    })) as { id: number };
+    await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `:::trackr-embed ${block.id}:::` });
+
+    const today = new Date().toISOString().slice(0, 10);
+    await post(`${wsPath}/nodes`, {
+      title: "Aurelia",
+      parent_id: hub.id,
+      body_md: "The continent of [[Oasia]].\n\n- [ ] Survey borders",
+      props: { _collection: tag, priority: "High", status: "Todo", date: today, map_x: 35, map_y: 42, cover: "gradient:aurora" },
+    });
+    await post(`${wsPath}/nodes`, {
+      title: "Oasia",
+      parent_id: hub.id,
+      body_md: "Walled harbor city linked to [[Aurelia]].",
+      props: { _collection: tag, priority: "High", status: "Done", date: today, parent_ref: "Aurelia", map_x: 62, map_y: 58, cover: "gradient:sunset" },
+    });
+    await post(`${wsPath}/nodes`, {
+      title: "North Outpost",
+      parent_id: hub.id,
+      body_md: "Watchtower overlooking Oasia.",
+      props: { _collection: tag, priority: "Low", status: "Todo", date: today, parent_ref: "Oasia", cover: "gradient:forest" },
+    });
+
+    await openPage(hub.id);
+    const waitSel = async (sel: string) => {
+      await cdp.eval(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector(${JSON.stringify(sel)}); i++) {
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 80));
+      })()`);
+    };
+    const switchView = async (label: string, expectedSel: string) => {
+      await cdp.eval(`(async () => {
+        const trigger = document.querySelector('.base-view-trigger');
+        trigger?.click();
+        await new Promise(r => setTimeout(r, 120));
+        const btn = [...document.querySelectorAll('.views-popover .view-row-main, .base-popover .view-row-main, .base-popover button')].find(
+          (b) => (b.textContent || '').includes(${JSON.stringify(label)})
+        );
+        btn?.click();
+      })()`);
+      await waitSel(expectedSel);
+    };
+
+    // 1. Split view renders master list + detail pane and switches detail on click
+    await waitSel(".split-view .split-list-item");
+    await cdp.eval(`(async () => {
+      const oasia = [...document.querySelectorAll('.split-list-item')].find(b => b.textContent?.includes('Oasia'));
+      oasia?.click();
+      await new Promise(r => setTimeout(r, 100));
+    })()`);
+    const splitTitle = (await cdp.eval(`document.querySelector('.split-detail-title')?.textContent?.trim()`)) as string;
+    assert(splitTitle === "Oasia", `expected Split detail to show Oasia, got ${splitTitle}`);
+
+    // 2. Feed view renders inline markdown cards
+    await switchView("Feed", ".feed-view .feed-card");
+    const feedCount = (await cdp.eval(`document.querySelectorAll('.feed-view .feed-card').length`)) as number;
+    assert(feedCount === 3, `expected 3 Feed cards, got ${feedCount}`);
+
+    // 3. Atlas view renders placed pins + spotlight + unplaced tray
+    await switchView("Atlas", ".atlas-view .atlas-pin");
+    const atlasState = (await cdp.eval(`({
+      pins: document.querySelectorAll('.atlas-view .atlas-pin').length,
+      hasSpotlight: Boolean(document.querySelector('.atlas-view .atlas-spotlight')),
+    })`)) as { pins: number; hasSpotlight: boolean };
+    assert(atlasState.pins === 2 && atlasState.hasSpotlight, `unexpected Atlas state: ${JSON.stringify(atlasState)}`);
+
+    // 4. Matrix view renders 2D cards and switches cleanly to Pivot mode
+    await switchView("Matrix", ".matrix-view .matrix-table");
+    await cdp.eval(`(async () => {
+      const pivotBtn = [...document.querySelectorAll('.matrix-bar .segmented button')].find(b => b.textContent?.trim() === 'Pivot');
+      pivotBtn?.click();
+      await new Promise(r => setTimeout(r, 100));
+    })()`);
+    const pivotBoxes = (await cdp.eval(`document.querySelectorAll('.matrix-view .matrix-pivot-box').length`)) as number;
+    assert(pivotBoxes >= 4, `expected Pivot cells in Matrix view, got ${pivotBoxes}`);
+
+    // 5. Tree view nests Aurelia -> Oasia -> North Outpost and collapses cleanly
+    await switchView("Tree", ".tree-view .tree-row");
+    const treeBefore = (await cdp.eval(`document.querySelectorAll('.tree-view .tree-row').length`)) as number;
+    assert(treeBefore === 3, `expected 3 Tree rows, got ${treeBefore}`);
+    await cdp.eval(`document.querySelector('.tree-view .tree-caret-btn')?.click()`);
+    await cdp.eval(`new Promise(r => setTimeout(r, 100))`);
+    const treeAfter = (await cdp.eval(`document.querySelectorAll('.tree-view .tree-row').length`)) as number;
+    assert(treeAfter === 1, `expected collapsing root to leave 1 Tree row, got ${treeAfter}`);
+
+    // 6. Graph view renders nodes + edges and switches to Hierarchy layout
+    await switchView("Graph", ".cgraph-view .graph-node-g");
+    const graphCounts = (await cdp.eval(`({
+      nodes: document.querySelectorAll('.cgraph-view .graph-node-g').length,
+      edges: document.querySelectorAll('.cgraph-view .cgraph-edge').length,
+    })`)) as { nodes: number; edges: number };
+    assert(graphCounts.nodes === 3 && graphCounts.edges >= 1, `unexpected Graph counts: ${JSON.stringify(graphCounts)}`);
+
+    // 7. Heatmap view renders 365+ cells and shows today's items in the drawer
+    await switchView("Heatmap", ".heatmap-view .hm-cell");
+    const hmState = (await cdp.eval(`({
+      cells: document.querySelectorAll('.heatmap-view .hm-cell').length,
+      drawerItems: document.querySelectorAll('.heatmap-view .heatmap-day-item').length,
+    })`)) as { cells: number; drawerItems: number };
+    assert(hmState.cells >= 365 && hmState.drawerItems === 3, `unexpected Heatmap state: ${JSON.stringify(hmState)}`);
+
+    // 8. Lightbox view renders hero stage + filmstrip and steps cleanly
+    await switchView("Lightbox", ".lightbox-view .lb-thumb");
+    const lbBefore = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+    await cdp.eval(`document.querySelector('.lb-nav.next')?.click()`);
+    await cdp.eval(`new Promise(r => setTimeout(r, 80))`);
+    const lbAfter = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+    assert(lbBefore === "1 / 3" && lbAfter === "2 / 3", `unexpected Lightbox stepping: ${lbBefore} -> ${lbAfter}`);
+
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
+}

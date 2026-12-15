@@ -1305,3 +1305,41 @@ export function clearCompletedChecklistLines(md: string): string {
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
 }
+
+
+/**
+ * Toggles a Markdown checklist checkbox (`- [ ]` <-> `- [x]`) at `lineIdx`.
+ * Returns the original string unchanged when `lineIdx` is out of range or not a task line.
+ */
+export function toggleMarkdownTaskLine(md: string, lineIdx: number): string {
+  const lines = md.split(/\r?\n/);
+  if (lineIdx < 0 || lineIdx >= lines.length) return md;
+  const line = lines[lineIdx];
+  if (!/\[([ xX])\]/.test(line)) return md;
+  lines[lineIdx] = line.replace(/\[([ xX])\]/, (_, c: string) =>
+    c.toLowerCase() === "x" ? "[ ]" : "[x]",
+  );
+  return lines.join("\n");
+}
+
+/**
+ * Extracts a clean plain-text excerpt from Markdown body text, stripping embed
+ * markers, headings, images, links, and formatting noise.
+ */
+export function extractPlainMarkdownExcerpt(md: string | undefined, maxChars = 150): string {
+  if (!md) return "";
+  const cleaned = md
+    .replace(/:::trackr-(?:embed|row)\s+[^:]*:::/g, " ")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^>\s*/gm, "")
+    .replace(/[*_`~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
