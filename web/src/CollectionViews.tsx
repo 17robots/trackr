@@ -518,18 +518,14 @@ export function CollectionViews(rawProps: CollectionProps) {
               labelField={activeView().chronicleLabelField}
               eraField={activeView().chronicleEraField}
               summaryField={activeView().chronicleSummaryField}
-              allColumns={allColumns()}
               visibleCols={visibleColumns()}
               eraColors={
                 activeView().chronicleEraField
                   ? colorsForCol(activeView().chronicleEraField!)
                   : undefined
               }
-              orientation={activeView().chronicleOrientation ?? "horizontal"}
-              onChangeOrientation={(o) => patchActiveView({ chronicleOrientation: o })}
+              orientation={activeView().chronicleOrientation}
               scale={activeView().chronicleScale ?? "proportional"}
-              onChangeScale={(s) => patchActiveView({ chronicleScale: s })}
-              onChangeDateField={(f) => patchActiveView({ chronicleDateField: f })}
               showExcerpt={activeView().showExcerpt !== false}
               readField={(n, field) => {
                 if (field === "updated_at") return n.updated_at;

@@ -9576,17 +9576,21 @@ async function run() {
       assert(spotlightState.stackBar === "Stack 2 / 2", `expected Stack 2 / 2 bar, got ${JSON.stringify(spotlightState)}`);
       assert(Boolean(spotlightState.propsText?.includes("Harbor")), `expected Location property rendered: ${JSON.stringify(spotlightState)}`);
 
-      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and Vertical toggle inside tucked-away Options popover
+      // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and Vertical layout via the View settings popover
       await cdp.eval(`(() => {
         document.querySelectorAll('.chr-zoom-btn')[1]?.click();
         const stage = document.querySelector('.chr-stage');
         stage?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: 360, clientY: 200, bubbles: true, cancelable: true }));
-        // Orientation toggle is tucked away inside the Display Options popover (⚙)
-        document.querySelector('.chr-options-btn')?.click();
+        // Open the collection's View settings popover and click Edit on Chronicle
+        const viewBtn = [...document.querySelectorAll('.base-view-switcher, .base-view-btn, button')].find(b => b.textContent?.includes('Chronicle'));
+        viewBtn?.click();
       })()`);
       await cdp.eval(`(async () => {
+        for (let i = 0; i < 20 && !document.querySelector('.base-popover'); i++) await new Promise(r => setTimeout(r, 40));
+        const editBtn = document.querySelector('.base-popover button[title*="Edit"], .base-popover .view-edit-btn');
+        editBtn?.click();
         await new Promise(r => setTimeout(r, 80));
-        const vertBtn = [...document.querySelectorAll('.chr-options-pop .chr-orient-seg button')].find(b => b.textContent?.trim() === 'Vertical');
+        const vertBtn = [...document.querySelectorAll('.base-popover .segmented button')].find(b => b.textContent?.trim() === 'Vertical');
         vertBtn?.click();
         await new Promise(r => setTimeout(r, 150));
       })()`);

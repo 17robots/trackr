@@ -67,19 +67,14 @@ export interface ChronicleViewProps {
   eraField?: string;
   /** Optional summary / description property name (falls back to page body_md). */
   summaryField?: string;
-  /** Available column names for quick axis picker in options popover. */
-  allColumns: string[];
   /** Currently visible columns from the collection's Properties popover. */
   visibleCols: string[];
   /** Color map for eraField options if backed by a select model field. */
   eraColors?: Record<string, NotionColor>;
-  /** Saved view orientation ("horizontal" | "vertical"). Mobile defaults to vertical automatically. */
-  orientation: ChronicleOrientation;
-  onChangeOrientation: (o: ChronicleOrientation) => void;
+  /** Saved view orientation ("horizontal" | "vertical"). Mobile defaults to vertical automatically unless explicitly set. */
+  orientation?: ChronicleOrientation;
   /** Saved spacing scale ("proportional" | "even"). */
   scale: ChronicleScale;
-  onChangeScale: (s: ChronicleScale) => void;
-  onChangeDateField: (field: string) => void;
   /** Whether to show body/summary excerpt on spotlight card. */
   showExcerpt: boolean;
   /** Optional custom value accessor for computed/formula/built-in fields. */
@@ -104,14 +99,11 @@ export function ChronicleView(props: ChronicleViewProps) {
 
   const [viewportWidth, setViewportWidth] = createSignal(720);
   const [viewportHeight, setViewportHeight] = createSignal(480);
-  const [userOverrodeMobileOrient, setUserOverrodeMobileOrient] = createSignal(false);
 
-  // Mobile defaults cleanly to vertical unless the user explicitly toggles orientation
+  // Mobile defaults cleanly to vertical unless the view explicitly sets horizontal
   const effectiveOrientation = createMemo<ChronicleOrientation>(() => {
-    if (!userOverrodeMobileOrient() && viewportWidth() <= 640) {
-      return "vertical";
-    }
-    return props.orientation;
+    if (props.orientation) return props.orientation;
+    return viewportWidth() <= 640 ? "vertical" : "horizontal";
   });
 
   const isHorizontal = () => effectiveOrientation() === "horizontal";
@@ -126,8 +118,6 @@ export function ChronicleView(props: ChronicleViewProps) {
   const [expandedStackNodeId, setExpandedStackNodeId] = createSignal<number | null>(null);
   // Stack dropdown popover open for a cluster id
   const [openStackPickerId, setOpenStackPickerId] = createSignal<string | null>(null);
-  // Tucked-away display options popover (Horizontal/Vertical, Scale/Even, Axis field)
-  const [optionsOpen, setOptionsOpen] = createSignal(false);
   // Inline jump-search
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchOpen, setSearchOpen] = createSignal(false);
@@ -347,7 +337,6 @@ export function ChronicleView(props: ChronicleViewProps) {
       setExpandedStackNodeId(null);
     }
     setOpenStackPickerId(null);
-    setOptionsOpen(false);
     centerOnPx(cluster.px, smooth);
   }
 
@@ -524,7 +513,7 @@ export function ChronicleView(props: ChronicleViewProps) {
 
   // Diagram-style RAF-coalesced wheel handler
   function handleWheel(e: WheelEvent) {
-    if (openStackPickerId() || searchOpen() || optionsOpen()) return;
+    if (openStackPickerId() || searchOpen()) return;
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       pendingWheelFactor *= Math.exp(-e.deltaY * 0.0045);
@@ -594,14 +583,13 @@ export function ChronicleView(props: ChronicleViewProps) {
     const target = e.target as HTMLElement | null;
     if (
       target?.closest(
-        ".chr-card, .chr-stack-deck, .chr-stack-picker, .chr-zoom-pill, .chr-options-pop, button, input, select, a",
+        ".chr-card, .chr-stack-deck, .chr-stack-picker, .chr-zoom-pill, button, input, select, a",
       )
     ) {
       return;
     }
     if (openStackPickerId()) setOpenStackPickerId(null);
     if (searchOpen()) setSearchOpen(false);
-    if (optionsOpen()) setOptionsOpen(false);
     const el = scrollerRef;
     if (!el) return;
 
@@ -679,9 +667,7 @@ export function ChronicleView(props: ChronicleViewProps) {
           setSearchOpen(true);
           requestAnimationFrame(() => searchInputRef?.focus());
         } else if (e.key === "Escape") {
-          if (optionsOpen()) {
-            setOptionsOpen(false);
-          } else if (openStackPickerId()) {
+          if (openStackPickerId()) {
             setOpenStackPickerId(null);
           } else if (expandedStackNodeId() !== null) {
             setExpandedStackNodeId(null);
@@ -701,7 +687,6 @@ export function ChronicleView(props: ChronicleViewProps) {
     () => {
       setOpenStackPickerId(null);
       setSearchOpen(false);
-      setOptionsOpen(false);
     },
   );
 
@@ -727,7 +712,7 @@ export function ChronicleView(props: ChronicleViewProps) {
 
   return (
     <div class="chr-root" data-orientation={effectiveOrientation()}>
-      {/* Clean, minimal top strip — layout/scale/axis tucked into the Display popover */}
+      {/* Clean, minimal top strip — layout, spacing & axis live in the collection's View settings */}
       <div class="chr-toolbar">
         <div class="chr-tb-group chr-tb-left">
           <div class="chr-search-wrap">
@@ -739,7 +724,6 @@ export function ChronicleView(props: ChronicleViewProps) {
               value={searchQuery()}
               onFocus={() => {
                 setSearchOpen(true);
-                setOptionsOpen(false);
                 setSearchCursor(0);
               }}
               onInput={(e) => {
@@ -834,87 +818,6 @@ export function ChronicleView(props: ChronicleViewProps) {
               </button>
             </div>
           </Show>
-
-          {/* Tucked-away Chronicle Display Options popover */}
-          <div class="chr-options-anchor">
-            <button
-              type="button"
-              class={`btn compact chr-options-btn${optionsOpen() ? " active" : ""}`}
-              aria-label="Chronicle display options"
-              aria-expanded={optionsOpen() ? "true" : "false"}
-              onClick={() => {
-                setOptionsOpen((v) => !v);
-                setSearchOpen(false);
-              }}
-              title="Layout, spacing & axis options"
-            >
-              ⚙
-            </button>
-            <Show when={optionsOpen()}>
-              <div class="chr-options-pop" onClick={(e) => e.stopPropagation()}>
-                <div class="chr-opt-row">
-                  <span class="chr-opt-label">Layout</span>
-                  <div class="segmented chr-orient-seg" role="group" aria-label="Timeline orientation">
-                    <button
-                      type="button"
-                      class={isHorizontal() ? "active" : ""}
-                      onClick={() => {
-                        setUserOverrodeMobileOrient(true);
-                        props.onChangeOrientation("horizontal");
-                      }}
-                    >
-                      Horizontal
-                    </button>
-                    <button
-                      type="button"
-                      class={!isHorizontal() ? "active" : ""}
-                      onClick={() => {
-                        setUserOverrodeMobileOrient(true);
-                        props.onChangeOrientation("vertical");
-                      }}
-                    >
-                      Vertical
-                    </button>
-                  </div>
-                </div>
-
-                <div class="chr-opt-row">
-                  <span class="chr-opt-label">Spacing</span>
-                  <div class="segmented chr-scale-seg" role="group" aria-label="Timeline spacing">
-                    <button
-                      type="button"
-                      class={props.scale === "proportional" ? "active" : ""}
-                      onClick={() => props.onChangeScale("proportional")}
-                    >
-                      Scale
-                    </button>
-                    <button
-                      type="button"
-                      class={props.scale === "even" ? "active" : ""}
-                      onClick={() => props.onChangeScale("even")}
-                    >
-                      Even
-                    </button>
-                  </div>
-                </div>
-
-                <div class="chr-opt-row">
-                  <span class="chr-opt-label">Axis</span>
-                  <select
-                    class="input compact chr-axis-select"
-                    value={props.dateField || ""}
-                    onChange={(e) => props.onChangeDateField(e.currentTarget.value)}
-                  >
-                    <option value="">Collection order</option>
-                    <For each={props.allColumns.filter((c) => c !== "page")}>
-                      {(c) => <option value={c}>{c}</option>}
-                    </For>
-                    <option value="updated_at">updated_at</option>
-                  </select>
-                </div>
-              </div>
-            </Show>
-          </div>
         </div>
       </div>
 
