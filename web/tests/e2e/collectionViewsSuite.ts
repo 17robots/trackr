@@ -1146,6 +1146,29 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         (res.multiLines ?? 0) === 2,
       `Multi-collection rollup chart E2E failed: ${JSON.stringify(res)}`,
     );
+
+    // Verify mobile viewport (390x844) layout: no horizontal page overflow & touch-friendly legend pills
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    try {
+      const mobRes = (await cdp.eval(`(async () => {
+        await new Promise(r => setTimeout(r, 120));
+        const pill = document.querySelector('.chart-series-legend .chart-legend-pill');
+        const pillH = pill ? pill.getBoundingClientRect().height : 0;
+        const pageOverflow = document.documentElement.scrollWidth - window.innerWidth;
+        return { pillH, pageOverflow };
+      })()`)) as { pillH: number; pageOverflow: number };
+      assert(
+        mobRes.pillH >= 28 && mobRes.pageOverflow <= 2,
+        `Mobile multi-series chart layout check failed: ${JSON.stringify(mobRes)}`,
+      );
+    } finally {
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+    }
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 }

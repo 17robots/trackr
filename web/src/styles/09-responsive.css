@@ -1800,10 +1800,35 @@
     height: 28px;
   }
 
-  /* 8. Chart View: responsive horizontal labels & scrollable bars */
+  /* 8. Chart View: responsive horizontal labels, touch-friendly multi-series legend & scrollable bars */
   .chart-summary-row {
     flex-wrap: wrap;
     gap: 6px;
+  }
+
+  .chart-summary-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .chart-mode-toggle button {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .chart-series-legend {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+
+  .chart-legend-pill {
+    flex-shrink: 0;
+    min-height: 30px;
+    padding: 5px 10px;
+    font-size: 12px;
   }
 
   .chart-bars-vertical,
@@ -1812,10 +1837,29 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  .chart-bars-vertical.grouped .chart-vcol {
+    min-width: 72px;
+  }
+
+  .chart-hrow {
+    grid-template-columns: 96px 1fr 44px;
+    gap: 8px;
+    padding: 7px 6px;
+  }
+
   .chart-hlabel {
     width: 96px;
     min-width: 96px;
     font-size: 12px;
+  }
+
+  .chart-donut-wrap {
+    gap: 16px;
+  }
+
+  .chart-donut-legend {
+    min-width: 0;
+    width: 100%;
   }
 
   /* ============================================================================
