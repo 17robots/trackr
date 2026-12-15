@@ -27,10 +27,6 @@ export default defineConfig({
               name: "codemirror",
               test: /node_modules[\\/](@codemirror|@lezer|crelt|style-mod|w3c-keyname)[\\/]/,
             },
-            {
-              name: "page-view",
-              test: /src[\\/](NodePageView\.tsx|PageBody\.tsx|PagePropertiesPanel\.tsx|docEmbeds\.ts|markdownHelpers\.ts|canvas[\\/])/,
-            },
           ],
         },
       },

@@ -1,13 +1,14 @@
-import { Show } from "solid-js";
+import { lazy, Loading, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { notionColorForValue } from "../api";
 import { isNarrowViewport } from "../app/mobile";
-import { AddPropertyPopover } from "./AddPropertyPopover";
-import { BoardOptionPopover } from "./BoardOptionPopover";
-import { ColumnMenuPopover } from "./ColumnMenuPopover";
-import { OptionPickerPopover } from "./OptionPickerPopover";
-import { RowContextMenu } from "./RowContextMenu";
 import type { CollectionCtx } from "./context";
+
+const AddPropertyPopover = lazy(() => import("./AddPropertyPopover"), { export: "AddPropertyPopover" });
+const BoardOptionPopover = lazy(() => import("./BoardOptionPopover"), { export: "BoardOptionPopover" });
+const ColumnMenuPopover = lazy(() => import("./ColumnMenuPopover"), { export: "ColumnMenuPopover" });
+const OptionPickerPopover = lazy(() => import("./OptionPickerPopover"), { export: "OptionPickerPopover" });
+const RowContextMenu = lazy(() => import("./RowContextMenu"), { export: "RowContextMenu" });
 
 // The floating popovers anchored to a cell or header: column menu, add
 // property, option picker, board group option and row context menu.
@@ -39,7 +40,8 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
   } = p.ctx;
 
   const wrapMobile = (onClose: () => void, content: JSX.Element): JSX.Element => {
-    if (!isNarrowViewport()) return content;
+    const lazyContent = <Loading fallback={null}>{content}</Loading>;
+    if (!isNarrowViewport()) return lazyContent;
     return (
       <Portal>
         <div class="collection-toolbar-portal" onPointerDown={(e) => e.stopPropagation()}>
@@ -51,7 +53,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               onClose();
             }}
           />
-          {content}
+          {lazyContent}
         </div>
       </Portal>
     );

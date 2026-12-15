@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isTemplateNode, isTrashedNode, type PageBlock, type TrackrNode } from "./api";
-import { exportCollection, exportPage, isExportedProp, type CollectionExportFormat, type PageExportFormat } from "./exporting";
+import type { CollectionExportFormat, PageExportFormat } from "./exporting";
 import { parseReportBlock, REPORT_KIND_META, type ReportDef } from "./reports";
 
 /** The pages a page's Export menu writes as rows: its direct child pages. */
@@ -18,7 +18,7 @@ export function pageReports(page: TrackrNode, allBlocks: PageBlock[]): ReportDef
 }
 
 /** Every stored prop some row has, in first-seen order. */
-function rowColumns(rows: TrackrNode[]): string[] {
+function rowColumns(rows: TrackrNode[], isExportedProp: (k: string) => boolean): string[] {
   const seen = new Set<string>();
   for (const n of rows) {
     for (const k of Object.keys(n.props)) if (isExportedProp(k)) seen.add(k);
@@ -43,12 +43,17 @@ export interface PageExportMenuProps {
  */
 export function PageExportMenu(props: PageExportMenuProps) {
   const page = (format: PageExportFormat) => {
+    const cur = props.page();
     props.onClose();
-    exportPage(props.page(), format);
+    void import("./exporting").then(({ exportPage }) => exportPage(cur, format));
   };
   const rows = (format: CollectionExportFormat) => {
+    const title = props.page().title;
+    const list = props.rows;
     props.onClose();
-    exportCollection(props.page().title, props.rows, rowColumns(props.rows), format);
+    void import("./exporting").then(({ exportCollection, isExportedProp }) =>
+      exportCollection(title, list, rowColumns(list, isExportedProp), format),
+    );
   };
   const item = (cls: string, icon: string, label: string, run: () => void) => (
     <button type="button" class={`popover-item ${cls}`} onClick={run}>

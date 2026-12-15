@@ -13,7 +13,7 @@ import {
   type VaultConnection,
   type Workspace,
 } from "../api";
-import { parseNodeIdFromHash } from "../paletteHelpers";
+import { parseNodeIdFromHash } from "../workspacePrefs";
 import { buildSavedServersPayload, persistDesktopState, persistLastVault, saveServerToken, serverOrigin } from "../servers";
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import {

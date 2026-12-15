@@ -1,3 +1,4 @@
+import "./styles/03-collections-chronicle.css";
 import {
   createEffect,
   createMemo,

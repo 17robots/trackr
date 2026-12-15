@@ -5,7 +5,7 @@
 import { createEffect, createSignal, onSettled, type Accessor } from "solid-js";
 import type { TrackrNode, Workspace } from "../api";
 import type { Automation } from "../automations/model";
-import { buildNodeHash, parseNodeIdFromHash } from "../paletteHelpers";
+import { buildNodeHash, parseNodeIdFromHash } from "../workspacePrefs";
 import { parseFormHash, saveLastSession, type WorkspaceTab } from "../workspacePrefs";
 
 export interface CapturePrefill {

@@ -1,18 +1,18 @@
-import { For, Show } from "solid-js";
+import { For, lazy, Loading, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { isComputedField } from "../api";
 import { isNarrowViewport } from "../app/mobile";
-import { exportCollection, type CollectionExportFormat } from "../exporting";
+import type { CollectionExportFormat } from "../exporting";
 import { evaluateComputedField } from "../formulas";
-import { parseCsvForCollection, parseMarkdownWithFrontmatter } from "../vaultTransfer";
 import { iconForViewType } from "../collectionEngine";
-import { FilterPopover } from "./FilterPopover";
-import { PropertiesPopover } from "./PropertiesPopover";
-import { SortPopover } from "./SortPopover";
-import { TemplatesPopover } from "./TemplatesPopover";
-import { ViewsPopover } from "./ViewsPopover";
 import { sortFieldLabel } from "./collectionHelpers";
 import type { CollectionCtx } from "./context";
+
+const FilterPopover = lazy(() => import("./FilterPopover"), { export: "FilterPopover" });
+const PropertiesPopover = lazy(() => import("./PropertiesPopover"), { export: "PropertiesPopover" });
+const SortPopover = lazy(() => import("./SortPopover"), { export: "SortPopover" });
+const TemplatesPopover = lazy(() => import("./TemplatesPopover"), { export: "TemplatesPopover" });
+const ViewsPopover = lazy(() => import("./ViewsPopover"), { export: "ViewsPopover" });
 
 // On phones, .base-header-left/.base-header-right use horizontal touch scrolling, which creates
 // a z-index: 0 stacking context on iOS Safari and paints popovers behind the sticky table.
@@ -30,12 +30,12 @@ function MobileToolbarPopover(p: { onClose: () => void; children: JSX.Element })
               p.onClose();
             }}
           />
-          {p.children}
+          <Loading fallback={null}>{p.children}</Loading>
         </div>
       </Portal>
     );
   }
-  return <>{p.children}</>;
+  return <Loading fallback={null}>{p.children}</Loading>;
 }
 
 // The collection header: view switcher, search, filter, sort, properties,
@@ -115,8 +115,12 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
       return !res || res.error ? "" : res.display;
     };
     const name = props.exportName?.trim() || props.addLabel || activeView().name || "collection";
-    exportCollection(name, visibleNodes(), visibleColumns(), format, computed);
+    const nodesSnapshot = visibleNodes();
+    const colsSnapshot = visibleColumns();
     setOpenMenu(null);
+    void import("../exporting").then(({ exportCollection }) => {
+      exportCollection(name, nodesSnapshot, colsSnapshot, format, computed);
+    });
   }
 
   function handleImportCsvClick() {
@@ -128,7 +132,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     inp.onchange = async () => {
       const file = inp.files?.[0];
       if (!file || !props.onQuickCreate) return;
-      const text = await file.text();
+      const [text, { parseCsvForCollection }] = await Promise.all([file.text(), import("../vaultTransfer")]);
       const parsed = parseCsvForCollection(text);
       for (const row of parsed.rows.slice(0, 500)) {
         await props.onQuickCreate(row.title, row.props);
@@ -147,6 +151,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     inp.onchange = async () => {
       const files = Array.from(inp.files ?? []);
       if (files.length === 0 || !props.onQuickCreate) return;
+      const { parseMarkdownWithFrontmatter } = await import("../vaultTransfer");
       for (const file of files.slice(0, 100)) {
         const text = await file.text();
         const parsed = parseMarkdownWithFrontmatter(text, file.name);

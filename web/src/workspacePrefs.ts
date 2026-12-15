@@ -490,3 +490,14 @@ export function reconcileSavedTabs(
   };
 }
 
+
+export function parseNodeIdFromHash(hash: string): number | null {
+  const m = hash.trim().match(/^#?\/?node\/(\d+)$/);
+  if (!m) return null;
+  const id = Number(m[1]);
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+export function buildNodeHash(nodeId: number): string {
+  return `#node/${nodeId}`;
+}

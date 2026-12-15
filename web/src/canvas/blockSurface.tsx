@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show, type Accessor } from "solid-js";
+import { createSignal, lazy, Loading, onSettled, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type {
   Attachment,
@@ -14,8 +14,9 @@ import type { BodyChangeHow } from "../app/modalState";
 import type { OpenDisplayMode } from "../NodePageView";
 import type { PageKeyActions } from "../pageKeys";
 import type { PageView } from "../pageView";
-import { BlockContextMenu } from "./BlockContextMenu";
 import { createBlockRenderers } from "./blockRenderers";
+
+const BlockContextMenu = lazy(() => import("./BlockContextMenu"), { export: "BlockContextMenu" });
 import { createCanvasDragDrop } from "./canvasDragDrop";
 import type { CanvasModel } from "./canvasModel";
 import { createCollectionBaseRenderer } from "./collectionBase";
@@ -251,28 +252,30 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     return (
       <Show when={blockMenu()}>
         {(bm) => (
-          <BlockContextMenu
-            block={bm().block}
-            left={bm().left}
-            top={bm().top}
-            blocks={props.blocks}
-            allBlocks={props.allBlocks}
-            isFullPageDb={isFullPageDb()}
-            arrangement={arrangement}
-            cfgOf={cfgOf}
-            linkedPageForBlock={collections.linkedPageForBlock}
-            collectionBlockForPage={collections.collectionBlockForPage}
-            onClose={() => setBlockMenu(null)}
-            onCommitBlock={props.onCommitBlock}
-            onPromoteCollectionToModel={props.onPromoteCollectionToModel}
-            onPromoteCollectionBlock={props.onPromoteCollectionBlock}
-            onOpenNodeNewTab={props.onOpenNodeNewTab}
-            onOpenDocTile={props.onOpenDocTile}
-            onOpenBlockNewTab={props.onOpenBlockNewTab}
-            onMoveCollectionBlock={props.onMoveCollectionBlock}
-            onMovePageNode={props.onMovePageNode}
-            onEditBlock={props.onEditBlock}
-          />
+          <Loading fallback={null}>
+            <BlockContextMenu
+              block={bm().block}
+              left={bm().left}
+              top={bm().top}
+              blocks={props.blocks}
+              allBlocks={props.allBlocks}
+              isFullPageDb={isFullPageDb()}
+              arrangement={arrangement}
+              cfgOf={cfgOf}
+              linkedPageForBlock={collections.linkedPageForBlock}
+              collectionBlockForPage={collections.collectionBlockForPage}
+              onClose={() => setBlockMenu(null)}
+              onCommitBlock={props.onCommitBlock}
+              onPromoteCollectionToModel={props.onPromoteCollectionToModel}
+              onPromoteCollectionBlock={props.onPromoteCollectionBlock}
+              onOpenNodeNewTab={props.onOpenNodeNewTab}
+              onOpenDocTile={props.onOpenDocTile}
+              onOpenBlockNewTab={props.onOpenBlockNewTab}
+              onMoveCollectionBlock={props.onMoveCollectionBlock}
+              onMovePageNode={props.onMovePageNode}
+              onEditBlock={props.onEditBlock}
+            />
+          </Loading>
         )}
       </Show>
     );

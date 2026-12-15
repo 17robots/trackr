@@ -1196,3 +1196,43 @@
   text-overflow: ellipsis;
   text-align: left;
 }
+
+@media (max-width: 640px) {
+  /* Split view switches between master list and full detail on phones */
+  .split-view {
+    grid-template-columns: 1fr;
+    max-height: none;
+    min-height: 300px;
+  }
+  .split-view .split-detail-pane {
+    display: none;
+  }
+  .split-view.mobile-detail-open .split-list-pane {
+    display: none;
+  }
+  .split-view.mobile-detail-open .split-detail-pane {
+    display: flex;
+  }
+  .split-mobile-back {
+    display: inline-flex;
+  }
+
+  /* Atlas & Graph compact spotlight on phones */
+  .atlas-stage,
+  .cgraph-stage {
+    height: 300px;
+  }
+  .atlas-spotlight {
+    left: 10px;
+    right: 10px;
+    bottom: 44px;
+    width: auto;
+  }
+  .lb-stage {
+    height: 240px;
+  }
+  .lb-thumb {
+    flex: 0 0 92px;
+    height: 54px;
+  }
+}

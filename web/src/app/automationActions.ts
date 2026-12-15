@@ -1,6 +1,5 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
-import { downloadFile } from "../exporting";
 import {
   encodeAutomationConfig,
   needsInputs,
@@ -111,7 +110,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       try {
         const res = await fetch(fileUrl(st.file.url));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        downloadFile(st.file.filename, new Uint8Array(await res.arrayBuffer()), st.file.mime || "application/octet-stream");
+        const [{ downloadFile }, bytes] = await Promise.all([import("../exporting"), res.arrayBuffer()]);
+        downloadFile(st.file.filename, new Uint8Array(bytes), st.file.mime || "application/octet-stream");
       } catch (e) {
         showToast(`Could not download ${st.file.filename}: ${errorText(e)}`);
       }

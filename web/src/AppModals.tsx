@@ -40,7 +40,6 @@ import type { PaletteMode } from "./CommandPalette";
 import type { PageSettingsTab } from "./PageSettingsView";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
 import { ConfirmModal } from "./modals/ConfirmModal";
-import { PageContextMenu } from "./modals/PageContextMenu";
 import type { NewPageChoice } from "./modals/NewPageModal";
 import { BUILTIN_TEMPLATES, templatesInContext } from "./api";
 import type { OpenDisplayMode } from "./NodePageView";
@@ -59,6 +58,9 @@ import {
   type WorkspaceTab,
 } from "./workspacePrefs";
 
+const PageContextMenu = lazy(() => import("./modals/PageContextMenu"), {
+  export: "PageContextMenu",
+});
 const PagePeek = lazy(() => import("./PagePeek"), {
   export: "PagePeek",
 });
@@ -896,59 +898,61 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
 
       <Show when={pageMenu()}>
         {(pm) => (
-          <PageContextMenu
-            page={pm().page}
-            left={pm().left}
-            top={pm().top}
-            pinned={isPinned(pm().page.id)}
-            onClose={() => setPageMenu(null)}
-            onOpenNewTab={(p) => {
-              setPageMenu(null);
-              openInNewTab({ containerId: p.id });
-            }}
-            onOpenSplitView={(p) => {
-              setPageMenu(null);
-              const id = makeTabId();
-              const next: WorkspaceTab = {
-                id,
-                containerId: p.id,
-                containerTab: "page",
-                expandedBlockId: null,
-                openNodeId: null,
-              };
-              setTabs((prev) => [...prev, next]);
-              setSplitTabId(id);
-            }}
-            onTogglePin={(p) => {
-              setPageMenu(null);
-              togglePin(p.id, p.title);
-            }}
-            onNewChildPage={(p) => {
-              setPageMenu(null);
-              setModalError("");
-              setExpanded((prev) => ({ ...prev, [p.id]: true }));
-              setNewPageModal({ parentId: p.id, parentLabel: p.title });
-            }}
-            onRename={(p) => {
-              setPageMenu(null);
-              setSidebarRenameId(p.id);
-              setSidebarRenameDraft(p.title);
-            }}
-            onOpenSettings={(p) => {
-              setPageMenu(null);
-              openNode(p);
-              setSettingsSection("general");
-              setNodeSettingsId(p.id);
-            }}
-            onMove={(p) => {
-              setPageMenu(null);
-              setMoveNodeTarget(p);
-            }}
-            onDelete={(p) => {
-              setPageMenu(null);
-              void handleDeletePageNode(p);
-            }}
-          />
+          <Loading fallback={null}>
+            <PageContextMenu
+              page={pm().page}
+              left={pm().left}
+              top={pm().top}
+              pinned={isPinned(pm().page.id)}
+              onClose={() => setPageMenu(null)}
+              onOpenNewTab={(p) => {
+                setPageMenu(null);
+                openInNewTab({ containerId: p.id });
+              }}
+              onOpenSplitView={(p) => {
+                setPageMenu(null);
+                const id = makeTabId();
+                const next: WorkspaceTab = {
+                  id,
+                  containerId: p.id,
+                  containerTab: "page",
+                  expandedBlockId: null,
+                  openNodeId: null,
+                };
+                setTabs((prev) => [...prev, next]);
+                setSplitTabId(id);
+              }}
+              onTogglePin={(p) => {
+                setPageMenu(null);
+                togglePin(p.id, p.title);
+              }}
+              onNewChildPage={(p) => {
+                setPageMenu(null);
+                setModalError("");
+                setExpanded((prev) => ({ ...prev, [p.id]: true }));
+                setNewPageModal({ parentId: p.id, parentLabel: p.title });
+              }}
+              onRename={(p) => {
+                setPageMenu(null);
+                setSidebarRenameId(p.id);
+                setSidebarRenameDraft(p.title);
+              }}
+              onOpenSettings={(p) => {
+                setPageMenu(null);
+                openNode(p);
+                setSettingsSection("general");
+                setNodeSettingsId(p.id);
+              }}
+              onMove={(p) => {
+                setPageMenu(null);
+                setMoveNodeTarget(p);
+              }}
+              onDelete={(p) => {
+                setPageMenu(null);
+                void handleDeletePageNode(p);
+              }}
+            />
+          </Loading>
         )}
       </Show>
 

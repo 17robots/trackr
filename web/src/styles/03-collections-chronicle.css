@@ -1142,3 +1142,92 @@
 }
 
 
+
+@media (max-width: 780px) {
+  /* Chronicle View mobile layout: single left-anchored spine with full-width spotlight cards */
+  .chr-toolbar {
+    padding: 7px 10px;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+  .chr-tb-left {
+    flex: 1;
+    min-width: 0;
+  }
+  .chr-tb-right {
+    margin-left: 0;
+    flex-shrink: 0;
+  }
+  .chr-search-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .chr-search-input {
+    width: 100% !important;
+  }
+  .chr-search-dropdown {
+    left: 0;
+    width: min(300px, calc(100vw - 24px));
+  }
+  .chr-stage.vert {
+    height: 540px;
+  }
+  :is(.expanded-block, .notion-db-block.fullpage) .chr-stage.vert {
+    height: auto;
+    min-height: 360px;
+  }
+  .chr-stage.vert .chr-spine-v,
+  .chr-stage.vert .chr-tick-v {
+    left: 28px;
+  }
+  .chr-stage.vert .chr-tick-lbl-v {
+    display: none;
+  }
+  .chr-stage.vert .chr-era-band-v {
+    left: 4px;
+  }
+  .chr-stage.vert .chr-branch.vert {
+    left: 28px;
+  }
+  .chr-stage.vert .chr-branch.vert.left .chr-stem,
+  .chr-stage.vert .chr-branch.vert.right .chr-stem {
+    left: 7px;
+    right: auto;
+    width: 16px;
+  }
+  .chr-stage.vert .chr-branch.vert.left .chr-date-pill,
+  .chr-stage.vert .chr-branch.vert.right .chr-date-pill {
+    left: 26px;
+    right: auto;
+    top: -18px;
+    transform: none;
+  }
+  .chr-stage.vert .chr-branch.vert.left .chr-card,
+  .chr-stage.vert .chr-branch.vert.right .chr-card {
+    left: 24px;
+    right: auto;
+    width: min(230px, calc(100vw - 82px));
+    transform: translateY(-50%) scale(0.95);
+    transform-origin: left center;
+  }
+  .chr-stage.vert .chr-branch.vert.active .chr-card {
+    width: min(290px, calc(100vw - 74px));
+    transform: translateY(-50%) scale(1);
+    max-height: 260px;
+  }
+  .chr-stage.vert .chr-branch.vert.left .chr-stack-deck,
+  .chr-stage.vert .chr-branch.vert.right .chr-stack-deck {
+    left: 24px;
+    right: auto;
+    width: min(220px, calc(100vw - 88px));
+  }
+  .chr-stage.vert .chr-branch.vert.left .chr-stack-picker,
+  .chr-stage.vert .chr-branch.vert.right .chr-stack-picker {
+    left: 24px;
+    right: auto;
+    width: min(260px, calc(100vw - 76px));
+  }
+  .chr-footer-hint {
+    display: none;
+  }
+}

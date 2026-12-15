@@ -1,5 +1,4 @@
 import type { TrackrNode } from "./api";
-import { downloadFile } from "./exporting";
 import { explicitView } from "./pageView";
 import { splitCanvasBody } from "./canvasBody";
 
@@ -514,5 +513,7 @@ export function canvasFileDisplayTitle(filePath: string): string {
 export function downloadCanvasFile(title: string, doc: CanvasDocument): void {
   const json = serializeCanvasDocument(doc);
   const safe = (title || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
-  downloadFile(`${safe}.canvas`, json, "application/json;charset=utf-8");
+  void import("./exporting").then(({ downloadFile }) => {
+    downloadFile(`${safe}.canvas`, json, "application/json;charset=utf-8");
+  });
 }

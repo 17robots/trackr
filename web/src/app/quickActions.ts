@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import { todayIso } from "../dates";
-import { buildNodeHash } from "../paletteHelpers";
+import { buildNodeHash } from "../workspacePrefs";
 import { isRow } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
 import type { ImportedEntry } from "../reports";
