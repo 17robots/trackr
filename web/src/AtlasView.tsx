@@ -194,7 +194,7 @@ export function AtlasView(props: AtlasViewProps) {
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown);
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => setPlacingNodeId(null));
   }
 
   createEffect(

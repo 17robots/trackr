@@ -69,7 +69,6 @@ export function ChartView(props: ChartViewProps) {
     if (e.altKey) return;
     if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
     const list = buckets();
-    if (list.length === 0) return;
 
     if (mod && e.key === "Enter" && !e.shiftKey) {
       const first = selectedBucket()?.nodes[0];
@@ -86,12 +85,20 @@ export function ChartView(props: ChartViewProps) {
     const curIdx = selectedLabel()
       ? list.findIndex((b) => b.label === selectedLabel())
       : -1;
+    const isVerticalList = props.chartKind === "hbar";
 
     if (e.key === "ArrowRight" || e.key === "ArrowDown" || low === "l" || low === "j") {
       e.preventDefault();
       e.stopPropagation();
-      // Stops at the last bar rather than wrapping to the first; j there leaves.
-      if (curIdx === list.length - 1 && (e.key === "ArrowDown" || low === "j") && leaveCollection(1)) return;
+      const isDown = e.key === "ArrowDown" || low === "j";
+      if (
+        isDown &&
+        (list.length === 0 || !isVerticalList || curIdx >= list.length - 1) &&
+        leaveCollection(1)
+      ) {
+        return;
+      }
+      if (list.length === 0) return;
       const next = list[curIdx < 0 ? 0 : Math.min(curIdx + 1, list.length - 1)];
       if (next) setSelectedLabel(next.label);
       return;
@@ -99,11 +106,16 @@ export function ChartView(props: ChartViewProps) {
     if (e.key === "ArrowLeft" || e.key === "ArrowUp" || low === "h" || low === "k") {
       e.preventDefault();
       e.stopPropagation();
-      if (curIdx <= 0 && (e.key === "ArrowUp" || low === "k") && leaveCollection(-1)) return;
+      const isUp = e.key === "ArrowUp" || low === "k";
+      if (isUp && (list.length === 0 || !isVerticalList || curIdx <= 0) && leaveCollection(-1)) {
+        return;
+      }
+      if (list.length === 0) return;
       const prev = list[curIdx <= 0 ? 0 : curIdx - 1];
       if (prev) setSelectedLabel(prev.label);
       return;
     }
+    if (list.length === 0) return;
     if (e.key === "Escape" && selectedLabel() !== null) {
       setSelectedLabel(null);
       return;

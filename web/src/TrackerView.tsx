@@ -79,7 +79,6 @@ export function TrackerView(props: TrackerViewProps) {
     const mod = e.metaKey || e.ctrlKey;
     if (e.altKey) return;
     if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
-    if (props.nodes.length === 0) return;
 
     const curRow = focusedRowIdx();
     const curCol = focusedColIdx();
@@ -99,17 +98,20 @@ export function TrackerView(props: TrackerViewProps) {
     if (e.key === "ArrowDown" || low === "j") {
       e.preventDefault();
       e.stopPropagation();
-      if (curRow >= props.nodes.length - 1 && leaveCollection(1)) return;
+      if ((props.nodes.length === 0 || curRow >= props.nodes.length - 1) && leaveCollection(1)) return;
+      if (props.nodes.length === 0) return;
       setFocusedRowIdx(curRow < 0 ? 0 : Math.min(curRow + 1, props.nodes.length - 1));
       return;
     }
     if (e.key === "ArrowUp" || low === "k") {
       e.preventDefault();
       e.stopPropagation();
-      if (curRow <= 0 && leaveCollection(-1)) return;
+      if ((props.nodes.length === 0 || curRow <= 0) && leaveCollection(-1)) return;
+      if (props.nodes.length === 0) return;
       setFocusedRowIdx(curRow <= 0 ? 0 : curRow - 1);
       return;
     }
+    if (props.nodes.length === 0) return;
     if (e.key === "ArrowLeft" || low === "h") {
       e.preventDefault();
       e.stopPropagation();

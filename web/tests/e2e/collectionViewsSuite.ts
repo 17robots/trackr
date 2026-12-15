@@ -493,6 +493,11 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       { id: "v_lb", name: "Lightbox", type: "lightbox", filters: [], sortField: "title", sortDir: "asc" },
       { id: "v_tree", name: "Tree", type: "tree", filters: [], sortField: "title", sortDir: "asc" },
       { id: "v_cal", name: "Calendar", type: "calendar", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_hm", name: "Heatmap", type: "heatmap", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_tl", name: "Timeline", type: "timeline", filters: [], sortField: "title", sortDir: "asc", startDateField: "Epoch" },
+      { id: "v_ch", name: "Chart", type: "chart", filters: [], sortField: "title", sortDir: "asc", chartKind: "bar", chartGroupBy: "status" },
+      { id: "v_mx", name: "Matrix", type: "matrix", filters: [], sortField: "title", sortDir: "asc", matrixRowField: "status", matrixColField: "Epoch" },
+      { id: "v_trk", name: "Tracker", type: "tracker", filters: [], sortField: "title", sortDir: "asc" },
     ];
     await post(`${wsPath}/containers/${colPage.id}/blocks`, {
       kind: "collection",
@@ -656,6 +661,53 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
     const calToText = (await cdp.eval(`Boolean(document.activeElement?.closest('.cm-editor, .page-notes-wrap'))`)) as boolean;
     assert(calFocused && calUnfocused && calToText, `Calendar Escape + ArrowUp to top failed: ${JSON.stringify({ calFocused, calUnfocused, calToText })}`);
+
+    // 4d. Heatmap: Escape unfocuses selected day + ArrowUp exits to page text; also pressing ArrowUp <= 7 times from any day exits past Sunday top row!
+    await press("Escape");
+    await press("Escape");
+    await switchView("Heatmap", ".heatmap-view .hm-cell");
+    await press("j");
+    await press("Escape");
+    const hmCleared = (await cdp.eval(`!document.querySelector('.heatmap-view .hm-cell.selected')`)) as boolean;
+    await press("ArrowUp");
+    await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
+    const hmEscToText = (await cdp.eval(`Boolean(document.activeElement?.closest('.cm-editor, .page-notes-wrap'))`)) as boolean;
+    await press("Escape");
+    await press("Escape");
+    await cdp.eval(`(() => {
+      const cells = [...document.querySelectorAll('.heatmap-view .hm-cell:not(.out)')];
+      const mid = cells[Math.min(180, cells.length - 1)];
+      mid?.focus?.();
+      mid?.click?.();
+    })()`);
+    await new Promise((r) => setTimeout(r, 80));
+    let hmDirectToText = false;
+    for (let i = 0; i < 8; i++) {
+      await press("ArrowUp");
+      hmDirectToText = (await cdp.eval(`Boolean(document.activeElement?.closest('.cm-editor, .page-notes-wrap'))`)) as boolean;
+      if (hmDirectToText) break;
+    }
+    assert(hmCleared && hmEscToText && hmDirectToText, `Heatmap exit-up failed: ${JSON.stringify({ hmCleared, hmEscToText, hmDirectToText })}`);
+
+    // 4e. Timeline (numeric/arbitrary dates), Chart (bar), Matrix, and Tracker all exit cleanly up to page text!
+    for (const [label, sel, steps] of [
+      ["Timeline", ".timeline-view", 2],
+      ["Chart", ".chart-view", 1],
+      ["Matrix", ".matrix-view .matrix-table", 2],
+      ["Tracker", ".tracker-view", 2],
+    ] as const) {
+      await press("Escape");
+      await press("Escape");
+      await switchView(label, sel);
+      await press("j");
+      let exited = false;
+      for (let i = 0; i < steps; i++) {
+        await press("ArrowUp");
+        exited = (await cdp.eval(`Boolean(document.activeElement?.closest('.cm-editor, .page-notes-wrap'))`)) as boolean;
+        if (exited) break;
+      }
+      assert(exited, `${label} view ArrowUp exit to top failed`);
+    }
 
     // Escape from top returns keys cleanly to collection so Backspace works on a focused row
     await press("Escape");

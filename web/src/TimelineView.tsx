@@ -133,6 +133,7 @@ export function TimelineView(props: TimelineViewProps) {
       if (!mod && !e.altKey && (e.key === "ArrowDown" || low === "j")) {
         e.preventDefault();
         e.stopPropagation();
+        if ((entries.length === 0 || curIdx >= entries.length - 1) && leaveCollection(1)) return;
         const next = entries[curIdx < 0 ? 0 : Math.min(curIdx + 1, entries.length - 1)];
         if (next) focusChrono(next.node.id);
         return;
@@ -140,6 +141,7 @@ export function TimelineView(props: TimelineViewProps) {
       if (!mod && !e.altKey && (e.key === "ArrowUp" || low === "k")) {
         e.preventDefault();
         e.stopPropagation();
+        if ((entries.length === 0 || curIdx <= 0) && leaveCollection(-1)) return;
         const prev = entries[curIdx <= 0 ? 0 : curIdx - 1];
         if (prev) focusChrono(prev.node.id);
         return;
@@ -192,19 +194,17 @@ export function TimelineView(props: TimelineViewProps) {
     if (e.altKey) return;
 
     if (e.key === "ArrowDown" || low === "j") {
-      if (list.length === 0) return;
       e.preventDefault();
       e.stopPropagation();
-      if (curIdx >= list.length - 1 && leaveCollection(1)) return;
+      if ((list.length === 0 || curIdx >= list.length - 1) && leaveCollection(1)) return;
       const next = list[curIdx < 0 ? 0 : Math.min(curIdx + 1, list.length - 1)];
       if (next) setFocusedNodeId(next.node.id);
       return;
     }
     if (e.key === "ArrowUp" || low === "k") {
-      if (list.length === 0) return;
       e.preventDefault();
       e.stopPropagation();
-      if (curIdx <= 0 && leaveCollection(-1)) return;
+      if ((list.length === 0 || curIdx <= 0) && leaveCollection(-1)) return;
       const prev = list[curIdx <= 0 ? 0 : curIdx - 1];
       if (prev) setFocusedNodeId(prev.node.id);
       return;

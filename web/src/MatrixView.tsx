@@ -118,8 +118,19 @@ export function MatrixView(props: MatrixViewProps) {
       const g = grid();
       const rows = g.rowKeys.length;
       const cols = g.colKeys.length;
-      if (rows === 0 || cols === 0) return;
       const low = e.key.toLowerCase();
+      if (rows === 0 || cols === 0) {
+        if (e.key === "ArrowDown" || low === "j") {
+          e.preventDefault();
+          e.stopPropagation();
+          leaveCollection(1);
+        } else if (e.key === "ArrowUp" || low === "k") {
+          e.preventDefault();
+          e.stopPropagation();
+          leaveCollection(-1);
+        }
+        return;
+      }
       const cur = focusedCell();
 
       if (e.key === "ArrowDown" || low === "j") {

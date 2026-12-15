@@ -55,23 +55,37 @@ export function HeatmapView(props: HeatmapViewProps) {
     return data().cells.find((c) => c.inYear && c.iso === iso) ?? null;
   });
 
+  function defaultFocusIso(): string | null {
+    const list = inYearCells();
+    if (list.length === 0) return null;
+    const today = todayIso();
+    return list.some((c) => c.iso === today) ? today : list[0].iso;
+  }
+
   function stepDay(delta: number) {
     const list = inYearCells();
     if (list.length === 0) return;
     const curIdx = list.findIndex((c) => c.iso === selectedIso());
-    const nextIdx =
-      curIdx < 0 ? list.length - 1 : Math.max(0, Math.min(list.length - 1, curIdx + delta));
+    if (curIdx < 0) {
+      setSelectedIso(defaultFocusIso());
+      return;
+    }
+    const nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + delta));
     setSelectedIso(list[nextIdx].iso);
   }
 
   function leaveCollection(dir: 1 | -1): boolean {
-    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown);
+    return leaveCollectionEdge(dir, props.onExitUp, props.onExitDown, () => {
+      setSelectedIso(null);
+      setHoverInfo("");
+    });
   }
 
   createEffect(
     () => props.resetTick ?? 0,
     (tick, prev) => {
       if (prev === undefined || tick === prev) return;
+      setSelectedIso(null);
       setHoverInfo("");
     },
   );
@@ -93,16 +107,32 @@ export function HeatmapView(props: HeatmapViewProps) {
         e.preventDefault();
         e.stopPropagation();
         const list = inYearCells();
+        if (list.length === 0) {
+          leaveCollection(1);
+          return;
+        }
         const curIdx = list.findIndex((c) => c.iso === selectedIso());
-        if (curIdx >= list.length - 1) leaveCollection(1);
-        else stepDay(1);
+        if (curIdx < 0) {
+          setSelectedIso(defaultFocusIso());
+          return;
+        }
+        if ((curIdx >= list.length - 1 || list[curIdx].dayOfWeek === 6) && leaveCollection(1)) return;
+        stepDay(1);
       } else if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
         e.stopPropagation();
         const list = inYearCells();
+        if (list.length === 0) {
+          leaveCollection(-1);
+          return;
+        }
         const curIdx = list.findIndex((c) => c.iso === selectedIso());
-        if (curIdx <= 0) leaveCollection(-1);
-        else stepDay(-1);
+        if (curIdx < 0) {
+          if (!leaveCollection(-1)) setSelectedIso(defaultFocusIso());
+          return;
+        }
+        if ((curIdx <= 0 || list[curIdx].dayOfWeek === 0) && leaveCollection(-1)) return;
+        stepDay(-1);
       } else if (e.key === "Enter") {
         const cur = selectedCell();
         if (cur && cur.items[0]) {
