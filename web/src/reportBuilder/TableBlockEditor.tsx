@@ -122,6 +122,51 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
             </div>
 
             <div class="studio-col-list">
+              <div class="qr-col-chips" style="margin-bottom: 6px">
+                <For each={srcFields()}>
+                  {(fld) => {
+                    const active = () =>
+                      tb().columns.some((c) => c.mode === "field" && c.field === fld);
+                    return (
+                      <button
+                        type="button"
+                        class={active() ? "qr-col-chip active" : "qr-col-chip"}
+                        onClick={() =>
+                          patchBlock(blk().id, (b) => {
+                            const cur = b as Extract<ReportDocBlock, { kind: "table" }>;
+                            const exists = cur.columns.some((c) => c.mode === "field" && c.field === fld);
+                            if (exists) {
+                              if (cur.columns.length <= 1) return cur;
+                              return {
+                                ...cur,
+                                columns: cur.columns.filter((c) => !(c.mode === "field" && c.field === fld)),
+                              };
+                            }
+                            return {
+                              ...cur,
+                              columns: [
+                                ...cur.columns,
+                                {
+                                  id: makeStudioId("col"),
+                                  label: fld === "title" ? "Title" : fld,
+                                  mode: "field",
+                                  field: fld,
+                                  format: "text",
+                                  align: "left",
+                                  summary: "none",
+                                },
+                              ],
+                            };
+                          })
+                        }
+                      >
+                        <span>{active() ? "✓" : "+"}</span>
+                        <span>{fld}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
               <div class="row" style="justify-content: space-between">
                 <span class="muted" style="font-size: 11px">Columns (Field or per-row ƒ Formula)</span>
                 <div class="row" style="gap: 6px">

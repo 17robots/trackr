@@ -12,9 +12,11 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
+import { isNarrowViewport } from "../app/mobile";
 import { DateRangeInput } from "../InlineCellEditors";
 
 export function focusInput(el: HTMLInputElement | HTMLTextAreaElement, select = false) {
+  if (isNarrowViewport()) return;
   queueMicrotask(() => {
     el.focus();
     if (select && el instanceof HTMLInputElement) el.select();

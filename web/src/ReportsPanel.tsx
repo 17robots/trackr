@@ -1,9 +1,13 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, lazy, Loading, onSettled, Show } from "solid-js";
 import type { PageBlock, ModelForm, TrackrNode } from "./api";
 import { ReportStudioModal, RunReportModal } from "./ReportBuilderModal";
 import { executeDocumentReport } from "./reportRunner";
-import type { ReportBlueprintId } from "./reportStudio";
-import { REPORT_KIND_META, type ReportDef } from "./reports";
+import type { ReportBlueprintId, ReportDocSpec } from "./reportStudio";
+import { REPORT_KIND_META, type ReportDef, type ReportKind } from "./reports";
+
+const QuickReportWizard = lazy(() => import("./reportBuilder/QuickReportWizard"), {
+  export: "QuickReportWizard",
+});
 
 const STARTERS: { id: ReportBlueprintId; icon: string; label: string; hint: string }[] = [
   { id: "invoice", icon: "▣", label: "Invoice", hint: "Line items with totals and tax" },
@@ -25,7 +29,12 @@ export function ReportsPanel(props: {
   openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
 }) {
-  const [studio, setStudio] = createSignal<{ initial: ReportDef | null; blueprint?: ReportBlueprintId } | null>(null);
+  const [studio, setStudio] = createSignal<{
+    initial: ReportDef | null;
+    blueprint?: ReportBlueprintId;
+    draft?: { name: string; kind: ReportKind; spec: ReportDocSpec };
+  } | null>(null);
+  const [quickWizardOpen, setQuickWizardOpen] = createSignal(false);
   const [running, setRunning] = createSignal<ReportDef | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal<number | null>(null);
 
@@ -79,8 +88,11 @@ export function ReportsPanel(props: {
       </div>
 
       <div class="reports-starters">
-        <button type="button" class="btn compact primary" onClick={() => setStudio({ initial: null, blueprint: "blank" })}>
-          + New report
+        <button type="button" class="btn compact primary" onClick={() => setQuickWizardOpen(true)}>
+          + Quick report
+        </button>
+        <button type="button" class="btn compact" onClick={() => setStudio({ initial: null, blueprint: "blank" })}>
+          Studio
         </button>
         <span class="muted">or start from</span>
         <For each={STARTERS}>
@@ -139,11 +151,30 @@ export function ReportsPanel(props: {
         </div>
       </Show>
 
+      <Show when={quickWizardOpen()}>
+        <Loading fallback={null}>
+          <QuickReportWizard
+            container={props.container}
+            allBlocks={props.allBlocks}
+            allNodes={props.allNodes}
+            formsByModel={props.formsByModel}
+            onClose={() => setQuickWizardOpen(false)}
+            onSave={(def) => props.onSave(def)}
+            onCustomizeInStudio={(draft) => {
+              setQuickWizardOpen(false);
+              setStudio({ initial: null, draft });
+            }}
+            onNotify={props.onNotify}
+          />
+        </Loading>
+      </Show>
+
       <Show when={studio()}>
         {(st) => (
           <ReportStudioModal
             initial={st().initial}
             initialBlueprint={st().blueprint}
+            initialDraft={st().draft}
             container={props.container}
             allBlocks={props.allBlocks}
             allNodes={props.allNodes}

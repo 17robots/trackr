@@ -1,6 +1,6 @@
 import { createSignal, type Accessor } from "solid-js";
 import type { PageBlock, ModelForm, TrackrNode } from "../api";
-import type { ReportDef } from "../reports";
+import type { ReportDef, ReportKind } from "../reports";
 import { writeClipboardText } from "../clipboardText";
 import {
   makeStudioId,
@@ -69,17 +69,25 @@ export function attachPreviewIframeKeyBridge(iframe: HTMLIFrameElement) {
 }
 
 /**
- * Backdrop handlers that close only on a click that both starts and ends on the
- * backdrop, so a text selection dragged out of the dialog does not close it.
+ * Backdrop handlers that close only on a click/tap that starts and ends on the
+ * backdrop, so a text selection dragged out of the dialog does not close it —
+ * while still supporting touch taps and programmatic swipe-dismiss clicks.
  */
 export function backdropCloser(close: () => void) {
+  let sawDown = false;
   let downOnBackdrop = false;
   return {
+    onPointerDown: (e: PointerEvent) => {
+      sawDown = true;
+      downOnBackdrop = e.target === e.currentTarget;
+    },
     onMouseDown: (e: MouseEvent) => {
+      sawDown = true;
       downOnBackdrop = e.target === e.currentTarget;
     },
     onClick: (e: MouseEvent) => {
-      const ok = downOnBackdrop && e.target === e.currentTarget;
+      const ok = (sawDown ? downOnBackdrop : true) && e.target === e.currentTarget;
+      sawDown = false;
       downOnBackdrop = false;
       if (ok) close();
     },
@@ -207,6 +215,7 @@ export function newStudioBlock(
 export interface StudioModalProps {
   initial?: ReportDef | null;
   initialBlueprint?: ReportBlueprintId;
+  initialDraft?: { name: string; kind: ReportKind; spec: ReportDocSpec } | null;
   container: TrackrNode;
   allBlocks: PageBlock[];
   allNodes: TrackrNode[];

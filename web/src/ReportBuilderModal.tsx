@@ -43,17 +43,23 @@ export { RunReportModal } from "./reportBuilder/RunReportModal";
 export function ReportStudioModal(props: StudioModalProps) {
   const starter = props.initial
     ? { name: props.initial.name, spec: cloneSpec(props.initial.docSpec) }
-    : buildReportBlueprint(
-        props.initialBlueprint ?? "invoice",
-        props.container,
-        props.allBlocks,
-        props.allNodes,
-        props.formsByModel,
-      );
+    : props.initialDraft
+      ? { name: props.initialDraft.name, spec: cloneSpec(props.initialDraft.spec) }
+      : buildReportBlueprint(
+          props.initialBlueprint ?? "invoice",
+          props.container,
+          props.allBlocks,
+          props.allNodes,
+          props.formsByModel,
+        );
 
-  const initialName = props.initial?.name || starter.name;
+  const initialName = props.initial?.name || props.initialDraft?.name || starter.name;
   const initialKind: ReportKind =
-    props.initial && REPORT_FORMATS.includes(props.initial.kind) ? props.initial.kind : "pdf";
+    props.initial && REPORT_FORMATS.includes(props.initial.kind)
+      ? props.initial.kind
+      : props.initialDraft && REPORT_FORMATS.includes(props.initialDraft.kind)
+        ? props.initialDraft.kind
+        : "pdf";
   // What was last saved (or opened); closing with anything else asks first.
   const savedSnapshot = JSON.stringify({ name: initialName, kind: initialKind, spec: starter.spec });
   const [name, setName] = createSignal(initialName);

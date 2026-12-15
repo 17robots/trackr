@@ -7,6 +7,7 @@ export const MOBILE_SHEET_SELECTOR = [
   ".quick-capture-card",
   ".peek-panel",
   ".cmd-palette",
+  ".base-popover",
   ".vault-popover",
   ".page-menu-popover",
   ".row-context-menu",
@@ -59,6 +60,10 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
 
   let activeSheet: HTMLElement | null = null;
   let activeBackdrop: HTMLElement | null = null;
+  let backdropTapTarget: HTMLElement | null = null;
+  let backdropTapX = 0;
+  let backdropTapY = 0;
+  let backdropTapMoved = false;
   let startX = 0;
   let startY = 0;
   let lastY = 0;
@@ -85,24 +90,50 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
       active.blur();
     }
     document.documentElement.classList.remove("mobile-editing-open");
+    const tryFallbackClose = () => {
+      if (!sheet.isConnected) return;
+      const closeBtn = sheet.querySelector(
+        ".qc-close-btn, .studio-mobile-close-btn, .modal-head .icon-btn, button[aria-label='Close'], button[title*='Close']",
+      ) as HTMLElement | null;
+      if (closeBtn) {
+        closeBtn.click();
+        return;
+      }
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    };
+
     // Prefer clicking the backdrop (closest parent or preceding sibling) so the
-    // component's exact onClose handler runs cleanly; fall back to Escape key.
+    // component's exact onClose handler runs cleanly; fall back to close button / Escape.
     if (backdrop && backdrop.isConnected) {
       backdrop.click();
+      window.requestAnimationFrame(tryFallbackClose);
       return;
     }
     const prev = sheet.previousElementSibling;
     if (prev instanceof HTMLElement && prev.matches(SHEET_BACKDROP_SELECTOR)) {
       prev.click();
+      window.requestAnimationFrame(tryFallbackClose);
       return;
     }
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    tryFallbackClose();
   };
 
   const onTouchStart = (e: TouchEvent) => {
     if (!isMobile() || e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
     if (!target) return;
+
+    // Track direct taps on any modal/sheet backdrop so iOS keyboard collapse
+    // shifting the viewport mid-tap can never swallow backdrop-to-close!
+    if (target.matches(SHEET_BACKDROP_SELECTOR)) {
+      backdropTapTarget = target;
+      backdropTapX = e.touches[0].clientX;
+      backdropTapY = e.touches[0].clientY;
+      backdropTapMoved = false;
+      return;
+    }
+    backdropTapTarget = null;
+
     const sheet = target.closest(MOBILE_SHEET_SELECTOR) as HTMLElement | null;
     if (!sheet || sheet.classList.contains("studio-modal")) return;
     // Don't hijack drag gestures inside inputs/sliders or code editors
@@ -144,6 +175,13 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
   };
 
   const onTouchMove = (e: TouchEvent) => {
+    if (backdropTapTarget && e.touches.length === 1) {
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - backdropTapX, t.clientY - backdropTapY) > 12) {
+        backdropTapMoved = true;
+      }
+      return;
+    }
     if (!activeSheet || lockedOut || e.touches.length !== 1) return;
     const t = e.touches[0];
     const dx = t.clientX - startX;
@@ -226,8 +264,30 @@ export function attachBottomSheetSwipeDismiss(isMobile: () => boolean): () => vo
     }
   };
 
-  const onTouchEnd = () => finishDrag(false);
-  const onTouchCancel = () => finishDrag(true);
+  const onTouchEnd = () => {
+    if (backdropTapTarget) {
+      const bd = backdropTapTarget;
+      const moved = backdropTapMoved;
+      backdropTapTarget = null;
+      backdropTapMoved = false;
+      if (!moved && bd.isConnected) {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && bd.contains(active)) active.blur();
+        document.documentElement.classList.remove("mobile-editing-open");
+        // Let the native click run first; if iOS swallowed it due to keyboard reflow, close cleanly.
+        window.setTimeout(() => {
+          if (bd.isConnected) bd.click();
+        }, 40);
+      }
+      return;
+    }
+    finishDrag(false);
+  };
+  const onTouchCancel = () => {
+    backdropTapTarget = null;
+    backdropTapMoved = false;
+    finishDrag(true);
+  };
 
   document.addEventListener("touchstart", onTouchStart, { passive: true });
   document.addEventListener("touchmove", onTouchMove, { passive: false });

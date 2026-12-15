@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { isNarrowViewport } from "./app/mobile";
 import {
   choiceColorsOf,
   formatMultiValue,
@@ -762,11 +763,12 @@ export function QuickCaptureModal(props: {
             </div>
           </Show>
 
-          <div class="row" style="gap: 6px; margin-left: auto">
+          <div class="row" style="gap: 6px; margin-left: auto; flex-shrink: 0">
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn qc-close-btn"
               title="Close (Esc)"
+              aria-label="Close"
               onClick={props.onClose}
             >
               ×
@@ -780,12 +782,14 @@ export function QuickCaptureModal(props: {
             class="qc-title-input"
             ref={(el) => {
               titleInputEl = el;
-              queueMicrotask(() => {
-                el.focus();
-                requestAnimationFrame(() => el.focus());
-              });
+              if (!isNarrowViewport()) {
+                queueMicrotask(() => {
+                  el.focus();
+                  requestAnimationFrame(() => el.focus());
+                });
+              }
             }}
-            autofocus
+            autofocus={!isNarrowViewport()}
             value={input()}
             onInput={(e) => {
               setInput(e.currentTarget.value);
@@ -1248,6 +1252,13 @@ export function QuickCaptureModal(props: {
           </div>
 
           <div class="row" style="gap: 6px">
+            <button
+              type="button"
+              class="btn compact"
+              onClick={props.onClose}
+            >
+              Cancel
+            </button>
             <Show when={!createMore()}>
               <button
                 type="button"

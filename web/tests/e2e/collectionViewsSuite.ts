@@ -796,4 +796,115 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
 
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
+
+  await test("177. Mobile modal closing (Quick Capture + backdrop + Cancel) & 3-step Quick Report Wizard", async () => {
+    const hub = (await post(`${wsPath}/nodes`, { title: "Mobile Report Hub", view_mode: "collection" })) as { id: number };
+    const existingBlocks = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks as any[];
+    const colBlk = existingBlocks.find((b) => b.kind === "collection");
+    assert(Boolean(colBlk), "collection page should have its collection block");
+    await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      id: colBlk.id,
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "Work Items",
+        scope: "local",
+        collection_tag: "mrep",
+        view: "table",
+      }),
+    });
+    await post(`${wsPath}/nodes`, {
+      title: "Fix mobile sheet",
+      parent_id: hub.id,
+      body_md: "Verified close targets.",
+      props: { _collection: "mrep", status: "Done", budget: 300 },
+    });
+
+    await openPage(hub.id);
+
+    // Emulate a mobile phone viewport (390x844)
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    try {
+      // 1. Open Quick Capture ("add window popup") on mobile -> verify Cancel, ×, and backdrop all close it cleanly
+      const qcRes = (await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const openQc = async () => {
+          const btn = document.querySelector('.mobile-nav-capture');
+          if (!btn) return false;
+          btn.click();
+          for (let i = 0; i < 30 && !document.querySelector('.quick-capture-card'); i++) await sleep(60);
+          return Boolean(document.querySelector('.quick-capture-card'));
+        };
+        if (!(await openQc())) return { step: 'open-1' };
+        const zModal = Number(getComputedStyle(document.querySelector('.quick-capture-backdrop')).zIndex || 0);
+        const cancelBtn = Array.from(document.querySelectorAll('.quick-capture-card button')).find(b => b.textContent?.trim() === 'Cancel');
+        if (!cancelBtn) return { step: 'no-cancel' };
+        cancelBtn.click();
+        await sleep(150);
+        const closedAfterCancel = !document.querySelector('.quick-capture-card');
+
+        if (!(await openQc())) return { step: 'open-2' };
+        const xBtn = document.querySelector('.qc-close-btn');
+        xBtn?.click();
+        await sleep(150);
+        const closedAfterX = !document.querySelector('.quick-capture-card');
+
+        if (!(await openQc())) return { step: 'open-3' };
+        document.querySelector('.quick-capture-backdrop')?.click();
+        await sleep(150);
+        const closedAfterBackdrop = !document.querySelector('.quick-capture-card');
+        return { step: 'done', zModal, closedAfterCancel, closedAfterX, closedAfterBackdrop };
+      })()`)) as { step: string; zModal?: number; closedAfterCancel?: boolean; closedAfterX?: boolean; closedAfterBackdrop?: boolean };
+      assert(
+        qcRes.step === "done" && (qcRes.zModal ?? 0) >= 150 && qcRes.closedAfterCancel && qcRes.closedAfterX && qcRes.closedAfterBackdrop,
+        `Mobile Quick Capture close checks failed: ${JSON.stringify(qcRes)}`,
+      );
+
+      // 2. Open Page Settings -> Reports -> + Quick report -> walk all 3 steps -> Save Report
+      const qrRes = (await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitFor = async (sel) => { for (let i = 0; i < 40 && !document.querySelector(sel); i++) await sleep(70); return document.querySelector(sel); };
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
+        const cmdInput = await waitFor('.cmd-input');
+        if (!cmdInput) return { step: 'no-cmd' };
+        cmdInput.value = 'Page settings';
+        cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await sleep(120);
+        cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await waitFor('.csettings-tab');
+        Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent?.includes('Reports'))?.click();
+        await waitFor('.reports-starters');
+        Array.from(document.querySelectorAll('.reports-starters button')).find(b => b.textContent?.includes('Quick report'))?.click();
+        const wiz = await waitFor('.qr-wizard-modal');
+        if (!wiz) return { step: 'no-wizard' };
+        const zWiz = Number(getComputedStyle(document.querySelector('.studio-modal-backdrop')).zIndex || 0);
+        // Step 1 -> Step 2
+        Array.from(wiz.querySelectorAll('button')).find(b => b.textContent?.includes('Next'))?.click();
+        await sleep(120);
+        const colChips = wiz.querySelectorAll('.qr-col-chip').length;
+        // Step 2 -> Step 3 (Preview)
+        Array.from(wiz.querySelectorAll('button')).find(b => b.textContent?.includes('Next'))?.click();
+        await sleep(180);
+        const hasPreview = Boolean(wiz.querySelector('.qr-preview-iframe, .qr-preview-text'));
+        // Save Report
+        Array.from(wiz.querySelectorAll('button')).find(b => b.textContent?.includes('Save Report'))?.click();
+        for (let i = 0; i < 30 && document.querySelector('.qr-wizard-modal'); i++) await sleep(80);
+        const wizardClosed = !document.querySelector('.qr-wizard-modal');
+        const savedRows = document.querySelectorAll('.reports-row').length;
+        return { step: 'done', zWiz, colChips, hasPreview, wizardClosed, savedRows };
+      })()`)) as { step: string; zWiz?: number; colChips?: number; hasPreview?: boolean; wizardClosed?: boolean; savedRows?: number };
+      assert(
+        qrRes.step === "done" && (qrRes.zWiz ?? 0) >= 160 && (qrRes.colChips ?? 0) >= 2 && qrRes.hasPreview && qrRes.wizardClosed && (qrRes.savedRows ?? 0) >= 1,
+        `Quick Report Wizard mobile flow failed: ${JSON.stringify(qrRes)}`,
+      );
+    } finally {
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+    }
+
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
 }

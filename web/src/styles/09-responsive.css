@@ -500,7 +500,8 @@
     font-size: 12.5px;
   }
 
-  /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard */
+  /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard,
+     anchored directly to the visual viewport so the top close bar NEVER scrolls off-screen. */
   html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover),
   html.mobile-kb-open .opt-cell-popover,
   html.mobile-kb-open .add-prop-popover,
@@ -518,14 +519,23 @@
   html.mobile-kb-open .quick-capture-backdrop,
   html.mobile-kb-open .peek-backdrop,
   html.mobile-kb-open .cmd-backdrop {
-    padding-bottom: var(--kb-height, 0px) !important;
+    top: var(--vv-top, 0px) !important;
+    bottom: auto !important;
+    height: var(--vv-height, 100dvh) !important;
+    padding-bottom: 0 !important;
   }
 
   html.mobile-kb-open .modal,
   html.mobile-kb-open .quick-capture-card,
+  html.mobile-kb-open .quick-capture-card.qc-revamp,
   html.mobile-kb-open .peek-panel,
   html.mobile-kb-open .cmd-palette {
-    max-height: calc(var(--vv-height, 100dvh) - 16px) !important;
+    max-height: calc(var(--vv-height, 100dvh) - max(16px, env(safe-area-inset-top, 0px)) - 12px) !important;
+  }
+
+  /* Never let the fixed top touch formatting toolbar sit over a modal's close button */
+  body:has(.modal-backdrop, .peek-backdrop) .touch-format-toolbar {
+    display: none !important;
   }
 
   /* Prevent iOS Safari auto-zoom (<16px inputs) across all popovers, modals & inline add/cell editors */
@@ -1137,18 +1147,24 @@
     min-height: 40px;
   }
 
-  /* Native-style bottom sheets with iOS spring slide-up, backdrop fade & top grab handle */
+  /* Native-style bottom sheets with iOS spring slide-up, backdrop fade & top grab handle.
+     z-index 150 guarantees modals ALWAYS sit above popovers (130), touch toolbar (120) & drawer (95). */
   .modal-backdrop,
   .quick-capture-backdrop,
   .peek-backdrop,
   .peek-backdrop.center,
   .peek-backdrop.side,
   .cmd-backdrop {
-    z-index: 110 !important;
+    z-index: 150 !important;
     align-items: flex-end !important;
     justify-content: center !important;
     padding: 0 !important;
+    cursor: pointer;
     animation: mobileBackdropFadeIn 160ms ease-out;
+  }
+
+  .studio-modal-backdrop {
+    z-index: 160 !important;
   }
 
   .modal,
@@ -1159,6 +1175,7 @@
   .peek-panel.side,
   .cmd-palette {
     position: relative;
+    cursor: default;
     width: 100% !important;
     max-width: 100% !important;
     max-height: 90dvh !important;
@@ -1169,11 +1186,30 @@
     border-right: none !important;
     border-bottom: none !important;
     padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)) !important;
-    overflow-y: auto;
+    overflow-y: auto !important;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     animation: mobileSheetSlideUp 240ms cubic-bezier(0.32, 0.72, 0, 1);
     will-change: transform;
+  }
+
+  /* Keep modal/capture headers & close buttons sticky and easy to tap on phones */
+  .modal-head,
+  .qc-head {
+    position: sticky;
+    top: -18px;
+    z-index: 4;
+    background: var(--popover);
+    padding-top: 8px;
+    padding-bottom: 6px;
+  }
+
+  .modal-head .icon-btn,
+  .qc-close-btn {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    font-size: 20px !important;
+    flex-shrink: 0;
   }
 
   .page-menu-popover,
@@ -2115,6 +2151,27 @@
   .studio-preview-stage {
     padding: 8px;
     -webkit-overflow-scrolling: touch;
+  }
+
+  .studio-preview-iframe,
+  .qr-preview-iframe {
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 320px;
+  }
+
+  .qr-tpl-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .qr-footer {
+    position: sticky;
+    bottom: -14px;
+    background: var(--popover);
+    padding-top: 10px;
+    padding-bottom: 6px;
+    margin-top: 4px;
+    border-top: 1px solid var(--border);
   }
 
   /* Knowledge Graph touch canvas + compact swipeable legend */
