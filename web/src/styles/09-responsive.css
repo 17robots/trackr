@@ -110,8 +110,9 @@
   .tree-action,
   .inline-rename-btn,
   .notion-row-actions,
-  .block-actions {
-    opacity: 0.72;
+  .block-actions,
+  .views-popover .vs-hover-actions {
+    opacity: 0.78;
   }
 
   /* Native hardware-composited OS caret on touch screens (no synthetic drawSelection flicker) */
@@ -467,6 +468,36 @@
     padding: 10px !important;
     z-index: 130 !important;
     box-shadow: 0 -4px 28px rgba(0, 0, 0, 0.55) !important;
+  }
+
+  .views-popover .vs-row {
+    min-height: 36px;
+    padding: 3px 4px;
+  }
+
+  .views-popover .vs-input,
+  .views-popover .vs-select,
+  .views-popover .vs-inline-pair {
+    max-width: 62%;
+    height: 34px;
+  }
+
+  .views-popover .vs-panel > .vs-input,
+  .views-popover .vs-identity-row .vs-input {
+    max-width: none;
+    height: 36px;
+  }
+
+  .views-popover .vs-layout-trigger {
+    height: 36px;
+    font-size: 13px;
+    padding: 0 10px;
+  }
+
+  .views-popover .vs-io-btn,
+  .views-popover .vs-io-btn.popover-ghost {
+    padding: 5px 8px;
+    font-size: 12.5px;
   }
 
   /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard */

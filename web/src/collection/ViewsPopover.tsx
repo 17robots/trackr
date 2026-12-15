@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { CollectionExportFormat } from "../exporting";
 import type { BaseViewStyle, ChartMetric, SavedBaseView } from "../api";
 import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
@@ -25,6 +26,31 @@ export interface ViewsPopoverProps {
   onImportMarkdown: () => void;
 }
 
+function SettingRow(p: { label: string; children: JSX.Element; stacked?: boolean }) {
+  return (
+    <div class={p.stacked ? "vs-row stacked" : "vs-row"}>
+      <span class="vs-label">{p.label}</span>
+      <div class="vs-control">{p.children}</div>
+    </div>
+  );
+}
+
+function SettingToggle(p: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label class="vs-row vs-toggle-row">
+      <span class="vs-label">{p.label}</span>
+      <span class={p.checked ? "vs-switch on" : "vs-switch"}>
+        <input
+          type="checkbox"
+          checked={p.checked}
+          onChange={(e) => p.onChange(e.currentTarget.checked)}
+        />
+        <span class="vs-switch-thumb" />
+      </span>
+    </label>
+  );
+}
+
 export function ViewsPopover(props: ViewsPopoverProps) {
   const [creatingView, setCreatingView] = createSignal(props.startCreating ?? false);
   const [newViewName, setNewViewName] = createSignal("");
@@ -32,20 +58,25 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const [editingViewId, setEditingViewId] = createSignal<string | null>(null);
   const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
+  const [layoutPickerOpen, setLayoutPickerOpen] = createSignal(false);
 
   const editedView = () => editDraft();
+  const nonPageCols = () => props.allColumns.filter((c) => c !== "page");
+  const viewTypeLabel = (t: BaseViewStyle) => VIEW_TYPES.find((vt) => vt.type === t)?.label ?? t;
 
   function beginEditView(v: SavedBaseView) {
     setCreatingView(false);
     setEditingViewId(v.id);
     setEditDraft({ ...v });
     setRenameDraft(v.name);
+    setLayoutPickerOpen(false);
     props.onEditingChange?.(true);
   }
 
   function cancelEditView() {
     setEditingViewId(null);
     setEditDraft(null);
+    setLayoutPickerOpen(false);
     props.onEditingChange?.(false);
   }
 
@@ -65,6 +96,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     props.onPatchViewById(draft.id, patch);
     setEditingViewId(null);
     setEditDraft(null);
+    setLayoutPickerOpen(false);
     props.onEditingChange?.(false);
     if (closePopover) props.onClose();
   }
@@ -76,7 +108,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   function createView(ev: SubmitEvent) {
     ev.preventDefault();
     const type = newViewType();
-    const fallbackName = type[0].toUpperCase() + type.slice(1);
+    const fallbackName = viewTypeLabel(type);
     const name = newViewName().trim() || fallbackName;
     const created: SavedBaseView = {
       id: makeViewId(),
@@ -115,126 +147,174 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     if (editingViewId() === id) cancelEditView();
   }
 
-  return (
-    <div
-      class="base-popover"
-      style="left: 0; min-width: 296px; max-height: min(82vh, 660px); overflow-y: auto"
-    >
-      <div class="row" style="justify-content: space-between; align-items: center; padding-right: 4px">
-        <div class="popover-label">Views</div>
-        <button
-          type="button"
-          class="icon-btn"
-          title="Close views menu"
-          onClick={() => {
-            cancelEditView();
-            props.onClose();
-          }}
-        >
-          ×
-        </button>
-      </div>
+  const inSubPanel = () => Boolean(editedView()) || creatingView();
 
-      <div class="popover-list">
-        <For each={props.viewsList}>
-          {(v, idx) => {
-            const isCur = () => v.id === props.activeView.id;
-            const isEditingThis = () => editingViewId() === v.id;
-            return (
-              <div class={isCur() ? "popover-view-row active" : "popover-view-row"}>
-                <button
-                  type="button"
-                  class="popover-view-select"
-                  onClick={() => {
-                    props.onChangeViews(props.viewsList, v.id);
-                    cancelEditView();
-                    setCreatingView(false);
-                    props.onClose();
-                  }}
-                >
-                  <span class="base-view-icon">{iconForViewType(v.type)}</span>
-                  <span class="popover-item-label">{v.name}</span>
-                  <span class="popover-item-meta">{v.type}</span>
-                  <Show when={isCur()}>
-                    <span class="popover-check">✓</span>
-                  </Show>
-                </button>
-                <div class="popover-view-actions">
-                  <Show when={props.viewsList.length > 1}>
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      title="Move up"
-                      disabled={idx() === 0}
-                      onClick={() => props.onMoveViewOrder(v.id, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      title="Move down"
-                      disabled={idx() === props.viewsList.length - 1}
-                      onClick={() => props.onMoveViewOrder(v.id, 1)}
-                    >
-                      ↓
-                    </button>
-                  </Show>
+  return (
+    <div class="base-popover views-popover" style="left: 0">
+      {/* LIST MODE (default) */}
+      <Show when={!inSubPanel()}>
+        <div class="vs-head">
+          <span class="vs-head-title">Views</span>
+          <div class="vs-head-actions">
+            <button
+              type="button"
+              class="vs-head-add add-view-btn"
+              onClick={() => {
+                setEditingViewId(null);
+                setCreatingView(true);
+              }}
+            >
+              + New
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              title="Close views menu"
+              onClick={() => props.onClose()}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        <div class="popover-list vs-view-list">
+          <For each={props.viewsList}>
+            {(v, idx) => {
+              const isCur = () => v.id === props.activeView.id;
+              return (
+                <div class={isCur() ? "popover-view-row active" : "popover-view-row"}>
                   <button
                     type="button"
-                    class={isEditingThis() ? "icon-btn active-icon" : "icon-btn"}
-                    title={`Edit "${v.name}" view`}
+                    class="popover-view-select view-row-main"
                     onClick={() => {
-                      if (isEditingThis()) {
-                        cancelEditView();
-                      } else {
-                        beginEditView(v);
-                      }
+                      props.onChangeViews(props.viewsList, v.id);
+                      props.onClose();
                     }}
                   >
-                    ✎
+                    <span class="base-view-icon">{iconForViewType(v.type)}</span>
+                    <span class="popover-item-label">{v.name}</span>
+                    <span class="popover-item-meta">{v.type}</span>
+                    <Show when={isCur()}>
+                      <span class="popover-check">✓</span>
+                    </Show>
                   </button>
-                  <Show when={props.viewsList.length > 1}>
+                  <div class="popover-view-actions vs-hover-actions">
+                    <Show when={props.viewsList.length > 1}>
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        title="Move up"
+                        disabled={idx() === 0}
+                        onClick={() => props.onMoveViewOrder(v.id, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        title="Move down"
+                        disabled={idx() === props.viewsList.length - 1}
+                        onClick={() => props.onMoveViewOrder(v.id, 1)}
+                      >
+                        ↓
+                      </button>
+                    </Show>
                     <button
                       type="button"
-                      class="icon-btn danger-hover"
-                      title={`Delete "${v.name}" view`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteViewById(v.id);
-                      }}
+                      class="icon-btn"
+                      title={`Edit "${v.name}" view`}
+                      onClick={() => beginEditView(v)}
                     >
-                      ×
+                      ✎
                     </button>
-                  </Show>
+                    <Show when={props.viewsList.length > 1}>
+                      <button
+                        type="button"
+                        class="icon-btn danger-hover"
+                        title={`Delete "${v.name}" view`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteViewById(v.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </Show>
+                  </div>
                 </div>
-              </div>
-            );
-          }}
-        </For>
-      </div>
+              );
+            }}
+          </For>
+        </div>
 
-      {/* Edit ANY Selected View */}
+        <div class="popover-sep" />
+        <div class="vs-io-bar">
+          <div class="vs-io-group">
+            <span class="vs-io-label">Export</span>
+            <button type="button" class="popover-ghost vs-io-btn" title="Visible items and columns as CSV" onClick={() => props.onExport("csv")}>
+              ↓ CSV
+            </button>
+            <button type="button" class="popover-ghost vs-io-btn" title="Visible items as one Markdown file" onClick={() => props.onExport("md")}>
+              ↓ .md
+            </button>
+            <button type="button" class="popover-ghost vs-io-btn" title="Visible items as JSON" onClick={() => props.onExport("json")}>
+              ↓ JSON
+            </button>
+          </div>
+          <Show when={props.canImport}>
+            <div class="vs-io-group">
+              <span class="vs-io-label">Import</span>
+              <button type="button" class="popover-ghost vs-io-btn" title="Import rows from a CSV file" onClick={() => props.onImportCsv()}>
+                ↑ CSV
+              </button>
+              <button type="button" class="popover-ghost vs-io-btn" title="Import Markdown (.md) notes with YAML frontmatter" onClick={() => props.onImportMarkdown()}>
+                ↑ .md
+              </button>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      {/* EDIT VIEW DRILL-DOWN PANEL */}
       <Show when={editedView()}>
         {(ev) => (
-          <>
-            <div class="popover-sep" />
-            <div class="popover-subform">
-              <div class="row" style="justify-content: space-between">
-                <span class="popover-label" style="padding: 0">
-                  Edit "{ev().name}"
-                </span>
+          <div class="popover-subform vs-panel">
+            <div class="vs-head">
+              <button
+                type="button"
+                class="vs-back-btn"
+                title="Back to views list"
+                onClick={() => cancelEditView()}
+              >
+                ← Views
+              </button>
+              <div class="vs-head-actions">
                 <button
                   type="button"
-                  class="popover-ghost"
+                  class="vs-ghost-sm"
+                  title="Duplicate this view"
                   onClick={() => duplicateView(ev())}
                 >
                   Duplicate
                 </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="Close"
+                  onClick={() => {
+                    cancelEditView();
+                    props.onClose();
+                  }}
+                >
+                  ×
+                </button>
               </div>
+            </div>
 
+            {/* Slim Name + Layout Trigger Row */}
+            <div class="vs-identity-row">
               <input
-                class="input compact"
+                class="input vs-input vs-name-input"
                 value={renameDraft()}
                 onInput={(e) => setRenameDraft(e.currentTarget.value)}
                 onKeyDown={(e) => {
@@ -243,30 +323,46 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     saveEditView(true);
                   }
                 }}
-                placeholder="View name..."
+                placeholder="View name…"
               />
+              <button
+                type="button"
+                class={layoutPickerOpen() ? "vs-layout-trigger active" : "vs-layout-trigger"}
+                title="Change view layout"
+                onClick={() => setLayoutPickerOpen(!layoutPickerOpen())}
+              >
+                <span>{iconForViewType(ev().type)}</span>
+                <span>{viewTypeLabel(ev().type)}</span>
+                <span class="vs-caret">▾</span>
+              </button>
+            </div>
 
-              <div class="layout-pills">
+            <Show when={layoutPickerOpen()}>
+              <div class="layout-pills vs-layout-grid">
                 <For each={VIEW_TYPES}>
                   {(vt) => (
                     <button
                       type="button"
                       class={ev().type === vt.type ? "layout-pill active" : "layout-pill"}
-                      onClick={() => patchDraft({ type: vt.type })}
+                      onClick={() => {
+                        patchDraft({ type: vt.type });
+                        setLayoutPickerOpen(false);
+                      }}
                     >
-                      <span>{vt.icon}</span>
+                      <span class="layout-pill-ico">{vt.icon}</span>
                       <span>{vt.label}</span>
                     </button>
                   )}
                 </For>
               </div>
+            </Show>
 
-              {/* Board-specific Group By option */}
+            <div class="vs-settings-group">
+              {/* Board */}
               <Show when={ev().type === "board"}>
-                <div class="field">
-                  <label><span>Group columns by</span></label>
+                <SettingRow label="Group by">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().groupBy || props.defaultBoardGroupKey}
                     onChange={(e) => patchDraft({ groupBy: e.currentTarget.value })}
                   >
@@ -274,67 +370,61 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                     <Show when={!props.allColumns.includes("page")}>
-                      <option value="page">page (where each row lives)</option>
+                      <option value="page">page</option>
                     </Show>
-                    <option value="view">view (text / canvas / collection)</option>
+                    <option value="view">view</option>
                   </select>
-                </div>
+                </SettingRow>
               </Show>
 
-              {/* Calendar-specific Date Field option */}
+              {/* Calendar */}
               <Show when={ev().type === "calendar"}>
-                <div class="field">
-                  <label><span>Date property</span></label>
+                <SettingRow label="Date">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().dateField || props.defaultDateField}
                     onChange={(e) => patchDraft({ dateField: e.currentTarget.value })}
                   >
-                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                    <For each={nonPageCols()}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                     <option value="updated_at">updated_at</option>
                   </select>
-                </div>
+                </SettingRow>
               </Show>
 
-              {/* Timeline-specific Start/End Date & Zoom options */}
+              {/* Timeline */}
               <Show when={ev().type === "timeline"}>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Start date</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().startDateField || props.defaultDateField}
-                      onChange={(e) => patchDraft({ startDateField: e.currentTarget.value })}
-                    >
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                      <option value="updated_at">updated_at</option>
-                    </select>
-                  </div>
-                  <div class="field" style="flex: 1">
-                    <label><span>End date</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().endDateField ?? props.defaultEndDateField}
-                      onChange={(e) => patchDraft({ endDateField: e.currentTarget.value })}
-                    >
-                      <option value="">None (3-day bar)</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                    </select>
-                  </div>
-                </div>
+                <SettingRow label="Start date">
+                  <select
+                    class="input vs-select"
+                    value={ev().startDateField || props.defaultDateField}
+                    onChange={(e) => patchDraft({ startDateField: e.currentTarget.value })}
+                  >
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <option value="updated_at">updated_at</option>
+                  </select>
+                </SettingRow>
+                <SettingRow label="End date">
+                  <select
+                    class="input vs-select"
+                    value={ev().endDateField ?? props.defaultEndDateField}
+                    onChange={(e) => patchDraft({ endDateField: e.currentTarget.value })}
+                  >
+                    <option value="">None (3-day bar)</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
               </Show>
 
-              {/* Chronicle-specific Orientation, Scale, Axis, Display Label, Era & Summary options */}
+              {/* Chronicle */}
               <Show when={ev().type === "chronicle"}>
-                <div class="row" style="justify-content: space-between; gap: 6px">
-                  <span class="muted" style="font-size: 12px">Layout</span>
-                  <div class="segmented">
+                <SettingRow label="Layout">
+                  <div class="segmented vs-seg">
                     <button
                       type="button"
                       class={(ev().chronicleOrientation ?? "horizontal") === "horizontal" ? "active" : ""}
@@ -350,10 +440,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       Vertical
                     </button>
                   </div>
-                </div>
-                <div class="row" style="justify-content: space-between; gap: 6px">
-                  <span class="muted" style="font-size: 12px">Spacing</span>
-                  <div class="segmented">
+                </SettingRow>
+                <SettingRow label="Spacing">
+                  <div class="segmented vs-seg">
                     <button
                       type="button"
                       class={(ev().chronicleScale ?? "proportional") === "proportional" ? "active" : ""}
@@ -369,141 +458,117 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       Even
                     </button>
                   </div>
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Date / Axis field</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().chronicleDateField ?? props.defaultDateField}
-                      onChange={(e) => patchDraft({ chronicleDateField: e.currentTarget.value })}
-                    >
-                      <option value="">Collection order</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                      <option value="updated_at">updated_at</option>
-                    </select>
-                  </div>
-                  <div class="field" style="flex: 1">
-                    <label><span>Display label</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().chronicleLabelField || ""}
-                      onChange={(e) =>
-                        patchDraft({ chronicleLabelField: e.currentTarget.value || undefined })
-                      }
-                    >
-                      <option value="">Same as axis</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                    </select>
-                  </div>
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Era / Group</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().chronicleEraField || ""}
-                      onChange={(e) =>
-                        patchDraft({ chronicleEraField: e.currentTarget.value || undefined })
-                      }
-                    >
-                      <option value="">Auto / None</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                    </select>
-                  </div>
-                  <div class="field" style="flex: 1">
-                    <label><span>Summary field</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().chronicleSummaryField || ""}
-                      onChange={(e) =>
-                        patchDraft({ chronicleSummaryField: e.currentTarget.value || undefined })
-                      }
-                    >
-                      <option value="">Page excerpt</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                    </select>
-                  </div>
-                </div>
-                <label class="popover-check-row" style="padding: 3px 2px">
-                  <input
-                    type="checkbox"
-                    checked={ev().showExcerpt !== false}
-                    onChange={(e) => patchDraft({ showExcerpt: e.currentTarget.checked })}
-                  />
-                  <span>Show spotlight description</span>
-                </label>
+                </SettingRow>
+                <SettingRow label="Axis">
+                  <select
+                    class="input vs-select"
+                    value={ev().chronicleDateField ?? props.defaultDateField}
+                    onChange={(e) => patchDraft({ chronicleDateField: e.currentTarget.value })}
+                  >
+                    <option value="">Collection order</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <option value="updated_at">updated_at</option>
+                  </select>
+                </SettingRow>
+                <SettingRow label="Label">
+                  <select
+                    class="input vs-select"
+                    value={ev().chronicleLabelField || ""}
+                    onChange={(e) => patchDraft({ chronicleLabelField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Same as axis</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
+                <SettingRow label="Era">
+                  <select
+                    class="input vs-select"
+                    value={ev().chronicleEraField || ""}
+                    onChange={(e) => patchDraft({ chronicleEraField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Auto / None</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
+                <SettingRow label="Summary">
+                  <select
+                    class="input vs-select"
+                    value={ev().chronicleSummaryField || ""}
+                    onChange={(e) => patchDraft({ chronicleSummaryField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Page excerpt</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
+                <SettingToggle
+                  label="Description"
+                  checked={ev().showExcerpt !== false}
+                  onChange={(checked) => patchDraft({ showExcerpt: checked })}
+                />
               </Show>
 
-              {/* Feed-specific options */}
+              {/* Feed */}
               <Show when={ev().type === "feed"}>
-                <label class="popover-check-row" style="padding: 3px 2px">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(ev().feedShowFull)}
-                    onChange={(e) => patchDraft({ feedShowFull: e.currentTarget.checked })}
-                  />
-                  <span>Expand full Markdown bodies by default</span>
-                </label>
+                <SettingToggle
+                  label="Expand bodies"
+                  checked={Boolean(ev().feedShowFull)}
+                  onChange={(checked) => patchDraft({ feedShowFull: checked })}
+                />
               </Show>
 
-              {/* Atlas Pin Map options */}
+              {/* Atlas */}
               <Show when={ev().type === "atlas"}>
-                <div class="field">
-                  <label><span>Custom map image URL</span></label>
+                <SettingRow label="Map image">
                   <input
-                    class="input compact"
+                    class="input vs-input"
                     value={ev().atlasMapUrl || ""}
                     onInput={(e) => patchDraft({ atlasMapUrl: e.currentTarget.value.trim() || undefined })}
-                    placeholder="https://... or upload directly in Atlas view"
+                    placeholder="URL or upload in Atlas"
                   />
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>X coordinate field</span></label>
+                </SettingRow>
+                <SettingRow label="Coords">
+                  <div class="vs-inline-pair">
                     <input
-                      class="input compact"
+                      class="input vs-input"
+                      title="X coordinate field"
                       value={ev().atlasXField || "map_x"}
                       onInput={(e) => patchDraft({ atlasXField: e.currentTarget.value.trim() || "map_x" })}
                     />
-                  </div>
-                  <div class="field" style="flex: 1">
-                    <label><span>Y coordinate field</span></label>
+                    <span class="muted" style="font-size: 11px">/</span>
                     <input
-                      class="input compact"
+                      class="input vs-input"
+                      title="Y coordinate field"
                       value={ev().atlasYField || "map_y"}
                       onInput={(e) => patchDraft({ atlasYField: e.currentTarget.value.trim() || "map_y" })}
                     />
                   </div>
-                </div>
-                <div class="field">
-                  <label><span>Pin color property</span></label>
+                </SettingRow>
+                <SettingRow label="Pin color">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().atlasColorField || ""}
                     onChange={(e) => patchDraft({ atlasColorField: e.currentTarget.value || undefined })}
                   >
-                    <option value="">Auto (status / model)</option>
-                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                    <option value="">Auto</option>
+                    <For each={nonPageCols()}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                   </select>
-                </div>
+                </SettingRow>
               </Show>
 
-              {/* Matrix 2D Grid options */}
+              {/* Matrix */}
               <Show when={ev().type === "matrix"}>
-                <div class="row" style="justify-content: space-between; gap: 6px">
-                  <span class="muted" style="font-size: 12px">Display</span>
-                  <div class="segmented">
+                <SettingRow label="Display">
+                  <div class="segmented vs-seg">
                     <button
                       type="button"
                       class={(ev().matrixMode ?? "cards") === "cards" ? "active" : ""}
@@ -519,101 +584,89 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       Pivot
                     </button>
                   </div>
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Rows property</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().matrixRowField || ""}
-                      onChange={(e) => patchDraft({ matrixRowField: e.currentTarget.value || undefined })}
-                    >
-                      <option value="">Auto</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                      <option value="view">view</option>
-                    </select>
-                  </div>
-                  <div class="field" style="flex: 1">
-                    <label><span>Columns property</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().matrixColField || ""}
-                      onChange={(e) => patchDraft({ matrixColField: e.currentTarget.value || undefined })}
-                    >
-                      <option value="">Auto</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                      <option value="view">view</option>
-                    </select>
-                  </div>
-                </div>
+                </SettingRow>
+                <SettingRow label="Rows">
+                  <select
+                    class="input vs-select"
+                    value={ev().matrixRowField || ""}
+                    onChange={(e) => patchDraft({ matrixRowField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Auto</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <option value="view">view</option>
+                  </select>
+                </SettingRow>
+                <SettingRow label="Columns">
+                  <select
+                    class="input vs-select"
+                    value={ev().matrixColField || ""}
+                    onChange={(e) => patchDraft({ matrixColField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Auto</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <option value="view">view</option>
+                  </select>
+                </SettingRow>
                 <Show when={ev().matrixMode === "pivot"}>
-                  <div class="row" style="gap: 6px">
-                    <div class="field" style="flex: 1">
-                      <label><span>Pivot metric</span></label>
+                  <SettingRow label="Metric">
+                    <select
+                      class="input vs-select"
+                      value={ev().matrixMetric ?? "count"}
+                      onChange={(e) => patchDraft({ matrixMetric: e.currentTarget.value as ChartMetric })}
+                    >
+                      <option value="count">Count</option>
+                      <option value="sum">Sum</option>
+                      <option value="avg">Average</option>
+                      <option value="min">Min</option>
+                      <option value="max">Max</option>
+                    </select>
+                  </SettingRow>
+                  <Show when={(ev().matrixMetric ?? "count") !== "count"}>
+                    <SettingRow label="Value">
                       <select
-                        class="input compact"
-                        value={ev().matrixMetric ?? "count"}
-                        onChange={(e) =>
-                          patchDraft({ matrixMetric: e.currentTarget.value as ChartMetric })
-                        }
+                        class="input vs-select"
+                        value={ev().matrixValueField || props.numericColumns[0] || ""}
+                        onChange={(e) => patchDraft({ matrixValueField: e.currentTarget.value })}
                       >
-                        <option value="count">Count</option>
-                        <option value="sum">Sum</option>
-                        <option value="avg">Average</option>
-                        <option value="min">Min</option>
-                        <option value="max">Max</option>
+                        <For each={props.numericColumns}>
+                          {(c) => <option value={c}>{c}</option>}
+                        </For>
                       </select>
-                    </div>
-                    <Show when={(ev().matrixMetric ?? "count") !== "count"}>
-                      <div class="field" style="flex: 1">
-                        <label><span>Value field</span></label>
-                        <select
-                          class="input compact"
-                          value={ev().matrixValueField || props.numericColumns[0] || ""}
-                          onChange={(e) => patchDraft({ matrixValueField: e.currentTarget.value })}
-                        >
-                          <For each={props.numericColumns}>
-                            {(c) => <option value={c}>{c}</option>}
-                          </For>
-                        </select>
-                      </div>
-                    </Show>
-                  </div>
+                    </SettingRow>
+                  </Show>
                 </Show>
               </Show>
 
-              {/* Tree Hierarchy options */}
+              {/* Tree */}
               <Show when={ev().type === "tree"}>
-                <div class="field">
-                  <label><span>Nest by</span></label>
+                <SettingRow label="Nest by">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().treeParentField || ""}
                     onChange={(e) => patchDraft({ treeParentField: e.currentTarget.value || undefined })}
                   >
-                    <option value="">Page hierarchy (parent page)</option>
-                    <For each={props.allColumns.filter((c) => c !== "page")}>
-                      {(c) => <option value={c}>Property: {c}</option>}
+                    <option value="">Parent page</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
                     </For>
                   </select>
-                </div>
+                </SettingRow>
               </Show>
 
-              {/* Collection Relation Graph options */}
+              {/* Graph */}
               <Show when={ev().type === "graph"}>
-                <div class="row" style="justify-content: space-between; gap: 6px">
-                  <span class="muted" style="font-size: 12px">Layout</span>
-                  <div class="segmented">
+                <SettingRow label="Layout">
+                  <div class="segmented vs-seg">
                     <button
                       type="button"
                       class={(ev().graphLayout ?? "force") === "force" ? "active" : ""}
                       onClick={() => patchDraft({ graphLayout: "force" })}
                     >
-                      Force Web
+                      Force
                     </button>
                     <button
                       type="button"
@@ -623,113 +676,97 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       Hierarchy
                     </button>
                   </div>
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Edge source</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().graphEdgeField || ""}
-                      onChange={(e) => patchDraft({ graphEdgeField: e.currentTarget.value || undefined })}
-                    >
-                      <option value="">All relations + [[links]]</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                    </select>
-                  </div>
-                  <div class="field" style="flex: 1">
-                    <label><span>Node color</span></label>
-                    <select
-                      class="input compact"
-                      value={ev().graphColorField || ""}
-                      onChange={(e) => patchDraft({ graphColorField: e.currentTarget.value || undefined })}
-                    >
-                      <option value="">Auto (status / model)</option>
-                      <For each={props.allColumns.filter((c) => c !== "page")}>
-                        {(c) => <option value={c}>{c}</option>}
-                      </For>
-                    </select>
-                  </div>
-                </div>
+                </SettingRow>
+                <SettingRow label="Edges">
+                  <select
+                    class="input vs-select"
+                    value={ev().graphEdgeField || ""}
+                    onChange={(e) => patchDraft({ graphEdgeField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Relations + [[links]]</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
+                <SettingRow label="Color">
+                  <select
+                    class="input vs-select"
+                    value={ev().graphColorField || ""}
+                    onChange={(e) => patchDraft({ graphColorField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Auto</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
               </Show>
 
-              {/* Year Heatmap options */}
+              {/* Heatmap */}
               <Show when={ev().type === "heatmap"}>
-                <div class="field">
-                  <label><span>Date source</span></label>
+                <SettingRow label="Date">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().heatmapDateField || props.defaultDateField}
                     onChange={(e) => patchDraft({ heatmapDateField: e.currentTarget.value })}
                   >
-                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                    <For each={nonPageCols()}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
-                    <option value="completed_dates">completed_dates (habits)</option>
+                    <option value="completed_dates">completed_dates</option>
                     <option value="updated_at">updated_at</option>
                   </select>
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Metric</span></label>
+                </SettingRow>
+                <SettingRow label="Metric">
+                  <select
+                    class="input vs-select"
+                    value={ev().heatmapMetric ?? "count"}
+                    onChange={(e) => patchDraft({ heatmapMetric: e.currentTarget.value as "count" | "sum" })}
+                  >
+                    <option value="count">Count</option>
+                    <option value="sum">Sum field</option>
+                  </select>
+                </SettingRow>
+                <Show when={ev().heatmapMetric === "sum"}>
+                  <SettingRow label="Value">
                     <select
-                      class="input compact"
-                      value={ev().heatmapMetric ?? "count"}
-                      onChange={(e) =>
-                        patchDraft({ heatmapMetric: e.currentTarget.value as "count" | "sum" })
-                      }
+                      class="input vs-select"
+                      value={ev().heatmapValueField || props.numericColumns[0] || ""}
+                      onChange={(e) => patchDraft({ heatmapValueField: e.currentTarget.value })}
                     >
-                      <option value="count">Count entries</option>
-                      <option value="sum">Sum field</option>
+                      <For each={props.numericColumns}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
                     </select>
-                  </div>
-                  <Show when={ev().heatmapMetric === "sum"}>
-                    <div class="field" style="flex: 1">
-                      <label><span>Value field</span></label>
-                      <select
-                        class="input compact"
-                        value={ev().heatmapValueField || props.numericColumns[0] || ""}
-                        onChange={(e) => patchDraft({ heatmapValueField: e.currentTarget.value })}
-                      >
-                        <For each={props.numericColumns}>
-                          {(c) => <option value={c}>{c}</option>}
-                        </For>
-                      </select>
-                    </div>
-                  </Show>
-                </div>
+                  </SettingRow>
+                </Show>
               </Show>
 
-              {/* Lightbox / Gallery Strip options */}
+              {/* Lightbox */}
               <Show when={ev().type === "lightbox"}>
-                <div class="field">
-                  <label><span>Image property</span></label>
+                <SettingRow label="Image">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().lightboxImageField || ""}
-                    onChange={(e) =>
-                      patchDraft({ lightboxImageField: e.currentTarget.value || undefined })
-                    }
+                    onChange={(e) => patchDraft({ lightboxImageField: e.currentTarget.value || undefined })}
                   >
-                    <option value="">Cover or first body image</option>
-                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                    <option value="">Cover / first image</option>
+                    <For each={nonPageCols()}>
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                   </select>
-                </div>
+                </SettingRow>
               </Show>
 
-              {/* Chart-specific Style, Group By & Metric options */}
+              {/* Chart */}
               <Show when={ev().type === "chart"}>
-                <div class="field">
-                  <label><span>Chart style</span></label>
-                  <div class="segmented" style="width: 100%">
+                <SettingRow label="Style" stacked>
+                  <div class="segmented vs-seg-full">
                     <For each={CHART_KINDS}>
                       {(ck) => (
                         <button
                           type="button"
-                          style="flex: 1"
                           class={(ev().chartKind ?? "bar") === ck.kind ? "active" : ""}
                           onClick={() => patchDraft({ chartKind: ck.kind })}
                         >
@@ -738,11 +775,10 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       )}
                     </For>
                   </div>
-                </div>
-                <div class="field">
-                  <label><span>Group by (X-axis / slices)</span></label>
+                </SettingRow>
+                <SettingRow label="Group by">
                   <select
-                    class="input compact"
+                    class="input vs-select"
                     value={ev().chartGroupBy || props.defaultChartGroupBy}
                     onChange={(e) => patchDraft({ chartGroupBy: e.currentTarget.value })}
                   >
@@ -750,50 +786,43 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                     <Show when={!props.allColumns.includes("page")}>
-                      <option value="page">page (where each row lives)</option>
+                      <option value="page">page</option>
                     </Show>
                     <option value="view">view</option>
                   </select>
-                </div>
-                <div class="row" style="gap: 6px">
-                  <div class="field" style="flex: 1">
-                    <label><span>Metric</span></label>
+                </SettingRow>
+                <SettingRow label="Metric">
+                  <select
+                    class="input vs-select"
+                    value={ev().chartMetric ?? "count"}
+                    onChange={(e) => patchDraft({ chartMetric: e.currentTarget.value as ChartMetric })}
+                  >
+                    <option value="count">Count</option>
+                    <option value="sum">Sum</option>
+                    <option value="avg">Average</option>
+                    <option value="min">Min</option>
+                    <option value="max">Max</option>
+                  </select>
+                </SettingRow>
+                <Show when={(ev().chartMetric ?? "count") !== "count"}>
+                  <SettingRow label="Value">
                     <select
-                      class="input compact"
-                      value={ev().chartMetric ?? "count"}
-                      onChange={(e) =>
-                        patchDraft({ chartMetric: e.currentTarget.value as ChartMetric })
-                      }
+                      class="input vs-select"
+                      value={ev().chartValueField || props.numericColumns[0] || ""}
+                      onChange={(e) => patchDraft({ chartValueField: e.currentTarget.value })}
                     >
-                      <option value="count">Count pages</option>
-                      <option value="sum">Sum</option>
-                      <option value="avg">Average</option>
-                      <option value="min">Min</option>
-                      <option value="max">Max</option>
+                      <For each={props.numericColumns.length > 0 ? props.numericColumns : props.allColumns}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
                     </select>
-                  </div>
-                  <Show when={(ev().chartMetric ?? "count") !== "count"}>
-                    <div class="field" style="flex: 1">
-                      <label><span>Field</span></label>
-                      <select
-                        class="input compact"
-                        value={ev().chartValueField || props.numericColumns[0] || ""}
-                        onChange={(e) => patchDraft({ chartValueField: e.currentTarget.value })}
-                      >
-                        <For each={props.numericColumns.length > 0 ? props.numericColumns : props.allColumns}>
-                          {(c) => <option value={c}>{c}</option>}
-                        </For>
-                      </select>
-                    </div>
-                  </Show>
-                </div>
+                  </SettingRow>
+                </Show>
               </Show>
 
-              {/* Cards-specific Size & Excerpt options */}
+              {/* Cards */}
               <Show when={ev().type === "cards"}>
-                <div class="row" style="justify-content: space-between">
-                  <span class="muted" style="font-size: 12px">Card size</span>
-                  <div class="segmented">
+                <SettingRow label="Card size">
+                  <div class="segmented vs-seg">
                     <button
                       type="button"
                       class={(ev().cardSize ?? "md") === "md" ? "active" : ""}
@@ -809,15 +838,12 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       Large
                     </button>
                   </div>
-                </div>
-                <label class="popover-check-row" style="padding: 3px 2px">
-                  <input
-                    type="checkbox"
-                    checked={ev().showExcerpt !== false}
-                    onChange={(e) => patchDraft({ showExcerpt: e.currentTarget.checked })}
-                  />
-                  <span>Show notes excerpt</span>
-                </label>
+                </SettingRow>
+                <SettingToggle
+                  label="Notes excerpt"
+                  checked={ev().showExcerpt !== false}
+                  onChange={(checked) => patchDraft({ showExcerpt: checked })}
+                />
               </Show>
 
               {/* Load Limit (Table, List, Cards, Board) */}
@@ -829,14 +855,12 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   ev().type === "board"
                 }
               >
-                <div class="field">
-                  <label><span>Load limit</span></label>
-                  <div class="segmented" style="width: 100%">
+                <SettingRow label="Limit" stacked>
+                  <div class="segmented vs-seg-full">
                     <For each={[5, 10, 25, 50, 100, 0] as const}>
                       {(lim) => (
                         <button
                           type="button"
-                          style="flex: 1; padding: 4px 2px"
                           class={(ev().pageLimit ?? 0) === lim ? "active" : ""}
                           onClick={() => patchDraft({ pageLimit: lim > 0 ? lim : undefined })}
                         >
@@ -845,69 +869,60 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       )}
                     </For>
                   </div>
-                </div>
+                </SettingRow>
               </Show>
+            </div>
 
-              <div class="row" style="justify-content: space-between; margin-top: 4px; gap: 6px">
-                <Show
-                  when={props.viewsList.length > 1}
-                  fallback={<span class="muted" style="font-size: 11.5px">Only view</span>}
+            <div class="vs-footer">
+              <Show
+                when={props.viewsList.length > 1}
+                fallback={<span class="muted" style="font-size: 11px">Only view</span>}
+              >
+                <button
+                  type="button"
+                  class="vs-ghost-sm danger"
+                  onClick={() => deleteViewById(ev().id)}
                 >
-                  <button
-                    type="button"
-                    class="popover-ghost danger"
-                    onClick={() => deleteViewById(ev().id)}
-                  >
-                    Delete
-                  </button>
-                </Show>
-                <div class="row" style="gap: 4px">
-                  <button
-                    type="button"
-                    class="popover-ghost"
-                    onClick={() => cancelEditView()}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    class="btn primary compact"
-                    onClick={() => saveEditView(true)}
-                  >
-                    Save
-                  </button>
-                </div>
+                  Delete
+                </button>
+              </Show>
+              <div class="row" style="gap: 4px">
+                <button
+                  type="button"
+                  class="vs-ghost-sm"
+                  onClick={() => cancelEditView()}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  class="btn primary compact"
+                  style="padding: 3px 10px; font-size: 12px"
+                  onClick={() => saveEditView(true)}
+                >
+                  Save
+                </button>
               </div>
             </div>
-          </>
+          </div>
         )}
       </Show>
 
-      <div class="popover-sep" />
-
-      {/* Add New Custom View */}
-      <Show
-        when={creatingView()}
-        fallback={
-          <button
-            type="button"
-            class="popover-item add-view-btn"
-            onClick={() => {
-              setEditingViewId(null);
-              setCreatingView(true);
-            }}
-          >
-            <span>+</span>
-            <span>Add view</span>
-          </button>
-        }
-      >
-        <form class="popover-subform" onSubmit={createView}>
-          <div class="popover-label">
-            New View <span class="muted" style="font-weight: 400">· ↑↓ type · ↵ add</span>
+      {/* NEW VIEW DRILL-DOWN PANEL */}
+      <Show when={creatingView()}>
+        <form class="popover-subform vs-panel" onSubmit={createView}>
+          <div class="vs-head">
+            <button
+              type="button"
+              class="vs-back-btn"
+              onClick={() => setCreatingView(false)}
+            >
+              ← Views
+            </button>
+            <span class="muted" style="font-size: 11px">↑↓ type · ↵ add</span>
           </div>
           <input
-            class="input compact"
+            class="input vs-input"
             ref={(el) => queueMicrotask(() => el.focus())}
             value={newViewName()}
             onInput={(e) => setNewViewName(e.currentTarget.value)}
@@ -927,72 +942,38 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 props.onClose();
               }
             }}
-            placeholder="e.g. Active, Gallery, Kanban..."
+            placeholder="View name (e.g. Timeline, Board…)"
           />
-          <div class="layout-pills">
+          <div class="layout-pills vs-layout-grid">
             <For each={VIEW_TYPES}>
               {(vt) => (
                 <button
                   type="button"
-                  class={
-                    newViewType() === vt.type ? "layout-pill active" : "layout-pill"
-                  }
+                  class={newViewType() === vt.type ? "layout-pill active" : "layout-pill"}
                   onClick={() => setNewViewType(vt.type)}
                 >
-                  <span>{vt.icon}</span>
+                  <span class="layout-pill-ico">{vt.icon}</span>
                   <span>{vt.label}</span>
                 </button>
               )}
             </For>
           </div>
-          <div class="row" style="justify-content: flex-end; gap: 6px">
-            <button
-              type="button"
-              class="popover-ghost"
-              onClick={() => setCreatingView(false)}
-            >
-              Cancel
-            </button>
-            <button type="submit" class="btn primary compact">
-              Add view
-            </button>
+          <div class="vs-footer">
+            <span />
+            <div class="row" style="gap: 4px">
+              <button
+                type="button"
+                class="vs-ghost-sm"
+                onClick={() => setCreatingView(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" class="btn primary compact" style="padding: 3px 10px; font-size: 12px">
+                Add view
+              </button>
+            </div>
           </div>
         </form>
-      </Show>
-
-      <div class="popover-sep" />
-      <div class="popover-actions-row">
-        <span class="muted" style="font-size: 12px">Export</span>
-        <button type="button" class="popover-ghost" title="Visible items and columns as CSV" onClick={() => props.onExport("csv")}>
-          ↓ CSV
-        </button>
-        <button type="button" class="popover-ghost" title="Visible items as one Markdown file" onClick={() => props.onExport("md")}>
-          ↓ .md
-        </button>
-        <button type="button" class="popover-ghost" title="Visible items as JSON" onClick={() => props.onExport("json")}>
-          ↓ JSON
-        </button>
-      </div>
-      <Show when={props.canImport}>
-        <div class="popover-actions-row">
-          <span class="muted" style="font-size: 12px">Import</span>
-          <button
-            type="button"
-            class="popover-ghost"
-            title="Import rows from a CSV file into this collection"
-            onClick={() => props.onImportCsv()}
-          >
-            ↑ CSV
-          </button>
-          <button
-            type="button"
-            class="popover-ghost"
-            title="Import Markdown (.md) notes with YAML frontmatter"
-            onClick={() => props.onImportMarkdown()}
-          >
-            ↑ .md
-          </button>
-        </div>
       </Show>
     </div>
   );
