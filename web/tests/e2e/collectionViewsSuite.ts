@@ -474,6 +474,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     const tag = "colpage175";
     const views = [
       { id: "v_tbl", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
+      { id: "v_list", name: "List", type: "list", filters: [], sortField: "title", sortDir: "asc" },
       {
         id: "v_chr",
         name: "Chronicle",
@@ -567,6 +568,26 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     await press("ArrowRight");
     const tblCol = (await cdp.eval(`document.querySelector('.base-wrap tr.row-focused td.cell-focused')?.getAttribute('data-col-idx')`)) as string;
     assert(tblRow1 === "First Item" && tblRow2 === "Second Item" && Number(tblCol) >= 1, `Table collection page nav failed: ${JSON.stringify({ tblRow1, tblRow2, tblCol })}`);
+
+    // 1b. List view on a Collection Page: j/k move rows from unfocused state AND show visible background highlight
+    await press("Escape");
+    await switchView("List", ".list-view .list-row");
+    await press("j");
+    const list1 = (await cdp.eval(`(() => {
+      const row = document.querySelector('.list-view .list-row.row-focused');
+      return {
+        text: row?.querySelector('.editable-title-text')?.textContent?.trim() ?? '',
+        bg: row ? getComputedStyle(row).backgroundColor : '',
+      };
+    })()`)) as { text: string; bg: string };
+    await press("j");
+    const list2 = (await cdp.eval(`document.querySelector('.list-view .list-row.row-focused .editable-title-text')?.textContent?.trim() ?? ''`)) as string;
+    await press("k");
+    const list3 = (await cdp.eval(`document.querySelector('.list-view .list-row.row-focused .editable-title-text')?.textContent?.trim() ?? ''`)) as string;
+    assert(
+      list1.text === "First Item" && list1.bg !== "" && list1.bg !== "rgba(0, 0, 0, 0)" && list2 === "Second Item" && list3 === "First Item",
+      `List collection page nav/highlight failed: ${JSON.stringify({ list1, list2, list3 })}`,
+    );
 
     // 2. Chronicle (horizontal) on a Collection Page: h / j / l / k work immediately from unfocused state
     await switchView("Chronicle", ".chr-root .chr-branch");

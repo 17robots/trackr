@@ -46,6 +46,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     viewsList,
     activeView,
     visibleColumns,
+    listPreviewCols,
     visibleNodes,
     activePageLimit,
     supportsPageLimit,
@@ -797,7 +798,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     } else {
       // Table & List 2D navigation: ↑/↓ across rows, ←/→ (or Tab) across Name + Property columns/chips!
-      const maxCol = visibleColumns().length;
+      const maxCol = vType === "list" ? listPreviewCols().length : visibleColumns().length;
       const clampedCol = Math.min(focusedColIdx(), maxCol);
 
       if (e.key === "Tab") {

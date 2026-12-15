@@ -254,6 +254,15 @@ export function NodePageView(props: NodePageViewProps) {
     () => {
       setTitleDraft(null);
       setFocusedSlot(-1);
+      // Clear stale editor/input focus from the previous page in this tab so the newly opened
+      // page (especially a Collection Page) receives movement keys right away.
+      if (
+        !props.startEdit &&
+        document.activeElement instanceof HTMLElement &&
+        pageRootEl?.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
     },
   );
 

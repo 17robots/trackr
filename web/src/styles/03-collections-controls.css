@@ -1065,7 +1065,7 @@ tr.row-focused .row-drag-grip {
 }
 
 tr.row-focused:not(:has(td.cell-focused)),
-.list-row.row-focused:not(:has(.cell-focused)) {
+.list-row.row-focused {
   background: var(--accent-soft);
   box-shadow: inset 2px 0 0 0 var(--accent);
 }
@@ -1138,7 +1138,10 @@ tr.row-drag-over,
 
 .list-row-title.cell-focused,
 .base-card-title.cell-focused,
-.board-card-title.cell-focused {
+.board-card-title.cell-focused,
+.list-row-title.cell-focused .editable-title-text,
+.base-card-title.cell-focused .editable-title-text,
+.board-card-title.cell-focused .editable-title-text {
   color: var(--text);
   text-decoration: underline;
   text-decoration-color: var(--accent);
