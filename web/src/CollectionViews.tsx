@@ -52,6 +52,14 @@ const ChartView = lazy(() => import("./ChartView"), { export: "ChartView" });
 const ChronicleView = lazy(() => import("./ChronicleView"), { export: "ChronicleView" });
 const TimelineView = lazy(() => import("./TimelineView"), { export: "TimelineView" });
 const TrackerView = lazy(() => import("./TrackerView"), { export: "TrackerView" });
+const SplitView = lazy(() => import("./SplitView"), { export: "SplitView" });
+const FeedView = lazy(() => import("./FeedView"), { export: "FeedView" });
+const AtlasView = lazy(() => import("./AtlasView"), { export: "AtlasView" });
+const MatrixView = lazy(() => import("./MatrixView"), { export: "MatrixView" });
+const TreeView = lazy(() => import("./TreeView"), { export: "TreeView" });
+const GraphView = lazy(() => import("./GraphView"), { export: "GraphView" });
+const HeatmapView = lazy(() => import("./HeatmapView"), { export: "HeatmapView" });
+const LightboxView = lazy(() => import("./LightboxView"), { export: "LightboxView" });
 
 export interface CollectionProps {
   nodes: TrackrNode[];
@@ -112,6 +120,9 @@ export interface CollectionProps {
   itemWidth?: "standard" | "full";
   onToggleItemWidth?: () => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onUpdateBody?: (node: TrackrNode, body: string) => void;
+  onUploadFile?: (file: File) => Promise<{ url: string; filename: string } | null>;
+  blobBaseUrl?: string;
   keyboardActive?: boolean;
   /**
    * The keys of the page this collection is the whole body of. Until a row is focused
@@ -160,7 +171,15 @@ export function CollectionViews(rawProps: CollectionProps) {
       type === "timeline" ||
       type === "chronicle" ||
       type === "tracker" ||
-      type === "chart"
+      type === "chart" ||
+      type === "split" ||
+      type === "feed" ||
+      type === "atlas" ||
+      type === "matrix" ||
+      type === "tree" ||
+      type === "graph" ||
+      type === "heatmap" ||
+      type === "lightbox"
     ) {
       return state.visibleNodes().map((n) => n.id);
     }
@@ -253,11 +272,7 @@ export function CollectionViews(rawProps: CollectionProps) {
       const vType = activeView().type;
       if (
         typeof nodeId === "number" &&
-        vType !== "calendar" &&
-        vType !== "timeline" &&
-        vType !== "chronicle" &&
-        vType !== "tracker" &&
-        vType !== "chart" &&
+        (vType === "table" || vType === "list" || vType === "cards" || vType === "board") &&
         navRows().some((r) => r.id === nodeId)
       ) {
         focusItemId(nodeId, 0);
@@ -619,6 +634,254 @@ export function CollectionViews(rawProps: CollectionProps) {
                 />
               );
             })()}
+          </Loading>
+        </Show>
+
+        {/* SPLIT / MASTER-DETAIL VIEW */}
+        <Show when={activeView().type === "split"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading split view...</div>}>
+            <SplitView
+              nodes={visibleNodes()}
+              allNodes={poolNodes()}
+              visibleCols={visibleColumns()}
+              statusField={statusFieldObj()?.name}
+              statusColors={statusFieldColors()}
+              blobBaseUrl={props.blobBaseUrl}
+              addLabel={props.addLabel}
+              keyboardActive={ownViewKeysActive()}
+              resetTick={ctx.leaveTick()}
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              onOpenNode={props.onOpenNode}
+              onOpenNodeNewTab={props.onOpenNodeNewTab}
+              onOpenWikilink={props.onOpenWikilink}
+              onUpdateBody={props.onUpdateBody}
+              onQuickRename={props.onQuickRename}
+              onQuickCreate={props.onQuickCreate}
+              onDeleteNode={props.onDeleteNode}
+              renderPropBadge={renderCompactPropBadge}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+            />
+          </Loading>
+        </Show>
+
+        {/* FEED / JOURNAL STREAM VIEW */}
+        <Show when={activeView().type === "feed"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading feed...</div>}>
+            <FeedView
+              nodes={visibleNodes()}
+              allNodes={poolNodes()}
+              visibleCols={visibleColumns()}
+              showFull={activeView().feedShowFull}
+              blobBaseUrl={props.blobBaseUrl}
+              addLabel={props.addLabel}
+              keyboardActive={ownViewKeysActive()}
+              resetTick={ctx.leaveTick()}
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              onOpenNode={props.onOpenNode}
+              onOpenWikilink={props.onOpenWikilink}
+              onUpdateBody={props.onUpdateBody}
+              onQuickCreate={props.onQuickCreate}
+              onDeleteNode={props.onDeleteNode}
+              renderPropBadge={renderCompactPropBadge}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+            />
+          </Loading>
+        </Show>
+
+        {/* ATLAS / PIN MAP VIEW */}
+        <Show when={activeView().type === "atlas"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading atlas...</div>}>
+            {(() => {
+              const colorField = () => activeView().atlasColorField || statusFieldObj()?.name || "";
+              return (
+                <AtlasView
+                  nodes={visibleNodes()}
+                  mapUrl={activeView().atlasMapUrl}
+                  xField={activeView().atlasXField || "map_x"}
+                  yField={activeView().atlasYField || "map_y"}
+                  colorField={colorField() || undefined}
+                  colorMap={colorField() ? colorsForCol(colorField()) : undefined}
+                  visibleCols={visibleColumns()}
+                  blobBaseUrl={props.blobBaseUrl}
+                  keyboardActive={ownViewKeysActive()}
+                  resetTick={ctx.leaveTick()}
+                  labelOf={(n, field) =>
+                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
+                  }
+                  onChangeMapUrl={(url) => patchActiveView({ atlasMapUrl: url })}
+                  onUploadFile={props.onUploadFile}
+                  onQuickPropChange={props.onQuickPropChange}
+                  onExitUp={props.onExitUp}
+                  onExitDown={props.onExitDown}
+                  onOpenNode={props.onOpenNode}
+                  onDeleteNode={props.onDeleteNode}
+                  renderPropBadge={renderCompactPropBadge}
+                  renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+                />
+              );
+            })()}
+          </Loading>
+        </Show>
+
+        {/* MATRIX / 2D CROSS-TAB VIEW */}
+        <Show when={activeView().type === "matrix"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading matrix...</div>}>
+            {(() => {
+              const cols = () => allColumns().filter((c) => c !== "page");
+              const colKey = () => activeView().matrixColField || activeView().groupBy || cols()[0] || "view";
+              const rowKey = () =>
+                activeView().matrixRowField ||
+                cols().find((c) => c !== colKey()) ||
+                cols()[0] ||
+                "view";
+              const isEdit = (k: string) => {
+                if (!k || k === "page" || k === "view") return false;
+                const fld = fieldByCol(k);
+                return !fld || !isComputedField(fld);
+              };
+              return (
+                <MatrixView
+                  nodes={visibleNodes()}
+                  rowField={rowKey()}
+                  colField={colKey()}
+                  rowChoices={ctx.currentOptionsForCol(rowKey()).choices}
+                  colChoices={ctx.currentOptionsForCol(colKey()).choices}
+                  rowColors={colorsForCol(rowKey())}
+                  colColors={colorsForCol(colKey())}
+                  mode={activeView().matrixMode ?? "cards"}
+                  metric={activeView().matrixMetric ?? "count"}
+                  valueField={activeView().matrixValueField || numericColumns()[0] || ""}
+                  canEditRowProp={isEdit(rowKey())}
+                  canEditColProp={isEdit(colKey())}
+                  keyboardActive={ownViewKeysActive()}
+                  resetTick={ctx.leaveTick()}
+                  labelOf={(n, field) =>
+                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
+                  }
+                  numberOf={(n, field) => {
+                    const fld = fieldByCol(field);
+                    if (fld && isComputedField(fld)) {
+                      return evaluateComputedField(n, fld, poolNodes(), props.formsByModel)?.numeric;
+                    }
+                    const raw = n.props[field];
+                    if (raw === undefined || raw === "" || typeof raw === "boolean") return undefined;
+                    const num = Number(raw);
+                    return Number.isFinite(num) ? num : undefined;
+                  }}
+                  onChangeMode={(mode) => patchActiveView({ matrixMode: mode })}
+                  onExitUp={props.onExitUp}
+                  onExitDown={props.onExitDown}
+                  onOpenNode={props.onOpenNode}
+                  onQuickPropChange={props.onQuickPropChange}
+                  onAddNew={props.onAddNew}
+                />
+              );
+            })()}
+          </Loading>
+        </Show>
+
+        {/* TREE / HIERARCHY OUTLINE VIEW */}
+        <Show when={activeView().type === "tree"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading tree...</div>}>
+            <TreeView
+              nodes={visibleNodes()}
+              visibleCols={visibleColumns()}
+              parentField={activeView().treeParentField || ""}
+              keyboardActive={ownViewKeysActive()}
+              resetTick={ctx.leaveTick()}
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              onOpenNode={props.onOpenNode}
+              onMoveNode={props.onMoveNode}
+              onQuickPropChange={props.onQuickPropChange}
+              onAddNew={props.onAddNew}
+              onDeleteNode={props.onDeleteNode}
+              renderPropBadge={renderCompactPropBadge}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+            />
+          </Loading>
+        </Show>
+
+        {/* COLLECTION-SCOPED RELATION GRAPH VIEW */}
+        <Show when={activeView().type === "graph"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading graph...</div>}>
+            {(() => {
+              const colorField = () => activeView().graphColorField || statusFieldObj()?.name || "";
+              return (
+                <GraphView
+                  nodes={visibleNodes()}
+                  modelForm={props.modelForm}
+                  layout={activeView().graphLayout ?? "force"}
+                  edgeField={activeView().graphEdgeField || undefined}
+                  colorField={colorField() || undefined}
+                  colorMap={colorField() ? colorsForCol(colorField()) : undefined}
+                  visibleCols={visibleColumns()}
+                  keyboardActive={ownViewKeysActive()}
+                  resetTick={ctx.leaveTick()}
+                  labelOf={(n, field) =>
+                    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel)
+                  }
+                  onChangeLayout={(graphLayout) => patchActiveView({ graphLayout })}
+                  onExitUp={props.onExitUp}
+                  onExitDown={props.onExitDown}
+                  onOpenNode={props.onOpenNode}
+                  renderPropBadge={renderCompactPropBadge}
+                />
+              );
+            })()}
+          </Loading>
+        </Show>
+
+        {/* YEAR HEATMAP VIEW */}
+        <Show when={activeView().type === "heatmap"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading heatmap...</div>}>
+            <HeatmapView
+              nodes={visibleNodes()}
+              dateField={activeView().heatmapDateField || defaultDateField()}
+              metric={activeView().heatmapMetric ?? "count"}
+              valueField={activeView().heatmapValueField || numericColumns()[0] || ""}
+              visibleCols={visibleColumns()}
+              addLabel={props.addLabel}
+              keyboardActive={ownViewKeysActive()}
+              resetTick={ctx.leaveTick()}
+              numberOf={(n, field) => {
+                const fld = fieldByCol(field);
+                if (fld && isComputedField(fld)) {
+                  return evaluateComputedField(n, fld, poolNodes(), props.formsByModel)?.numeric;
+                }
+                const raw = n.props[field];
+                if (raw === undefined || raw === "" || typeof raw === "boolean") return undefined;
+                const num = Number(raw);
+                return Number.isFinite(num) ? num : undefined;
+              }}
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              onOpenNode={props.onOpenNode}
+              onQuickCreate={props.onQuickCreate}
+              renderPropBadge={renderCompactPropBadge}
+            />
+          </Loading>
+        </Show>
+
+        {/* GALLERY / LIGHTBOX STRIP VIEW */}
+        <Show when={activeView().type === "lightbox"}>
+          <Loading fallback={<div class="muted" style="padding: 16px">Loading lightbox...</div>}>
+            <LightboxView
+              nodes={visibleNodes()}
+              imageField={activeView().lightboxImageField || undefined}
+              visibleCols={visibleColumns()}
+              blobBaseUrl={props.blobBaseUrl}
+              keyboardActive={ownViewKeysActive()}
+              resetTick={ctx.leaveTick()}
+              onExitUp={props.onExitUp}
+              onExitDown={props.onExitDown}
+              onOpenNode={props.onOpenNode}
+              onDeleteNode={props.onDeleteNode}
+              renderPropBadge={renderCompactPropBadge}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+            />
           </Loading>
         </Show>
 

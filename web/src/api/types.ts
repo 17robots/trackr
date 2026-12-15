@@ -188,9 +188,17 @@ export type BaseViewStyle =
   | "cards"
   | "board"
   | "list"
+  | "split"
+  | "feed"
   | "calendar"
   | "timeline"
   | "chronicle"
+  | "atlas"
+  | "matrix"
+  | "tree"
+  | "graph"
+  | "heatmap"
+  | "lightbox"
   | "chart"
   | "tracker";
 
@@ -199,6 +207,8 @@ export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
 export type TimelineZoom = "week" | "month" | "quarter";
 export type ChronicleOrientation = "horizontal" | "vertical";
 export type ChronicleScale = "proportional" | "even";
+export type MatrixMode = "cards" | "pivot";
+export type GraphLayoutMode = "force" | "hierarchy";
 
 /** A filter row's op (core/filters.dyn and web/src/filterEval.ts read them the same). */
 export type BaseFilterOp =
@@ -280,6 +290,31 @@ export interface SavedBaseView {
   chartGroupBy?: string;
   chartMetric?: ChartMetric;
   chartValueField?: string;
+  /** Feed view: expand full Markdown bodies by default. */
+  feedShowFull?: boolean;
+  /** Atlas pin map settings. */
+  atlasMapUrl?: string;
+  atlasXField?: string;
+  atlasYField?: string;
+  atlasColorField?: string;
+  /** Matrix 2D cross-tab settings. */
+  matrixRowField?: string;
+  matrixColField?: string;
+  matrixMode?: MatrixMode;
+  matrixMetric?: ChartMetric;
+  matrixValueField?: string;
+  /** Tree outline settings (empty = page parent_id). */
+  treeParentField?: string;
+  /** Collection-scoped Relation Graph settings. */
+  graphLayout?: GraphLayoutMode;
+  graphEdgeField?: string;
+  graphColorField?: string;
+  /** Year Heatmap settings. */
+  heatmapDateField?: string;
+  heatmapMetric?: "count" | "sum";
+  heatmapValueField?: string;
+  /** Gallery / Lightbox strip settings. */
+  lightboxImageField?: string;
 }
 
 export function effectiveSortsOf(v: SavedBaseView): BaseSortRule[] {

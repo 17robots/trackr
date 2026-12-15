@@ -443,6 +443,283 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 </label>
               </Show>
 
+              {/* Feed-specific options */}
+              <Show when={ev().type === "feed"}>
+                <label class="popover-check-row" style="padding: 3px 2px">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(ev().feedShowFull)}
+                    onChange={(e) => patchDraft({ feedShowFull: e.currentTarget.checked })}
+                  />
+                  <span>Expand full Markdown bodies by default</span>
+                </label>
+              </Show>
+
+              {/* Atlas Pin Map options */}
+              <Show when={ev().type === "atlas"}>
+                <div class="field">
+                  <label><span>Custom map image URL</span></label>
+                  <input
+                    class="input compact"
+                    value={ev().atlasMapUrl || ""}
+                    onInput={(e) => patchDraft({ atlasMapUrl: e.currentTarget.value.trim() || undefined })}
+                    placeholder="https://... or upload directly in Atlas view"
+                  />
+                </div>
+                <div class="row" style="gap: 6px">
+                  <div class="field" style="flex: 1">
+                    <label><span>X coordinate field</span></label>
+                    <input
+                      class="input compact"
+                      value={ev().atlasXField || "map_x"}
+                      onInput={(e) => patchDraft({ atlasXField: e.currentTarget.value.trim() || "map_x" })}
+                    />
+                  </div>
+                  <div class="field" style="flex: 1">
+                    <label><span>Y coordinate field</span></label>
+                    <input
+                      class="input compact"
+                      value={ev().atlasYField || "map_y"}
+                      onInput={(e) => patchDraft({ atlasYField: e.currentTarget.value.trim() || "map_y" })}
+                    />
+                  </div>
+                </div>
+                <div class="field">
+                  <label><span>Pin color property</span></label>
+                  <select
+                    class="input compact"
+                    value={ev().atlasColorField || ""}
+                    onChange={(e) => patchDraft({ atlasColorField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Auto (status / model)</option>
+                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </div>
+              </Show>
+
+              {/* Matrix 2D Grid options */}
+              <Show when={ev().type === "matrix"}>
+                <div class="row" style="justify-content: space-between; gap: 6px">
+                  <span class="muted" style="font-size: 12px">Display</span>
+                  <div class="segmented">
+                    <button
+                      type="button"
+                      class={(ev().matrixMode ?? "cards") === "cards" ? "active" : ""}
+                      onClick={() => patchDraft({ matrixMode: "cards" })}
+                    >
+                      Cards
+                    </button>
+                    <button
+                      type="button"
+                      class={ev().matrixMode === "pivot" ? "active" : ""}
+                      onClick={() => patchDraft({ matrixMode: "pivot" })}
+                    >
+                      Pivot
+                    </button>
+                  </div>
+                </div>
+                <div class="row" style="gap: 6px">
+                  <div class="field" style="flex: 1">
+                    <label><span>Rows property</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().matrixRowField || ""}
+                      onChange={(e) => patchDraft({ matrixRowField: e.currentTarget.value || undefined })}
+                    >
+                      <option value="">Auto</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                      <option value="view">view</option>
+                    </select>
+                  </div>
+                  <div class="field" style="flex: 1">
+                    <label><span>Columns property</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().matrixColField || ""}
+                      onChange={(e) => patchDraft({ matrixColField: e.currentTarget.value || undefined })}
+                    >
+                      <option value="">Auto</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                      <option value="view">view</option>
+                    </select>
+                  </div>
+                </div>
+                <Show when={ev().matrixMode === "pivot"}>
+                  <div class="row" style="gap: 6px">
+                    <div class="field" style="flex: 1">
+                      <label><span>Pivot metric</span></label>
+                      <select
+                        class="input compact"
+                        value={ev().matrixMetric ?? "count"}
+                        onChange={(e) =>
+                          patchDraft({ matrixMetric: e.currentTarget.value as ChartMetric })
+                        }
+                      >
+                        <option value="count">Count</option>
+                        <option value="sum">Sum</option>
+                        <option value="avg">Average</option>
+                        <option value="min">Min</option>
+                        <option value="max">Max</option>
+                      </select>
+                    </div>
+                    <Show when={(ev().matrixMetric ?? "count") !== "count"}>
+                      <div class="field" style="flex: 1">
+                        <label><span>Value field</span></label>
+                        <select
+                          class="input compact"
+                          value={ev().matrixValueField || props.numericColumns[0] || ""}
+                          onChange={(e) => patchDraft({ matrixValueField: e.currentTarget.value })}
+                        >
+                          <For each={props.numericColumns}>
+                            {(c) => <option value={c}>{c}</option>}
+                          </For>
+                        </select>
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+              </Show>
+
+              {/* Tree Hierarchy options */}
+              <Show when={ev().type === "tree"}>
+                <div class="field">
+                  <label><span>Nest by</span></label>
+                  <select
+                    class="input compact"
+                    value={ev().treeParentField || ""}
+                    onChange={(e) => patchDraft({ treeParentField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Page hierarchy (parent page)</option>
+                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                      {(c) => <option value={c}>Property: {c}</option>}
+                    </For>
+                  </select>
+                </div>
+              </Show>
+
+              {/* Collection Relation Graph options */}
+              <Show when={ev().type === "graph"}>
+                <div class="row" style="justify-content: space-between; gap: 6px">
+                  <span class="muted" style="font-size: 12px">Layout</span>
+                  <div class="segmented">
+                    <button
+                      type="button"
+                      class={(ev().graphLayout ?? "force") === "force" ? "active" : ""}
+                      onClick={() => patchDraft({ graphLayout: "force" })}
+                    >
+                      Force Web
+                    </button>
+                    <button
+                      type="button"
+                      class={ev().graphLayout === "hierarchy" ? "active" : ""}
+                      onClick={() => patchDraft({ graphLayout: "hierarchy" })}
+                    >
+                      Hierarchy
+                    </button>
+                  </div>
+                </div>
+                <div class="row" style="gap: 6px">
+                  <div class="field" style="flex: 1">
+                    <label><span>Edge source</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().graphEdgeField || ""}
+                      onChange={(e) => patchDraft({ graphEdgeField: e.currentTarget.value || undefined })}
+                    >
+                      <option value="">All relations + [[links]]</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                    </select>
+                  </div>
+                  <div class="field" style="flex: 1">
+                    <label><span>Node color</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().graphColorField || ""}
+                      onChange={(e) => patchDraft({ graphColorField: e.currentTarget.value || undefined })}
+                    >
+                      <option value="">Auto (status / model)</option>
+                      <For each={props.allColumns.filter((c) => c !== "page")}>
+                        {(c) => <option value={c}>{c}</option>}
+                      </For>
+                    </select>
+                  </div>
+                </div>
+              </Show>
+
+              {/* Year Heatmap options */}
+              <Show when={ev().type === "heatmap"}>
+                <div class="field">
+                  <label><span>Date source</span></label>
+                  <select
+                    class="input compact"
+                    value={ev().heatmapDateField || props.defaultDateField}
+                    onChange={(e) => patchDraft({ heatmapDateField: e.currentTarget.value })}
+                  >
+                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                    <option value="completed_dates">completed_dates (habits)</option>
+                    <option value="updated_at">updated_at</option>
+                  </select>
+                </div>
+                <div class="row" style="gap: 6px">
+                  <div class="field" style="flex: 1">
+                    <label><span>Metric</span></label>
+                    <select
+                      class="input compact"
+                      value={ev().heatmapMetric ?? "count"}
+                      onChange={(e) =>
+                        patchDraft({ heatmapMetric: e.currentTarget.value as "count" | "sum" })
+                      }
+                    >
+                      <option value="count">Count entries</option>
+                      <option value="sum">Sum field</option>
+                    </select>
+                  </div>
+                  <Show when={ev().heatmapMetric === "sum"}>
+                    <div class="field" style="flex: 1">
+                      <label><span>Value field</span></label>
+                      <select
+                        class="input compact"
+                        value={ev().heatmapValueField || props.numericColumns[0] || ""}
+                        onChange={(e) => patchDraft({ heatmapValueField: e.currentTarget.value })}
+                      >
+                        <For each={props.numericColumns}>
+                          {(c) => <option value={c}>{c}</option>}
+                        </For>
+                      </select>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+
+              {/* Lightbox / Gallery Strip options */}
+              <Show when={ev().type === "lightbox"}>
+                <div class="field">
+                  <label><span>Image property</span></label>
+                  <select
+                    class="input compact"
+                    value={ev().lightboxImageField || ""}
+                    onChange={(e) =>
+                      patchDraft({ lightboxImageField: e.currentTarget.value || undefined })
+                    }
+                  >
+                    <option value="">Cover or first body image</option>
+                    <For each={props.allColumns.filter((c) => c !== "page")}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </div>
+              </Show>
+
               {/* Chart-specific Style, Group By & Metric options */}
               <Show when={ev().type === "chart"}>
                 <div class="field">

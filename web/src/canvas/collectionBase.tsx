@@ -465,6 +465,9 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             : undefined
         }
         onQuickPropChange={props.onQuickPropChange}
+        onUpdateBody={(node, body) => props.onUpdateBody(node, body, "typed")}
+        onUploadFile={props.onUploadFile}
+        blobBaseUrl={props.blobBaseUrl}
         keyboardActive={(expanded || isFullPageDb()) && props.paneActive !== false}
         pageKeys={isFullPageDb() && !expanded ? pageKeys : undefined}
         onExitUp={expanded || isFullPageDb() ? undefined : blockExit(menuTarget().id, -1)}

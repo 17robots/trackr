@@ -71,7 +71,21 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
   } = deps;
   let pendingVimG = 0;
 
-  const OWN_FOCUS_VIEWS = new Set(["calendar", "timeline", "chronicle", "tracker", "chart"]);
+  const OWN_FOCUS_VIEWS = new Set([
+    "calendar",
+    "timeline",
+    "chronicle",
+    "tracker",
+    "chart",
+    "split",
+    "feed",
+    "atlas",
+    "matrix",
+    "tree",
+    "graph",
+    "heatmap",
+    "lightbox",
+  ]);
 
   // A row is focused or selected. The calendar, timeline, tracker and chart keep their own
   // highlight, which is live while focus is inside the collection.
@@ -170,13 +184,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
 
     // Ctrl/⌘+Enter -> open focused item across Table, List, Cards, Board!
     if (mod && e.key === "Enter" && !e.shiftKey && !e.altKey) {
-      if (
-        vType === "calendar" ||
-        vType === "timeline" ||
-        vType === "chronicle" ||
-        vType === "tracker" ||
-        vType === "chart"
-      ) {
+      if (OWN_FOCUS_VIEWS.has(vType)) {
         return;
       }
       const curId = focusedNodeId();
@@ -459,14 +467,8 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     }
 
-    // Specialized views (Calendar / Timeline / Chronicle / Tracker / Chart) handle their own rich 2D navigation
-    if (
-      vType === "calendar" ||
-      vType === "timeline" ||
-      vType === "chronicle" ||
-      vType === "tracker" ||
-      vType === "chart"
-    ) {
+    // Specialized views handle their own rich 2D / spatial navigation
+    if (OWN_FOCUS_VIEWS.has(vType)) {
       return;
     }
 

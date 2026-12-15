@@ -9788,6 +9788,143 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
+    await test("174. All 8 new collection views (Split, Feed, Atlas, Matrix, Tree, Graph, Heatmap, Lightbox)", async () => {
+      const hub = (await post(`${wsPath}/nodes`, { title: "Views174 Hub", view_mode: "text" })) as { id: number };
+      const tag = "views174_col";
+      const views = [
+        { id: "v_split", name: "Split", type: "split", filters: [], sortField: "title", sortDir: "asc" },
+        { id: "v_feed", name: "Feed", type: "feed", filters: [], sortField: "title", sortDir: "asc" },
+        { id: "v_atlas", name: "Atlas", type: "atlas", filters: [], sortField: "title", sortDir: "asc", atlasXField: "map_x", atlasYField: "map_y" },
+        { id: "v_matrix", name: "Matrix", type: "matrix", filters: [], sortField: "title", sortDir: "asc", matrixRowField: "priority", matrixColField: "status" },
+        { id: "v_tree", name: "Tree", type: "tree", filters: [], sortField: "title", sortDir: "asc", treeParentField: "parent_ref" },
+        { id: "v_graph", name: "Graph", type: "graph", filters: [], sortField: "title", sortDir: "asc" },
+        { id: "v_heatmap", name: "Heatmap", type: "heatmap", filters: [], sortField: "title", sortDir: "asc", heatmapDateField: "date" },
+        { id: "v_lightbox", name: "Lightbox", type: "lightbox", filters: [], sortField: "title", sortDir: "asc" },
+      ];
+      const block = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+        kind: "collection",
+        config_dcf: encodeFlatDcf({
+          title: "World Ledger",
+          collection_tag: tag,
+          scope: "local",
+          view: "split",
+          active_view: "v_split",
+          views_json: JSON.stringify(views),
+        }),
+      })) as { id: number };
+      await api("PATCH", `${wsPath}/nodes/${hub.id}`, { body_md: `:::trackr-embed ${block.id}:::` });
+
+      const today = new Date().toISOString().slice(0, 10);
+      await post(`${wsPath}/nodes`, {
+        title: "Aurelia",
+        parent_id: hub.id,
+        body_md: "The continent of [[Oasia]].\n\n- [ ] Survey borders",
+        props: { _collection: tag, priority: "High", status: "Todo", date: today, map_x: 35, map_y: 42, cover: "gradient:aurora" },
+      });
+      await post(`${wsPath}/nodes`, {
+        title: "Oasia",
+        parent_id: hub.id,
+        body_md: "Walled harbor city linked to [[Aurelia]].",
+        props: { _collection: tag, priority: "High", status: "Done", date: today, parent_ref: "Aurelia", map_x: 62, map_y: 58, cover: "gradient:sunset" },
+      });
+      await post(`${wsPath}/nodes`, {
+        title: "North Outpost",
+        parent_id: hub.id,
+        body_md: "Watchtower overlooking Oasia.",
+        props: { _collection: tag, priority: "Low", status: "Todo", date: today, parent_ref: "Oasia", cover: "gradient:forest" },
+      });
+
+      await openPage(hub.id);
+      const waitSel = async (sel: string) => {
+        await cdp.eval(`(async () => {
+          for (let i = 0; i < 60 && !document.querySelector(${JSON.stringify(sel)}); i++) {
+            await new Promise(r => setTimeout(r, 80));
+          }
+          await new Promise(r => setTimeout(r, 80));
+        })()`);
+      };
+      const switchView = async (label: string, expectedSel: string) => {
+        await cdp.eval(`(async () => {
+          const trigger = document.querySelector('.base-view-trigger');
+          trigger?.click();
+          await new Promise(r => setTimeout(r, 120));
+          const btn = [...document.querySelectorAll('.views-popover .view-row-main, .base-popover .view-row-main, .base-popover button')].find(
+            (b) => (b.textContent || '').includes(${JSON.stringify(label)})
+          );
+          btn?.click();
+        })()`);
+        await waitSel(expectedSel);
+      };
+
+      // 1. Split view renders master list + detail pane and switches detail on click
+      await waitSel(".split-view .split-list-item");
+      await cdp.eval(`(async () => {
+        const oasia = [...document.querySelectorAll('.split-list-item')].find(b => b.textContent?.includes('Oasia'));
+        oasia?.click();
+        await new Promise(r => setTimeout(r, 100));
+      })()`);
+      const splitTitle = (await cdp.eval(`document.querySelector('.split-detail-title')?.textContent?.trim()`)) as string;
+      assert(splitTitle === "Oasia", `expected Split detail to show Oasia, got ${splitTitle}`);
+
+      // 2. Feed view renders inline markdown cards
+      await switchView("Feed", ".feed-view .feed-card");
+      const feedCount = (await cdp.eval(`document.querySelectorAll('.feed-view .feed-card').length`)) as number;
+      assert(feedCount === 3, `expected 3 Feed cards, got ${feedCount}`);
+
+      // 3. Atlas view renders placed pins + spotlight + unplaced tray
+      await switchView("Atlas", ".atlas-view .atlas-pin");
+      const atlasState = (await cdp.eval(`({
+        pins: document.querySelectorAll('.atlas-view .atlas-pin').length,
+        hasSpotlight: Boolean(document.querySelector('.atlas-view .atlas-spotlight')),
+      })`)) as { pins: number; hasSpotlight: boolean };
+      assert(atlasState.pins === 2 && atlasState.hasSpotlight, `unexpected Atlas state: ${JSON.stringify(atlasState)}`);
+
+      // 4. Matrix view renders 2D cards and switches cleanly to Pivot mode
+      await switchView("Matrix", ".matrix-view .matrix-table");
+      await cdp.eval(`(async () => {
+        const pivotBtn = [...document.querySelectorAll('.matrix-bar .segmented button')].find(b => b.textContent?.trim() === 'Pivot');
+        pivotBtn?.click();
+        await new Promise(r => setTimeout(r, 100));
+      })()`);
+      const pivotBoxes = (await cdp.eval(`document.querySelectorAll('.matrix-view .matrix-pivot-box').length`)) as number;
+      assert(pivotBoxes >= 4, `expected Pivot cells in Matrix view, got ${pivotBoxes}`);
+
+      // 5. Tree view nests Aurelia -> Oasia -> North Outpost and collapses cleanly
+      await switchView("Tree", ".tree-view .tree-row");
+      const treeBefore = (await cdp.eval(`document.querySelectorAll('.tree-view .tree-row').length`)) as number;
+      assert(treeBefore === 3, `expected 3 Tree rows, got ${treeBefore}`);
+      await cdp.eval(`document.querySelector('.tree-view .tree-caret-btn')?.click()`);
+      await cdp.eval(`new Promise(r => setTimeout(r, 100))`);
+      const treeAfter = (await cdp.eval(`document.querySelectorAll('.tree-view .tree-row').length`)) as number;
+      assert(treeAfter === 1, `expected collapsing root to leave 1 Tree row, got ${treeAfter}`);
+
+      // 6. Graph view renders nodes + edges and switches to Hierarchy layout
+      await switchView("Graph", ".cgraph-view .graph-node-g");
+      const graphCounts = (await cdp.eval(`({
+        nodes: document.querySelectorAll('.cgraph-view .graph-node-g').length,
+        edges: document.querySelectorAll('.cgraph-view .cgraph-edge').length,
+      })`)) as { nodes: number; edges: number };
+      assert(graphCounts.nodes === 3 && graphCounts.edges >= 1, `unexpected Graph counts: ${JSON.stringify(graphCounts)}`);
+
+      // 7. Heatmap view renders 365+ cells and shows today's items in the drawer
+      await switchView("Heatmap", ".heatmap-view .hm-cell");
+      const hmState = (await cdp.eval(`({
+        cells: document.querySelectorAll('.heatmap-view .hm-cell').length,
+        drawerItems: document.querySelectorAll('.heatmap-view .heatmap-day-item').length,
+      })`)) as { cells: number; drawerItems: number };
+      assert(hmState.cells >= 365 && hmState.drawerItems === 3, `unexpected Heatmap state: ${JSON.stringify(hmState)}`);
+
+      // 8. Lightbox view renders hero stage + filmstrip and steps cleanly
+      await switchView("Lightbox", ".lightbox-view .lb-thumb");
+      const lbBefore = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+      await cdp.eval(`document.querySelector('.lb-nav.next')?.click()`);
+      await cdp.eval(`new Promise(r => setTimeout(r, 80))`);
+      const lbAfter = (await cdp.eval(`document.querySelector('.lb-counter')?.textContent?.trim()`)) as string;
+      assert(lbBefore === "1 / 3" && lbAfter === "2 / 3", `unexpected Lightbox stepping: ${lbBefore} -> ${lbAfter}`);
+
+      assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+    });
+
     cdp.close();
     console.log(`\nAll ${passed} E2E tests passed with 0 browser errors.`);
   } finally {
