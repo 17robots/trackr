@@ -642,4 +642,158 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
 
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
+
+  await test("176. Inline View Options, Presets, Conditional Highlights, Currency/Rating/Progress & Dashboard KPI/Query widgets", async () => {
+    const colPage = (await post(`${wsPath}/nodes`, { title: "Projects v20", view_mode: "collection" })) as { id: number };
+    const existingBlocks = ((await api("GET", `${wsPath}/containers/${colPage.id}/blocks`)) as any).blocks as any[];
+    const colBlk = existingBlocks.find((b) => b.kind === "collection");
+    assert(Boolean(colBlk), "collection page should have its collection block");
+
+    const fields = [
+      { name: "status", type: "select", choices: ["Todo", "Blocked", "Done"] },
+      { name: "budget", type: "currency", currencySymbol: "$" },
+      { name: "rating", type: "rating" },
+      { name: "progress", type: "progress" },
+    ];
+    const views = [
+      { id: "v_tbl", name: "Main Table", type: "table", filters: [], sortField: "title", sortDir: "asc" },
+    ];
+    await post(`${wsPath}/containers/${colPage.id}/blocks`, {
+      id: colBlk.id,
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "Projects v20",
+        scope: "local",
+        collection_tag: "proj_v20",
+        view: "table",
+        views_json: JSON.stringify(views),
+        active_view: "v_tbl",
+        fields_json: JSON.stringify(fields),
+      }),
+    });
+
+    const p1 = (await post(`${wsPath}/nodes`, {
+      title: "Alpha Launch",
+      parent_id: colPage.id,
+      body_md: "Critical path #urgent",
+      props: { _collection: "proj_v20", status: "Blocked", budget: 1250.5, rating: 3, progress: 65 },
+    })) as { id: number };
+    await post(`${wsPath}/nodes`, {
+      title: "Beta Polish",
+      parent_id: colPage.id,
+      props: { _collection: "proj_v20", status: "Done", budget: 249.5, rating: 5, progress: 100 },
+    });
+
+    await openPage(colPage.id);
+
+    // 1. Verify Currency, Rating stars, and Progress bar render, and 1-click rating star updates prop
+    const propsCheck = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      for (let i = 0; i < 40 && !document.querySelector('.currency-cell'); i++) await sleep(80);
+      const currency = document.querySelector('.currency-cell')?.textContent?.trim() ?? '';
+      const progress = document.querySelector('.progress-pct')?.textContent?.trim() ?? '';
+      const row1 = document.querySelector('tr[data-item-id="${p1.id}"]');
+      const stars = row1 ? Array.from(row1.querySelectorAll('.rating-star')) : [];
+      if (stars[3]) stars[3].click();
+      await sleep(300);
+      const liveRow1 = document.querySelector('tr[data-item-id="${p1.id}"]');
+      const litAfter = liveRow1 ? liveRow1.querySelectorAll('.rating-star.on').length : 0;
+      return { currency, progress, starCount: stars.length, litAfter };
+    })()`)) as { currency: string; progress: string; starCount: number; litAfter: number };
+    assert(
+      propsCheck.currency === "$1,250.50" && propsCheck.progress === "65%" && propsCheck.starCount === 5 && propsCheck.litAfter === 4,
+      `Rich property render/edit failed: ${JSON.stringify(propsCheck)}`,
+    );
+
+    // 2. Click 1-click inline View Options gear -> add conditional highlight rule (status = Blocked -> red) -> verify row gets .hl-item.hl-red
+    const hlCheck = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const gear = document.querySelector('.base-view-opts-btn');
+      if (!gear) return { step: 'no-gear' };
+      gear.click();
+      await sleep(200);
+      const addRule = Array.from(document.querySelectorAll('.views-popover button')).find(b => b.textContent?.trim() === '+ Rule');
+      if (!addRule) return { step: 'no-add-rule' };
+      addRule.click();
+      await sleep(120);
+      const valInput = document.querySelector('.views-popover .vs-hl-val');
+      if (!valInput) return { step: 'no-val-input' };
+      valInput.value = 'Blocked';
+      valInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(80);
+      const saveBtn = Array.from(document.querySelectorAll('.views-popover button')).find(b => b.textContent?.trim() === 'Save');
+      if (!saveBtn) return { step: 'no-save' };
+      saveBtn.click();
+      await sleep(250);
+      const r1Cls = document.querySelector('tr[data-item-id="${p1.id}"]')?.className ?? '';
+      return { step: 'done', r1Cls };
+    })()`)) as { step: string; r1Cls?: string };
+    assert(
+      hlCheck.step === "done" && Boolean(hlCheck.r1Cls?.includes("hl-red")),
+      `Conditional highlight flow failed: ${JSON.stringify(hlCheck)}`,
+    );
+
+    // 3. Create a view using the "Project Board" preset chip -> verify Board view renders
+    const presetCheck = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      document.querySelector('.base-view-trigger')?.click();
+      await sleep(180);
+      document.querySelector('.add-view-btn')?.click();
+      await sleep(180);
+      const preset = Array.from(document.querySelectorAll('.vs-preset-chip')).find(b => b.textContent?.includes('Project Board'));
+      if (!preset) return { step: 'no-preset' };
+      preset.click();
+      await sleep(120);
+      const submitBtn = Array.from(document.querySelectorAll('.views-popover button[type="submit"]'))[0];
+      submitBtn?.click();
+      for (let i = 0; i < 30 && !document.querySelector('.board-view'); i++) await sleep(80);
+      return { step: 'done', hasBoard: Boolean(document.querySelector('.board-view')), cols: document.querySelectorAll('.board-col').length };
+    })()`)) as { step: string; hasBoard?: boolean; cols?: number };
+    assert(
+      presetCheck.step === "done" && presetCheck.hasBoard && (presetCheck.cols ?? 0) >= 2,
+      `View preset creation failed: ${JSON.stringify(presetCheck)}`,
+    );
+
+    // 4. Dashboard Hub page with embedded KPI Metric block + Saved Search Query block
+    const dash = (await post(`${wsPath}/nodes`, { title: "Exec Dashboard", view_mode: "text" })) as { id: number };
+    const kpiBlk = (await post(`${wsPath}/containers/${dash.id}/blocks`, {
+      kind: "metric",
+      config_dcf: encodeFlatDcf({
+        title: "Total Budget",
+        collection_tag: "proj_v20",
+        metric: "sum",
+        field: "budget",
+        prefix: "$",
+        accent: "green",
+      }),
+    })) as { id: number };
+    const qryBlk = (await post(`${wsPath}/containers/${dash.id}/blocks`, {
+      kind: "query",
+      config_dcf: encodeFlatDcf({
+        title: "Urgent Items",
+        query: "#urgent",
+        limit: "8",
+      }),
+    })) as { id: number };
+    await api("PATCH", `${wsPath}/nodes/${dash.id}`, {
+      body_md: `:::trackr-row 6:${kpiBlk.id} 6:${qryBlk.id}:::\n`,
+    });
+
+    await openPage(dash.id);
+    const dashCheck = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      for (let i = 0; i < 40 && (!document.querySelector('.dash-kpi-value') || !document.querySelector('.dash-query-row')); i++) await sleep(80);
+      return {
+        kpiValue: document.querySelector('.dash-kpi-value')?.textContent?.trim() ?? '',
+        kpiTitle: document.querySelector('.dash-kpi-title')?.textContent?.trim() ?? '',
+        queryRows: Array.from(document.querySelectorAll('.dash-query-row .dash-query-title')).map(el => el.textContent?.trim() ?? ''),
+      };
+    })()`)) as { kpiValue: string; kpiTitle: string; queryRows: string[] };
+    assert(
+      dashCheck.kpiTitle === "Total Budget" && dashCheck.kpiValue === "$1,500" && dashCheck.queryRows.includes("Alpha Launch"),
+      `Dashboard KPI/Query widgets failed: ${JSON.stringify(dashCheck)}`,
+    );
+
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
 }

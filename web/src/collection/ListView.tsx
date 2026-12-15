@@ -34,6 +34,7 @@ export interface ListViewProps {
   onOpenRowContextMenu: (node: TrackrNode, e: MouseEvent) => void;
   renderEditableTitle: (node: TrackrNode) => SolidElement;
   renderEditablePropChip: (node: TrackrNode, col: string, showLabel: boolean) => SolidElement;
+  highlightClassFor?: (id: number) => string;
 }
 
 export function ListView(props: ListViewProps) {
@@ -50,6 +51,7 @@ export function ListView(props: ListViewProps) {
           isChecked() ? "row-selected" : "",
           props.isRowFocused(n.id) ? "row-focused" : "",
           props.isRowDragOver(n.id) ? "row-drag-over" : "",
+          props.highlightClassFor?.(n.id) ?? "",
         ]
           .filter(Boolean)
           .join(" ")}

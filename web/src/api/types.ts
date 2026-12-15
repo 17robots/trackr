@@ -257,6 +257,16 @@ export interface BaseSortRule {
   dir: "asc" | "desc";
 }
 
+export type ViewHighlightColor = "red" | "amber" | "green" | "blue" | "purple" | "gray";
+
+export interface ViewHighlightRule {
+  id: string;
+  field: string;
+  op: BaseFilterOp;
+  value: string;
+  color: ViewHighlightColor;
+}
+
 export interface SavedBaseView {
   id: string;
   name: string;
@@ -315,6 +325,8 @@ export interface SavedBaseView {
   heatmapValueField?: string;
   /** Gallery / Lightbox strip settings. */
   lightboxImageField?: string;
+  /** Per-view conditional row/card highlight rules (first match wins). */
+  highlightRules?: ViewHighlightRule[];
 }
 
 export function effectiveSortsOf(v: SavedBaseView): BaseSortRule[] {

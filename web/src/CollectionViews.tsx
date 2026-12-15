@@ -246,6 +246,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     renderEditableTitle,
     renderCompactPropBadge,
     renderEditablePropChip,
+    highlightClassFor,
   } = ctx;
 
   onSettled(() => {
@@ -401,6 +402,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             onEndItemDrag={clearNodeDrag}
             renderEditableTitle={renderEditableTitle}
             renderEditablePropChip={renderEditablePropChip}
+            highlightClassFor={highlightClassFor}
           />
         </Show>
 
@@ -441,6 +443,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             onEndItemDrag={clearNodeDrag}
             renderEditableTitle={renderEditableTitle}
             renderEditablePropChip={renderEditablePropChip}
+            highlightClassFor={highlightClassFor}
           />
         </Show>
 
@@ -491,6 +494,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             onRefocusCollection={refocusCollection}
             renderEditableTitle={renderEditableTitle}
             renderEditablePropChip={renderEditablePropChip}
+            highlightClassFor={highlightClassFor}
           />
         </Show>
 
@@ -664,6 +668,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onDeleteNode={props.onDeleteNode}
               renderPropBadge={renderCompactPropBadge}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              highlightClassFor={highlightClassFor}
             />
           </Loading>
         </Show>
@@ -689,6 +694,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onDeleteNode={props.onDeleteNode}
               renderPropBadge={renderCompactPropBadge}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              highlightClassFor={highlightClassFor}
             />
           </Loading>
         </Show>

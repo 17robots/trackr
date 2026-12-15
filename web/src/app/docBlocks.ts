@@ -163,6 +163,61 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
+  async function handleAddDocMetric(
+    hostNode: TrackrNode,
+    opts?: Record<string, string>,
+    place?: BlockPlace,
+  ): Promise<PageBlock | null> {
+    if (!workspace()) return null;
+    try {
+      const created = await addBlock(
+        hostNode,
+        "metric",
+        {
+          title: "Total Pages",
+          metric: "count",
+          accent: "accent",
+          ...(opts ?? {}),
+        },
+        place,
+      );
+      if (!opts) setEditBlockModal(created);
+      showToast("Added KPI metric card");
+      return created;
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
+  async function handleAddDocQuery(
+    hostNode: TrackrNode,
+    opts?: Record<string, string>,
+    place?: BlockPlace,
+  ): Promise<PageBlock | null> {
+    if (!workspace()) return null;
+    try {
+      const created = await addBlock(
+        hostNode,
+        "query",
+        {
+          title: "Saved Search",
+          query: "",
+          sort: "updated_desc",
+          limit: "8",
+          ...(opts ?? {}),
+        },
+        place,
+      );
+      if (!opts) setEditBlockModal(created);
+      showToast("Added saved search widget");
+      return created;
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
   function handleRunButtonBlock(blk: PageBlock) {
     const cfg = parseFlatDcf(blk.config_dcf);
     const action = cfg.action || "create";
@@ -238,5 +293,5 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock };
+  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock };
 }

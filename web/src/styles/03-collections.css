@@ -565,6 +565,352 @@
   background: var(--surface-hover);
 }
 
+/* Inline View Options gear button right next to the view switcher */
+.base-view-anchor-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.base-view-opts-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.base-view-opts-btn:hover,
+.base-view-opts-btn.active {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.base-view-opts-btn.has-rules {
+  color: var(--accent);
+}
+
+/* Slim view presets strip & conditional highlight rules inside ViewsPopover */
+.vs-presets-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vs-presets-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0 2px;
+}
+
+.vs-presets-row {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+
+.vs-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.vs-preset-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.vs-preset-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.vs-new-opts,
+.vs-hl-section {
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  padding-top: 5px;
+}
+
+.vs-hl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vs-hl-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.vs-hl-toggle:hover {
+  color: var(--text);
+  background: var(--subtle-bg);
+}
+
+.vs-hl-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.vs-hl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+
+.vs-hl-rule {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.vs-hl-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--subtle-bg);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vs-hl-dot-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.vs-hl-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.vs-hl-sel,
+.vs-hl-op,
+.vs-hl-val {
+  height: 24px;
+  padding: 1px 4px;
+  font-size: 11px;
+  border-radius: 5px;
+  min-width: 0;
+}
+
+.vs-hl-sel {
+  flex: 1.1;
+}
+
+.vs-hl-op {
+  width: 58px;
+  flex-shrink: 0;
+}
+
+.vs-hl-val {
+  flex: 1;
+}
+
+/* Conditional Row / Card Highlighting across Table, List, Cards, Board, Split, Feed */
+.hl-item.hl-red {
+  --hl-accent: #e06c75;
+  --hl-bg: rgba(224, 108, 117, 0.11);
+}
+.hl-item.hl-amber {
+  --hl-accent: #e5b567;
+  --hl-bg: rgba(229, 181, 103, 0.12);
+}
+.hl-item.hl-green {
+  --hl-accent: #7ec699;
+  --hl-bg: rgba(126, 198, 153, 0.11);
+}
+.hl-item.hl-blue {
+  --hl-accent: #6ca6f5;
+  --hl-bg: rgba(108, 166, 245, 0.11);
+}
+.hl-item.hl-purple {
+  --hl-accent: #b78bfa;
+  --hl-bg: rgba(183, 139, 250, 0.11);
+}
+.hl-item.hl-gray {
+  --hl-accent: #8c93a0;
+  --hl-bg: rgba(140, 147, 160, 0.11);
+}
+
+table.data-table tbody tr.hl-item td {
+  background: var(--hl-bg);
+}
+
+table.data-table tbody tr.hl-item td:first-child {
+  box-shadow: inset 3px 0 0 var(--hl-accent);
+}
+
+.list-row.hl-item,
+.split-list-item.hl-item {
+  background: var(--hl-bg);
+  box-shadow: inset 3px 0 0 var(--hl-accent);
+}
+
+.base-card.hl-item,
+.board-card.hl-item,
+.feed-card.hl-item {
+  border-color: color-mix(in srgb, var(--hl-accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--hl-bg) 85%, var(--card-bg));
+  box-shadow: inset 3px 0 0 var(--hl-accent);
+}
+
+/* Rich Property Renderers: Currency, Rating Stars, Progress Bar */
+.currency-cell {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.rating-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.rating-star {
+  border: 0;
+  background: transparent;
+  padding: 0 1px;
+  font-size: 13.5px;
+  line-height: 1;
+  color: var(--border-strong);
+  cursor: pointer;
+  transition: transform 90ms ease, color 90ms ease;
+}
+
+.rating-star:hover:not(:disabled) {
+  color: #e5b567;
+  transform: scale(1.15);
+}
+
+.rating-star.on {
+  color: #e5b567;
+}
+
+.rating-badge {
+  color: #e5b567;
+  letter-spacing: 0.5px;
+}
+
+.rating-empty-txt {
+  color: var(--border-strong);
+}
+
+.progress-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 88px;
+}
+
+.progress-track {
+  position: relative;
+  display: inline-block;
+  width: 60px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.progress-track.mini {
+  width: 36px;
+  height: 5px;
+}
+
+.progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.progress-fill.done {
+  background: #7ec699;
+}
+
+.progress-pct {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+
+.progress-inline-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 130px;
+}
+
+.progress-range {
+  width: 72px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.progress-num-input {
+  width: 44px !important;
+  min-width: 44px !important;
+  text-align: right;
+  padding: 1px 4px !important;
+  margin: 0 !important;
+}
+
 /* Active filter pill bar */
 .base-filters {
   display: flex;

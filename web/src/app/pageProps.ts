@@ -82,6 +82,8 @@ export interface PagePropsDeps {
   handleCreateSubPageInNode: NonNullable<NodePageViewProps["onCreateSubPage"]>;
   handleAddDocButton: NonNullable<NodePageViewProps["onAddDocButton"]>;
   handleAddDocCanvas: NonNullable<NodePageViewProps["onAddDocCanvas"]>;
+  handleAddDocMetric: NonNullable<NodePageViewProps["onAddDocMetric"]>;
+  handleAddDocQuery: NonNullable<NodePageViewProps["onAddDocQuery"]>;
   handleRunButtonBlock: (blk: PageBlock) => void;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   setEditBlockModal: Setter<PageBlock | null>;
@@ -158,7 +160,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -246,6 +248,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onCreateSubPage: handleCreateSubPageInNode,
       onAddDocButton: handleAddDocButton,
       onAddDocCanvas: handleAddDocCanvas,
+      onAddDocMetric: handleAddDocMetric,
+      onAddDocQuery: handleAddDocQuery,
       onInsertTemplate: insertTemplate,
       onDropNodesToHostPage: handleDropNodesToHostPage,
       get shareActions() {

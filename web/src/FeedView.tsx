@@ -29,6 +29,7 @@ export interface FeedViewProps {
   onDeleteNode?: (node: TrackrNode) => void;
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
+  highlightClassFor?: (id: number) => string;
 }
 
 export function FeedView(props: FeedViewProps) {
@@ -178,7 +179,13 @@ export function FeedView(props: FeedViewProps) {
               return (
                 <article
                   data-item-id={n.id}
-                  class={isFoc() ? "feed-card row-focused" : "feed-card"}
+                  class={[
+                    "feed-card",
+                    isFoc() ? "row-focused" : "",
+                    props.highlightClassFor?.(n.id) ?? "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   onClick={() => setFocusedId(n.id)}
                 >
                   <header class="feed-card-head">

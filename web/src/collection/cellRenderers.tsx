@@ -1,14 +1,22 @@
 import { For, Show, type Element as SolidElement } from "solid-js";
 import {
+  currencySymbolOf,
+  formatCurrencyValue,
   formatDateRangeDisplay,
   formatMultiValue,
   formulaExprOf,
   getNodeByIdMap,
   isComputedField,
+  isCurrencyField,
   isMultiSelectField,
+  isProgressField,
+  isRatingField,
   multiSelectChoicesOf,
   notionColorForValue,
   parseMultiValue,
+  parseProgressValue,
+  parseRatingValue,
+  ratingMaxOf,
   relationCandidates,
   relationTargetOf,
   resolveRelationNode,
@@ -66,7 +74,16 @@ export function createCellRenderers(deps: CollectionActions) {
         props.onQuickPropChange(node, col, "");
         return;
       }
-      const num = Number(trimmed);
+      const cleaned = isCurrencyField(f)
+        ? trimmed.replace(/[$€£¥,\s]/g, "")
+        : isProgressField(f)
+          ? trimmed.replace(/%$/, "")
+          : trimmed;
+      let num = Number(cleaned);
+      if (Number.isFinite(num)) {
+        if (isProgressField(f)) num = Math.max(0, Math.min(100, Math.round(num)));
+        else if (isRatingField(f)) num = Math.max(0, Math.min(ratingMaxOf(f), Math.round(num)));
+      }
       const finalVal: PropValue = Number.isNaN(num) ? trimmed : num;
       if (prev === finalVal) return;
       props.onQuickPropChange(node, col, finalVal);
@@ -264,6 +281,49 @@ export function createCellRenderers(deps: CollectionActions) {
       );
     }
 
+    if (f && isProgressField(f)) {
+      const curPct = () => parseProgressValue(raw()) ?? 0;
+      return (
+        <div
+          class="progress-inline-editor"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            class="progress-range"
+            value={curPct()}
+            onInput={(e) => {
+              const v = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value))));
+              props.onQuickPropChange?.(latestNode(), col, v);
+            }}
+          />
+          <input
+            type="number"
+            min="0"
+            max="100"
+            class="inline-cell-input progress-num-input"
+            value={curPct()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitInlineCell(latestNode(), col, e.currentTarget.value);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setEditingCell(null);
+                refocusCollection();
+              }
+            }}
+            onBlur={(e) => commitInlineCell(latestNode(), col, e.currentTarget.value)}
+          />
+          <span class="muted" style="font-size: 11px">%</span>
+        </div>
+      );
+    }
+
     const inputType =
       f?.widget === "number"
         ? "number"
@@ -398,6 +458,38 @@ export function createCellRenderers(deps: CollectionActions) {
         </span>
       );
     }
+    if (f && isRatingField(f)) {
+      const max = ratingMaxOf(f);
+      const val = parseRatingValue(raw, max);
+      if (val <= 0) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      return (
+        <span class="compact-prop-badge rating-badge" title={`${col}: ${val}/${max}`}>
+          {"★".repeat(val)}
+          <span class="rating-empty-txt">{"☆".repeat(max - val)}</span>
+        </span>
+      );
+    }
+    if (f && isProgressField(f)) {
+      const pct = parseProgressValue(raw);
+      if (pct === null) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      return (
+        <span class="compact-prop-badge progress-badge" title={`${col}: ${pct}%`}>
+          <span class="progress-track mini">
+            <span class={pct >= 100 ? "progress-fill done" : "progress-fill"} style={{ width: `${pct}%` }} />
+          </span>
+          <span>{pct}%</span>
+        </span>
+      );
+    }
+    if (f && isCurrencyField(f)) {
+      const formatted = formatCurrencyValue(raw, currencySymbolOf(f));
+      if (!formatted) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      return (
+        <span class="compact-prop-badge currency-cell" title={`${col}: ${formatted}`}>
+          <span class="compact-prop-key">{col}:</span> {formatted}
+        </span>
+      );
+    }
     if (f?.widget === "select") {
       const val = raw !== undefined && raw !== "" ? String(raw) : "";
       if (!val) return <span class="compact-prop-badge muted-val">{col}: —</span>;
@@ -465,6 +557,106 @@ export function createCellRenderers(deps: CollectionActions) {
 
     if (!showEmpty && (raw === undefined || raw === "") && f?.widget !== "checkbox") {
       return null;
+    }
+
+    // Inline rating stars chip (1-click edit!)
+    if (f && isRatingField(f)) {
+      const max = ratingMaxOf(f);
+      const latest = () => poolNodesById().get(node.id) ?? node;
+      const val = () => parseRatingValue(latest().props[col], max);
+      const stars = Array.from({ length: max }, (_, i) => i + 1);
+      return (
+        <span
+          class="editable-prop-chip rating-chip"
+          onClick={(e) => e.stopPropagation()}
+          title={`${col}: ${val()}/${max}`}
+        >
+          <span class="chip-key">{col}:</span>
+          <span class="rating-stars">
+            <For each={stars}>
+              {(n) => (
+                <button
+                  type="button"
+                  class={n <= val() ? "rating-star on" : "rating-star"}
+                  disabled={!canEdit}
+                  title={`Set ${col} to ${n}/${max}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onQuickPropChange?.(latest(), col, val() === n ? 0 : n);
+                  }}
+                >
+                  {n <= val() ? "★" : "☆"}
+                </button>
+              )}
+            </For>
+          </span>
+        </span>
+      );
+    }
+
+    // Inline progress bar chip
+    if (f && isProgressField(f)) {
+      const latest = () => poolNodesById().get(node.id) ?? node;
+      const pct = () => parseProgressValue(latest().props[col]);
+      return (
+        <Show
+          when={!isEditing()}
+          fallback={
+            <span class="inline-chip-editor" onClick={(e) => e.stopPropagation()}>
+              {renderInlineEditorControl(node, col)}
+            </span>
+          }
+        >
+          <button
+            type="button"
+            class={pct() === null ? "editable-prop-chip muted-chip" : "editable-prop-chip progress-chip"}
+            title={pct() !== null ? `${col}: ${pct()}% — click to edit` : `Click to set ${col}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              openCellEditor(node, col, e.currentTarget);
+            }}
+          >
+            <span class="chip-key">{col}:</span>
+            <span class="progress-track mini">
+              <span
+                class={(pct() ?? 0) >= 100 ? "progress-fill done" : "progress-fill"}
+                style={{ width: `${pct() ?? 0}%` }}
+              />
+            </span>
+            <span class="chip-val">{pct() !== null ? `${pct()}%` : "—"}</span>
+          </button>
+        </Show>
+      );
+    }
+
+    // Inline currency chip
+    if (f && isCurrencyField(f)) {
+      const formatted = formatCurrencyValue(raw, currencySymbolOf(f));
+      return (
+        <Show
+          when={!isEditing()}
+          fallback={
+            <span class="inline-chip-editor" onClick={(e) => e.stopPropagation()}>
+              {renderInlineEditorControl(node, col)}
+            </span>
+          }
+        >
+          <button
+            type="button"
+            class={!formatted ? "editable-prop-chip muted-chip" : "editable-prop-chip currency-cell"}
+            title={formatted ? `${col}: ${formatted} — click to edit` : `Click to edit ${col}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              openCellEditor(node, col, e.currentTarget);
+            }}
+          >
+            <span class="chip-key">{col}:</span>
+            <span class="chip-val">{formatted || "—"}</span>
+          </button>
+        </Show>
+      );
     }
 
     // Inline checkbox chip
@@ -769,6 +961,43 @@ export function createCellRenderers(deps: CollectionActions) {
     const isEditing = () => isCellEditing(`${node.id}:${col}`);
     const canEdit = Boolean(props.onQuickPropChange);
 
+    if (f && isRatingField(f)) {
+      const max = ratingMaxOf(f);
+      const latest = () => poolNodesById().get(node.id) ?? node;
+      const val = () => parseRatingValue(latest().props[col], max);
+      const stars = Array.from({ length: max }, (_, i) => i + 1);
+      return (
+        <td
+          data-col-idx={colIdx}
+          class={isCellFocused() ? "inline-cell rating-cell cell-focused" : "inline-cell rating-cell"}
+          onClick={(e) => {
+            e.stopPropagation();
+            setFocusedNodeId(node.id);
+            setFocusedColIdx(colIdx);
+          }}
+        >
+          <span class="rating-stars">
+            <For each={stars}>
+              {(n) => (
+                <button
+                  type="button"
+                  class={n <= val() ? "rating-star on" : "rating-star"}
+                  disabled={!canEdit}
+                  title={`Set ${col} to ${n}/${max}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onQuickPropChange?.(latest(), col, val() === n ? 0 : n);
+                  }}
+                >
+                  {n <= val() ? "★" : "☆"}
+                </button>
+              )}
+            </For>
+          </span>
+        </td>
+      );
+    }
+
     if (f?.widget === "checkbox" || typeof raw === "boolean") {
       return (
         <td
@@ -809,6 +1038,32 @@ export function createCellRenderers(deps: CollectionActions) {
                 <span>{target().title}</span>
               </button>
             )}
+          </Show>
+        );
+      }
+
+      if (f && isProgressField(f)) {
+        const pct = parseProgressValue(raw);
+        return (
+          <Show when={pct !== null} fallback={<span class="muted">—</span>}>
+            <div class="progress-cell" title={`${pct}%`}>
+              <span class="progress-track">
+                <span
+                  class={(pct ?? 0) >= 100 ? "progress-fill done" : "progress-fill"}
+                  style={{ width: `${pct ?? 0}%` }}
+                />
+              </span>
+              <span class="progress-pct">{pct}%</span>
+            </div>
+          </Show>
+        );
+      }
+
+      if (f && isCurrencyField(f)) {
+        const formatted = formatCurrencyValue(raw, currencySymbolOf(f));
+        return (
+          <Show when={formatted} fallback={<span class="muted">—</span>}>
+            <span class="currency-cell">{formatted}</span>
           </Show>
         );
       }

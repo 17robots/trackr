@@ -198,6 +198,9 @@ export function encodeFlatDcf(map: Record<string, string>): string {
 export type CollectionFieldType =
   | "text"
   | "number"
+  | "currency"
+  | "rating"
+  | "progress"
   | "select"
   | "multiselect"
   | "checkbox"
@@ -212,6 +215,7 @@ export interface CollectionFieldSpec {
   choices?: string[];
   choiceColors?: Record<string, NotionColor>;
   relationTarget?: string;
+  currencySymbol?: string;
   defaultValue?: string;
 }
 
@@ -273,6 +277,47 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
         max: "",
         choices: [],
         doc: "",
+      };
+    case "currency": {
+      const sym = (spec.currencySymbol || "$").trim() || "$";
+      return {
+        name: spec.name,
+        dcf_type: "float",
+        widget: "number",
+        required: false,
+        default: defVal,
+        format: "currency",
+        min: "",
+        max: "",
+        choices: [],
+        doc: `@currency(${sym})`,
+      };
+    }
+    case "rating":
+      return {
+        name: spec.name,
+        dcf_type: "int",
+        widget: "number",
+        required: false,
+        default: defVal,
+        format: "rating",
+        min: "0",
+        max: "5",
+        choices: [],
+        doc: "@rating(5)",
+      };
+    case "progress":
+      return {
+        name: spec.name,
+        dcf_type: "float",
+        widget: "number",
+        required: false,
+        default: defVal,
+        format: "progress",
+        min: "0",
+        max: "100",
+        choices: [],
+        doc: "@progress",
       };
     case "checkbox":
       return {
@@ -487,6 +532,63 @@ export function isMultiSelectField(field: FormField): boolean {
   return /@multiselect\(/.test(field.doc || "");
 }
 
+export function isCurrencyField(field?: FormField): boolean {
+  if (!field) return false;
+  return field.format === "currency" || /@currency\(/.test(field.doc || "");
+}
+
+export function currencySymbolOf(field?: FormField): string {
+  if (!field) return "$";
+  const m = (field.doc || "").match(/@currency\(([^)]+)\)/);
+  return (m?.[1] || "$").trim() || "$";
+}
+
+export function formatCurrencyValue(raw: PropValue | undefined, symbol = "$"): string {
+  if (raw === undefined || raw === "" || typeof raw === "boolean") return "";
+  const cleaned = String(raw).replace(/[$€£¥,\s]/g, "");
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return String(raw);
+  const abs = Math.abs(num);
+  const formatted = abs.toLocaleString(undefined, {
+    minimumFractionDigits: Number.isInteger(abs) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  return num < 0 ? `-${symbol}${formatted}` : `${symbol}${formatted}`;
+}
+
+export function isRatingField(field?: FormField): boolean {
+  if (!field) return false;
+  return field.format === "rating" || /@rating\b/.test(field.doc || "");
+}
+
+export function ratingMaxOf(field?: FormField): number {
+  if (!field) return 5;
+  const m = (field.doc || "").match(/@rating\((\d+)\)/);
+  const n = m ? Number(m[1]) : Number(field.max || 5);
+  return Number.isFinite(n) && n >= 1 && n <= 10 ? Math.round(n) : 5;
+}
+
+export function parseRatingValue(raw: PropValue | undefined, max = 5): number {
+  if (raw === undefined || raw === "" || typeof raw === "boolean") return 0;
+  const num = Number(String(raw).trim());
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(max, Math.round(num)));
+}
+
+export function isProgressField(field?: FormField): boolean {
+  if (!field) return false;
+  return field.format === "progress" || /@progress\b/.test(field.doc || "");
+}
+
+export function parseProgressValue(raw: PropValue | undefined): number | null {
+  if (raw === undefined || raw === "" || typeof raw === "boolean") return null;
+  const cleaned = String(raw).trim().replace(/%$/, "");
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
 export function parseMultiValue(raw: PropValue | undefined): string[] {
   if (raw === undefined || raw === "" || typeof raw === "boolean") return [];
   const s = String(raw).trim();
@@ -525,6 +627,9 @@ export function cleanFieldDoc(field: FormField): string {
     .replace(/@relation\([^)]+\)/g, "")
     .replace(/@colors\([^)]*\)/g, "")
     .replace(/@multiselect\([^)]*\)/g, "")
+    .replace(/@currency\([^)]*\)/g, "")
+    .replace(/@rating(?:\([^)]*\))?/g, "")
+    .replace(/@progress\b/g, "")
     .replace(/@default\([^)]*\)/g, "")
     .replace(/\s+/g, " ")
     .trim();

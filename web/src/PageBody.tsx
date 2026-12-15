@@ -106,6 +106,8 @@ type BodyBlockHandlers = Partial<Pick<
   | "onCreateSubPage"
   | "onAddDocButton"
   | "onAddDocCanvas"
+  | "onAddDocMetric"
+  | "onAddDocQuery"
   | "onInsertTemplate"
   | "onDropNodesToHostPage"
 >>;
@@ -497,6 +499,18 @@ export function createPageBody(props: PageBodyProps) {
     setEmbedMenuOpen(false);
     if (!props.onAddDocCanvas) return null;
     return (await props.onAddDocCanvas(props.node, place))?.id ?? null;
+  }
+
+  async function embedMetric(opts?: Record<string, string>, place?: BlockPlace) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocMetric) return null;
+    return (await props.onAddDocMetric(props.node, opts, place))?.id ?? null;
+  }
+
+  async function embedQuery(opts?: Record<string, string>, place?: BlockPlace) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocQuery) return null;
+    return (await props.onAddDocQuery(props.node, opts, place))?.id ?? null;
   }
 
   /**
@@ -1584,10 +1598,22 @@ export function createPageBody(props: PageBodyProps) {
                   </div>
                 </Show>
               </Show>
-              <Show when={props.onAddDocButton || props.onAddDocCanvas}>
+              <Show when={props.onAddDocButton || props.onAddDocCanvas || props.onAddDocMetric || props.onAddDocQuery}>
                 <div class="popover-divider" />
-                <div class="popover-label">Blocks</div>
+                <div class="popover-label">Dashboard &amp; Blocks</div>
                 <div class="popover-list">
+                  <Show when={props.onAddDocMetric}>
+                    <button type="button" class="popover-item" onClick={() => void embedMetric()}>
+                      <span class="base-view-icon">Σ</span>
+                      <span class="popover-item-label">KPI metric card</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocQuery}>
+                    <button type="button" class="popover-item" onClick={() => void embedQuery()}>
+                      <span class="base-view-icon">⌕</span>
+                      <span class="popover-item-label">Saved search widget</span>
+                    </button>
+                  </Show>
                   <Show when={props.onAddDocButton}>
                     <button type="button" class="popover-item" onClick={() => void embedButton()}>
                       <span class="base-view-icon">▷</span>

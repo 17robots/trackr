@@ -21,6 +21,12 @@ import { WikilinkText } from "../WikilinkText";
 const CanvasDiagramView = lazy(() => import("../CanvasDiagramView"), {
   export: "CanvasDiagramView",
 });
+const MetricBlock = lazy(() => import("../dashboard/MetricBlock"), {
+  export: "MetricBlock",
+});
+const QueryBlock = lazy(() => import("../dashboard/QueryBlock"), {
+  export: "QueryBlock",
+});
 
 // The one renderer for every block kind, in the rows of a text page and on a
 // collection page: button, collection and page tile, and the
@@ -105,6 +111,38 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const cfg = () => cfgOf(live());
 
     if (initialBlock.kind === "button") return renderButtonBlock(blockId, live, cfg);
+    if (initialBlock.kind === "metric") {
+      return (
+        <Loading fallback={<div class="dash-kpi-card muted">Loading KPI…</div>}>
+          <MetricBlock
+            block={live()}
+            cfg={cfg()}
+            allNodes={props.allNodes}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onEditBlock={props.onEditBlock}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onContextMenu={openBlockMenuFromContext}
+          />
+        </Loading>
+      );
+    }
+    if (initialBlock.kind === "query") {
+      return (
+        <Loading fallback={<div class="dash-query-card muted">Loading search…</div>}>
+          <QueryBlock
+            block={live()}
+            cfg={cfg()}
+            allNodes={props.allNodes}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onEditBlock={props.onEditBlock}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onContextMenu={openBlockMenuFromContext}
+          />
+        </Loading>
+      );
+    }
     if (initialBlock.kind === "collection") {
       return renderCollectionBlock(blockId, initialBlock, live, cfg);
     }

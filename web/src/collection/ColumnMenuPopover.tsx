@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import {
   choiceColorsOf,
+  currencySymbolOf,
   multiSelectChoicesOf,
   relationTargetOf,
   type CollectionFieldSpec,
@@ -63,6 +64,9 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
   const [colRelationDraft, setColRelationDraft] = createSignal(
     (initialField && relationTargetOf(initialField)) || "any",
   );
+  const [colCurrencyDraft, setColCurrencyDraft] = createSignal(
+    currencySymbolOf(initialField),
+  );
   const [colDefaultDraft, setColDefaultDraft] = createSignal(
     inferred === "checkbox"
       ? initialField?.default === "true"
@@ -123,6 +127,9 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                     : {}),
                   ...(t === "relation"
                     ? { relationTarget: colRelationDraft() || "any" }
+                    : {}),
+                  ...(t === "currency"
+                    ? { currencySymbol: colCurrencyDraft() || "$" }
                     : {}),
                   ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
                 },
@@ -190,6 +197,24 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                 items={colOptionsDraft()}
                 onChange={setColOptionsDraft}
               />
+            </Show>
+            <Show when={colTypeDraft() === "currency"}>
+              <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
+                <span class="muted" style="font-size: 11.5px">Currency</span>
+                <div class="segmented vs-seg">
+                  <For each={["$", "€", "£", "¥"] as const}>
+                    {(sym) => (
+                      <button
+                        type="button"
+                        class={colCurrencyDraft() === sym ? "active" : ""}
+                        onClick={() => setColCurrencyDraft(sym)}
+                      >
+                        {sym}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
             </Show>
             <Show when={colTypeDraft() === "relation"}>
               <select

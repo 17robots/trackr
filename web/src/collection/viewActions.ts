@@ -171,7 +171,7 @@ export function createViewActions(deps: CollectionState) {
     patchActiveView({ hiddenCols: Array.from(hidden) });
   }
 
-  function toggleMenu(menu: "views" | "filter" | "sort" | "group" | "properties" | "limit") {
+  function toggleMenu(menu: "views" | "viewOptions" | "filter" | "sort" | "group" | "properties" | "limit") {
     if (openMenu() === menu) {
       setOpenMenu(null);
     } else {

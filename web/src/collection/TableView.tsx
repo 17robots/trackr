@@ -82,6 +82,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     handleQuickAddPaste,
     renderEditableTitle,
     renderTableCell,
+    highlightClassFor,
   } = p.ctx;
 
   function startColResize(col: string, e: PointerEvent) {
@@ -337,6 +338,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     isChecked() ? "row-selected" : "",
                     isRowFocused(n.id) ? "row-focused" : "",
                     isRowDragOver(n.id) ? "row-drag-over" : "",
+                    highlightClassFor(n.id),
                   ]
                     .filter(Boolean)
                     .join(" ")}

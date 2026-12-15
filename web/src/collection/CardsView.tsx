@@ -28,6 +28,7 @@ export interface CardsViewProps {
   onEndItemDrag?: () => void;
   renderEditableTitle: (node: TrackrNode) => SolidElement;
   renderEditablePropChip: (node: TrackrNode, col: string, showLabel: boolean) => SolidElement;
+  highlightClassFor?: (id: number) => string;
 }
 
 export function CardsView(props: CardsViewProps) {
@@ -46,6 +47,7 @@ export function CardsView(props: CardsViewProps) {
                 thumb() ? "has-cover" : "",
                 isChecked() ? "row-selected" : "",
                 props.isRowFocused(n.id) ? "row-focused" : "",
+                props.highlightClassFor?.(n.id) ?? "",
               ]
                 .filter(Boolean)
                 .join(" ")}

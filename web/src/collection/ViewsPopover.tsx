@@ -1,12 +1,16 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CollectionExportFormat } from "../exporting";
-import type { BaseViewStyle, ChartMetric, SavedBaseView } from "../api";
+import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighlightRule } from "../api";
 import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
+import { buildPresetPatch, VIEW_PRESETS } from "./viewPresets";
 
 export interface ViewsPopoverProps {
   /** Open straight on the New View form (Alt+V). */
   startCreating?: boolean;
+  /** Open straight on the active view's Edit/Settings panel (⚙ toolbar chip). */
+  startEditingActive?: boolean;
   viewsList: SavedBaseView[];
   activeView: SavedBaseView;
   allColumns: string[];
@@ -52,13 +56,19 @@ function SettingToggle(p: { label: string; checked: boolean; onChange: (checked:
 }
 
 export function ViewsPopover(props: ViewsPopoverProps) {
+  const initialEdit = props.startEditingActive ? { ...props.activeView } : null;
   const [creatingView, setCreatingView] = createSignal(props.startCreating ?? false);
   const [newViewName, setNewViewName] = createSignal("");
   const [newViewType, setNewViewType] = createSignal<BaseViewStyle>("table");
-  const [editingViewId, setEditingViewId] = createSignal<string | null>(null);
-  const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(null);
-  const [renameDraft, setRenameDraft] = createSignal("");
+  const [newViewPatch, setNewViewPatch] = createSignal<Partial<SavedBaseView>>({});
+  const [activePresetId, setActivePresetId] = createSignal<string | null>(null);
+  const [newOptsOpen, setNewOptsOpen] = createSignal(false);
+  const [editingViewId, setEditingViewId] = createSignal<string | null>(initialEdit?.id ?? null);
+  const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(initialEdit);
+  const [renameDraft, setRenameDraft] = createSignal(initialEdit?.name ?? "");
   const [layoutPickerOpen, setLayoutPickerOpen] = createSignal(false);
+  const [highlightsOpen, setHighlightsOpen] = createSignal((initialEdit?.highlightRules?.length ?? 0) > 0);
+  if (initialEdit) props.onEditingChange?.(true);
 
   const editedView = () => editDraft();
   const nonPageCols = () => props.allColumns.filter((c) => c !== "page");
@@ -67,9 +77,10 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   function beginEditView(v: SavedBaseView) {
     setCreatingView(false);
     setEditingViewId(v.id);
-    setEditDraft({ ...v });
+    setEditDraft({ ...v, highlightRules: v.highlightRules ? v.highlightRules.map((r) => ({ ...r })) : undefined });
     setRenameDraft(v.name);
     setLayoutPickerOpen(false);
+    setHighlightsOpen((v.highlightRules?.length ?? 0) > 0);
     props.onEditingChange?.(true);
   }
 
@@ -82,6 +93,55 @@ export function ViewsPopover(props: ViewsPopoverProps) {
 
   function patchDraft(patch: Partial<SavedBaseView>) {
     setEditDraft((cur) => (cur ? { ...cur, ...patch } : cur));
+  }
+
+  function addHighlightRule() {
+    const draft = editDraft();
+    if (!draft) return;
+    const defaultField =
+      nonPageCols().find((c) => /^status$|^priority$|^due/i.test(c)) ??
+      nonPageCols()[0] ??
+      "title";
+    const next: ViewHighlightRule = {
+      id: `hl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      field: defaultField,
+      op: "is",
+      value: "",
+      color: "red",
+    };
+    patchDraft({ highlightRules: [...(draft.highlightRules ?? []), next] });
+    setHighlightsOpen(true);
+  }
+
+  function updateHighlightRule(id: string, patch: Partial<ViewHighlightRule>) {
+    const draft = editDraft();
+    if (!draft) return;
+    const rules = (draft.highlightRules ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r));
+    patchDraft({ highlightRules: rules });
+  }
+
+  function removeHighlightRule(id: string) {
+    const draft = editDraft();
+    if (!draft) return;
+    const rules = (draft.highlightRules ?? []).filter((r) => r.id !== id);
+    patchDraft({ highlightRules: rules.length > 0 ? rules : undefined });
+  }
+
+  function applyPreset(presetId: string) {
+    const built = buildPresetPatch(presetId, {
+      allColumns: props.allColumns,
+      numericColumns: props.numericColumns,
+      defaultBoardGroupKey: props.defaultBoardGroupKey,
+      defaultDateField: props.defaultDateField,
+      defaultEndDateField: props.defaultEndDateField,
+    });
+    if (!built) return;
+    setActivePresetId(presetId);
+    setNewViewType(built.type);
+    if (!newViewName().trim() || VIEW_PRESETS.some((p) => p.label === newViewName().trim())) {
+      setNewViewName(built.name);
+    }
+    setNewViewPatch(built.patch);
   }
 
   function saveEditView(closePopover = true) {
@@ -111,6 +171,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     const fallbackName = viewTypeLabel(type);
     const name = newViewName().trim() || fallbackName;
     const created: SavedBaseView = {
+      ...newViewPatch(),
       id: makeViewId(),
       name,
       type,
@@ -121,6 +182,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     props.onChangeViews([...props.viewsList, created], created.id);
     setNewViewName("");
     setNewViewType("table");
+    setNewViewPatch({});
+    setActivePresetId(null);
+    setNewOptsOpen(false);
     setCreatingView(false);
     props.onClose();
   }
@@ -133,6 +197,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
       filters: v.filters.map((f) => ({ ...f })),
       sorts: v.sorts ? v.sorts.map((s) => ({ ...s })) : undefined,
       hiddenCols: v.hiddenCols ? [...v.hiddenCols] : undefined,
+      highlightRules: v.highlightRules ? v.highlightRules.map((r) => ({ ...r })) : undefined,
     };
     props.onChangeViews([...props.viewsList, copy], copy.id);
     beginEditView(copy);
@@ -871,6 +936,103 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   </div>
                 </SettingRow>
               </Show>
+              {/* Conditional Row / Card Highlights (all views) */}
+              <div class="vs-hl-section">
+                <div class="vs-hl-head">
+                  <button
+                    type="button"
+                    class="vs-hl-toggle"
+                    onClick={() => setHighlightsOpen(!highlightsOpen())}
+                  >
+                    <span>Highlights</span>
+                    <Show when={(ev().highlightRules?.length ?? 0) > 0}>
+                      <span class="vs-hl-badge">{ev().highlightRules!.length}</span>
+                    </Show>
+                    <span class="vs-caret">{highlightsOpen() ? "▾" : "▸"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="vs-head-add"
+                    title="Add conditional highlight rule"
+                    onClick={() => addHighlightRule()}
+                  >
+                    + Rule
+                  </button>
+                </div>
+                <Show when={highlightsOpen()}>
+                  <div class="vs-hl-list">
+                    <Show
+                      when={(ev().highlightRules?.length ?? 0) > 0}
+                      fallback={
+                        <div class="muted" style="font-size: 11px; padding: 2px 4px">
+                          Color rows & cards when a property matches.
+                        </div>
+                      }
+                    >
+                      <For each={ev().highlightRules ?? []}>
+                        {(rule) => {
+                          const colorObj = () =>
+                            HIGHLIGHT_COLORS.find((c) => c.color === rule.color) ?? HIGHLIGHT_COLORS[0];
+                          const cycleColor = () => {
+                            const idx = HIGHLIGHT_COLORS.findIndex((c) => c.color === rule.color);
+                            const next = HIGHLIGHT_COLORS[(idx + 1) % HIGHLIGHT_COLORS.length].color;
+                            updateHighlightRule(rule.id, { color: next });
+                          };
+                          return (
+                            <div class="vs-hl-rule">
+                              <button
+                                type="button"
+                                class="vs-hl-dot-btn"
+                                title={`Highlight color: ${colorObj().label} (click to cycle)`}
+                                onClick={cycleColor}
+                              >
+                                <span class="vs-hl-dot" style={{ background: colorObj().dot }} />
+                              </button>
+                              <select
+                                class="input vs-hl-sel"
+                                value={rule.field}
+                                onChange={(e) => updateHighlightRule(rule.id, { field: e.currentTarget.value })}
+                              >
+                                <option value="title">title</option>
+                                <For each={nonPageCols()}>
+                                  {(c) => <option value={c}>{c}</option>}
+                                </For>
+                              </select>
+                              <select
+                                class="input vs-hl-op"
+                                value={rule.op}
+                                onChange={(e) =>
+                                  updateHighlightRule(rule.id, { op: e.currentTarget.value as BaseFilterOp })
+                                }
+                              >
+                                <For each={HIGHLIGHT_OPS}>
+                                  {(op) => <option value={op.op}>{op.label}</option>}
+                                </For>
+                              </select>
+                              <Show when={highlightOpNeedsValue(rule.op)}>
+                                <input
+                                  class="input vs-hl-val"
+                                  value={rule.value}
+                                  placeholder="value"
+                                  onInput={(e) => updateHighlightRule(rule.id, { value: e.currentTarget.value })}
+                                />
+                              </Show>
+                              <button
+                                type="button"
+                                class="icon-btn danger-hover"
+                                title="Remove highlight rule"
+                                onClick={() => removeHighlightRule(rule.id)}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
             </div>
 
             <div class="vs-footer">
@@ -944,13 +1106,35 @@ export function ViewsPopover(props: ViewsPopoverProps) {
             }}
             placeholder="View name (e.g. Timeline, Board…)"
           />
+          <div class="vs-presets-strip">
+            <span class="vs-presets-label">Presets</span>
+            <div class="vs-presets-row">
+              <For each={VIEW_PRESETS}>
+                {(p) => (
+                  <button
+                    type="button"
+                    class={activePresetId() === p.id ? "vs-preset-chip active" : "vs-preset-chip"}
+                    title={p.description}
+                    onClick={() => applyPreset(p.id)}
+                  >
+                    <span>{p.icon}</span>
+                    <span>{p.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
           <div class="layout-pills vs-layout-grid">
             <For each={VIEW_TYPES}>
               {(vt) => (
                 <button
                   type="button"
                   class={newViewType() === vt.type ? "layout-pill active" : "layout-pill"}
-                  onClick={() => setNewViewType(vt.type)}
+                  onClick={() => {
+                    setNewViewType(vt.type);
+                    setActivePresetId(null);
+                    setNewViewPatch({});
+                  }}
                 >
                   <span class="layout-pill-ico">{vt.icon}</span>
                   <span>{vt.label}</span>
@@ -958,6 +1142,169 @@ export function ViewsPopover(props: ViewsPopoverProps) {
               )}
             </For>
           </div>
+          <Show when={newViewType() === "cards" || newViewType() === "board" || newViewType() === "chronicle" || newViewType() === "calendar" || newViewType() === "heatmap" || newViewType() === "atlas" || newViewType() === "matrix" || newViewType() === "graph" || newViewType() === "lightbox"}>
+            <div class="vs-new-opts">
+              <button
+                type="button"
+                class="vs-hl-toggle"
+                onClick={() => setNewOptsOpen(!newOptsOpen())}
+              >
+                <span>Initial options</span>
+                <span class="vs-caret">{newOptsOpen() ? "▾" : "▸"}</span>
+              </button>
+              <Show when={newOptsOpen()}>
+                <div class="vs-settings-group" style="padding-top: 4px">
+                  <Show when={newViewType() === "board"}>
+                    <SettingRow label="Group by">
+                      <select
+                        class="input vs-select"
+                        value={newViewPatch().groupBy || props.defaultBoardGroupKey}
+                        onChange={(e) => setNewViewPatch((p) => ({ ...p, groupBy: e.currentTarget.value }))}
+                      >
+                        <For each={props.allColumns}>{(c) => <option value={c}>{c}</option>}</For>
+                      </select>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "cards"}>
+                    <SettingRow label="Card size">
+                      <div class="segmented vs-seg">
+                        <button
+                          type="button"
+                          class={(newViewPatch().cardSize ?? "md") === "md" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, cardSize: "md" }))}
+                        >
+                          Compact
+                        </button>
+                        <button
+                          type="button"
+                          class={newViewPatch().cardSize === "lg" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, cardSize: "lg" }))}
+                        >
+                          Large
+                        </button>
+                      </div>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "chronicle"}>
+                    <SettingRow label="Layout">
+                      <div class="segmented vs-seg">
+                        <button
+                          type="button"
+                          class={(newViewPatch().chronicleOrientation ?? "horizontal") === "horizontal" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, chronicleOrientation: "horizontal" }))}
+                        >
+                          Horizontal
+                        </button>
+                        <button
+                          type="button"
+                          class={newViewPatch().chronicleOrientation === "vertical" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, chronicleOrientation: "vertical" }))}
+                        >
+                          Vertical
+                        </button>
+                      </div>
+                    </SettingRow>
+                    <SettingRow label="Axis">
+                      <select
+                        class="input vs-select"
+                        value={newViewPatch().chronicleDateField ?? props.defaultDateField}
+                        onChange={(e) => setNewViewPatch((p) => ({ ...p, chronicleDateField: e.currentTarget.value }))}
+                      >
+                        <option value="">Collection order</option>
+                        <For each={nonPageCols()}>{(c) => <option value={c}>{c}</option>}</For>
+                        <option value="updated_at">updated_at</option>
+                      </select>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "calendar" || newViewType() === "heatmap"}>
+                    <SettingRow label="Date field">
+                      <select
+                        class="input vs-select"
+                        value={
+                          (newViewType() === "heatmap"
+                            ? newViewPatch().heatmapDateField
+                            : newViewPatch().dateField) || props.defaultDateField
+                        }
+                        onChange={(e) => {
+                          const v = e.currentTarget.value;
+                          setNewViewPatch((p) =>
+                            newViewType() === "heatmap" ? { ...p, heatmapDateField: v } : { ...p, dateField: v },
+                          );
+                        }}
+                      >
+                        <For each={nonPageCols()}>{(c) => <option value={c}>{c}</option>}</For>
+                        <option value="updated_at">updated_at</option>
+                      </select>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "matrix"}>
+                    <SettingRow label="Mode">
+                      <div class="segmented vs-seg">
+                        <button
+                          type="button"
+                          class={(newViewPatch().matrixMode ?? "cards") === "cards" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, matrixMode: "cards" }))}
+                        >
+                          Cards
+                        </button>
+                        <button
+                          type="button"
+                          class={newViewPatch().matrixMode === "pivot" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, matrixMode: "pivot" }))}
+                        >
+                          Pivot
+                        </button>
+                      </div>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "atlas"}>
+                    <SettingRow label="Map image">
+                      <input
+                        class="input vs-input"
+                        value={newViewPatch().atlasMapUrl || ""}
+                        placeholder="Image URL (optional)"
+                        onInput={(e) => setNewViewPatch((p) => ({ ...p, atlasMapUrl: e.currentTarget.value || undefined }))}
+                      />
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "graph"}>
+                    <SettingRow label="Layout">
+                      <div class="segmented vs-seg">
+                        <button
+                          type="button"
+                          class={(newViewPatch().graphLayout ?? "force") === "force" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, graphLayout: "force" }))}
+                        >
+                          Force
+                        </button>
+                        <button
+                          type="button"
+                          class={newViewPatch().graphLayout === "hierarchy" ? "active" : ""}
+                          onClick={() => setNewViewPatch((p) => ({ ...p, graphLayout: "hierarchy" }))}
+                        >
+                          Hierarchy
+                        </button>
+                      </div>
+                    </SettingRow>
+                  </Show>
+                  <Show when={newViewType() === "lightbox"}>
+                    <SettingRow label="Image field">
+                      <select
+                        class="input vs-select"
+                        value={newViewPatch().lightboxImageField || ""}
+                        onChange={(e) =>
+                          setNewViewPatch((p) => ({ ...p, lightboxImageField: e.currentTarget.value || undefined }))
+                        }
+                      >
+                        <option value="">Auto (cover / body)</option>
+                        <For each={nonPageCols()}>{(c) => <option value={c}>{c}</option>}</For>
+                      </select>
+                    </SettingRow>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
           <div class="vs-footer">
             <span />
             <div class="row" style="gap: 4px">

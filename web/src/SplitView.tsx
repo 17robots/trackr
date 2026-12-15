@@ -33,6 +33,7 @@ export interface SplitViewProps {
   onDeleteNode?: (node: TrackrNode) => void;
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
+  highlightClassFor?: (id: number) => string;
 }
 
 export function SplitView(props: SplitViewProps) {
@@ -227,7 +228,13 @@ export function SplitView(props: SplitViewProps) {
                   <button
                     type="button"
                     data-item-id={n.id}
-                    class={isSel() ? "split-list-item row-focused active" : "split-list-item"}
+                    class={[
+                      "split-list-item",
+                      isSel() ? "row-focused active" : "",
+                      props.highlightClassFor?.(n.id) ?? "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
                     onClick={() => selectNode(n.id, true)}
                     onDblClick={() => props.onOpenNode(n)}
                   >

@@ -14,6 +14,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { boardGrouping, collectColumns, fieldValueOf, matchesFilters } from "../collectionEngine";
+import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { compileFilterScript } from "../formulas";
 import type { CollectionProps } from "../CollectionViews";
@@ -34,7 +35,7 @@ export function createCollectionState(props: CollectionProps) {
   const refs: CollectionRefs = {};
 
   const [openMenu, setOpenMenu] = createSignal<
-    "views" | "newView" | "filter" | "sort" | "group" | "properties" | "limit" | null
+    "views" | "newView" | "viewOptions" | "filter" | "sort" | "group" | "properties" | "limit" | null
   >(null);
 
   const [collapsedGroups, setCollapsedGroups] = createSignal<Record<string, boolean>>({});
@@ -479,6 +480,24 @@ export function createCollectionState(props: CollectionProps) {
     { equals: shallowArrayEqual },
   );
 
+  const highlightClassMap = createMemo(() => {
+    const rules = activeView().highlightRules;
+    const out = new Map<number, string>();
+    if (!rules || rules.length === 0) return out;
+    const all = poolNodes();
+    const form = props.modelForm;
+    const forms = props.formsByModel;
+    for (const n of visibleNodes()) {
+      const c = matchHighlightColor(n, rules, all, form, forms);
+      if (c) out.set(n.id, highlightClass(c));
+    }
+    return out;
+  });
+
+  function highlightClassFor(nodeId: number): string {
+    return highlightClassMap().get(nodeId) ?? "";
+  }
+
   return {
     props,
     refs,
@@ -595,6 +614,7 @@ export function createCollectionState(props: CollectionProps) {
     boardCardCols,
     activeRowGroups,
     navRows,
+    highlightClassFor,
   };
 }
 

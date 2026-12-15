@@ -134,6 +134,8 @@ export interface NodePageViewProps {
   ) => Promise<PageBlock | null>;
   onAddDocButton?: (hostNode: TrackrNode, place?: BlockPlace) => Promise<PageBlock | null>;
   onAddDocCanvas?: (hostNode: TrackrNode, place?: BlockPlace) => Promise<PageBlock | null>;
+  onAddDocMetric?: (hostNode: TrackrNode, opts?: Record<string, string>, place?: BlockPlace) => Promise<PageBlock | null>;
+  onAddDocQuery?: (hostNode: TrackrNode, opts?: Record<string, string>, place?: BlockPlace) => Promise<PageBlock | null>;
   /** Puts a template into the page at `place` (app/templateActions.ts). */
   onInsertTemplate?: (tpl: PageTemplate, hostNode: TrackrNode, place: BlockPlace) => Promise<boolean>;
   /** Switches the page to another view (the view picker). */
@@ -212,6 +214,8 @@ export function NodePageView(props: NodePageViewProps) {
     get onAddDocButton() { return props.onAddDocButton; },
     get onInsertTemplate() { return props.onInsertTemplate; },
     get onAddDocCanvas() { return props.onAddDocCanvas; },
+    get onAddDocMetric() { return props.onAddDocMetric; },
+    get onAddDocQuery() { return props.onAddDocQuery; },
     get blockHandlers() { return props.blockHandlers; },
     get expandedBlockId() { return props.expandedDocBlockId ?? null; },
     onExpandBlock: (id) => {

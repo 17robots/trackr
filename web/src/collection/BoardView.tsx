@@ -45,6 +45,7 @@ export interface BoardViewProps {
   onRefocusCollection: () => void;
   renderEditableTitle: (node: TrackrNode) => SolidElement;
   renderEditablePropChip: (node: TrackrNode, col: string, showLabel: boolean) => SolidElement;
+  highlightClassFor?: (id: number) => string;
 }
 
 export function BoardView(props: BoardViewProps) {
@@ -166,6 +167,7 @@ export function BoardView(props: BoardViewProps) {
                       "board-card",
                       isNodeDragging(n.id) ? "dragging" : "",
                       props.isRowFocused(n.id) ? "row-focused" : "",
+                      props.highlightClassFor?.(n.id) ?? "",
                     ]
                       .filter(Boolean)
                       .join(" ")}

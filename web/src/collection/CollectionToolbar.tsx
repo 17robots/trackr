@@ -172,7 +172,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         <Show when={props.headerLeft}>{props.headerLeft}</Show>
 
         {/* Obsidian Bases View Switcher & Full View Manager Popover */}
-        <div class="popover-anchor" onPointerDown={(e) => e.stopPropagation()}>
+        <div class="popover-anchor base-view-anchor-group" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
             class={openMenu() === "views" ? "base-view-trigger active" : "base-view-trigger"}
@@ -183,8 +183,23 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             <span>{activeView().name}</span>
             <span class="base-caret">▾</span>
           </button>
+          <button
+            type="button"
+            class={
+              openMenu() === "viewOptions"
+                ? "base-view-opts-btn active"
+                : (activeView().highlightRules?.length ?? 0) > 0
+                  ? "base-view-opts-btn has-rules"
+                  : "base-view-opts-btn"
+            }
+            onClick={() => toggleMenu("viewOptions")}
+            title={`Configure "${activeView().name}" view settings`}
+            aria-label="View options"
+          >
+            ⚙
+          </button>
 
-          <Show when={openMenu() === "views" || openMenu() === "newView"}>
+          <Show when={openMenu() === "views" || openMenu() === "newView" || openMenu() === "viewOptions"}>
             <MobileToolbarPopover
               onClose={() => {
                 if (viewsEditPinned()) return;
@@ -193,6 +208,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             >
               <ViewsPopover
                 startCreating={openMenu() === "newView"}
+                startEditingActive={openMenu() === "viewOptions"}
                 viewsList={viewsList()}
                 activeView={activeView()}
                 allColumns={allColumns()}

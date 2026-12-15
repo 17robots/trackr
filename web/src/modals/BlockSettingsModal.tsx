@@ -66,6 +66,22 @@ export function BlockSettingsModal(props: {
   const initTarget = pageTileTargetId(initial);
   const [docNodeId, setDocNodeId] = createSignal(initTarget > 0 ? String(initTarget) : "");
 
+  // Dashboard widget fields (metric + query)
+  const [widgetMetric, setWidgetMetric] = createSignal(initial.metric || "count");
+  const [widgetField, setWidgetField] = createSignal(initial.field || "");
+  const [widgetColTag, setWidgetColTag] = createSignal(initial.collection_tag || "");
+  const [widgetModel, setWidgetModel] = createSignal(initial.model || "");
+  const [widgetFilterField, setWidgetFilterField] = createSignal(initial.filter_field || "");
+  const [widgetFilterOp, setWidgetFilterOp] = createSignal(initial.filter_op || "is");
+  const [widgetFilterValue, setWidgetFilterValue] = createSignal(initial.filter_value || "");
+  const [widgetPrefix, setWidgetPrefix] = createSignal(initial.prefix || "");
+  const [widgetSuffix, setWidgetSuffix] = createSignal(initial.suffix || "");
+  const [widgetSubtitle, setWidgetSubtitle] = createSignal(initial.subtitle || "");
+  const [widgetAccent, setWidgetAccent] = createSignal(initial.accent || "accent");
+  const [widgetQuery, setWidgetQuery] = createSignal(initial.query || "");
+  const [widgetSort, setWidgetSort] = createSignal(initial.sort || "updated_desc");
+  const [widgetLimit, setWidgetLimit] = createSignal(initial.limit || "8");
+
   function toggleModel(name: string) {
     const cur = selectedModels();
     setSelectedModels(cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name]);
@@ -125,6 +141,31 @@ export function BlockSettingsModal(props: {
 
     if (isPageTile(props.block) && docNodeId()) {
       cfg.node_id = docNodeId();
+    }
+
+    if (props.block.kind === "metric") {
+      cfg.metric = widgetMetric();
+      cfg.field = widgetField().trim();
+      cfg.collection_tag = widgetColTag().trim();
+      cfg.model = widgetModel().trim();
+      cfg.filter_field = widgetFilterField().trim();
+      cfg.filter_op = widgetFilterField().trim() ? widgetFilterOp() : "";
+      cfg.filter_value = widgetFilterField().trim() ? widgetFilterValue() : "";
+      cfg.prefix = widgetPrefix();
+      cfg.suffix = widgetSuffix();
+      cfg.subtitle = widgetSubtitle().trim();
+      cfg.accent = widgetAccent();
+    }
+
+    if (props.block.kind === "query") {
+      cfg.query = widgetQuery().trim();
+      cfg.collection_tag = widgetColTag().trim();
+      cfg.model = widgetModel().trim();
+      cfg.filter_field = widgetFilterField().trim();
+      cfg.filter_op = widgetFilterField().trim() ? widgetFilterOp() : "";
+      cfg.filter_value = widgetFilterField().trim() ? widgetFilterValue() : "";
+      cfg.sort = widgetSort();
+      cfg.limit = widgetLimit().trim() || "8";
     }
 
     await props.onSave({
@@ -457,6 +498,222 @@ export function BlockSettingsModal(props: {
               </Show>
             </div>
           </Show>
+        </Show>
+
+        <Show when={props.block.kind === "metric"}>
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Metric</span></label>
+              <select
+                class="input"
+                value={widgetMetric()}
+                onChange={(e) => setWidgetMetric(e.currentTarget.value)}
+              >
+                <option value="count">Count of pages</option>
+                <option value="pct_done">% Done</option>
+                <option value="sum">Sum of field</option>
+                <option value="avg">Average of field</option>
+                <option value="min">Minimum</option>
+                <option value="max">Maximum</option>
+                <option value="filled">Filled count</option>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Accent</span></label>
+              <select
+                class="input"
+                value={widgetAccent()}
+                onChange={(e) => setWidgetAccent(e.currentTarget.value)}
+              >
+                <option value="accent">Default</option>
+                <option value="green">Green</option>
+                <option value="blue">Blue</option>
+                <option value="amber">Amber</option>
+                <option value="red">Red</option>
+                <option value="purple">Purple</option>
+              </select>
+            </div>
+          </div>
+
+          <Show when={widgetMetric() !== "count"}>
+            <div class="field">
+              <label><span>Property Field</span></label>
+              <input
+                class="input"
+                value={widgetField()}
+                onInput={(e) => setWidgetField(e.currentTarget.value)}
+                placeholder={widgetMetric() === "pct_done" ? "status (or leave blank for auto)" : "e.g. amount, hours, rating"}
+              />
+            </div>
+          </Show>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Collection Source</span></label>
+              <select
+                class="input"
+                value={widgetColTag()}
+                onChange={(e) => setWidgetColTag(e.currentTarget.value)}
+              >
+                <option value="">All collections</option>
+                <For each={props.otherCollections}>
+                  {(c) => {
+                    const tag = parseFlatDcf(c.block.config_dcf).collection_tag || "";
+                    return tag ? <option value={tag}>{c.title} ({c.containerTitle})</option> : null;
+                  }}
+                </For>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Model Scope</span></label>
+              <select
+                class="input"
+                value={widgetModel()}
+                onChange={(e) => setWidgetModel(e.currentTarget.value)}
+              >
+                <option value="">Any model</option>
+                <For each={props.models}>
+                  {(m) => <option value={m.name}>{m.name}</option>}
+                </For>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Filter Field (optional)</span></label>
+              <input
+                class="input"
+                value={widgetFilterField()}
+                onInput={(e) => setWidgetFilterField(e.currentTarget.value)}
+                placeholder="e.g. status, priority"
+              />
+            </div>
+            <div class="field">
+              <label><span>Condition</span></label>
+              <div class="row" style="gap: 4px">
+                <select
+                  class="input"
+                  style="width: 96px"
+                  value={widgetFilterOp()}
+                  onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
+                >
+                  <option value="is">is</option>
+                  <option value="is_not">is not</option>
+                  <option value="contains">contains</option>
+                  <option value="gt">&gt;</option>
+                  <option value="lt">&lt;</option>
+                  <option value="is_overdue">overdue</option>
+                  <option value="is_today">today</option>
+                  <option value="is_empty">empty</option>
+                  <option value="is_not_empty">filled</option>
+                </select>
+                <input
+                  class="input"
+                  value={widgetFilterValue()}
+                  onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
+                  placeholder="value"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Prefix / Suffix</span></label>
+              <div class="row" style="gap: 4px">
+                <input
+                  class="input"
+                  value={widgetPrefix()}
+                  onInput={(e) => setWidgetPrefix(e.currentTarget.value)}
+                  placeholder="$"
+                />
+                <input
+                  class="input"
+                  value={widgetSuffix()}
+                  onInput={(e) => setWidgetSuffix(e.currentTarget.value)}
+                  placeholder="% / hrs"
+                />
+              </div>
+            </div>
+            <div class="field">
+              <label><span>Subtitle (optional)</span></label>
+              <input
+                class="input"
+                value={widgetSubtitle()}
+                onInput={(e) => setWidgetSubtitle(e.currentTarget.value)}
+                placeholder="e.g. this sprint"
+              />
+            </div>
+          </div>
+        </Show>
+
+        <Show when={props.block.kind === "query"}>
+          <div class="field">
+            <label><span>Search Query</span></label>
+            <input
+              class="input"
+              value={widgetQuery()}
+              onInput={(e) => setWidgetQuery(e.currentTarget.value)}
+              placeholder="e.g. status:open #urgent or keywords"
+            />
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Collection Source</span></label>
+              <select
+                class="input"
+                value={widgetColTag()}
+                onChange={(e) => setWidgetColTag(e.currentTarget.value)}
+              >
+                <option value="">Entire workspace</option>
+                <For each={props.otherCollections}>
+                  {(c) => {
+                    const tag = parseFlatDcf(c.block.config_dcf).collection_tag || "";
+                    return tag ? <option value={tag}>{c.title} ({c.containerTitle})</option> : null;
+                  }}
+                </For>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Model Scope</span></label>
+              <select
+                class="input"
+                value={widgetModel()}
+                onChange={(e) => setWidgetModel(e.currentTarget.value)}
+              >
+                <option value="">Any model</option>
+                <For each={props.models}>
+                  {(m) => <option value={m.name}>{m.name}</option>}
+                </For>
+              </select>
+            </div>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Sort By</span></label>
+              <select
+                class="input"
+                value={widgetSort()}
+                onChange={(e) => setWidgetSort(e.currentTarget.value)}
+              >
+                <option value="updated_desc">Recently updated</option>
+                <option value="title_asc">Title A → Z</option>
+                <option value="title_desc">Title Z → A</option>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Max Items</span></label>
+              <input
+                type="number"
+                min="1"
+                max="100"
+                class="input"
+                value={widgetLimit()}
+                onInput={(e) => setWidgetLimit(e.currentTarget.value)}
+              />
+            </div>
+          </div>
         </Show>
 
         <div class="modal-footer">

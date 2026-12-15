@@ -23,6 +23,7 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
   const [propType, setPropType] = createSignal<CollectionFieldType>("text");
   const [options, setOptions] = createSignal<OptionDraft[]>([]);
   const [relation, setRelation] = createSignal("any");
+  const [currencySymbol, setCurrencySymbol] = createSignal("$");
   const [defaultVal, setDefaultVal] = createSignal("");
 
   function stepType(delta: -1 | 1) {
@@ -46,6 +47,7 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
       type: t,
       ...(optRes ? { choices: optRes.choices, choiceColors: optRes.choiceColors } : {}),
       ...(t === "relation" ? { relationTarget: relation() || "any" } : {}),
+      ...(t === "currency" ? { currencySymbol: currencySymbol() || "$" } : {}),
       ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
     };
     props.onSubmit(spec);
@@ -127,6 +129,25 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
 
         <Show when={propType() === "select" || propType() === "multiselect"}>
           <SelectOptionsEditor items={options()} onChange={setOptions} />
+        </Show>
+
+        <Show when={propType() === "currency"}>
+          <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
+            <span class="muted" style="font-size: 11.5px">Currency</span>
+            <div class="segmented vs-seg">
+              <For each={["$", "€", "£", "¥"] as const}>
+                {(sym) => (
+                  <button
+                    type="button"
+                    class={currencySymbol() === sym ? "active" : ""}
+                    onClick={() => setCurrencySymbol(sym)}
+                  >
+                    {sym}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
         </Show>
 
         <Show when={propType() === "relation"}>

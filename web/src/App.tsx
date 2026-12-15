@@ -641,6 +641,8 @@ export function App() {
     handleCreateSubPageInNode,
     handleAddDocButton,
     handleAddDocCanvas,
+    handleAddDocMetric,
+    handleAddDocQuery,
     handleRunButtonBlock,
   } = createDocBlockActions({
     workspace, markLocalMutation, nodesById, client, setRawNodes, addBlock,
@@ -1074,7 +1076,7 @@ export function App() {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleRunButtonBlock, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,

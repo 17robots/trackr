@@ -1,8 +1,11 @@
 import {
   getNodeByIdMap,
   isComputedField,
+  isCurrencyField,
   isInternalPropKey,
   isMultiSelectField,
+  isProgressField,
+  isRatingField,
   relationTargetOf,
   resolveRelationNode,
   type BaseFilter,
@@ -24,6 +27,9 @@ export const CORE_PROPERTY_TYPES: {
 }[] = [
   { type: "text", label: "Text", icon: "Aa" },
   { type: "number", label: "Number", icon: "#" },
+  { type: "currency", label: "Currency", icon: "$" },
+  { type: "rating", label: "Rating", icon: "★" },
+  { type: "progress", label: "Progress", icon: "▰" },
   { type: "select", label: "Select", icon: "◉" },
   { type: "multiselect", label: "Multi-Select", icon: "▤" },
   { type: "checkbox", label: "Checkbox", icon: "✓" },
@@ -38,6 +44,9 @@ export function inferFieldType(f?: FormField): CollectionFieldType {
   if (!f) return "text";
   if (relationTargetOf(f)) return "relation";
   if (isMultiSelectField(f)) return "multiselect";
+  if (isCurrencyField(f)) return "currency";
+  if (isRatingField(f)) return "rating";
+  if (isProgressField(f)) return "progress";
   if (f.widget === "select") return "select";
   if (f.widget === "checkbox") return "checkbox";
   if (f.widget === "date" || f.widget === "datetime") return "date";
