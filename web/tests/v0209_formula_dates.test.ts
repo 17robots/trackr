@@ -1,0 +1,78 @@
+import { describe, expect, it } from "bun:test";
+import { evaluateExpr, formatFieldRef, readNodeField, type ExprEnv } from "../src/formulas";
+import type { TrackrNode } from "../src/api";
+
+function mkNode(props: Record<string, string | number | boolean>): TrackrNode {
+  return {
+    id: 1,
+    workspace_id: 1,
+    parent_id: null,
+    kind: "page",
+    title: "Sprint 1",
+    body_md: "",
+    view_mode: "text",
+    models: [],
+    props,
+    updated_at: "2026-12-15T12:00:00Z",
+  };
+}
+
+function envFor(node: TrackrNode): ExprEnv {
+  return {
+    node,
+    resolveVar: (name) => readNodeField(node, name),
+  };
+}
+
+describe("v0.20.9 formula date math & multi-word field references", () => {
+  it("supports days(end - start), bracketed [Field Name], backticks, underscores, and 2-arg days(end, start)", () => {
+    const node = mkNode({
+      "Start Date": "2026-12-10",
+      "End Date": "2026-12-15",
+      "Trip Window": "2026-12-01..2026-12-08",
+      "Shift Start": "2026-12-15T09:00",
+      "Shift End": "2026-12-15T17:30",
+      Rate: 50,
+    });
+    const env = envFor(node);
+
+    expect(evaluateExpr("days([End Date] - [Start Date])", env)).toEqual({ ok: true, value: 5 });
+    expect(evaluateExpr("days(`End Date` - `Start Date`)", env)).toEqual({ ok: true, value: 5 });
+    expect(evaluateExpr("days(end_date - start_date)", env)).toEqual({ ok: true, value: 5 });
+    expect(evaluateExpr("days([End Date], [Start Date])", env)).toEqual({ ok: true, value: 5 });
+    expect(evaluateExpr("[End Date] - [Start Date]", env)).toEqual({ ok: true, value: 5 });
+    expect(evaluateExpr("days([Trip Window])", env)).toEqual({ ok: true, value: 7 });
+    expect(evaluateExpr("hours([Shift End] - [Shift Start])", env)).toEqual({ ok: true, value: 8.5 });
+    expect(evaluateExpr("hours([Shift End], [Shift Start])", env)).toEqual({ ok: true, value: 8.5 });
+    expect(evaluateExpr("round(hours([Shift End] - [Shift Start]) * Rate, 2)", env)).toEqual({
+      ok: true,
+      value: 425,
+    });
+  });
+
+  it("supports weeks, months, years, date_diff, add_days, start_date/end_date, floor/ceil, and coalesce", () => {
+    const node = mkNode({
+      start: "2026-01-15",
+      end: "2026-04-15",
+      span: "2026-06-01..2026-06-15",
+      bonus: "",
+    });
+    const env = envFor(node);
+
+    expect(evaluateExpr("weeks(span)", env)).toEqual({ ok: true, value: 2 });
+    expect(evaluateExpr("months(end, start)", env)).toEqual({ ok: true, value: 3 });
+    expect(evaluateExpr('date_diff("2028-01-15", start, "years")', env)).toEqual({ ok: true, value: 2 });
+    expect(evaluateExpr("add_days(start, 10)", env)).toEqual({ ok: true, value: "2026-01-25" });
+    expect(evaluateExpr("start_date(span)", env)).toEqual({ ok: true, value: "2026-06-01" });
+    expect(evaluateExpr("end_date(span)", env)).toEqual({ ok: true, value: "2026-06-15" });
+    expect(evaluateExpr("coalesce(bonus, 25)", env)).toEqual({ ok: true, value: 25 });
+    expect(evaluateExpr("floor(3.9)", env)).toEqual({ ok: true, value: 3 });
+    expect(evaluateExpr("ceil(3.1)", env)).toEqual({ ok: true, value: 4 });
+  });
+
+  it("formats field references cleanly for insertion", () => {
+    expect(formatFieldRef("Hours")).toBe("Hours");
+    expect(formatFieldRef("start_date")).toBe("start_date");
+    expect(formatFieldRef("End Date")).toBe("[End Date]");
+  });
+});

@@ -807,8 +807,14 @@ pre.blueprint {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 440px 1fr;
+  grid-template-columns: minmax(480px, 540px) 1fr;
   overflow: hidden;
+}
+
+@media (max-width: 1120px) {
+  .studio-body {
+    grid-template-columns: 430px 1fr;
+  }
 }
 
 @media (max-width: 960px) {
@@ -996,6 +1002,72 @@ pre.blueprint {
 .studio-col-move-btn:disabled {
   opacity: 0.28;
   cursor: default;
+}
+
+.expr-editor-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.expr-textarea {
+  width: 100%;
+  min-height: 52px;
+  padding: 7px 9px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+  white-space: pre-wrap;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+
+.expr-preview-line {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--accent);
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  word-break: break-word;
+}
+
+.expr-preview-line.err {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.expr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.expr-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-soft);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
+}
+
+.expr-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.expr-chip.fn {
+  border-style: dashed;
+  color: var(--accent);
 }
 
 .studio-live-val {

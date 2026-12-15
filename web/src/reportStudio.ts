@@ -23,6 +23,7 @@ export {
   distinctValuesForSourceField,
   evalReportExpr,
   evaluateStudioSpec,
+  formatReportValue,
 } from "./reportStudio/evaluate";
 export { renderStudioDocument } from "./reportStudio/render";
 export {

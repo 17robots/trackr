@@ -115,7 +115,18 @@ function tokenize(src: string): Token[] {
         i++;
       }
       if (i < src.length) i++;
-      tokens.push({ kind: "id", value: out });
+      tokens.push({ kind: "id", value: out.trim() });
+      continue;
+    }
+    if (ch === "[") {
+      i++;
+      let out = "";
+      while (i < src.length && src[i] !== "]") {
+        out += src[i];
+        i++;
+      }
+      if (i < src.length) i++;
+      tokens.push({ kind: "id", value: out.trim() });
       continue;
     }
     if (/[0-9]/.test(ch) || (ch === "." && i + 1 < src.length && /[0-9]/.test(src[i + 1]))) {
@@ -231,6 +242,17 @@ function arith(op: string, l: FormulaVal, r: FormulaVal): FormulaVal {
   const lb = isBlank(l);
   const rb = isBlank(r);
   if (lb && rb) return null;
+  if (op === "-" && !lb && !rb) {
+    const lnRaw = toNumber(l);
+    const rnRaw = toNumber(r);
+    if (!Number.isFinite(lnRaw) || !Number.isFinite(rnRaw)) {
+      const lMs = parseDateTimeMs(l);
+      const rMs = parseDateTimeMs(r);
+      if (lMs !== null && rMs !== null) {
+        return (lMs - rMs) / 86400000;
+      }
+    }
+  }
   const ln = lb ? 0 : toNumber(l);
   const rn = rb ? 0 : toNumber(r);
   if (!Number.isFinite(ln) || !Number.isFinite(rn)) return null;
@@ -265,6 +287,20 @@ function compareValues(op: string, l: FormulaVal, r: FormulaVal): boolean {
   return cmp <= 0;
 }
 
+function cleanFloat(n: number): number {
+  if (!Number.isFinite(n)) return n;
+  const rounded = Math.round(n * 1e10) / 1e10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function splitDateRangeRaw(raw: FormulaVal): [string, string] | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  const m = s.match(/^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)\s*(?:\.\.|->|—|–|to)\s*(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)$/i);
+  if (!m) return null;
+  return [m[1].trim(), m[2].trim()];
+}
+
 function parseIsoDayMs(raw: FormulaVal): number | null {
   if (typeof raw !== "string" && typeof raw !== "number") return null;
   const s = String(raw).trim();
@@ -273,6 +309,88 @@ function parseIsoDayMs(raw: FormulaVal): number | null {
   if (!m) return null;
   const dt = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return Number.isFinite(dt) ? dt : null;
+}
+
+function parseDateTimeMs(raw: FormulaVal): number | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const dtMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?/);
+  if (!dtMatch) return null;
+  const y = Number(dtMatch[1]);
+  const mo = Number(dtMatch[2]) - 1;
+  const d = Number(dtMatch[3]);
+  const hh = dtMatch[4] !== undefined ? Number(dtMatch[4]) : 0;
+  const mm = dtMatch[5] !== undefined ? Number(dtMatch[5]) : 0;
+  const ss = dtMatch[6] !== undefined ? Number(dtMatch[6]) : 0;
+  const ms = Date.UTC(y, mo, d, hh, mm, ss);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function formatUtcIsoDay(ms: number): string {
+  const dt = new Date(ms);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function diffInUnit(a: FormulaVal, b: FormulaVal | undefined, unit: string): number | null {
+  const u = unit.trim().toLowerCase();
+  let daysDiff: number | null = null;
+  let aMs: number | null = null;
+  let bMs: number | null = null;
+
+  if (b === undefined) {
+    const range = splitDateRangeRaw(a);
+    if (range) {
+      bMs = parseDateTimeMs(range[0]);
+      aMs = parseDateTimeMs(range[1]);
+      if (aMs !== null && bMs !== null) daysDiff = (aMs - bMs) / 86400000;
+    } else {
+      const n = toNumber(a);
+      if (Number.isFinite(n)) daysDiff = n;
+    }
+  } else {
+    aMs = parseDateTimeMs(a);
+    bMs = parseDateTimeMs(b);
+    if (aMs !== null && bMs !== null) {
+      daysDiff = (aMs - bMs) / 86400000;
+    } else {
+      const an = toNumber(a);
+      const bn = toNumber(b);
+      if (Number.isFinite(an) && Number.isFinite(bn)) daysDiff = an - bn;
+    }
+  }
+  if (daysDiff === null) return null;
+
+  if (u === "d" || u === "day" || u === "days" || u === "") return cleanFloat(daysDiff);
+  if (u === "h" || u === "hr" || u === "hour" || u === "hours") return cleanFloat(daysDiff * 24);
+  if (u === "m" || u === "min" || u === "minute" || u === "minutes") return cleanFloat(daysDiff * 1440);
+  if (u === "w" || u === "wk" || u === "week" || u === "weeks") return cleanFloat(daysDiff / 7);
+  if (u === "mo" || u === "month" || u === "months") {
+    if (aMs !== null && bMs !== null) {
+      const da = new Date(aMs);
+      const db = new Date(bMs);
+      const rawMonths =
+        (da.getUTCFullYear() - db.getUTCFullYear()) * 12 +
+        (da.getUTCMonth() - db.getUTCMonth()) +
+        (da.getUTCDate() - db.getUTCDate()) / 30;
+      return cleanFloat(rawMonths);
+    }
+    return cleanFloat(daysDiff / 30.4375);
+  }
+  if (u === "y" || u === "yr" || u === "year" || u === "years") {
+    if (aMs !== null && bMs !== null) {
+      const da = new Date(aMs);
+      const db = new Date(bMs);
+      if (da.getUTCMonth() === db.getUTCMonth() && da.getUTCDate() === db.getUTCDate()) {
+        return da.getUTCFullYear() - db.getUTCFullYear();
+      }
+    }
+    return cleanFloat(daysDiff / 365.25);
+  }
+  return cleanFloat(daysDiff);
 }
 
 function daysUntilVal(raw: FormulaVal): number | null {
@@ -287,6 +405,13 @@ function clampDigits(v: FormulaVal | undefined, fallback: number): number {
   return v === undefined ? fallback : Math.max(0, Math.min(6, Math.trunc(toNumber(v)) || 0));
 }
 
+/** Formats a field name for safe insertion into a formula expression. */
+export function formatFieldRef(name: string): string {
+  const trimmed = name.trim();
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) return trimmed;
+  return `[${trimmed}]`;
+}
+
 /* ---------------- Syntax tree ---------------- */
 
 type ExprNode =
@@ -298,9 +423,13 @@ type ExprNode =
   | { t: "bin"; op: string; l: ExprNode; r: ExprNode };
 
 const FUNCTIONS = new Set([
-  "prop", "field", "today", "days_until", "days_since", "is_today", "is_overdue", "this_week",
+  "prop", "field", "today", "days", "days_between", "date_diff", "datediff",
+  "hours", "hours_between", "minutes", "weeks", "months", "years",
+  "add_days", "date_add", "start_date", "end_date",
+  "days_until", "days_since", "is_today", "is_overdue", "this_week",
   "contains", "includes", "starts_with", "startswith", "ends_with", "endswith", "matches", "regex",
-  "in", "has_tag", "has_model", "rollup", "children_rollup", "if", "round", "abs", "sqrt", "min", "max", "concat", "upper",
+  "in", "has_tag", "has_model", "rollup", "children_rollup", "if", "coalesce", "if_blank",
+  "round", "floor", "ceil", "abs", "sqrt", "min", "max", "concat", "upper",
   "lower", "trim", "len", "empty", "filled", "num", "number", "currency", "fixed", "percent",
   "sum", "avg", "count", "first", "last",
 ]);
@@ -486,6 +615,52 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
   const a0 = args[0] ?? null;
   if (fn === "prop" || fn === "field") return env.resolveVar(isBlank(a0) ? "" : String(a0)) ?? null;
   if (fn === "today") return todayIso();
+  if (fn === "days" || fn === "days_between") {
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "days");
+  }
+  if (fn === "hours" || fn === "hours_between") {
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "hours");
+  }
+  if (fn === "minutes") {
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "minutes");
+  }
+  if (fn === "weeks") {
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "weeks");
+  }
+  if (fn === "months") {
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "months");
+  }
+  if (fn === "years") {
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "years");
+  }
+  if (fn === "date_diff" || fn === "datediff") {
+    const unit = args[2] !== undefined && !isBlank(args[2]) ? String(args[2]) : "days";
+    return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, unit);
+  }
+  if (fn === "add_days" || fn === "date_add") {
+    const baseMs = parseIsoDayMs(a0);
+    const delta = toNumber(args[1]);
+    if (baseMs === null || !Number.isFinite(delta)) return null;
+    return formatUtcIsoDay(baseMs + Math.round(delta) * 86400000);
+  }
+  if (fn === "start_date") {
+    const range = splitDateRangeRaw(a0);
+    if (range) return range[0].slice(0, 10);
+    const ms = parseIsoDayMs(a0);
+    return ms !== null ? formatUtcIsoDay(ms) : null;
+  }
+  if (fn === "end_date") {
+    const range = splitDateRangeRaw(a0);
+    if (range) return range[1].slice(0, 10);
+    const ms = parseIsoDayMs(a0);
+    return ms !== null ? formatUtcIsoDay(ms) : null;
+  }
+  if (fn === "coalesce" || fn === "if_blank") {
+    for (const a of args) {
+      if (!isBlank(a)) return a;
+    }
+    return null;
+  }
   if (fn === "days_until") return daysUntilVal(a0);
   if (fn === "days_since") {
     const d = daysUntilVal(a0);
@@ -570,6 +745,14 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
     if (!Number.isFinite(n)) return null;
     const factor = 10 ** clampDigits(args[1], 0);
     return Math.round(n * factor) / factor;
+  }
+  if (fn === "floor") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) ? Math.floor(n) : null;
+  }
+  if (fn === "ceil") {
+    const n = toNumber(a0);
+    return Number.isFinite(n) ? Math.ceil(n) : null;
   }
   if (fn === "abs") {
     const n = toNumber(a0);
@@ -728,10 +911,12 @@ export function readNodeField(
     const v = node.props[name];
     return v === undefined ? null : v;
   }
-  const normalized = low.replace(/_/g, " ");
+  const normalized = low.replace(/[\s_-]+/g, " ").trim();
   for (const [k, v] of Object.entries(node.props)) {
     const kl = k.toLowerCase();
-    if (kl === low || kl === normalized) return v === undefined ? null : v;
+    if (kl === low || kl === normalized || kl.replace(/[\s_-]+/g, " ").trim() === normalized) {
+      return v === undefined ? null : v;
+    }
   }
   return null;
 }

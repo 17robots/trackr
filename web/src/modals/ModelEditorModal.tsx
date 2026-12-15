@@ -8,6 +8,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { focusInput } from "./dcfFields";
+import { formatFieldRef } from "../formulas";
 import {
   DefaultValueEditor,
   makeOptionDrafts,
@@ -558,50 +559,101 @@ export function ModelEditorModal(props: {
                             </Show>
 
                             <Show when={f().kind === "formula"}>
-                              <div class="default-val-box">
-                                <div class="opt-editor-head">
-                                  <span>Formula expression</span>
-                                  <span class="mono-hint">
-                                    days_until(due) · if(c,a,b) · round(n,d)
-                                  </span>
-                                </div>
-                                <input
-                                  class="input compact"
-                                  style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace"
-                                  value={f().formulaExpr}
-                                  placeholder='e.g. round(hours * rate, 2) or days_until(due)'
-                                  onInput={(e) =>
-                                    updateField(fid, { formulaExpr: e.currentTarget.value })
-                                  }
-                                />
-                                <div class="row" style="gap: 5px; flex-wrap: wrap">
-                                  <button
-                                    type="button"
-                                    class="ghost-pill"
-                                    onClick={() => updateField(fid, { formulaExpr: "days_until(due)" })}
-                                  >
-                                    days_until(due)
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="ghost-pill"
-                                    onClick={() =>
-                                      updateField(fid, {
-                                        formulaExpr: 'if(days_until(due) < 0, "Overdue", "On track")',
-                                      })
+                              {(() => {
+                                let formulaEl: HTMLTextAreaElement | undefined;
+                                const otherFields = () =>
+                                  fields()
+                                    .filter((x) => x.id !== fid && x.name.trim())
+                                    .map((x) => x.name.trim());
+                                const insertAt = (snippet: string) => {
+                                  const cur = f().formulaExpr ?? "";
+                                  const start = formulaEl?.selectionStart ?? cur.length;
+                                  const end = formulaEl?.selectionEnd ?? cur.length;
+                                  const next = cur.slice(0, start) + snippet + cur.slice(end);
+                                  updateField(fid, { formulaExpr: next });
+                                  queueMicrotask(() => {
+                                    if (formulaEl) {
+                                      formulaEl.focus();
+                                      const pos = start + snippet.length;
+                                      formulaEl.setSelectionRange(pos, pos);
                                     }
-                                  >
-                                    Overdue check
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="ghost-pill"
-                                    onClick={() => updateField(fid, { formulaExpr: "round(hours * rate, 2)" })}
-                                  >
-                                    hours × rate
-                                  </button>
-                                </div>
-                              </div>
+                                  });
+                                };
+                                return (
+                                  <div class="default-val-box">
+                                    <div class="opt-editor-head">
+                                      <span>Formula expression</span>
+                                      <span class="mono-hint">
+                                        days([End Date] - [Start Date]) · if(c,a,b) · round(n,d)
+                                      </span>
+                                    </div>
+                                    <textarea
+                                      ref={formulaEl}
+                                      class="input expr-textarea"
+                                      rows={2}
+                                      spellcheck={false}
+                                      value={f().formulaExpr}
+                                      placeholder='e.g. days([End Date] - [Start Date]) or round(hours * rate, 2)'
+                                      onInput={(e) =>
+                                        updateField(fid, { formulaExpr: e.currentTarget.value })
+                                      }
+                                    />
+                                    <Show when={otherFields().length > 0}>
+                                      <div class="expr-chips">
+                                        <For each={otherFields()}>
+                                          {(fname) => (
+                                            <button
+                                              type="button"
+                                              class="expr-chip"
+                                              onClick={() => insertAt(formatFieldRef(fname))}
+                                            >
+                                              {fname}
+                                            </button>
+                                          )}
+                                        </For>
+                                      </div>
+                                    </Show>
+                                    <div class="row" style="gap: 5px; flex-wrap: wrap">
+                                      <button
+                                        type="button"
+                                        class="ghost-pill"
+                                        onClick={() =>
+                                          updateField(fid, {
+                                            formulaExpr: "days([End Date] - [Start Date])",
+                                          })
+                                        }
+                                      >
+                                        days(end - start)
+                                      </button>
+                                      <button
+                                        type="button"
+                                        class="ghost-pill"
+                                        onClick={() => updateField(fid, { formulaExpr: "days_until(due)" })}
+                                      >
+                                        days_until(due)
+                                      </button>
+                                      <button
+                                        type="button"
+                                        class="ghost-pill"
+                                        onClick={() =>
+                                          updateField(fid, {
+                                            formulaExpr: 'if(days_until(due) < 0, "Overdue", "On track")',
+                                          })
+                                        }
+                                      >
+                                        Overdue check
+                                      </button>
+                                      <button
+                                        type="button"
+                                        class="ghost-pill"
+                                        onClick={() => updateField(fid, { formulaExpr: "round(hours * rate, 2)" })}
+                                      >
+                                        hours × rate
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </Show>
 
                             <Show when={f().kind === "rollup"}>

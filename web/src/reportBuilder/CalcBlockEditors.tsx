@@ -70,6 +70,35 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
             <For each={cb().rows} keyed={(r) => r.id}>
               {(row) => {
                 const live = () => evaluated().calcResults[row().id];
+                let exprEl: HTMLTextAreaElement | undefined;
+                const insertExpr = (snippet: string) => {
+                  const cur = row().expr ?? "";
+                  const start = exprEl?.selectionStart ?? cur.length;
+                  const end = exprEl?.selectionEnd ?? cur.length;
+                  const next = cur.slice(0, start) + snippet + cur.slice(end);
+                  patchRow(row().id, { expr: next });
+                  queueMicrotask(() => {
+                    if (exprEl) {
+                      exprEl.focus();
+                      const pos = start + snippet.length;
+                      exprEl.setSelectionRange(pos, pos);
+                    }
+                  });
+                };
+                const availVars = () => {
+                  const out: string[] = [];
+                  for (const p of spec().params) {
+                    if (p.key.trim()) out.push(p.key.trim());
+                  }
+                  for (const b of spec().blocks) {
+                    if (b.kind !== "calculations") continue;
+                    for (const r of b.rows) {
+                      if (r.id === row().id) return out;
+                      if (r.key.trim()) out.push(r.key.trim());
+                    }
+                  }
+                  return out;
+                };
                 return (
                   <div class="studio-col-row">
                     <div class="row" style="gap: 4px">
@@ -83,7 +112,7 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
                       />
                       <input
                         class="input compact"
-                        style="flex: 1"
+                        style="flex: 1; min-width: 0"
                         value={row().label}
                         placeholder="Label (e.g. Subtotal)"
                         onInput={(e) => patchRow(row().id, { label: e.currentTarget.value })}
@@ -91,7 +120,7 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
                       <span
                         class={live()?.error ? "studio-live-val err" : "studio-live-val"}
                       >
-                        {live()?.formatted ?? "0"}
+                        {live()?.error ? "ERR" : (live()?.formatted ?? "0")}
                       </span>
                       <button
                         type="button"
@@ -109,17 +138,48 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
                         ×
                       </button>
                     </div>
-                    <div class="row" style="gap: 4px">
-                      <input
-                        class="input compact mono-input"
-                        style="flex: 1"
+                    <div class="expr-editor-box">
+                      <textarea
+                        ref={exprEl}
+                        class="input expr-textarea"
+                        rows={2}
+                        spellcheck={false}
                         value={row().expr}
-                        placeholder='sum("work", "Hours * Rate")'
+                        placeholder='e.g. sum("work", "days([End Date] - [Start Date])")'
                         onInput={(e) => patchRow(row().id, { expr: e.currentTarget.value })}
                       />
+                      <Show when={live()?.error}>
+                        <div class="expr-preview-line err">⚠ {live()!.error}</div>
+                      </Show>
+                      <div class="expr-chips">
+                        <For each={spec().sources}>
+                          {(s) => (
+                            <button
+                              type="button"
+                              class="expr-chip fn"
+                              onClick={() => insertExpr(`sum(${JSON.stringify(s.name)}, "")`)}
+                            >
+                              sum("{s.name}", …)
+                            </button>
+                          )}
+                        </For>
+                        <For each={availVars()}>
+                          {(v) => (
+                            <button
+                              type="button"
+                              class="expr-chip"
+                              onClick={() => insertExpr(v)}
+                            >
+                              {v}
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                    <div class="row" style="gap: 8px; justify-content: space-between">
                       <select
                         class="input compact"
-                        style="width: 86px"
+                        style="width: 110px"
                         value={row().format}
                         onChange={(e) =>
                           patchRow(row().id, {
@@ -132,7 +192,7 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
                         <option value="percent">Percent</option>
                         <option value="text">Text</option>
                       </select>
-                      <label class="row" style="gap: 3px; font-size: 11px; cursor: pointer" title="Emphasize total row">
+                      <label class="row" style="gap: 4px; font-size: 11.5px; cursor: pointer" title="Emphasize total row">
                         <input
                           type="checkbox"
                           checked={Boolean(row().emphasize)}
@@ -140,7 +200,7 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
                             patchRow(row().id, { emphasize: e.currentTarget.checked })
                           }
                         />
-                        <span>Bold</span>
+                        <span>Bold total</span>
                       </label>
                     </div>
                   </div>
@@ -237,40 +297,40 @@ export function EquationBlockEditor(props: { studio: StudioEditor; blk: Accessor
                 )}
               </For>
             </div>
-            <div class="studio-grid-2">
-              <label class="field compact">
-                <span>Live Evaluated Expression (optional)</span>
-                <input
-                  class="input compact mono-input"
-                  value={eb().evalExpr ?? ""}
-                  placeholder="e.g. subtotal + tax"
-                  onInput={(e) =>
-                    patchBlock(blk().id, (b) => ({
-                      ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
-                      evalExpr: e.currentTarget.value,
-                    }))
-                  }
-                />
-              </label>
-              <label class="field compact">
-                <span>Result Format</span>
-                <select
-                  class="input compact"
-                  value={eb().format ?? "number"}
-                  onChange={(e) =>
-                    patchBlock(blk().id, (b) => ({
-                      ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
-                      format: e.currentTarget.value as ReportValueFormat,
-                    }))
-                  }
-                >
-                  <option value="number">Number</option>
-                  <option value="currency">Currency</option>
-                  <option value="percent">Percent</option>
-                  <option value="text">Text</option>
-                </select>
-              </label>
-            </div>
+            <label class="field compact">
+              <span>Live Evaluated Expression (optional)</span>
+              <textarea
+                class="input expr-textarea"
+                rows={2}
+                spellcheck={false}
+                value={eb().evalExpr ?? ""}
+                placeholder="e.g. subtotal + tax  or  days([End Date] - [Start Date])"
+                onInput={(e) =>
+                  patchBlock(blk().id, (b) => ({
+                    ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
+                    evalExpr: e.currentTarget.value,
+                  }))
+                }
+              />
+            </label>
+            <label class="field compact">
+              <span>Result Format</span>
+              <select
+                class="input compact"
+                value={eb().format ?? "number"}
+                onChange={(e) =>
+                  patchBlock(blk().id, (b) => ({
+                    ...(b as Extract<ReportDocBlock, { kind: "equation" }>),
+                    format: e.currentTarget.value as ReportValueFormat,
+                  }))
+                }
+              >
+                <option value="number">Number</option>
+                <option value="currency">Currency</option>
+                <option value="percent">Percent</option>
+                <option value="text">Text</option>
+              </select>
+            </label>
             <label class="row" style="gap: 6px; font-size: 12px; cursor: pointer">
               <input
                 type="checkbox"

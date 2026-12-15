@@ -2177,6 +2177,23 @@
     height: 28px;
   }
 
+  .expr-textarea {
+    font-size: 14px;
+    min-height: 64px;
+  }
+
+  .expr-chip {
+    min-height: 28px;
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+
+  .studio-col-move-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 14px;
+  }
+
   .studio-params-bar {
     padding: 8px 10px;
     gap: 8px;

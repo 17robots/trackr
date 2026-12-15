@@ -1029,13 +1029,21 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
             dtCard.querySelector('.studio-block-head')?.click();
             await sleep(120);
           }
-          dtBefore = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Header"]')).map(el => el.value);
+          dtBefore = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Column Header"]')).map(el => el.value);
           const firstDown = studio.querySelector('.studio-col-row .studio-col-move-btn:nth-of-type(2)');
           firstDown?.click();
           await sleep(100);
-          dtAfter = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Header"]')).map(el => el.value);
+          dtAfter = Array.from(studio.querySelectorAll('.studio-col-row input[placeholder="Column Header"]')).map(el => el.value);
+          // Add a Formula column and verify the full-width textarea + field insert chips + live preview!
+          const addFormulaBtn = Array.from(studio.querySelectorAll('button')).find(b => b.textContent?.includes('Formula Col'));
+          addFormulaBtn?.click();
+          await sleep(120);
+          const exprTa = studio.querySelector('.studio-col-row textarea.expr-textarea');
+          const exprW = exprTa ? exprTa.getBoundingClientRect().width : 0;
+          const exprChipCount = studio.querySelectorAll('.studio-col-row .expr-chip').length;
+          return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter, exprW, exprChipCount };
         }
-        return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter };
+        return { step: 'done', zWiz, colChips, qrBefore, qrAfter, hasPreview, wizardClosed, savedRows, dtBefore, dtAfter, exprW: 0, exprChipCount: 0 };
       })()`)) as {
         step: string;
         zWiz?: number;
@@ -1047,6 +1055,8 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         savedRows?: number;
         dtBefore?: string[];
         dtAfter?: string[];
+        exprW?: number;
+        exprChipCount?: number;
       };
       assert(
         qrRes.step === "done" &&
@@ -1060,8 +1070,10 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
           (qrRes.savedRows ?? 0) >= 1 &&
           (qrRes.dtBefore?.length ?? 0) >= 2 &&
           qrRes.dtAfter?.[0] === qrRes.dtBefore?.[1] &&
-          qrRes.dtAfter?.[1] === qrRes.dtBefore?.[0],
-        `Quick Report Wizard & Data Table column reorder failed: ${JSON.stringify(qrRes)}`,
+          qrRes.dtAfter?.[1] === qrRes.dtBefore?.[0] &&
+          (qrRes.exprW ?? 0) >= 260 &&
+          (qrRes.exprChipCount ?? 0) >= 4,
+        `Quick Report Wizard & Data Table column reorder / expr UI failed: ${JSON.stringify(qrRes)}`,
       );
     } finally {
       await cdp.send("Emulation.clearDeviceMetricsOverride");

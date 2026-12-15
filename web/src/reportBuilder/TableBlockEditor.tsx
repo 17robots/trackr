@@ -1,6 +1,9 @@
 import { createSignal, For, Show, type Accessor } from "solid-js";
+import { formatFieldRef } from "../formulas";
 import {
   discoverSourceFields,
+  evalReportExpr,
+  formatReportValue,
   makeStudioId,
   type ReportDocBlock,
   type ReportTableAgg,
@@ -47,6 +50,10 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
         const tb = () => blk() as Extract<ReportDocBlock, { kind: "table" }>;
         const boundSrc = () =>
           spec().sources.find((s) => s.id === tb().sourceId) ?? spec().sources[0];
+        const sampleRow = () => {
+          const s = boundSrc();
+          return s ? (evaluated().sourcesById[s.id]?.[0] ?? undefined) : undefined;
+        };
         const srcFields = () =>
           boundSrc()
             ? discoverSourceFields(
@@ -308,14 +315,14 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                       </Show>
                       <input
                         class="input compact"
-                        style="width: 30%"
+                        style="flex: 1; min-width: 0"
                         value={col().label}
-                        placeholder="Header"
+                        placeholder="Column Header"
                         onInput={(e) => patchCol(col().id, { label: e.currentTarget.value })}
                       />
                       <select
                         class="input compact"
-                        style="width: 74px"
+                        style="width: 82px; flex-shrink: 0"
                         value={col().mode}
                         onChange={(e) =>
                           patchCol(col().id, {
@@ -326,33 +333,6 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                         <option value="field">Field</option>
                         <option value="formula">ƒ Expr</option>
                       </select>
-                      <Show
-                        when={col().mode === "formula"}
-                        fallback={
-                          <select
-                            class="input compact"
-                            style="flex: 1; min-width: 0"
-                            value={col().field ?? "title"}
-                            onChange={(e) =>
-                              patchCol(col().id, { field: e.currentTarget.value })
-                            }
-                          >
-                            <For each={srcFields()}>
-                              {(f) => <option value={f}>{f}</option>}
-                            </For>
-                          </select>
-                        }
-                      >
-                        <input
-                          class="input compact mono-input"
-                          style="flex: 1; min-width: 0"
-                          value={col().formula ?? ""}
-                          placeholder="e.g. Hours * Rate"
-                          onInput={(e) =>
-                            patchCol(col().id, { formula: e.currentTarget.value })
-                          }
-                        />
-                      </Show>
                       <Show when={tb().columns.length > 1}>
                         <button
                           type="button"
@@ -392,6 +372,127 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                         ×
                       </button>
                     </div>
+
+                    {/* Dedicated full-width Field selector OR Formula Expression editor */}
+                    <Show
+                      when={col().mode === "formula"}
+                      fallback={
+                        <select
+                          class="input compact"
+                          style="width: 100%"
+                          aria-label="Column source field"
+                          value={col().field ?? "title"}
+                          onChange={(e) =>
+                            patchCol(col().id, { field: e.currentTarget.value })
+                          }
+                        >
+                          <For each={srcFields()}>
+                            {(f) => <option value={f}>{f}</option>}
+                          </For>
+                        </select>
+                      }
+                    >
+                      {(() => {
+                        let exprEl: HTMLTextAreaElement | undefined;
+                        const insertSnippet = (snippet: string) => {
+                          const cur = col().formula ?? "";
+                          const start = exprEl?.selectionStart ?? cur.length;
+                          const end = exprEl?.selectionEnd ?? cur.length;
+                          const next = cur.slice(0, start) + snippet + cur.slice(end);
+                          patchCol(col().id, { formula: next });
+                          queueMicrotask(() => {
+                            if (exprEl) {
+                              exprEl.focus();
+                              const pos = start + snippet.length;
+                              exprEl.setSelectionRange(pos, pos);
+                            }
+                          });
+                        };
+                        const preview = () => {
+                          const expr = (col().formula ?? "").trim();
+                          if (!expr) return null;
+                          const row = sampleRow();
+                          const res = evalReportExpr(expr, evaluated().env, row);
+                          if (!res.ok) return { ok: false as const, text: res.error };
+                          const fmt = formatReportValue(
+                            res.value,
+                            col().format,
+                            evaluated().env.currencySymbol,
+                          );
+                          return {
+                            ok: true as const,
+                            text: row
+                              ? `Row 1 → ${fmt === "" ? "(blank)" : fmt}`
+                              : `Result → ${fmt === "" ? "(blank)" : fmt}`,
+                          };
+                        };
+                        return (
+                          <div class="expr-editor-box">
+                            <textarea
+                              ref={exprEl}
+                              class="input expr-textarea"
+                              rows={2}
+                              spellcheck={false}
+                              value={col().formula ?? ""}
+                              placeholder="e.g. days([End Date] - [Start Date])  or  Hours * Rate"
+                              onInput={(e) =>
+                                patchCol(col().id, { formula: e.currentTarget.value })
+                              }
+                            />
+                            <Show when={preview()}>
+                              {(pv) => (
+                                <div class={pv().ok ? "expr-preview-line" : "expr-preview-line err"}>
+                                  {pv().ok ? pv().text : `⚠ ${pv().text}`}
+                                </div>
+                              )}
+                            </Show>
+                            <div class="expr-chips" title="Click to insert a field or helper at the cursor">
+                              <For each={srcFields()}>
+                                {(fld) => (
+                                  <button
+                                    type="button"
+                                    class="expr-chip"
+                                    onClick={() => insertSnippet(formatFieldRef(fld))}
+                                  >
+                                    {fld}
+                                  </button>
+                                )}
+                              </For>
+                              <button
+                                type="button"
+                                class="expr-chip fn"
+                                title="Days between two dates (or end - start)"
+                                onClick={() => insertSnippet("days( - )")}
+                              >
+                                days(a - b)
+                              </button>
+                              <button
+                                type="button"
+                                class="expr-chip fn"
+                                title="Hours between two dates/times"
+                                onClick={() => insertSnippet("hours( , )")}
+                              >
+                                hours()
+                              </button>
+                              <button
+                                type="button"
+                                class="expr-chip fn"
+                                onClick={() => insertSnippet("round( , 2)")}
+                              >
+                                round()
+                              </button>
+                              <button
+                                type="button"
+                                class="expr-chip fn"
+                                onClick={() => insertSnippet('if( , "", "")')}
+                              >
+                                if()
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </Show>
                     <div class="row" style="gap: 4px">
                       <select
                         class="input compact"
