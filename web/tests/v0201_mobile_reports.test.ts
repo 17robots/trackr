@@ -76,8 +76,12 @@ describe("v0.20.1 mobile modal dismiss & Quick Report wizard", () => {
       [blk],
       [hub, row],
     );
-    expect(summary.sources[0]?.filterField).toBe("status");
-    expect(summary.sources[0]?.filterValue).toBe("Done");
+    const rules = summary.sources[0]?.filterRules ?? [];
+    expect(rules.some((r) => r.field === "status" && r.op === "is" && r.value === "Done")).toBe(true);
+    expect(rules.some((r) => r.field === "due" && r.op === "gte" && r.param === "start_date")).toBe(true);
+    expect(rules.some((r) => r.field === "due" && r.op === "lte" && r.param === "end_date")).toBe(true);
+    expect(summary.sources[0]?.dateField).toBeUndefined();
+    expect(summary.sources[0]?.filterField).toBeUndefined();
     expect(summary.params.some((p) => p.key === "start_date")).toBe(true);
     const tbl = summary.blocks.find((b) => b.kind === "table");
     expect(tbl?.kind).toBe("table");

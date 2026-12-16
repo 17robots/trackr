@@ -6,7 +6,12 @@ import {
   parseDateRange,
   type TrackrNode,
 } from "../src/api";
-import { evaluateStudioSpec, type ReportDocSpec } from "../src/reportStudio";
+import {
+  buildReportBlueprint,
+  evaluateStudioSpec,
+  normalizeReportSpecFilters,
+  type ReportDocSpec,
+} from "../src/reportStudio";
 
 function mkNode(props: Record<string, string | number | boolean>): TrackrNode {
   return {
@@ -250,5 +255,104 @@ describe("v0.20.9 formula date math & multi-word field references", () => {
     const res2 = evaluateStudioSpec(spec, "Test", page, [page, ...rows], []);
     expect(res2.sourcesById.s1.map((n) => n.title)).toEqual(["Start Edge", "Mid"]);
     expect(res2.sourcesById.s2.map((n) => n.title)).toEqual(["Mid", "End Edge"]);
+  });
+
+  it("handles date-range overlap, timed end-date inclusion, bare param names in filterScript, and legacy migration", () => {
+    // Timed event on end date matches <= date-only bound; multi-day range overlaps cleanly
+    const shift = mkNode({
+      When: "2026-12-15T14:00",
+      Span: "2026-12-08 -> 2026-12-12",
+      PastSpan: "2026-12-01 -> 2026-12-05",
+    });
+    const env = envFor(shift);
+    expect(evaluateExpr('When <= "2026-12-15"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('When >= "2026-12-15"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('When > "2026-12-15"', env)).toEqual({ ok: true, value: false });
+    expect(evaluateExpr('Span >= "2026-12-10" && Span <= "2026-12-15"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('PastSpan >= "2026-12-10"', env)).toEqual({ ok: true, value: false });
+
+    const page: TrackrNode = {
+      id: 1,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "Work Log",
+      body_md: "",
+      view_mode: "text",
+      models: [],
+      props: {},
+      updated_at: "2026-12-15T12:00:00Z",
+    };
+    const rows: TrackrNode[] = [
+      { ...page, id: 10, parent_id: 1, title: "Before", props: { Date: "2026-12-01 -> 2026-12-05", Customer: "Acme" } },
+      { ...page, id: 11, parent_id: 1, title: "Overlap Start", props: { Date: "2026-12-08 -> 2026-12-12", Customer: "Acme" } },
+      { ...page, id: 12, parent_id: 1, title: "Timed End Day", props: { Date: "2026-12-15T14:00", Customer: "Acme" } },
+      { ...page, id: 13, parent_id: 1, title: "PTO", props: { Date: "2026-12-14", Customer: "Acme" } },
+      { ...page, id: 14, parent_id: 1, title: "After", props: { Date: "2026-12-18 -> 2026-12-20", Customer: "Acme" } },
+    ];
+
+    // 1. Legacy spec migrates cleanly to unified filterRules and produces identical overlap results
+    const legacySpec: ReportDocSpec = {
+      version: 2,
+      params: [
+        { id: "p1", key: "start_date", label: "Start", type: "date", defaultValue: "2026-12-10" },
+        { id: "p2", key: "end_date", label: "End", type: "date", defaultValue: "2026-12-15" },
+        { id: "p3", key: "customer", label: "Customer", type: "text", defaultValue: "Acme" },
+      ],
+      sources: [
+        {
+          id: "s1",
+          name: "work",
+          dateField: "Date",
+          startDateParam: "start_date",
+          endDateParam: "end_date",
+          filterField: "Customer",
+          filterParam: "customer",
+        },
+        {
+          id: "s2",
+          name: "scripted",
+          // Bare parameter names (no {{...}} needed!)
+          filterScript: 'Date >= start_date && Date <= end_date && title != "PTO"',
+        },
+      ],
+      blocks: [],
+      style: {
+        pageSize: "letter",
+        orientation: "portrait",
+        margins: "normal",
+        theme: "clean",
+        fontFamily: "sans",
+        fontSize: 10,
+        accentColor: "#2563eb",
+        currencySymbol: "$",
+        showPageNumbers: true,
+      },
+    };
+    const migrated = normalizeReportSpecFilters(legacySpec);
+    expect(migrated.sources[0]?.dateField).toBeUndefined();
+    expect(migrated.sources[0]?.filterField).toBeUndefined();
+    expect(migrated.sources[0]?.filterRules?.map((r) => `${r.field}:${r.op}:${r.param}`)).toEqual([
+      "Date:gte:start_date",
+      "Date:lte:end_date",
+      "Customer:is:customer",
+    ]);
+
+    const evalRes = evaluateStudioSpec(migrated, "Test", page, [page, ...rows], []);
+    expect(evalRes.sourcesById.s1.map((n) => n.title)).toEqual(["Overlap Start", "Timed End Day", "PTO"]);
+    expect(evalRes.sourcesById.s2.map((n) => n.title)).toEqual(["Overlap Start", "Timed End Day"]);
+
+    // 2. Starter blueprints emit unified filterRules (no legacy dateField/filterField)
+    const inv = buildReportBlueprint("invoice", page, [], [page, ...rows]);
+    expect(inv.spec.sources[0]?.dateField).toBeUndefined();
+    expect(inv.spec.sources[0]?.filterField).toBeUndefined();
+    expect(inv.spec.sources[0]?.filterRules?.some((r) => r.op === "gte" && r.param === "start_date")).toBe(true);
+    expect(inv.spec.sources[0]?.filterRules?.some((r) => r.op === "lte" && r.param === "end_date")).toBe(true);
+    expect(inv.spec.sources[0]?.filterRules?.some((r) => r.op === "is" && r.param === "customer")).toBe(true);
+
+    const ts = buildReportBlueprint("timesheet", page, [], [page, ...rows]);
+    expect(ts.spec.sources[0]?.dateField).toBeUndefined();
+    expect(ts.spec.sources[0]?.filterRules?.some((r) => r.op === "gte" && r.param === "start_date")).toBe(true);
+    expect(ts.spec.sources[0]?.filterRules?.some((r) => r.op === "lte" && r.param === "end_date")).toBe(true);
   });
 });

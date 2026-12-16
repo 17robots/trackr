@@ -131,31 +131,39 @@ export function buildQuickReportSpec(
 
     const ff = (opts.filterField || "").trim();
     const fv = (opts.filterValue || "").trim();
+    let nextRules = Array.isArray(primarySource.filterRules) ? [...primarySource.filterRules] : [];
+    // Clear legacy single-field properties so everything lives cleanly in filterRules.
+    primarySource.dateField = undefined;
+    primarySource.startDateParam = undefined;
+    primarySource.endDateParam = undefined;
+    primarySource.filterField = undefined;
+    primarySource.filterValue = undefined;
+    primarySource.filterParam = undefined;
+
     if (ff && fv) {
-      primarySource.filterField = ff;
-      primarySource.filterValue = fv;
-      primarySource.filterParam = undefined;
+      nextRules = nextRules.filter((r) => !(r.field === ff && r.op === "is"));
+      nextRules.push({ id: makeStudioId("rf"), field: ff, op: "is", value: fv });
     } else if (opts.templateId !== "invoice") {
-      primarySource.filterField = undefined;
-      primarySource.filterValue = undefined;
-      primarySource.filterParam = undefined;
+      nextRules = nextRules.filter((r) => r.param !== "customer");
     }
 
     if (opts.askDateRange && opts.dateField) {
-      primarySource.dateField = opts.dateField;
-      primarySource.startDateParam = "start_date";
-      primarySource.endDateParam = "end_date";
+      nextRules = nextRules.filter((r) => r.param !== "start_date" && r.param !== "end_date");
+      nextRules.push(
+        { id: makeStudioId("rf"), field: opts.dateField, op: "gte", param: "start_date" },
+        { id: makeStudioId("rf"), field: opts.dateField, op: "lte", param: "end_date" },
+      );
       if (!spec.params.some((p) => p.key === "start_date")) {
         spec.params.push(
-          { id: makeStudioId("p"), key: "start_date", label: "From", type: "date", defaultValue: "month_start" },
-          { id: makeStudioId("p"), key: "end_date", label: "To", type: "date", defaultValue: "month_end" },
+          { id: makeStudioId("p"), key: "start_date", label: "From", type: "date", defaultValue: "{{month_start}}" },
+          { id: makeStudioId("p"), key: "end_date", label: "To", type: "date", defaultValue: "{{today}}" },
         );
       }
     } else if (opts.askDateRange === false) {
-      primarySource.startDateParam = undefined;
-      primarySource.endDateParam = undefined;
+      nextRules = nextRules.filter((r) => r.param !== "start_date" && r.param !== "end_date");
       spec.params = spec.params.filter((p) => p.key !== "start_date" && p.key !== "end_date");
     }
+    primarySource.filterRules = nextRules.length > 0 ? nextRules : undefined;
   }
 
   const availFields = primarySource

@@ -246,3 +246,59 @@ export function resolveDefaultRuntimeParams(spec: ReportDocSpec): ReportRuntimeP
   }
   return out;
 }
+
+/**
+ * Converts legacy dedicated `dateField`/`startDateParam`/`endDateParam` and
+ * `filterField`/`filterParam`/`filterValue` properties on data sources into
+ * standard `filterRules` so the editor only has one unified filter model.
+ */
+export function normalizeReportSpecFilters(spec: ReportDocSpec): ReportDocSpec {
+  let changed = false;
+  const sources = spec.sources.map((src) => {
+    const df = src.dateField?.trim();
+    const ff = src.filterField?.trim();
+    if (!df && !ff) return src;
+    changed = true;
+    const migrated: ReportSourceFilterRule[] = [];
+    if (df) {
+      if (src.startDateParam?.trim()) {
+        migrated.push({
+          id: makeStudioId("rf"),
+          field: df,
+          op: "gte",
+          param: src.startDateParam.trim(),
+        });
+      }
+      if (src.endDateParam?.trim()) {
+        migrated.push({
+          id: makeStudioId("rf"),
+          field: df,
+          op: "lte",
+          param: src.endDateParam.trim(),
+        });
+      }
+    }
+    if (ff) {
+      const fp = src.filterParam?.trim();
+      migrated.push({
+        id: makeStudioId("rf"),
+        field: ff,
+        op: "is",
+        param: fp || undefined,
+        value: fp ? undefined : (src.filterValue ?? ""),
+      });
+    }
+    const existing = Array.isArray(src.filterRules) ? src.filterRules : [];
+    const nextRules = [...migrated, ...existing];
+    const clean: ReportDataSource = { ...src };
+    delete clean.dateField;
+    delete clean.startDateParam;
+    delete clean.endDateParam;
+    delete clean.filterField;
+    delete clean.filterParam;
+    delete clean.filterValue;
+    clean.filterRules = nextRules.length > 0 ? nextRules : undefined;
+    return clean;
+  });
+  return changed ? { ...spec, sources } : spec;
+}

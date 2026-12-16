@@ -278,10 +278,16 @@ function compareValues(op: string, l: FormulaVal, r: FormulaVal): boolean {
   if (Number.isFinite(ln) && Number.isFinite(rn)) {
     cmp = ln - rn;
   } else {
-    const lMs = parseDateTimeMs(l);
-    const rMs = parseDateTimeMs(r);
-    if (lMs !== null && rMs !== null) {
-      cmp = lMs - rMs;
+    const lRange = splitDateRangeRaw(l);
+    const rRange = splitDateRangeRaw(r);
+    const lTarget =
+      lRange && !rRange ? (op === ">" || op === ">=" ? lRange[1] : lRange[0]) : l;
+    const rTarget =
+      rRange && !lRange ? (op === "<" || op === "<=" ? rRange[1] : rRange[0]) : r;
+    const lc = parseDateComparable(lTarget);
+    const rc = parseDateComparable(rTarget);
+    if (lc && rc) {
+      cmp = lc.dateOnly || rc.dateOnly ? lc.dayMs - rc.dayMs : lc.ms - rc.ms;
     } else {
       const ls = String(l);
       const rs = String(r);
@@ -320,7 +326,7 @@ function parseIsoDayMs(raw: FormulaVal): number | null {
   return Number.isFinite(dt) ? dt : null;
 }
 
-function parseDateTimeMs(raw: FormulaVal): number | null {
+function parseDateComparable(raw: FormulaVal): { ms: number; dayMs: number; dateOnly: boolean } | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim();
   if (!s) return null;
@@ -328,7 +334,9 @@ function parseDateTimeMs(raw: FormulaVal): number | null {
     const clk = systemClock();
     const m = parseDateExpr(s, clk);
     if (m) {
-      return m.dateOnly ? m.day * 86400000 : (m.at + clk.offset(m.at)) * 1000;
+      const dayMs = m.day * 86400000;
+      const ms = m.dateOnly ? dayMs : (m.at + clk.offset(m.at)) * 1000;
+      return { ms, dayMs, dateOnly: m.dateOnly };
     }
   }
   const dtMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?/);
@@ -336,11 +344,18 @@ function parseDateTimeMs(raw: FormulaVal): number | null {
   const y = Number(dtMatch[1]);
   const mo = Number(dtMatch[2]) - 1;
   const d = Number(dtMatch[3]);
-  const hh = dtMatch[4] !== undefined ? Number(dtMatch[4]) : 0;
-  const mm = dtMatch[5] !== undefined ? Number(dtMatch[5]) : 0;
+  const dateOnly = dtMatch[4] === undefined;
+  const hh = dateOnly ? 0 : Number(dtMatch[4]);
+  const mm = dateOnly ? 0 : Number(dtMatch[5]);
   const ss = dtMatch[6] !== undefined ? Number(dtMatch[6]) : 0;
+  const dayMs = Date.UTC(y, mo, d);
   const ms = Date.UTC(y, mo, d, hh, mm, ss);
-  return Number.isFinite(ms) ? ms : null;
+  if (!Number.isFinite(ms) || !Number.isFinite(dayMs)) return null;
+  return { ms, dayMs, dateOnly };
+}
+
+function parseDateTimeMs(raw: FormulaVal): number | null {
+  return parseDateComparable(raw)?.ms ?? null;
 }
 
 function formatUtcIsoDay(ms: number): string {

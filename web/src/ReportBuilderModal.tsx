@@ -13,6 +13,7 @@ import {
   evaluateStudioSpec,
   firstUnusedName,
   makeStudioId,
+  normalizeReportSpecFilters,
   REPORT_FORMATS,
   resolveDefaultRuntimeParams,
   type ReportBlueprintId,
@@ -21,6 +22,7 @@ import {
   type ReportDocSpec,
   type ReportParamDef,
   type ReportRuntimeParams,
+  type ReportSourceFilterRule,
 } from "./reportStudio";
 import {
   attachPreviewIframeKeyBridge,
@@ -42,9 +44,9 @@ export { RunReportModal } from "./reportBuilder/RunReportModal";
 /** The Report Studio: a side-by-side report editor and live preview. */
 export function ReportStudioModal(props: StudioModalProps) {
   const starter = props.initial
-    ? { name: props.initial.name, spec: cloneSpec(props.initial.docSpec) }
+    ? { name: props.initial.name, spec: normalizeReportSpecFilters(cloneSpec(props.initial.docSpec)) }
     : props.initialDraft
-      ? { name: props.initialDraft.name, spec: cloneSpec(props.initialDraft.spec) }
+      ? { name: props.initialDraft.name, spec: normalizeReportSpecFilters(cloneSpec(props.initialDraft.spec)) }
       : buildReportBlueprint(
           props.initialBlueprint ?? "invoice",
           props.container,
@@ -533,6 +535,16 @@ export function ReportStudioModal(props: StudioModalProps) {
                   dateParams.find((p) => p.key !== startP.key);
                 for (const s of spec().sources) {
                   if (s.dateField?.trim()) continue;
+                  const usedInRules = (s.filterRules ?? []).some(
+                    (r) =>
+                      (r.param && (r.param === startP.key || (endP && r.param === endP.key))) ||
+                      /date|due/i.test(r.field),
+                  );
+                  const script = s.filterScript ?? "";
+                  const usedInScript =
+                    Boolean(script.trim()) &&
+                    (script.includes(startP.key) || (endP ? script.includes(endP.key) : false));
+                  if (usedInRules || usedInScript) continue;
                   const flds = discoverSourceFields(
                     s,
                     props.container,
@@ -557,7 +569,7 @@ export function ReportStudioModal(props: StudioModalProps) {
                   {(hint) => (
                     <div class="studio-date-bind-hint">
                       <span>
-                        Date range params aren't filtering <strong>{hint().source.name}</strong> yet.
+                        Date params aren't filtering <strong>{hint().source.name}</strong> yet.
                       </span>
                       <button
                         type="button"
@@ -565,16 +577,29 @@ export function ReportStudioModal(props: StudioModalProps) {
                         onClick={() =>
                           updateSpec((prev) => ({
                             ...prev,
-                            sources: prev.sources.map((s) =>
-                              s.id === hint().source.id
-                                ? {
-                                    ...s,
-                                    dateField: hint().field,
-                                    startDateParam: hint().startKey,
-                                    endDateParam: hint().endKey,
-                                  }
-                                : s,
-                            ),
+                            sources: prev.sources.map((s) => {
+                              if (s.id !== hint().source.id) return s;
+                              const added: ReportSourceFilterRule[] = [
+                                {
+                                  id: makeStudioId("rf"),
+                                  field: hint().field,
+                                  op: "gte",
+                                  param: hint().startKey,
+                                },
+                              ];
+                              if (hint().endKey) {
+                                added.push({
+                                  id: makeStudioId("rf"),
+                                  field: hint().field,
+                                  op: "lte",
+                                  param: hint().endKey,
+                                });
+                              }
+                              return {
+                                ...s,
+                                filterRules: [...(s.filterRules ?? []), ...added],
+                              };
+                            }),
                           }))
                         }
                       >

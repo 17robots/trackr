@@ -3,6 +3,7 @@
 export {
   firstUnusedName,
   makeStudioId,
+  normalizeReportSpecFilters,
   resolveDefaultRuntimeParams,
   type ReportCalcRow,
   type ReportDataSource,

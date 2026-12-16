@@ -267,10 +267,21 @@ function resolveReportSourceRows(
             cmp = an - en;
           } else {
             const clk = systemClock();
-            const ma = parseMoment(actualRaw, clk);
+            const span = parseDateRange(actualRaw);
+            const actualDateText =
+              span && span.end
+                ? rule.op === "gt" || rule.op === "gte"
+                  ? span.endTime
+                    ? `${span.end}T${span.endTime}`
+                    : span.end
+                  : span.startTime
+                    ? `${span.start}T${span.startTime}`
+                    : span.start
+                : actualRaw;
+            const ma = parseMoment(actualDateText, clk);
             const mb = parseDateExpr(expectedRaw, clk);
             if (ma && mb) {
-              cmp = ma.dateOnly && mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
+              cmp = ma.dateOnly || mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
             } else {
               cmp = actualRaw < expectedRaw ? -1 : actualRaw > expectedRaw ? 1 : 0;
             }
@@ -285,13 +296,25 @@ function resolveReportSourceRows(
     }
   }
 
-  // 3. Scriptable Filter (supports parameter interpolation {{param}} + full formulas.ts filter syntax!)
+  // 3. Scriptable Filter (supports bare param names, {{param}}, and full formulas.ts filter syntax!)
   if (src.filterScript?.trim()) {
     const compiled = compileSourceFilter(src, params);
     // A broken filter matches nothing rather than letting every row through.
     if (!compiled.ok) return { rows: [], error: `Filter script: ${compiled.error}` };
     if (!compiled.empty) {
-      rows = rows.filter((n) => compiled.test(n, fieldCtx));
+      const resolveField = (node: TrackrNode, name: string): FormulaVal => {
+        const rv = readNodeField(node, name, fieldCtx);
+        if (rv !== null) return rv;
+        if (Object.prototype.hasOwnProperty.call(params, name)) return params[name];
+        const low = name.toLowerCase();
+        const norm = low.replace(/[\s_-]+/g, "");
+        for (const [k, v] of Object.entries(params)) {
+          const kl = k.toLowerCase();
+          if (kl === low || kl.replace(/[\s_-]+/g, "") === norm) return v;
+        }
+        return null;
+      };
+      rows = rows.filter((n) => compiled.test(n, { ...fieldCtx, resolveField }));
     }
   }
 

@@ -12,6 +12,7 @@ import {
   makeStudioId,
   type ReportDataSource,
   type ReportDocSpec,
+  type ReportSourceFilterRule,
   type ReportTableColumn,
   type ReportValueFormat,
 } from "./spec";
@@ -57,13 +58,19 @@ export function buildReportBlueprint(
   const statusFld = pickMatchingField(fields, [/status/i, /stage/i, /state/i]);
 
   if (blueprint === "invoice") {
+    const invoiceRules: ReportSourceFilterRule[] = [];
+    if (dateFld) {
+      invoiceRules.push(
+        { id: makeStudioId("rf"), field: dateFld, op: "gte", param: "start_date" },
+        { id: makeStudioId("rf"), field: dateFld, op: "lte", param: "end_date" },
+      );
+    }
+    if (customerFld) {
+      invoiceRules.push({ id: makeStudioId("rf"), field: customerFld, op: "is", param: "customer" });
+    }
     const src: ReportDataSource = {
       ...baseSrc,
-      dateField: dateFld,
-      startDateParam: "start_date",
-      endDateParam: "end_date",
-      filterField: customerFld,
-      filterParam: customerFld ? "customer" : undefined,
+      filterRules: invoiceRules.length > 0 ? invoiceRules : undefined,
       sortField: dateFld || "title",
       sortDir: "asc",
     };
@@ -254,11 +261,15 @@ export function buildReportBlueprint(
   }
 
   if (blueprint === "timesheet") {
+    const timesheetRules: ReportSourceFilterRule[] = dateFld
+      ? [
+          { id: makeStudioId("rf"), field: dateFld, op: "gte", param: "start_date" },
+          { id: makeStudioId("rf"), field: dateFld, op: "lte", param: "end_date" },
+        ]
+      : [];
     const src: ReportDataSource = {
       ...baseSrc,
-      dateField: dateFld,
-      startDateParam: "start_date",
-      endDateParam: "end_date",
+      filterRules: timesheetRules.length > 0 ? timesheetRules : undefined,
       sortField: dateFld || "title",
       sortDir: "asc",
     };
