@@ -286,6 +286,132 @@
    "match": true
   },
   {
+   "name": "gt: ISO dates compare as dates",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-05"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "gt",
+     "value": "2026-03-31"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "gt: equal dates are not greater",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-03-31"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "gt",
+     "value": "2026-03-31"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "gt: relative date expression today",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "gt",
+     "value": "today"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "lt: relative date expression today + 7 days",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Due": "2026-04-05"
+    }
+   },
+   "filters": [
+    {
+     "field": "Due",
+     "op": "lt",
+     "value": "today + 7 days"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "gt: datetimes compare by time of day",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "When": "2026-03-31T14:30"
+    }
+   },
+   "filters": [
+    {
+     "field": "When",
+     "op": "gt",
+     "value": "2026-03-31T09:00"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "lt: date range uses its start date",
+   "clock": "utc",
+   "item": {
+    "id": 7,
+    "title": "Row",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Trip": "2026-03-20 -> 2026-03-25"
+    }
+   },
+   "filters": [
+    {
+     "field": "Trip",
+     "op": "lt",
+     "value": "today"
+    }
+   ],
+   "match": true
+  },
+  {
    "name": "gt: a blank field never compares",
    "clock": "utc",
    "item": {

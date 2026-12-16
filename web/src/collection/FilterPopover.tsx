@@ -22,6 +22,14 @@ export function FilterPopover(props: FilterPopoverProps) {
   );
   const [draftOp, setDraftOp] = createSignal<BaseFilter["op"]>("contains");
   const [draftVal, setDraftVal] = createSignal("");
+  const isDraftDateField = () => {
+    const f = draftField();
+    if (/date|due|deadline|updated_at|created_at/i.test(f)) return true;
+    return props.nodes.slice(0, 20).some((n) => {
+      const v = n.props?.[f];
+      return typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v.trim());
+    });
+  };
   const [filterScriptDraft, setFilterScriptDraft] = createSignal<string | null>(null);
   let filterScriptEl: HTMLTextAreaElement | undefined;
   let filterScriptTimer: number | undefined;
@@ -216,8 +224,20 @@ export function FilterPopover(props: FilterPopoverProps) {
                   autofocus
                   value={draftVal()}
                   onInput={(e) => setDraftVal(e.currentTarget.value)}
-                  placeholder="value..."
+                  placeholder={isDraftDateField() ? "YYYY-MM-DD or today" : "value..."}
                 />
+                <Show when={isDraftDateField()}>
+                  <input
+                    type="date"
+                    class="input compact filter-date-pick"
+                    title="Pick a date"
+                    aria-label="Pick a date"
+                    value={/^\d{4}-\d{2}-\d{2}$/.test(draftVal().trim()) ? draftVal().trim() : ""}
+                    onChange={(e) => {
+                      if (e.currentTarget.value) setDraftVal(e.currentTarget.value);
+                    }}
+                  />
+                </Show>
               </Show>
               <button type="submit" class="btn primary compact">
                 Add

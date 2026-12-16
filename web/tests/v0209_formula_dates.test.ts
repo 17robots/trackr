@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { evaluateExpr, formatFieldRef, readNodeField, type ExprEnv } from "../src/formulas";
+import { evaluateExpr, filtersToScript, formatFieldRef, readNodeField, type ExprEnv } from "../src/formulas";
 import {
   formatDateRangeDisplay,
   formatDateRangeValue,
@@ -166,5 +166,89 @@ describe("v0.20.9 formula date math & multi-word field references", () => {
     };
     const res = evaluateStudioSpec(spec, "Test", page, [page, ...rows], []);
     expect(res.sourcesById.s1.map((n) => n.title)).toEqual(["Deep Work"]);
+  });
+
+  it("supports >, <, >=, <= on date & datetime properties in formulas, filter scripts, and Report Studio visual rules", () => {
+    const node = mkNode({
+      Date: "2026-12-18",
+      Shift: "2026-12-15T14:30",
+      Span: "2026-12-20 -> 2026-12-25",
+    });
+    const env = envFor(node);
+
+    expect(evaluateExpr('Date > "2026-12-15"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('Date < "2026-12-15"', env)).toEqual({ ok: true, value: false });
+    expect(evaluateExpr('Date >= "2026-12-18"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('Date <= "2026-12-18"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('Shift > "2026-12-15T09:00"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('Shift < "2026-12-15T09:00"', env)).toEqual({ ok: true, value: false });
+    expect(evaluateExpr('Span > "2026-12-18"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('Date > "today - 3650 days"', env)).toEqual({ ok: true, value: true });
+    expect(evaluateExpr('Date < "today + 3650 days"', env)).toEqual({ ok: true, value: true });
+
+    expect(
+      filtersToScript([
+        { id: "f1", field: "Date", op: "gt", value: "today" },
+        { id: "f2", field: "Date", op: "before", value: "2026-12-31" },
+      ]),
+    ).toBe('Date > today() && Date < "2026-12-31"');
+
+    // Report Studio visual filterRules with gt / gte / lt / lte on date fields and date params
+    const page: TrackrNode = {
+      id: 1,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "Schedule",
+      body_md: "",
+      view_mode: "text",
+      models: [],
+      props: {},
+      updated_at: "2026-12-15T12:00:00Z",
+    };
+    const rows: TrackrNode[] = [
+      { ...page, id: 10, parent_id: 1, title: "Early", props: { Date: "2026-12-01" } },
+      { ...page, id: 11, parent_id: 1, title: "Start Edge", props: { Date: "2026-12-10" } },
+      { ...page, id: 12, parent_id: 1, title: "Mid", props: { Date: "2026-12-15T14:00" } },
+      { ...page, id: 13, parent_id: 1, title: "End Edge", props: { Date: "2026-12-20" } },
+      { ...page, id: 14, parent_id: 1, title: "Late", props: { Date: "2026-12-28" } },
+    ];
+    const spec: ReportDocSpec = {
+      version: 2,
+      params: [{ id: "p1", key: "cutoff", label: "Cutoff", type: "date", defaultValue: "2026-12-10" }],
+      sources: [
+        {
+          id: "s1",
+          name: "events",
+          filterRules: [
+            { id: "r1", field: "Date", op: "gte", param: "cutoff" },
+            { id: "r2", field: "Date", op: "lt", value: "2026-12-20" },
+          ],
+        },
+        {
+          id: "s2",
+          name: "after_cutoff",
+          filterRules: [
+            { id: "r3", field: "Date", op: "gt", param: "cutoff" },
+            { id: "r4", field: "Date", op: "lte", value: "2026-12-20" },
+          ],
+        },
+      ],
+      blocks: [],
+      style: {
+        pageSize: "letter",
+        orientation: "portrait",
+        margins: "normal",
+        theme: "clean",
+        fontFamily: "sans",
+        fontSize: 10,
+        accentColor: "#2563eb",
+        currencySymbol: "$",
+        showPageNumbers: true,
+      },
+    };
+    const res2 = evaluateStudioSpec(spec, "Test", page, [page, ...rows], []);
+    expect(res2.sourcesById.s1.map((n) => n.title)).toEqual(["Start Edge", "Mid"]);
+    expect(res2.sourcesById.s2.map((n) => n.title)).toEqual(["Mid", "End Edge"]);
   });
 });

@@ -1226,6 +1226,25 @@ pre.blueprint {
   padding-top: 2px;
 }
 
+.filter-date-pick {
+  width: 30px;
+  min-width: 30px;
+  padding: 0 !important;
+  flex-shrink: 0;
+  cursor: pointer;
+  color: transparent;
+  text-align: center;
+}
+
+.filter-date-pick::-webkit-datetime-edit {
+  display: none;
+}
+
+.filter-date-pick::-webkit-calendar-picker-indicator {
+  margin: 0 auto;
+  cursor: pointer;
+}
+
 .studio-live-val {
   font-family: var(--mono);
   font-size: 11px;

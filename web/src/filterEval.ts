@@ -351,7 +351,18 @@ export function rowHolds(raw: string, row: FilterRowLike, clock: FilterClock, ch
     const bl = row.value.trim().toLowerCase();
     const a = numberOf(al);
     const b = numberOf(bl);
-    const cmp = a !== null && b !== null ? a - b : al < bl ? -1 : al > bl ? 1 : 0;
+    if (a !== null && b !== null) {
+      const cmp = a - b;
+      return op === "gt" ? cmp > 0 : cmp < 0;
+    }
+    // Date / datetime / relative date expressions ("2026-12-15", "today", "today + 7 days")
+    const ma = parseMoment(raw, clock);
+    const mb = parseDateExpr(row.value, clock);
+    if (ma && mb) {
+      const cmp = ma.dateOnly && mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
+      return op === "gt" ? cmp > 0 : cmp < 0;
+    }
+    const cmp = al < bl ? -1 : al > bl ? 1 : 0;
     return op === "gt" ? cmp > 0 : cmp < 0;
   }
   // An op this version does not know never matches.

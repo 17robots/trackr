@@ -22,7 +22,9 @@ export type ReportSourceFilterOp =
   | "contains"
   | "not_contains"
   | "gt"
+  | "gte"
   | "lt"
+  | "lte"
   | "is_empty"
   | "is_not_empty";
 

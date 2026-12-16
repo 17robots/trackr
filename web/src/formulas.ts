@@ -21,6 +21,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { todayIso } from "./dates";
+import { parseDateExpr, systemClock } from "./filterEval";
 
 export interface ComputedResult {
   display: string;
@@ -277,9 +278,15 @@ function compareValues(op: string, l: FormulaVal, r: FormulaVal): boolean {
   if (Number.isFinite(ln) && Number.isFinite(rn)) {
     cmp = ln - rn;
   } else {
-    const ls = String(l);
-    const rs = String(r);
-    cmp = ls < rs ? -1 : ls > rs ? 1 : 0;
+    const lMs = parseDateTimeMs(l);
+    const rMs = parseDateTimeMs(r);
+    if (lMs !== null && rMs !== null) {
+      cmp = lMs - rMs;
+    } else {
+      const ls = String(l);
+      const rs = String(r);
+      cmp = ls < rs ? -1 : ls > rs ? 1 : 0;
+    }
   }
   if (op === ">") return cmp > 0;
   if (op === ">=") return cmp >= 0;
@@ -317,6 +324,13 @@ function parseDateTimeMs(raw: FormulaVal): number | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim();
   if (!s) return null;
+  if (/^(today|now)(?:$|\s|[+-])/i.test(s)) {
+    const clk = systemClock();
+    const m = parseDateExpr(s, clk);
+    if (m) {
+      return m.dateOnly ? m.day * 86400000 : (m.at + clk.offset(m.at)) * 1000;
+    }
+  }
   const dtMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?/);
   if (!dtMatch) return null;
   const y = Number(dtMatch[1]);
@@ -1325,16 +1339,18 @@ export function filtersToScript(filters: BaseFilter[]): string {
     const qVal = JSON.stringify(f.value ?? "");
     const numVal = Number(f.value);
     const isNum = f.value.trim() !== "" && Number.isFinite(numVal);
+    const isTodayLit = f.value.trim().toLowerCase() === "today";
+    const cmpRhs = isNum ? numVal : isTodayLit ? "today()" : qVal;
     if (f.op === "is_empty") parts.push(`empty(${ref})`);
     else if (f.op === "is_not_empty") parts.push(`filled(${ref})`);
     else if (f.op === "is_today") parts.push(`is_today(${ref})`);
     else if (f.op === "is_overdue") parts.push(`is_overdue(${ref})`);
     else if (f.op === "this_week") parts.push(`this_week(${ref})`);
-    else if (f.op === "is") parts.push(`${ref} == ${isNum ? numVal : qVal}`);
-    else if (f.op === "is_not") parts.push(`${ref} != ${isNum ? numVal : qVal}`);
+    else if (f.op === "is") parts.push(`${ref} == ${cmpRhs}`);
+    else if (f.op === "is_not") parts.push(`${ref} != ${cmpRhs}`);
     else if (f.op === "contains") parts.push(`contains(${ref}, ${qVal})`);
-    else if (f.op === "gt") parts.push(`${ref} > ${isNum ? numVal : qVal}`);
-    else if (f.op === "lt") parts.push(`${ref} < ${isNum ? numVal : qVal}`);
+    else if (f.op === "gt" || f.op === "after") parts.push(`${ref} > ${cmpRhs}`);
+    else if (f.op === "lt" || f.op === "before") parts.push(`${ref} < ${cmpRhs}`);
   }
   return parts.join(" && ");
 }

@@ -25,6 +25,7 @@ import {
   type FormulaVal,
 } from "../formulas";
 import { isoDayPrefix, monthStartIso, todayIso } from "../dates";
+import { parseDateExpr, parseMoment, systemClock } from "../filterEval";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { listsInUntaggedCollection } from "../pageView";
 import {
@@ -257,14 +258,27 @@ function resolveReportSourceRows(
         if (rule.op === "is_not") return actualLow !== expectedLow;
         if (rule.op === "contains") return actualLow.includes(expectedLow);
         if (rule.op === "not_contains") return !actualLow.includes(expectedLow);
-        if (rule.op === "gt" || rule.op === "lt") {
+        if (rule.op === "gt" || rule.op === "gte" || rule.op === "lt" || rule.op === "lte") {
           if (!actualRaw) return false;
           const an = toNumber(actualRaw);
           const en = toNumber(expectedRaw);
+          let cmp: number;
           if (Number.isFinite(an) && Number.isFinite(en)) {
-            return rule.op === "gt" ? an > en : an < en;
+            cmp = an - en;
+          } else {
+            const clk = systemClock();
+            const ma = parseMoment(actualRaw, clk);
+            const mb = parseDateExpr(expectedRaw, clk);
+            if (ma && mb) {
+              cmp = ma.dateOnly && mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
+            } else {
+              cmp = actualRaw < expectedRaw ? -1 : actualRaw > expectedRaw ? 1 : 0;
+            }
           }
-          return rule.op === "gt" ? actualRaw > expectedRaw : actualRaw < expectedRaw;
+          if (rule.op === "gt") return cmp > 0;
+          if (rule.op === "gte") return cmp >= 0;
+          if (rule.op === "lt") return cmp < 0;
+          return cmp <= 0;
         }
         return true;
       });

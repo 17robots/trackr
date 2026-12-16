@@ -511,8 +511,20 @@ pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, cl
     b_low := strings.ascii_lower(arena, strings.trim(row.value))
     a := number_of(a_low)
     b := number_of(b_low)
-    cmp: f64 = strings.compare(a_low, b_low)
-    if a.ok && b.ok { cmp = a.v - b.v }
+    if a.ok && b.ok {
+      cmp := a.v - b.v
+      if op == "gt" { return cmp > 0 }
+      return cmp < 0
+    }
+    // Date / datetime / relative date expressions ("2026-12-15", "today", "today + 7 days")
+    ma := parse_moment(raw, clock)
+    mb := parse_date_expr(row.value, clock)
+    if ma.valid && mb.valid {
+      c := compare_moments(ma, mb)
+      if op == "gt" { return c > 0 }
+      return c < 0
+    }
+    cmp := strings.compare(a_low, b_low)
     if op == "gt" { return cmp > 0 }
     return cmp < 0
   }

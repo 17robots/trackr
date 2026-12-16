@@ -16,7 +16,9 @@ const FILTER_OP_OPTIONS: { op: ReportSourceFilterOp; label: string; needsVal: bo
   { op: "contains", label: "contains", needsVal: true },
   { op: "not_contains", label: "doesn't contain", needsVal: true },
   { op: "gt", label: ">", needsVal: true },
+  { op: "gte", label: "≥", needsVal: true },
   { op: "lt", label: "<", needsVal: true },
+  { op: "lte", label: "≤", needsVal: true },
   { op: "is_empty", label: "is empty", needsVal: false },
   { op: "is_not_empty", label: "is not empty", needsVal: false },
 ];
@@ -399,15 +401,39 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                               <Show
                                 when={usingParam()}
                                 fallback={
-                                  <input
-                                    class="input compact"
-                                    style="flex: 1; min-width: 0"
-                                    value={rule().value ?? ""}
-                                    placeholder='Value (e.g. PTO)...'
-                                    onInput={(e) =>
-                                      patchRule(rule().id, { value: e.currentTarget.value })
-                                    }
-                                  />
+                                  <>
+                                    <input
+                                      class="input compact"
+                                      style="flex: 1; min-width: 0"
+                                      value={rule().value ?? ""}
+                                      placeholder={
+                                        /date|due|deadline|updated_at|created_at/i.test(rule().field)
+                                          ? "YYYY-MM-DD or today"
+                                          : "Value (e.g. PTO)..."
+                                      }
+                                      onInput={(e) =>
+                                        patchRule(rule().id, { value: e.currentTarget.value })
+                                      }
+                                    />
+                                    <Show when={/date|due|deadline|updated_at|created_at/i.test(rule().field)}>
+                                      <input
+                                        type="date"
+                                        class="input compact filter-date-pick"
+                                        title="Pick a date"
+                                        aria-label="Pick a date"
+                                        value={
+                                          /^\d{4}-\d{2}-\d{2}$/.test((rule().value ?? "").trim())
+                                            ? (rule().value ?? "").trim()
+                                            : ""
+                                        }
+                                        onChange={(e) => {
+                                          if (e.currentTarget.value) {
+                                            patchRule(rule().id, { value: e.currentTarget.value });
+                                          }
+                                        }}
+                                      />
+                                    </Show>
+                                  </>
                                 }
                               >
                                 <select
