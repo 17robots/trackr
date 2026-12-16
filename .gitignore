@@ -11,6 +11,7 @@ build/
 web/node_modules/
 web/dist/
 server/ui_bundle.bin
+core/report_renderer.mjs
 .DS_Store
 .desk/
 *.db

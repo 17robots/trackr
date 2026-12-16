@@ -11,7 +11,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { renderReportInput, reportFilename, type ReportRenderInput, type ReportRenderOutput } from "../src/reportRender";
 
 const PrintTimeoutMs = 45_000;
@@ -132,4 +133,8 @@ function main(): number {
   return out.ok ? 0 : 1;
 }
 
-if (import.meta.main) process.exitCode = main();
+const isMain =
+  typeof import.meta.main === "boolean"
+    ? import.meta.main
+    : Boolean(process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]));
+if (isMain) process.exitCode = main();

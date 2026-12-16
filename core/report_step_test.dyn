@@ -265,4 +265,13 @@ fn test_report_step_renders_with_bun() {
   run := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
   testing.expect(run.status == "ok", strings.format(arena, "real render ok: {}", run.steps_json))
   testing.expect(strings.contains(run.summary, "Hours since 2026-02-01") && strings.contains(run.summary, "March task") && !strings.contains(run.summary, "January task"), strings.format(arena, "param reached the report: {}", run.summary))
+
+  // Also verify the embedded standalone bundle renders identically without web/scripts/render-report.ts on disk.
+  if EmbeddedReportRenderer.len > 0 {
+    report_force_embedded = true
+    defer report_force_embedded = false
+    run_emb := run_steps(arena, &fx, &lock, strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
+    testing.expect(run_emb.status == "ok", strings.format(arena, "embedded render ok: {}", run_emb.steps_json))
+    testing.expect(strings.contains(run_emb.summary, "Hours since 2026-02-01") && strings.contains(run_emb.summary, "March task") && !strings.contains(run_emb.summary, "January task"), strings.format(arena, "embedded bundle reached the report: {}", run_emb.summary))
+  }
 }

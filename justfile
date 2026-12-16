@@ -10,7 +10,7 @@ check: ensure-ui-bundle
     {{dyn}} check .
 
 # Run Dyn unit tests
-test:
+test: ensure-ui-bundle
     {{dyn}} test core
 
 # Build the trackr binary (atomic swap so a running server isn't disrupted)

@@ -44,6 +44,9 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
 pub const ReportScript: str = "web/scripts/render-report.ts"
+// Standalone ESM bundle of web/scripts/render-report.ts packed by web/scripts/pack-ui.ts,
+// so installed trackr / trackr-desktop binaries render reports from any working directory.
+const EmbeddedReportRenderer: str = #load("report_renderer.mjs")
 pub const ReportTimeout: i64 = 60 * time.Second
 // Attachments are served up to 16 MiB; the JSON around the content can double it.
 pub const ReportFileLimit: usize = 16 * mem.MiB
@@ -53,6 +56,8 @@ pub const ReportTextLimit: usize = 64 * mem.KiB
 
 // Tests point this at a stand-in program; empty means look bun up.
 report_bun_path: str
+// Tests flip this to exercise the embedded bundle even inside a repo checkout.
+report_force_embedded: bool
 
 // The file a generate_report step stored, for {{steps.N.file_url}} and the run log.
 pub struct FileView {
@@ -71,6 +76,10 @@ struct BunLookup {
 }
 
 fn find_bun(arena: *mem.Arena) BunLookup {
+  return find_js_runtime(arena, false)
+}
+
+fn find_js_runtime(arena: *mem.Arena, allow_node: bool) BunLookup {
   if report_bun_path.len > 0 {
     if fs.is_executable(report_bun_path) { return BunLookup{ path: report_bun_path } }
     return BunLookup{ problem: strings.format(arena, "bun was not found at {}", report_bun_path) }
@@ -84,8 +93,28 @@ fn find_bun(arena: *mem.Arena) BunLookup {
   if found.len > 0 { return BunLookup{ path: found } }
   home := process.environment_or(arena, "HOME", "")
   if home.len > 0 {
-    mise := strings.format(arena, "{}/.local/share/mise/installs/bun/latest/bin/bun", home)
-    if fs.is_executable(mise) { return BunLookup{ path: mise } }
+    bun_paths: [3]str = [
+      strings.format(arena, "{}/.local/share/mise/installs/bun/latest/bin/bun", home),
+      strings.format(arena, "{}/.bun/bin/bun", home),
+      strings.format(arena, "{}/.local/share/mise/shims/bun", home),
+    ]
+    for p in bun_paths {
+      if fs.is_executable(p) { return BunLookup{ path: p } }
+    }
+  }
+  if allow_node {
+    found_node: str = process.find_executable(arena, "node") catch ""
+    if found_node.len > 0 { return BunLookup{ path: found_node } }
+    if home.len > 0 {
+      node_paths: [2]str = [
+        strings.format(arena, "{}/.local/share/mise/installs/node/latest/bin/node", home),
+        strings.format(arena, "{}/.local/share/mise/shims/node", home),
+      ]
+      for p in node_paths {
+        if fs.is_executable(p) { return BunLookup{ path: p } }
+      }
+    }
+    return BunLookup{ problem: "bun or node was not found (set TRACKR_BUN, or put bun or node on the server's PATH)" }
   }
   return BunLookup{ problem: "bun was not found (set TRACKR_BUN, or put bun on the server's PATH)" }
 }
@@ -111,11 +140,11 @@ fn temp_dir(arena: *mem.Arena) str {
 }
 
 // Writes data to a new private temp file and returns its path, or "".
-fn write_temp_input(arena: *mem.Arena, data: str) str {
+fn write_temp_file(arena: *mem.Arena, prefix: str, ext: str, data: str) str {
   dir := temp_dir(arena)
   now := time.realtime_now()
   for attempt in 0..8 {
-    path := strings.format(arena, "{}/trackr-report-{}-{}-{}-{}.json", dir, process.process_id(), now.seconds, now.nanoseconds, attempt)
+    path := strings.format(arena, "{}/{}-{}-{}-{}-{}.{}", dir, prefix, process.process_id(), now.seconds, now.nanoseconds, attempt, ext)
     file := fs.create_private(path) catch { continue }
     ok := true
     fs.write(&file, data) catch { ok = false }
@@ -125,6 +154,10 @@ fn write_temp_input(arena: *mem.Arena, data: str) str {
     return ""
   }
   return ""
+}
+
+fn write_temp_input(arena: *mem.Arena, data: str) str {
+  return write_temp_file(arena, "trackr-report", "json", data)
 }
 
 // The renderer's input: the report to render, the param values, every node
@@ -236,17 +269,28 @@ fn last_error_line(text: str) str {
 // Runs the renderer on input (already JSON). Never fails: problems come back
 // as ok false with a message for the run log.
 pub fn run_report_renderer(arena: *mem.Arena, input: str) RenderedReport {
-  bun := find_bun(arena)
+  has_disk_script := !report_force_embedded && fs.exists(ReportScript)
+  use_embedded := !has_disk_script && EmbeddedReportRenderer.len > 0
+  bun := find_js_runtime(arena, use_embedded)
   if bun.path.len == 0 { return render_failed(bun.problem) }
-  if !fs.exists(ReportScript) {
+  script_path: str = ReportScript
+  temp_script: str = ""
+  if use_embedded {
+    temp_script = write_temp_file(arena, "trackr-renderer", "mjs", EmbeddedReportRenderer)
+    if temp_script.len == 0 { return render_failed("could not write the embedded report renderer") }
+    script_path = temp_script
+  } else if !has_disk_script {
     return render_failed(strings.format(arena, "the report renderer ({}) is missing: run the server from the Trackr folder", ReportScript))
+  }
+  defer {
+    if temp_script.len > 0 { _ = fs.remove(temp_script) catch {} }
   }
   path := write_temp_input(arena, input)
   if path.len == 0 { return render_failed("could not write the report's input file") }
   defer {
     _ = fs.remove(path) catch {}
   }
-  args: [3]str = [bun.path, ReportScript, path]
+  args: [3]str = [bun.path, script_path, path]
   captured := process.capture_text(arena, bun.path, args[..], process.Options{
     environment: child_environment(arena),
   }, process.CaptureOptions{
