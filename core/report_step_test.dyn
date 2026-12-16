@@ -136,6 +136,23 @@ fn test_report_step_fills_params_and_stores_the_file() {
     testing.expect((json.get<str>(file, "url") catch "") == url && (json.get<str>(file, "filename") catch "") == "hours.md", "run log links the file")
     testing.expect(run.summary == strings.format(arena, "hours.md|# Hours\n\n| Task |\n|{}", url), strings.format(arena, "later steps see the file: {}", run.summary))
   }
+
+  // When step.filename is blank, __trackr_filename from the run prompt sets the filename;
+  // when step.filename is already set, the preset filename wins.
+  prompt_steps := strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report)
+  prompt_run := run_steps(arena, &fx, &lock, prompt_steps, "{\"__trackr_filename\": \"December Report\"}", 0)
+  testing.expect(prompt_run.status == "ok", strings.format(arena, "prompt filename run ok: {}", prompt_run.steps_json))
+  prompt_sent := fs.read_text_bounded(arena, strings.format(arena, "{}/input.json", dir), 16 * mem.MiB) catch ""
+  prompt_doc := json.parse(arena, prompt_sent) catch &json.Nil
+  testing.expect((json.get<str>(prompt_doc, "filename") catch "") == "December Report", "prompt filename reaches renderer when step has none")
+
+  preset_steps := strings.format(arena, "[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\", \"filename\": \"fixed-name\"}}]", fx.report)
+  preset_run := run_steps(arena, &fx, &lock, preset_steps, "{\"__trackr_filename\": \"Ignored Name\"}", 0)
+  testing.expect(preset_run.status == "ok", "preset filename run ok")
+  preset_sent := fs.read_text_bounded(arena, strings.format(arena, "{}/input.json", dir), 16 * mem.MiB) catch ""
+  preset_doc := json.parse(arena, preset_sent) catch &json.Nil
+  testing.expect((json.get<str>(preset_doc, "filename") catch "") == "fixed-name", "preset filename is not overwritten by prompt filename")
+
   _ = fs.remove_tree_in(arena, dir) catch {}
 }
 

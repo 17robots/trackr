@@ -1,6 +1,13 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { AutomationRun } from "./api";
-import { needsToken, RUN_TOKEN_KEY, type Automation } from "./automations/model";
+import {
+  needsReportFilename,
+  needsToken,
+  RUN_FILENAME_KEY,
+  RUN_TOKEN_KEY,
+  type Automation,
+  type ReportOption,
+} from "./automations/model";
 import { InputField, inputDefaults, missingRequired, TokenField } from "./automations/fields";
 
 export type { ReportOption } from "./automations/model";
@@ -11,13 +18,22 @@ export { AutomationsPage, PageAutomations, type AutomationsPageProps } from "./a
 
 export function RunAutomationModal(props: {
   automation: Automation;
+  reports?: ReportOption[];
   onClose: () => void;
   onRun: (inputs: Record<string, string>) => Promise<unknown>;
 }) {
   const [vals, setVals] = createSignal<Record<string, string>>(inputDefaults(props.automation));
   const [token, setToken] = createSignal("");
+  const [filename, setFilename] = createSignal("");
   const [running, setRunning] = createSignal(false);
   const [error, setError] = createSignal("");
+
+  const askFilename = () => needsReportFilename(props.automation);
+  const defaultReportLabel = () => {
+    const step = props.automation.steps.find((s) => s.kind === "generate_report" && !(s.filename ?? "").trim());
+    if (!step?.reportId || !props.reports) return "";
+    return props.reports.find((r) => r.id === step.reportId)?.name ?? "";
+  };
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -32,7 +48,10 @@ export function RunAutomationModal(props: {
     }
     setRunning(true);
     try {
-      await props.onRun(needsToken(props.automation) ? { ...vals(), [RUN_TOKEN_KEY]: token().trim() } : vals());
+      const payload: Record<string, string> = { ...vals() };
+      if (needsToken(props.automation)) payload[RUN_TOKEN_KEY] = token().trim();
+      if (askFilename() && filename().trim()) payload[RUN_FILENAME_KEY] = filename().trim();
+      await props.onRun(payload);
       props.onClose();
     } finally {
       setRunning(false);
@@ -60,6 +79,25 @@ export function RunAutomationModal(props: {
             <InputField input={inp} autofocus={idx() === 0} value={vals()[inp.id] ?? ""} onInput={(v) => setVals((prev) => ({ ...prev, [inp.id]: v }))} />
           )}
         </For>
+        <Show when={askFilename()}>
+          <label class="field">
+            <span>
+              Filename <span class="muted">(optional)</span>
+            </span>
+            <input
+              class="input"
+              type="text"
+              autofocus={props.automation.inputs.length === 0}
+              value={filename()}
+              placeholder={
+                defaultReportLabel()
+                  ? `Default: ${defaultReportLabel()}`
+                  : "Leave blank to use the report's name"
+              }
+              onInput={(e) => setFilename(e.currentTarget.value)}
+            />
+          </label>
+        </Show>
         <Show when={needsToken(props.automation)}>
           <TokenField secret={props.automation.trigger.secret ?? ""} value={token()} onInput={setToken} />
         </Show>

@@ -426,9 +426,19 @@ export function needsToken(a: Pick<AutomationDraft, "trigger">): boolean {
   return (a.trigger.kind === "form" || a.trigger.kind === "webhook") && Boolean(a.trigger.secret);
 }
 
+/** Whether a manual run has a generate_report step whose filename wasn't already set in the automation. */
+export function needsReportFilename(a: Pick<AutomationDraft, "trigger" | "steps">): boolean {
+  if (a.trigger.kind !== "manual" && a.trigger.kind !== "form" && a.trigger.kind !== "webhook") return false;
+  return a.steps.some((s) => s.kind === "generate_report" && !(s.filename ?? "").trim());
+}
+
 /** Whether a run asks for inputs first (manual and form runs from the app). */
 export function needsInputs(a: Automation): boolean {
-  return needsToken(a) || (a.inputs.length > 0 && (a.trigger.kind === "manual" || a.trigger.kind === "form" || a.trigger.kind === "webhook"));
+  return (
+    needsToken(a) ||
+    needsReportFilename(a) ||
+    (a.inputs.length > 0 && (a.trigger.kind === "manual" || a.trigger.kind === "form" || a.trigger.kind === "webhook"))
+  );
 }
 
 /** Whether an automation can be started by hand (item triggers need an item event). */
@@ -446,6 +456,9 @@ export function itemTrigger(kind: TriggerKind): boolean {
  * key; run() sends it as the token, never as an input.
  */
 export const RUN_TOKEN_KEY = "__trackr_token";
+
+/** Optional filename typed in the run prompt when a generate_report step has no preset filename. */
+export const RUN_FILENAME_KEY = "__trackr_filename";
 
 /**
  * Options whose label contains every word of the query (any order, any case), best first:

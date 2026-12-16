@@ -104,7 +104,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   }
 
   /** Downloads the files a run made (generate_report steps); fetched first so it works across origins. */
-  async function downloadRunFiles(result: AutomationRun) {
+  async function downloadRunFiles(result: AutomationRun): Promise<string[]> {
+    const downloaded: string[] = [];
     for (const st of result.steps) {
       if (!st.file) continue;
       try {
@@ -112,10 +113,12 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const [{ downloadFile }, bytes] = await Promise.all([import("../exporting"), res.arrayBuffer()]);
         downloadFile(st.file.filename, new Uint8Array(bytes), st.file.mime || "application/octet-stream");
+        downloaded.push(st.file.filename);
       } catch (e) {
         showToast(`Could not download ${st.file.filename}: ${errorText(e)}`);
       }
     }
+    return downloaded;
   }
 
   /**
@@ -133,8 +136,20 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       const result = await client().runAutomation(ws.id, a.id, { inputs: values, item_id: itemId, ...(token ? { token } : {}) });
       ownRunIds.add(result.id);
       setRuns((prev) => [result, ...prev.filter((r) => r.id !== result.id)].slice(0, 200));
-      showToast(result.status === "ok" ? result.summary || `Ran “${a.name}”` : `“${a.name}” failed: ${result.summary}`);
-      void downloadRunFiles(result);
+      const hasFiles = result.status === "ok" && result.steps.some((st) => Boolean(st.file));
+      if (hasFiles) {
+        const downloaded = await downloadRunFiles(result);
+        if (downloaded.length > 0) {
+          const noteMatch = result.summary?.match(/made the print-ready HTML page instead of a PDF:[^)]+/i);
+          showToast(
+            noteMatch
+              ? `Downloaded ${downloaded.join(", ")} (${noteMatch[0]})`
+              : `Downloaded ${downloaded.join(", ")} · also in Automations → History`,
+          );
+        }
+      } else {
+        showToast(result.status === "ok" ? result.summary || `Ran “${a.name}”` : `“${a.name}” failed: ${result.summary}`);
+      }
       afterRun();
       return result;
     } catch (e) {

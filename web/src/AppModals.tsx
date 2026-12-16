@@ -634,6 +634,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <Loading fallback={null}>
             <RunAutomationModal
               automation={auto()}
+              reports={automationReports()}
               onClose={() => setRunAutoPrompt(null)}
               onRun={(inputs) => autoActions.run(auto(), inputs)}
             />

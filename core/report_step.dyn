@@ -383,6 +383,14 @@ fn step_generate_report(r: *Runner, step: *const json.Value) {
   json.object_end(&pw)
   param_values := json.parse_borrowed(r.arena, json.finish(&pw) catch "{}") catch &json.Nil
   filename := strings.trim(render_template(r.arena, filename_tpl, &r.scope, false))
+  if filename.len == 0 && json.is_object(r.req.inputs) {
+    input_name := strings.trim(json.get<str>(r.req.inputs, "__trackr_filename") catch "")
+    if has_secret_ref(input_name) {
+      log_step(r, "generate_report", false, "The filename can't use {{secret...}}: report files may be shared")
+      return
+    }
+    filename = input_name
+  }
 
   save_to := json.get<str>(step, "saveTo") catch "download"
   target: i64 = 0

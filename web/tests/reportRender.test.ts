@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PageBlock, FormField, Model, TrackrNode } from "../src/api";
-import { reportStepIssues, reportParamRows, type AutomationStep } from "../src/automations/model";
+import { needsInputs, needsReportFilename, reportStepIssues, reportParamRows, type Automation, type AutomationStep } from "../src/automations/model";
 import type { ReportDocSpec } from "../src/reportStudio";
 import { encodeReportConfig, type ReportKind } from "../src/reports";
 import { findChrome } from "../scripts/render-report";
@@ -191,5 +191,34 @@ describe("[R] report rendering for automations", () => {
     expect(reportStepIssues({ ...step, params: {}, saveTo: "item" }, reports, false).errors).toEqual(["no item starts this run; attach the file to a page or keep it for download"]);
     expect(reportStepIssues({ ...step, params: {}, saveTo: "item" }, reports, true)).toEqual(none);
     expect(reportStepIssues({ ...step, params: {}, saveTo: "page" }, reports, true).errors).toEqual(["choose the page to attach the file to"]);
+  });
+
+  test("manual report automations prompt for filename only when the step did not preset one", () => {
+    const base: Automation = {
+      id: 1,
+      containerId: 1,
+      name: "Generate Report",
+      description: "",
+      enabled: true,
+      trigger: { kind: "manual" },
+      inputs: [],
+      steps: [{ kind: "generate_report", reportId: 50, saveTo: "download" }],
+    };
+    expect(needsReportFilename(base)).toBe(true);
+    expect(needsInputs(base)).toBe(true);
+
+    const withPreset: Automation = {
+      ...base,
+      steps: [{ kind: "generate_report", reportId: 50, saveTo: "download", filename: "cool" }],
+    };
+    expect(needsReportFilename(withPreset)).toBe(false);
+    expect(needsInputs(withPreset)).toBe(false);
+
+    const scheduled: Automation = {
+      ...base,
+      trigger: { kind: "schedule", every: "day", at: "09:00" },
+    };
+    expect(needsReportFilename(scheduled)).toBe(false);
+    expect(needsInputs(scheduled)).toBe(false);
   });
 });
