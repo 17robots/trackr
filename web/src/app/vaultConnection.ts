@@ -3,6 +3,7 @@
 
 import { flush, type Accessor, type Setter } from "solid-js";
 import {
+  isAuthError,
   isTemplateNode,
   parseFlatDcf,
   TrackrClient,
@@ -14,7 +15,15 @@ import {
   type Workspace,
 } from "../api";
 import { parseNodeIdFromHash } from "../workspacePrefs";
-import { buildSavedServersPayload, persistDesktopState, persistLastVault, saveServerToken, serverOrigin } from "../servers";
+import {
+  buildSavedServersPayload,
+  foreignBearerFor,
+  isForeignUrl,
+  persistDesktopState,
+  persistLastVault,
+  saveServerToken,
+  serverOrigin,
+} from "../servers";
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import {
   loadSavedTabsState,
@@ -205,7 +214,32 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     }
   }
 
-  async function connectTo(url: string, preferredWsId?: number, preferredPageId?: number) {
+  async function tryAdoptSavedSession(normUrl: string): Promise<boolean> {
+    if (typeof window === "undefined" || isForeignUrl(normUrl)) return false;
+    const saved = foreignBearerFor(window.location.origin);
+    if (!saved || !saved.startsWith("trs_")) return false;
+    try {
+      const res = await fetch("/api/v1/auth/session", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${saved}` },
+      });
+      if (res.ok) return true;
+      if (res.status === 401) saveServerToken(window.location.origin, "");
+    } catch {
+      // network error — caller will retry later
+    }
+    return false;
+  }
+
+  async function connectTo(
+    url: string,
+    preferredWsId?: number,
+    preferredPageId?: number,
+    opts?: { silent?: boolean; preserveView?: boolean },
+  ) {
+    const silent = !!opts?.silent;
+    const prevWsId = workspace()?.id ?? null;
+    const hadLoadedView = !!opts?.preserveView && prevWsId !== null && nodes().length > 0;
     const normUrl = normalizeVaultUrl(url);
     if (!normUrl) {
       setConnecting(false);
@@ -222,10 +256,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     } else {
       setCachedClient(new TrackrClient(normUrl));
     }
-    setConnecting(true);
+    if (!silent) setConnecting(true);
     setGlobalError("");
 
-    let hydratedFromCache = false;
+    let hydratedFromCache = hadLoadedView;
     let networkDone = false;
     const c = getCachedClient();
     const initialHashNodeId = parseNodeIdFromHash(window.location.hash);
@@ -302,30 +336,49 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
     // Hydrate from IndexedDB immediately when offline, or after a brief 140ms grace window
     // on slow mobile connections (so fast local/LAN loads never flash stale cached data).
-    const snapPromise = readVaultSnapshot(normUrl, preferredWsId).catch(() => null);
+    const snapPromise = hadLoadedView
+      ? Promise.resolve(null)
+      : readVaultSnapshot(normUrl, preferredWsId).catch(() => null);
     const cacheDelayMs = typeof navigator !== "undefined" && !navigator.onLine ? 0 : 140;
-    const cacheTimer = window.setTimeout(() => {
-      void snapPromise.then((snap) => applySnapshot(snap));
-    }, cacheDelayMs);
+    const cacheTimer = hadLoadedView
+      ? undefined
+      : window.setTimeout(() => {
+          void snapPromise.then((snap) => applySnapshot(snap));
+        }, cacheDelayMs);
 
     try {
       // Single-request bootstrap collapses meta + models + forms + nodes + blocks + event cursor
       // into 1 gzipped round-trip. Falls back cleanly for RelayLocalClient, LocalVaultClient or older servers.
-      let boot: Awaited<ReturnType<TrackrClient["bootstrap"]>> | null = null;
-      if (!isRelayVaultUrl(normUrl) && !isLocalVaultUrl(normUrl)) {
-        try {
-          boot = await c.bootstrap(preferredWsId, {
-            includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto",
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!msg.includes("404")) throw err;
+      const fetchInitial = async () => {
+        let boot: Awaited<ReturnType<TrackrClient["bootstrap"]>> | null = null;
+        if (!isRelayVaultUrl(normUrl) && !isLocalVaultUrl(normUrl)) {
+          try {
+            boot = await c.bootstrap(preferredWsId, {
+              includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto",
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!msg.includes("404")) throw err;
+          }
+        }
+        const meta = boot
+          ? { version: boot.version, workspaces: boot.workspaces ?? [] }
+          : await c.meta();
+        return { boot, meta };
+      };
+
+      let initial: Awaited<ReturnType<typeof fetchInitial>>;
+      try {
+        initial = await fetchInitial();
+      } catch (err) {
+        if (isAuthError(err) && (await tryAdoptSavedSession(normUrl))) {
+          initial = await fetchInitial();
+        } else {
+          throw err;
         }
       }
-      const meta = boot
-        ? { version: boot.version, workspaces: boot.workspaces ?? [] }
-        : await c.meta();
-      window.clearTimeout(cacheTimer);
+      const { boot, meta } = initial;
+      if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
       networkDone = true;
       setServerWorkspaces(meta.workspaces ?? []);
       const ws =
@@ -452,94 +505,140 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           formsByModelId: loadedById,
         });
 
-        // The page open last, else the first top-level page.
-        const rootPage =
-          (preferredPageId !== undefined && liveIds.has(preferredPageId)
-            ? nRes.nodes.find((n) => n.id === preferredPageId)
-            : undefined) ??
-          nRes.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
-          nRes.nodes[0] ??
-          null;
+        // When silently reconnecting to the same already-open workspace, preserve the user's
+        // open tabs and scroll position instead of resetting them.
+        if (!(hadLoadedView && prevWsId === ws.id)) {
+          // The page open last, else the first top-level page.
+          const rootPage =
+            (preferredPageId !== undefined && liveIds.has(preferredPageId)
+              ? nRes.nodes.find((n) => n.id === preferredPageId)
+              : undefined) ??
+            nRes.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
+            nRes.nodes[0] ??
+            null;
 
-        if (rootPage) {
-          const savedTabs = loadSavedTabsState(normUrl, ws.id);
-          const restored =
-            savedTabs &&
-            reconcileSavedTabs(
-              savedTabs,
-              liveIds,
-              new Map(nRes.nodes.map((n) => [n.id, n.parent_id])),
-              new Map(allBlocks().map((b) => [b.id, b.container_id])),
-              rootPage.id,
-            );
-          if (restored) {
-            setTabs(restored.tabs);
-            setActiveTabId(restored.activeTabId);
-            setSplitTabId(restored.splitTabId);
-            setSplitRatio(restored.splitRatio);
-            setActivePane("primary");
-          } else {
-            const id = makeTabId();
-            setTabs([
-              {
-                id,
-                containerId: rootPage.id,
-                containerTab: "page",
-                expandedBlockId: null,
-                openNodeId: null,
-              },
-            ]);
-            setActiveTabId(id);
-            setSplitTabId(null);
-          }
-          // Honor direct URL deep-link (#node/<id>) if present on initial load.
-          // Read the hash first: flushing runs the title/hash sync effect, which rewrites it.
-          // Solid batches writes, so flush before openNode reads the nodes and tabs set above.
-          const hashNodeId = initialHashNodeId ?? parseNodeIdFromHash(window.location.hash);
-          if (hashNodeId !== null) setSuppressHashPush(true);
-          try {
-            flush();
-          } finally {
-            setSuppressHashPush(false);
-          }
-          if (hashNodeId !== null && liveIds.has(hashNodeId)) {
-            const hashTarget = nRes.nodes.find((n) => n.id === hashNodeId);
-            if (hashTarget) {
-              setSuppressHashPush(true);
-              try {
-                openNode(hashTarget);
-              } finally {
-                setSuppressHashPush(false);
+          if (rootPage) {
+            const savedTabs = loadSavedTabsState(normUrl, ws.id);
+            const restored =
+              savedTabs &&
+              reconcileSavedTabs(
+                savedTabs,
+                liveIds,
+                new Map(nRes.nodes.map((n) => [n.id, n.parent_id])),
+                new Map(allBlocks().map((b) => [b.id, b.container_id])),
+                rootPage.id,
+              );
+            if (restored) {
+              setTabs(restored.tabs);
+              setActiveTabId(restored.activeTabId);
+              setSplitTabId(restored.splitTabId);
+              setSplitRatio(restored.splitRatio);
+              setActivePane("primary");
+            } else {
+              const id = makeTabId();
+              setTabs([
+                {
+                  id,
+                  containerId: rootPage.id,
+                  containerTab: "page",
+                  expandedBlockId: null,
+                  openNodeId: null,
+                },
+              ]);
+              setActiveTabId(id);
+              setSplitTabId(null);
+            }
+            // Honor direct URL deep-link (#node/<id>) if present on initial load.
+            // Read the hash first: flushing runs the title/hash sync effect, which rewrites it.
+            // Solid batches writes, so flush before openNode reads the nodes and tabs set above.
+            const hashNodeId = initialHashNodeId ?? parseNodeIdFromHash(window.location.hash);
+            if (hashNodeId !== null) setSuppressHashPush(true);
+            try {
+              flush();
+            } finally {
+              setSuppressHashPush(false);
+            }
+            if (hashNodeId !== null && liveIds.has(hashNodeId)) {
+              const hashTarget = nRes.nodes.find((n) => n.id === hashNodeId);
+              if (hashTarget) {
+                setSuppressHashPush(true);
+                try {
+                  openNode(hashTarget);
+                } finally {
+                  setSuppressHashPush(false);
+                }
               }
             }
+          } else {
+            setTabs([]);
+            setActiveTabId("");
+            setSplitTabId(null);
           }
-        } else {
-          setTabs([]);
-          setActiveTabId("");
-          setSplitTabId(null);
         }
       }
     } catch (e) {
-      window.clearTimeout(cacheTimer);
+      if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
       if (!hydratedFromCache) {
         const snap = await snapPromise;
         applySnapshot(snap);
       }
       networkDone = true;
       setConnected(false);
-      if (hydratedFromCache) {
-        showToast("Offline — showing cached vault");
+      if (isAuthError(e)) {
+        setGlobalError("Session expired — reload to sign in.");
+      } else if (hydratedFromCache) {
+        if (!silent) showToast("Offline — showing cached vault");
       } else {
         setGlobalError(e instanceof Error ? e.message : String(e));
       }
     } finally {
-      window.clearTimeout(cacheTimer);
-      setConnecting(false);
+      if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
+      if (!silent) setConnecting(false);
+    }
+  }
+
+  let probing = false;
+  async function probeAndReconnect(opts?: { silent?: boolean }): Promise<"connected" | "auth" | "offline"> {
+    if (probing) return connected() ? "connected" : "offline";
+    const normUrl = normalizeVaultUrl(activeUrl());
+    if (!normUrl || isLocalVaultUrl(normUrl) || isRelayVaultUrl(normUrl)) {
+      return connected() ? "connected" : "offline";
+    }
+    probing = true;
+    try {
+      const c = client();
+      try {
+        await c.probeMeta();
+      } catch (err) {
+        if (isAuthError(err)) {
+          if (await tryAdoptSavedSession(normUrl)) {
+            await c.probeMeta();
+          } else {
+            setGlobalError("Session expired — reload to sign in.");
+            return "auth";
+          }
+        } else {
+          return "offline";
+        }
+      }
+      await connectTo(normUrl, workspace()?.id, undefined, {
+        silent: opts?.silent ?? true,
+        preserveView: workspace() !== null && nodes().length > 0,
+      });
+      return connected() ? "connected" : "offline";
+    } catch (err) {
+      if (isAuthError(err)) {
+        setGlobalError("Session expired — reload to sign in.");
+        return "auth";
+      }
+      return "offline";
+    } finally {
+      probing = false;
     }
   }
 
   return {
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
-    handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
+    handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo, probeAndReconnect,
   };
 }

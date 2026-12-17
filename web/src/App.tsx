@@ -34,7 +34,7 @@ import { createAutomationViews } from "./app/automationViews";
 import { createWorkspaceData } from "./app/workspaceData";
 import { createFeedback } from "./app/feedback";
 import { canEdit, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
-import { createServerSync } from "./app/serverSync";
+import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
@@ -207,6 +207,7 @@ export function App() {
     activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks,
     isBodyDirty: (key) => bodySaves.isDirty(key),
     onWorkspacePulled: (ws, askedAt) => applyPulledSettings(ws, askedAt),
+    onDisconnected: () => setConnected(false),
   });
   const {
     bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
@@ -503,14 +504,29 @@ export function App() {
     if (syncingPending()) return;
     setSyncingPending(true);
     try {
-      await flushOfflineCaptures();
-      if (totalPendingOffline() > 0 && !connected()) {
-        await connectTo(activeUrl(), workspace()?.id);
-        await flushOfflineCaptures();
+      if (!connected()) {
+        const res = await probeAndReconnect({ silent: true });
+        if (res !== "connected") return;
       }
+      await flushOfflineCaptures();
     } finally {
       setSyncingPending(false);
     }
+  }
+
+  async function reconnectNow(manual = false) {
+    const hadLoaded = workspace() !== null && nodes().length > 0;
+    const res = await probeAndReconnect({ silent: !manual });
+    if (res === "connected") {
+      if (totalPendingOffline() > 0) {
+        void flushOfflineCaptures();
+      } else if (manual || hadLoaded) {
+        showToast("Back online");
+      }
+    } else if (manual && res === "offline") {
+      showToast("Still offline — server unreachable");
+    }
+    return res;
   }
 
   createEffect(
@@ -522,10 +538,66 @@ export function App() {
       if (count > 0) {
         const timer = window.setInterval(() => {
           if (document.visibilityState === "hidden") return;
-          void flushOfflineCaptures();
+          void retryPendingOfflineSync();
         }, 15_000);
         return () => window.clearInterval(timer);
       }
+    },
+  );
+
+  // Automatically recover when disconnected (e.g. after a server restart, sleep/wake,
+  // or brief Tailscale/Wi-Fi drop) instead of staying stuck on the Offline badge.
+  createEffect(
+    () => [connected(), connecting(), activeUrl()] as const,
+    ([conn, isConnecting, url]) => {
+      if (conn || isConnecting || !url) return;
+      const lower = url.trim().toLowerCase();
+      if (lower.startsWith("local://") || lower.startsWith("relay://")) return;
+
+      let cancelled = false;
+      let attempt = 0;
+      let timer: number | undefined;
+
+      const schedule = () => {
+        if (cancelled) return;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          void runProbe();
+        }, nextReconnectDelayMs(attempt));
+      };
+
+      const runProbe = async () => {
+        if (cancelled || connected() || connecting()) return;
+        if (document.visibilityState === "hidden") {
+          schedule();
+          return;
+        }
+        const res = await reconnectNow(false);
+        if (cancelled || res === "connected" || res === "auth") return;
+        attempt += 1;
+        schedule();
+      };
+
+      const triggerSoon = () => {
+        if (cancelled || document.visibilityState === "hidden") return;
+        attempt = 0;
+        if (timer !== undefined) window.clearTimeout(timer);
+        void runProbe();
+      };
+
+      schedule();
+      window.addEventListener("online", triggerSoon);
+      window.addEventListener("focus", triggerSoon);
+      window.addEventListener("pageshow", triggerSoon);
+      document.addEventListener("visibilitychange", triggerSoon);
+      return () => {
+        cancelled = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        window.removeEventListener("online", triggerSoon);
+        window.removeEventListener("focus", triggerSoon);
+        window.removeEventListener("pageshow", triggerSoon);
+        document.removeEventListener("visibilitychange", triggerSoon);
+      };
     },
   );
 
@@ -953,7 +1025,7 @@ export function App() {
 
   const {
     addServer, removeServer, handleCreateWorkspace, handleRenameWorkspace,
-    handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo,
+    handleDeleteWorkspace, refreshPageBlocks, reloadWorkspaceData, connectTo, probeAndReconnect,
   } = createVaultConnectionActions({
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
     setConnected, setWorkspace, setServerWorkspaces, setAllBlocks, setModels,
@@ -1685,6 +1757,7 @@ export function App() {
           breadcrumbs={breadcrumbs()}
           containerTab={containerTab()}
           saveStatus={effectiveSaveStatus()}
+          onRetryConnect={() => void reconnectNow(true)}
           canReopenClosedTab={canReopenClosedTab()}
           canGoBack={canGoBack() || breadcrumbs().length > 0}
           onGoBack={() => {

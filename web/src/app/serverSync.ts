@@ -10,6 +10,14 @@ import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import { isTypingTarget } from "../shortcuts";
 import type { SaveStatus } from "../TabBar";
 import { isNarrowViewport } from "./mobile";
+import { isNetworkLikeError } from "./offlineEdits";
+
+export const RECONNECT_BACKOFF_MS = [3_000, 5_000, 10_000, 15_000] as const;
+
+export function nextReconnectDelayMs(attempt: number): number {
+  const idx = Math.max(0, Math.min(Math.floor(attempt), RECONNECT_BACKOFF_MS.length - 1));
+  return RECONNECT_BACKOFF_MS[idx];
+}
 
 export interface ServerSyncDeps {
   activeUrl: Accessor<string>;
@@ -22,14 +30,19 @@ export interface ServerSyncDeps {
   isBodyDirty: (key: string) => boolean;
   /** The open vault as the server has it now (its settings may have been pulled from elsewhere). */
   onWorkspacePulled: (ws: Workspace, askedAt: number) => void;
+  /** Called after sustained network poll failures so the app can enter offline/reconnect mode. */
+  onDisconnected?: () => void;
 }
 
 export function createServerSync(deps: ServerSyncDeps) {
-  const { activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks, isBodyDirty, onWorkspacePulled } = deps;
+  const { activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks, isBodyDirty, onWorkspacePulled, onDisconnected } = deps;
 
   // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
   const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
-  const effectiveSaveStatus = (): SaveStatus => (!connected() ? "offline" : saveStatusRaw());
+  const effectiveSaveStatus = (): SaveStatus => {
+    if (!connected()) return connecting() ? "idle" : "offline";
+    return saveStatusRaw();
+  };
 
   let cachedClient = new TrackrClient(activeUrl());
   let lastSyncedEventSeq = 0;
@@ -109,6 +122,7 @@ export function createServerSync(deps: ServerSyncDeps) {
     let supportsHeadEndpoint = true;
     let lastActivityAt = Date.now();
     let consecutiveNoops = 0;
+    let consecutiveNetworkErrors = 0;
     let syncTimer: number | undefined;
 
     const noteActivity = () => {
@@ -201,6 +215,7 @@ export function createServerSync(deps: ServerSyncDeps) {
         if (supportsDeltaEndpoint) {
           try {
             const delta = await client().eventsDelta(ws.id, lastSyncedEventSeq);
+            consecutiveNetworkErrors = 0;
             if (typeof delta?.seq === "number" && delta.seq > lastSyncedEventSeq) {
               lastSyncedEventSeq = delta.seq;
               consecutiveNoops = 0;
@@ -239,6 +254,7 @@ export function createServerSync(deps: ServerSyncDeps) {
         } else {
           latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
         }
+        consecutiveNetworkErrors = 0;
         if (latestSeq > lastSyncedEventSeq) {
           lastSyncedEventSeq = latestSeq;
           consecutiveNoops = 0;
@@ -246,8 +262,14 @@ export function createServerSync(deps: ServerSyncDeps) {
         } else {
           consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
         }
-      } catch {
-        // Silent retry on next interval
+      } catch (err) {
+        if (isNetworkLikeError(err)) {
+          consecutiveNetworkErrors += 1;
+          if (consecutiveNetworkErrors >= 3) {
+            consecutiveNetworkErrors = 0;
+            onDisconnected?.();
+          }
+        }
       } finally {
         syncBusy = false;
       }

@@ -4,6 +4,7 @@
 // and flushes them cleanly on reconnect.
 
 import {
+  isAuthError,
   TrackrClient,
   type ModelForm,
   type PropValue,
@@ -77,6 +78,7 @@ function normUrl(url: string | undefined): string {
 }
 
 export function isNetworkLikeError(err: unknown): boolean {
+  if (isAuthError(err)) return false;
   if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
   if (err instanceof TypeError) return true;
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();

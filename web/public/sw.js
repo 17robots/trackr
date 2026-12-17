@@ -1,8 +1,8 @@
 // Trackr PWA Service Worker: instant app-shell loading + offline read fallback.
 // Never caches auth endpoints or non-GET mutations.
 
-const SHELL_CACHE = "trackr-shell-v65";
-const DATA_CACHE = "trackr-data-v65";
+const SHELL_CACHE = "trackr-shell-v66";
+const DATA_CACHE = "trackr-data-v66";
 const APP_SHELL_KEY = "/__trackr_app_shell__";
 const PRECACHE = ["/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
 
@@ -59,7 +59,10 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Read-only workspace JSON: network-first, fall back to last cached snapshot offline.
+  // Live reachability and auth checks (`?_live=1` or `cache: "no-store"`) must always hit
+  // the real network so an expired session or dead server isn't masked by a stale 200.
   if (isCacheableReadApi(url.pathname)) {
+    if (req.cache === "no-store" || url.searchParams.has("_live")) return;
     event.respondWith(
       caches.open(DATA_CACHE).then(async (cache) => {
         try {

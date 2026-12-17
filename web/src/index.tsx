@@ -157,7 +157,7 @@ async function adoptHandoff() {
 /** Which login this server wants first, or null when the app may open. */
 async function needsLogin(): Promise<LoginKind | null> {
   try {
-    let res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
+    let res = await fetch(`${pageVaultPrefix()}/api/v1/meta?_live=1`, { cache: "no-store" });
     if (res.status === 401) {
       // If the browser/WebView/PWA cleared its session cookie across restarts,
       // silently restore it from this origin's saved session token before prompting.
@@ -168,7 +168,7 @@ async function needsLogin(): Promise<LoginKind | null> {
           headers: { Authorization: `Bearer ${saved}` },
         }).catch(() => null);
         if (adopted?.ok) {
-          res = await fetch(`${pageVaultPrefix()}/api/v1/meta`, { cache: "no-store" });
+          res = await fetch(`${pageVaultPrefix()}/api/v1/meta?_live=1`, { cache: "no-store" });
           if (res.status !== 401) {
       if (res.ok) {
         const meta = await res.json().catch(() => null);

@@ -176,20 +176,39 @@ export function resolveBlobUrl(baseUrl: string | undefined, url: string): string
   return trimmed;
 }
 
+export class HttpError extends Error {
+  readonly status: number;
+  readonly login?: string;
+  constructor(message: string, status: number, login?: string) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+    this.login = login;
+  }
+}
+
+export function isAuthError(err: unknown): boolean {
+  if (err instanceof HttpError) return err.status === 401;
+  if (err && typeof err === "object" && "status" in err) {
+    return (err as { status?: unknown }).status === 401;
+  }
+  return false;
+}
+
 // The server's JSON `error`, else the raw body, else the status. A change
 // refused because the vault is view only becomes VIEW_ONLY_MESSAGE, and
 // TrackrClient.onViewOnly hears of it (the app shows one toast).
 function throwHttpError(text: string, status: number): never {
   try {
-    const parsed = JSON.parse(text) as { error?: string; view_only?: boolean };
+    const parsed = JSON.parse(text) as { error?: string; view_only?: boolean; login?: string };
     if (isViewOnlyRefusal(status, parsed)) {
       TrackrClient.onViewOnly?.();
-      throw new Error(VIEW_ONLY_MESSAGE);
+      throw new HttpError(VIEW_ONLY_MESSAGE, status);
     }
-    throw new Error(parsed.error || text || `HTTP ${status}`);
+    throw new HttpError(parsed.error || text || `HTTP ${status}`, status, parsed.login);
   } catch (e) {
-    if (e instanceof Error && e.message !== text) throw e;
-    throw new Error(text || `HTTP ${status}`);
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(text || `HTTP ${status}`, status);
   }
 }
 
@@ -257,6 +276,11 @@ export class TrackrClient {
 
   meta() {
     return this.request<ServerMeta>("/api/v1/meta");
+  }
+
+  /** Live reachability probe that bypasses service-worker and browser caches. */
+  probeMeta() {
+    return this.request<ServerMeta>("/api/v1/meta?_live=1", { cache: "no-store" });
   }
 
   /**

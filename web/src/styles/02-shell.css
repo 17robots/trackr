@@ -1720,6 +1720,16 @@
   background: color-mix(in srgb, var(--danger, #e5484d) 12%, transparent);
 }
 
+button.save-status-pill.is-action {
+  border: none;
+  cursor: pointer;
+  font: inherit;
+}
+
+button.save-status-pill.is-action:hover {
+  background: color-mix(in srgb, var(--danger, #e5484d) 20%, transparent);
+}
+
 .sidebar-filter-wrap {
   position: relative;
   display: flex;

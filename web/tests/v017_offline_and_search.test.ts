@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import type { TrackrClient, TrackrNode } from "../src/api";
+import { createSignal, flush } from "solid-js";
+import { HttpError, isAuthError, type PageBlock, type TrackrClient, type TrackrNode } from "../src/api";
 import {
   countOfflineEditsFor,
   dropOfflineEdit,
   flushOfflineEditsFor,
+  isNetworkLikeError,
   queueOfflineBodyEdit,
   type OfflineEditConflict,
 } from "../src/app/offlineEdits";
+import { createServerSync, nextReconnectDelayMs } from "../src/app/serverSync";
 import { parseSavedSearches } from "../src/app/workspaceSettings";
 
 function makeMemoryStorage(): Storage {
@@ -140,5 +143,56 @@ describe("v0.17 offline conflict protection & saved searches", () => {
     expect(parseSavedSearches(raw)).toEqual([
       { id: "1", label: "Work Tasks", query: "#work model:Task" },
     ]);
+  });
+
+  test("401 HttpError is recognized as auth error and never as a network error", () => {
+    const authErr = new HttpError("sign in to use this vault", 401, "account");
+    expect(isAuthError(authErr)).toBe(true);
+    expect(isNetworkLikeError(authErr)).toBe(false);
+
+    const serverErr = new HttpError("Internal Server Error", 500);
+    expect(isAuthError(serverErr)).toBe(false);
+    expect(isNetworkLikeError(serverErr)).toBe(false);
+
+    const netErr = new TypeError("Failed to fetch");
+    expect(isAuthError(netErr)).toBe(false);
+    expect(isNetworkLikeError(netErr)).toBe(true);
+  });
+
+  test("nextReconnectDelayMs backs off smoothly and caps at 15s", () => {
+    expect(nextReconnectDelayMs(0)).toBe(3000);
+    expect(nextReconnectDelayMs(1)).toBe(5000);
+    expect(nextReconnectDelayMs(2)).toBe(10000);
+    expect(nextReconnectDelayMs(3)).toBe(15000);
+    expect(nextReconnectDelayMs(99)).toBe(15000);
+    expect(nextReconnectDelayMs(-1)).toBe(3000);
+  });
+
+  test("effectiveSaveStatus hides Offline badge while initial connection is in flight", () => {
+    const [activeUrl] = createSignal("http://127.0.0.1:7331/v/dev");
+    const [workspace] = createSignal(null);
+    const [connected, setConnected] = createSignal(false);
+    const [connecting, setConnecting] = createSignal(true);
+    const [, setRawNodes] = createSignal<TrackrNode[]>([]);
+    const [, setAllBlocks] = createSignal<PageBlock[]>([]);
+
+    const sync = createServerSync({
+      activeUrl,
+      workspace,
+      connected,
+      connecting,
+      setRawNodes,
+      setAllBlocks,
+      isBodyDirty: () => false,
+      onWorkspacePulled: () => {},
+    });
+
+    expect(sync.effectiveSaveStatus()).toBe("idle");
+    setConnecting(false);
+    flush();
+    expect(sync.effectiveSaveStatus()).toBe("offline");
+    setConnected(true);
+    flush();
+    expect(sync.effectiveSaveStatus()).toBe("idle");
   });
 });

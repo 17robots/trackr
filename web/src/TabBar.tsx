@@ -17,6 +17,7 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   breadcrumbs: TrackrNode[];
   containerTab: ContainerTab;
   saveStatus?: SaveStatus;
+  onRetryConnect?: () => void;
   /** A synced device's sync state; absent on home and unsynced vaults. */
   canReopenClosedTab?: boolean;
   canGoBack?: boolean;
@@ -321,26 +322,40 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
       {/* Right side of single slim bar: Quiet Save Pill + Breadcrumbs + Customize + Quick Jump */}
       <div class="tabbar-right">
         <Show when={props.saveStatus && props.saveStatus !== "idle"}>
-          <span
-            class={`save-status-pill status-${props.saveStatus}`}
-            title={
-              props.saveStatus === "saving"
-                ? "Saving changes to local SQLite…"
-                : props.saveStatus === "saved"
-                  ? "All changes saved locally"
-                  : props.saveStatus === "offline"
-                    ? "Disconnected from Trackr server"
-                    : "Save failed — check connection"
+          <Show
+            when={props.saveStatus === "offline" && props.onRetryConnect}
+            fallback={
+              <span
+                class={`save-status-pill status-${props.saveStatus}`}
+                title={
+                  props.saveStatus === "saving"
+                    ? "Saving changes to local SQLite…"
+                    : props.saveStatus === "saved"
+                      ? "All changes saved locally"
+                      : props.saveStatus === "offline"
+                        ? "Disconnected from Trackr server"
+                        : "Save failed — check connection"
+                }
+              >
+                {props.saveStatus === "saving"
+                  ? "◌ Saving…"
+                  : props.saveStatus === "saved"
+                    ? "✓ Saved"
+                    : props.saveStatus === "offline"
+                      ? "○ Offline"
+                      : "! Save failed"}
+              </span>
             }
           >
-            {props.saveStatus === "saving"
-              ? "◌ Saving…"
-              : props.saveStatus === "saved"
-                ? "✓ Saved"
-                : props.saveStatus === "offline"
-                  ? "○ Offline"
-                  : "! Save failed"}
-          </span>
+            <button
+              type="button"
+              class="save-status-pill status-offline is-action"
+              title="Disconnected from Trackr server — click to reconnect"
+              onClick={() => props.onRetryConnect?.()}
+            >
+              ○ Offline
+            </button>
+          </Show>
         </Show>
 
         <Show when={props.breadcrumbs.length > 0 && props.containerTab === "page"}>
