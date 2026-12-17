@@ -470,11 +470,11 @@ fn render_markdown_to_safe_html(b: *strings.Builder, md: str) in region {
       push_html_escaped(b, trimmed[2..])
       strings.push(b, "</h1>\n")
     } else if strings.starts_with(trimmed, "- [x] ") || strings.starts_with(trimmed, "- [X] ") {
-      strings.push(b, "<div class=\"task done\">☑ ")
+      strings.push(b, "<div class=\"task done\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-0.15em;margin-right:4px\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"3\"/><polyline points=\"8.5 12.5 11 15 16 9.5\"/></svg>")
       push_html_escaped(b, trimmed[6..])
       strings.push(b, "</div>\n")
     } else if strings.starts_with(trimmed, "- [ ] ") {
-      strings.push(b, "<div class=\"task\">☐ ")
+      strings.push(b, "<div class=\"task\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:-0.15em;margin-right:4px\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"3\"/></svg>")
       push_html_escaped(b, trimmed[6..])
       strings.push(b, "</div>\n")
     } else if strings.starts_with(trimmed, "- ") || strings.starts_with(trimmed, "* ") {

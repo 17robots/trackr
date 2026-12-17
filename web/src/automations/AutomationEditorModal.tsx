@@ -23,6 +23,7 @@ import {
   type TriggerKind,
 } from "./model";
 import { formatRunPermLabel, isVaultOwner, resolvePagePolicy } from "../app/access";
+import { IconLock, renderUiIcon } from "../Icons";
 import { writeClipboardText } from "../clipboardText";
 import { Select, TextField, type PickOption } from "./fields";
 import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
@@ -227,7 +228,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   class={s.trigger.kind === k ? "auto-choice active" : "auto-choice"}
                   onClick={() => setTrigger((t) => void (t.kind = k))}
                 >
-                  <span class="auto-choice-icon">{TRIGGER_META[k].icon}</span>
+                  <span class="auto-choice-icon">{renderUiIcon(TRIGGER_META[k].icon, 13)}</span>
                   <span>{TRIGGER_META[k].label}</span>
                 </button>
               )}
@@ -250,7 +251,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             <div class="perm-inline-box" style="margin-top: 8px">
               <div class="perm-collapsible-head">
                 <div class="row" style="gap: 6px; flex-wrap: wrap">
-                  <span style="font-size: 12px; font-weight: 500">🔒 Run permissions</span>
+                  <span style="font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px"><IconLock size={12} /> Run permissions</span>
                   <span class={s.runPerm !== "inherit" ? "npill npill-purple" : "subtle-tag"}>
                     {s.runPerm === "inherit"
                       ? inheritedRunSummary()
@@ -546,8 +547,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
               <div class="auto-step">
                 <div class="auto-step-head">
                   <span class="auto-step-num">{i() + 1}</span>
-                  <strong>
-                    {STEP_META[step.kind].icon} {STEP_META[step.kind].label}
+                  <strong style="display: inline-flex; align-items: center; gap: 5px">
+                    {renderUiIcon(STEP_META[step.kind].icon, 13)} {STEP_META[step.kind].label}
                   </strong>
                   <span style="flex: 1" />
                   <button type="button" class="icon-btn" title="Move up" disabled={i() === 0} onClick={() => moveStep(i(), -1)}>

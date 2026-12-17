@@ -14,6 +14,7 @@ import { renderMathHtml } from "../mathRender";
 import { renderMermaidSvg } from "../mermaidRender";
 import { classifyRichMediaUrl } from "../mediaEmbeds";
 import { resolveTransclusionData } from "./transclusion";
+import { IconMusic } from "../Icons";
 
 /* ============================================================================
  * Pure Reading Mode Renderer (used when user switches to Reading mode)
@@ -93,7 +94,7 @@ function InlineRich(props: {
             return (
               <div class="md-media-card" onClick={(e) => e.stopPropagation()}>
                 <div class="md-media-head">
-                  <span>♫ {tok.alt || "Audio"}</span>
+                  <span style="display: inline-flex; align-items: center; gap: 5px"><IconMusic size={13} /> {tok.alt || "Audio"}</span>
                   <a class="md-link" href={src} target="_blank" rel="noreferrer">Open ↗</a>
                 </div>
                 <audio class="md-audio-player" controls preload="metadata" src={src} />

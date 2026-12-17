@@ -1078,7 +1078,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenDirectRelay={async (input) => {
             const { connectDirectRelayFromBrowser } = await import("./app/relayLocalClient");
             const opened = await connectDirectRelayFromBrowser(input);
-            addServer(`🔒 ${opened.label} (Relay)`, opened.url);
+            addServer(`${opened.label} (Relay)`, opened.url);
             setAppSettingsOpen(false);
             await connectTo(opened.url);
             showToast(`Opened offline-first E2EE vault "${opened.label}"`);

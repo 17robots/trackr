@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { PageBlock, TrackrNode } from "../api";
 import { pageIcon } from "../pageView";
 import { evaluateMetricWidget } from "./dashboardEngine";
+import { IconSettings } from "../Icons";
 
 export interface MetricBlockProps {
   block: PageBlock;
@@ -50,7 +51,7 @@ export function MetricBlock(props: MetricBlockProps) {
               props.onEditBlock(props.block);
             }}
           >
-            ⚙
+            <IconSettings size={14} />
           </button>
           <button
             type="button"

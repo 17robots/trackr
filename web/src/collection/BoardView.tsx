@@ -14,6 +14,7 @@ import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { readDraggedNodeIds } from "../dragTransfer";
 import type { Automation } from "../automations/model";
 import { rowActionNeedsIcon } from "./rowActions";
+import { IconPlay } from "../Icons";
 
 export interface BoardViewProps {
   colNames: string[];
@@ -329,7 +330,7 @@ export function BoardView(props: BoardViewProps) {
                               }}
                             >
                               <Show when={rowActionNeedsIcon(a.name)}>
-                                <span class="row-action-glyph">▶</span>
+                                <span class="row-action-glyph"><IconPlay size={10} /></span>
                               </Show>
                               <span>{a.name}</span>
                             </button>

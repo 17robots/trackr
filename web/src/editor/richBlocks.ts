@@ -93,7 +93,7 @@ class MermaidBlockWidget extends WidgetType {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "cm-md-copy-btn";
-    editBtn.textContent = "✎ Edit";
+    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg> Edit`;
     head.appendChild(lbl);
     head.appendChild(editBtn);
 
@@ -144,8 +144,19 @@ class MediaBlockWidget extends WidgetType {
     const head = document.createElement("div");
     head.className = "md-media-head";
     const title = document.createElement("span");
-    const icon = this.media.kind === "audio" ? "♫" : this.media.kind === "video" ? "▶" : "▤";
-    title.textContent = `${icon} ${this.media.label}`;
+    title.style.display = "inline-flex";
+    title.style.alignItems = "center";
+    title.style.gap = "5px";
+    const iconSvg =
+      this.media.kind === "audio"
+        ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`
+        : this.media.kind === "video"
+          ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>`
+          : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+    const iconSpan = document.createElement("span");
+    iconSpan.innerHTML = iconSvg;
+    title.appendChild(iconSpan);
+    title.appendChild(document.createTextNode(this.media.label));
 
     const actions = document.createElement("div");
     actions.className = "row";
@@ -159,7 +170,7 @@ class MediaBlockWidget extends WidgetType {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "cm-md-copy-btn";
-    editBtn.textContent = "✎";
+    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
     editBtn.title = "Edit markdown";
     actions.appendChild(link);
     actions.appendChild(editBtn);
@@ -256,7 +267,7 @@ class TransclusionWidget extends WidgetType {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "ghost-tool";
-    editBtn.textContent = "✎";
+    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
     editBtn.title = "Edit ![[embed]] markdown";
     editBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();

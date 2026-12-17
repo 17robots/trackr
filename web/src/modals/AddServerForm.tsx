@@ -4,6 +4,7 @@
 
 import { Show, createSignal } from "solid-js";
 import { newServerOrigin, saveServerToken, serverCall } from "../servers";
+import { IconCloud } from "../Icons";
 
 const TRACKR_CLOUD_ORIGIN = "https://cloud.trackr.app";
 
@@ -84,7 +85,7 @@ export function AddServerForm(props: AddServerFormProps) {
                 setError("");
               }}
             >
-              ☁ Trackr Cloud
+              <IconCloud size={13} /> Trackr Cloud
             </button>
             <button
               type="button"

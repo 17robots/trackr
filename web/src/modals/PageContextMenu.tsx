@@ -1,7 +1,8 @@
 import { Show } from "solid-js";
-import { Portal } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
 import { canEdit } from "../app/access";
 import type { TrackrNode } from "../api";
+import { IconPencil } from "../Icons";
 
 export interface PageContextMenuProps {
   page: TrackrNode;
@@ -21,7 +22,7 @@ export interface PageContextMenuProps {
 
 /** The right-click menu of a page in the sidebar; every page has the same one. */
 export function PageContextMenu(props: PageContextMenuProps) {
-  const item = (cls: string, icon: string, label: string, run: (p: TrackrNode) => void) => (
+  const item = (cls: string, icon: JSX.Element, label: string, run: (p: TrackrNode) => void) => (
     <button type="button" class={`popover-item ${cls}`} onClick={() => run(props.page)}>
       <span>{icon}</span>
       <span>{label}</span>
@@ -54,7 +55,7 @@ export function PageContextMenu(props: PageContextMenuProps) {
           {item("page-ctx-pin", props.pinned ? "★" : "☆", props.pinned ? "Unpin from Favorites" : "Pin to Favorites", props.onTogglePin)}
           <div class="popover-divider" />
           {item("page-ctx-new-child", "+", "New child page", props.onNewChildPage)}
-          {item("page-ctx-rename", "✎", "Rename", props.onRename)}
+          {item("page-ctx-rename", <IconPencil size={13} />, "Rename", props.onRename)}
           {item("page-ctx-settings", "≡", "Settings", props.onOpenSettings)}
           {item("page-ctx-move", "⇄", "Move…", props.onMove)}
           <div class="popover-divider" />

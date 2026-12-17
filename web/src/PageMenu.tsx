@@ -7,6 +7,7 @@ import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { canEdit } from "./app/access";
 import { writeClipboardText } from "./clipboardText";
+import { IconSettings } from "./Icons";
 
 export interface PageShareActions {
   getShare: () => Promise<{ shared: boolean; url?: string }>;
@@ -330,7 +331,7 @@ export function PageMenu(props: PageMenuProps) {
                 <Show when={props.onOpenSettings}>
                   {item(
                     "page-menu-settings",
-                    "⚙",
+                    <IconSettings size={13} />,
                     "Page settings",
                     run(() => props.onOpenSettings?.()),
                     <span class="popover-item-meta">

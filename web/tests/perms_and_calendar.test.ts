@@ -20,6 +20,8 @@ import {
 } from "../src/automations/model";
 import { fromEditorState, toEditorState, validate } from "../src/automations/editorState";
 import { extractNodeTime } from "../src/calendarIcal";
+import { collectionFieldToFormField, coerceFieldValue, parseCheckboxValue, type SavedBaseView } from "../src/api";
+import { cleanQuickAddProps, inferQuickAddProps } from "../src/collection/collectionHelpers";
 import { matchesFilters } from "../src/collectionEngine";
 import { compileFilterScript, filtersToScript } from "../src/formulas";
 import {
@@ -348,5 +350,45 @@ describe("Automation & collection permissions + calendar datetime extraction", (
     });
     expect(editorInherit.runPerm).toBe("inherit");
     expect(fromEditorState(editorInherit).permissions).toBeUndefined();
+  });
+
+  test("checkbox fields not marked default true stay unchecked in Shift+N / quick-add", () => {
+    const doneField = collectionFieldToFormField({ name: "Done", type: "checkbox" });
+    const checkedByDefault = collectionFieldToFormField({ name: "Active", type: "checkbox", defaultValue: "true" });
+    expect(doneField.default).toBe("false");
+    expect(checkedByDefault.default).toBe("true");
+
+    const view: SavedBaseView = { id: "v1", name: "Table", type: "table", filters: [], sortField: "", sortDir: "asc" };
+    const inferred = inferQuickAddProps({
+      fields: [doneField, checkedByDefault],
+      fieldByCol: (col) => (col === "Done" ? doneField : col === "Active" ? checkedByDefault : undefined),
+      view,
+      defaultDateField: "Date",
+      today: "2026-12-17",
+    });
+
+    // Must never infer string "false" (which Boolean("false") would turn into true)
+    expect(inferred.Done).toBeUndefined();
+    expect(inferred.Active).toBe(true);
+
+    // Defensive coercion on string "false" / boolean false / string "true"
+    expect(parseCheckboxValue("false")).toBe(false);
+    expect(parseCheckboxValue("FALSE")).toBe(false);
+    expect(parseCheckboxValue(false)).toBe(false);
+    expect(parseCheckboxValue("")).toBe(false);
+    expect(parseCheckboxValue(undefined)).toBe(false);
+    expect(parseCheckboxValue("true")).toBe(true);
+    expect(parseCheckboxValue(true)).toBe(true);
+
+    expect(coerceFieldValue(doneField, "false")).toBe(false);
+    expect(coerceFieldValue(doneField, false)).toBe(false);
+    expect(coerceFieldValue(doneField, "true")).toBe(true);
+
+    const cleaned = cleanQuickAddProps(
+      { Done: "false", Active: "true" },
+      (col) => (col === "Done" ? doneField : col === "Active" ? checkedByDefault : undefined),
+    );
+    expect(cleaned.Done).toBe(false);
+    expect(cleaned.Active).toBe(true);
   });
 });

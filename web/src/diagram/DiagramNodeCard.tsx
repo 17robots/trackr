@@ -13,6 +13,7 @@ import {
 import { tokenizeInline, type InlineToken } from "../markdownHelpers";
 import type { DiagramPointerHandlers } from "./diagramInput";
 import type { DiagramState, ResizeHandle } from "./diagramState";
+import { IconCheckSquare, IconSquare } from "../Icons";
 
 function InlineTokensView(props: {
   text: string;
@@ -180,7 +181,7 @@ function CardMarkdownBody(props: {
             const done = taskMatch[1].toLowerCase() === "x";
             return (
               <div class={done ? "cd-md-li done" : "cd-md-li"}>
-                <span class="cd-md-check">{done ? "☑" : "☐"}</span>
+                <span class="cd-md-check">{done ? <IconCheckSquare size={12} /> : <IconSquare size={12} />}</span>
                 <span>
                   <InlineTokensView
                     text={taskMatch[2]}

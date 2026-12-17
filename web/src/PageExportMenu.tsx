@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { isTemplateNode, isTrashedNode, type PageBlock, type TrackrNode } from "./api";
 import type { CollectionExportFormat, PageExportFormat } from "./exporting";
 import { parseReportBlock, REPORT_KIND_META, type ReportDef } from "./reports";
+import { IconPrinter } from "./Icons";
 
 /** The pages a page's Export menu writes as rows: its direct child pages. */
 export function pageRows(page: TrackrNode, allNodes: TrackrNode[]): TrackrNode[] {
@@ -55,7 +56,7 @@ export function PageExportMenu(props: PageExportMenuProps) {
       exportCollection(title, list, rowColumns(list, isExportedProp), format),
     );
   };
-  const item = (cls: string, icon: string, label: string, run: () => void) => (
+  const item = (cls: string, icon: JSX.Element, label: string, run: () => void) => (
     <button type="button" class={`popover-item ${cls}`} onClick={run}>
       <span class="base-view-icon">{icon}</span>
       <span class="popover-item-label">{label}</span>
@@ -68,7 +69,7 @@ export function PageExportMenu(props: PageExportMenuProps) {
         {props.extra}
         {item("export-md", "⤓", "Markdown (.md)", () => page("md"))}
         {item("export-html", "◇", "HTML (.html)", () => page("html"))}
-        {item("export-print", "⎙", "Print / Save as PDF", () => page("pdf"))}
+        {item("export-print", <IconPrinter size={13} />, "Print / Save as PDF", () => page("pdf"))}
       </div>
       <Show when={props.rows.length > 0}>
         <div class="popover-label">Export {props.rows.length === 1 ? "1 row" : `${props.rows.length} rows`}</div>

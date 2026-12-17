@@ -1,5 +1,6 @@
 import {
   isComputedField,
+  parseCheckboxValue,
   type BaseSortRule,
   type ColumnSummaryAgg,
   type FormField,
@@ -231,8 +232,8 @@ export function inferQuickAddProps(input: {
 
   for (const f of fields) {
     if (isComputedField(f)) continue;
-    if (f.widget === "checkbox" && f.default === "true") {
-      out[f.name] = true;
+    if (f.widget === "checkbox") {
+      if (parseCheckboxValue(f.default)) out[f.name] = true;
     } else if (f.default && f.default.trim()) {
       out[f.name] =
         f.widget === "date" && f.default.trim().toLowerCase() === "today"
@@ -263,7 +264,11 @@ export function inferQuickAddProps(input: {
     const grpFld = fieldByCol(grpKey);
     if ((!grpFld || !isComputedField(grpFld)) && groupValue && groupValue !== UNASSIGNED_GROUP && groupValue !== "(Empty)") {
       out[grpKey] =
-        grpFld?.widget === "number" && !Number.isNaN(Number(groupValue)) ? Number(groupValue) : groupValue;
+        grpFld?.widget === "checkbox"
+          ? parseCheckboxValue(groupValue)
+          : grpFld?.widget === "number" && !Number.isNaN(Number(groupValue))
+            ? Number(groupValue)
+            : groupValue;
     }
   }
 
@@ -282,7 +287,10 @@ export function cleanQuickAddProps(
   const out: Record<string, PropValue> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined || v === null || v === "") continue;
-    if (fieldByCol(k)?.widget === "number") {
+    const fld = fieldByCol(k);
+    if (fld?.widget === "checkbox") {
+      out[k] = parseCheckboxValue(v);
+    } else if (fld?.widget === "number") {
       const num = Number(v);
       if (!Number.isNaN(num)) out[k] = num;
     } else {

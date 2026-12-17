@@ -4,6 +4,7 @@ import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { isRow, pageIcon } from "../pageView";
 import { rowActionNeedsIcon } from "./rowActions";
+import { IconPlay, IconZap } from "../Icons";
 
 export interface RowContextMenuProps {
   node: TrackrNode;
@@ -186,7 +187,7 @@ export function RowContextMenu(props: RowContextMenuProps) {
                 props.onRunRowAction?.(a, n);
               }}
             >
-              <span>{rowActionNeedsIcon(a.name) ? "▶" : "⚡"}</span>
+              <span>{rowActionNeedsIcon(a.name) ? <IconPlay size={12} /> : <IconZap size={12} />}</span>
               <span>{a.name}</span>
             </button>
           )}

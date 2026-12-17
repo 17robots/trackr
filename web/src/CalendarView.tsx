@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, type Elem
 import {
   formatDateRangeValue,
   notionColorForValue,
+  parseCheckboxValue,
   parseDateRange,
   type NotionColor,
   type PropValue,
@@ -19,6 +20,7 @@ import { leaveCollectionEdge } from "./collection/viewKeys";
 import { buildIcsCalendar, extractNodeTime, formatHourLabel, formatMinutesLabel } from "./calendarIcal";
 import { createKeySelector } from "./reactive";
 import { diffIsoDays, isoDate, shiftIsoDay } from "./dates";
+import { IconCheckSquare, IconSquare } from "./Icons";
 
 export interface CalendarViewProps {
   /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
@@ -1673,7 +1675,7 @@ export function CalendarView(props: CalendarViewProps) {
                     };
                     const isDone = () => {
                       const k = doneKey();
-                      return k ? Boolean(n.props[k]) : false;
+                      return k ? parseCheckboxValue(n.props[k]) : false;
                     };
                     return (
                       <div class="calendar-mobile-agenda-item-wrap">
@@ -1688,7 +1690,7 @@ export function CalendarView(props: CalendarViewProps) {
                                 props.onQuickPropChange?.(n, k(), !isDone());
                               }}
                             >
-                              {isDone() ? "☑" : "☐"}
+                              {isDone() ? <IconCheckSquare size={14} /> : <IconSquare size={14} />}
                             </button>
                           )}
                         </Show>

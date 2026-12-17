@@ -9,6 +9,7 @@ import { createEffect, createMemo, createSignal, flush as flushSignals, For, laz
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { MobileSheetPortal } from "./MobileSheetPortal";
+import { IconPaperclip } from "./Icons";
 import {
   computeBacklinks,
   formatFileSize,
@@ -1089,7 +1090,7 @@ export function createPageBody(props: PageBodyProps) {
                           rel="noreferrer"
                           title={`Open ${att.filename}`}
                         >
-                          ⎙
+                          <IconPaperclip size={15} />
                         </a>
                       }
                     >

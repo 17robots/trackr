@@ -6,6 +6,7 @@ import type { CollectionExportFormat } from "../exporting";
 import { evaluateComputedField } from "../formulas";
 import { iconForViewType } from "../collectionEngine";
 import { sortFieldLabel } from "./collectionHelpers";
+import { IconSettings } from "../Icons";
 import type { CollectionCtx } from "./context";
 
 const FilterPopover = lazy(() => import("./FilterPopover"), { export: "FilterPopover" });
@@ -196,7 +197,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             title={`Configure "${activeView().name}" view settings`}
             aria-label="View options"
           >
-            ⚙
+            <IconSettings size={14} />
           </button>
 
           <Show when={openMenu() === "views" || openMenu() === "newView" || openMenu() === "viewOptions"}>

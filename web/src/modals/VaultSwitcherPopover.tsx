@@ -12,6 +12,7 @@
 import { For, Show, createSignal, onCleanup, onSettled, type Accessor } from "solid-js";
 import type { VaultConnection, Workspace } from "../api";
 import { setVaultAccess } from "../app/access";
+import { IconSettings } from "../Icons";
 import {
   createLocalDeviceVault,
   listMobileOfflineVaults,
@@ -1356,7 +1357,7 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
             props.onOpenVaultSettings();
           }}
         >
-          <span class="muted">⚙</span>
+          <span class="muted"><IconSettings size={13} /></span>
           <span class="tree-label">Settings</span>
         </button>
       </div>

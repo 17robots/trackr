@@ -23,6 +23,7 @@ import {
   type CollectionPermMode,
 } from "../app/access";
 import { focusInput } from "./dcfFields";
+import { IconLock, IconZap } from "../Icons";
 
 export function BlockSettingsModal(props: {
   block: PageBlock;
@@ -476,7 +477,7 @@ export function BlockSettingsModal(props: {
             <div class="perm-collapsible-head">
               <div>
                 <div class="row" style="gap: 6px; flex-wrap: wrap">
-                  <strong style="font-size: 12.5px">🔒 Permissions</strong>
+                  <strong style="font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px"><IconLock size={13} /> Permissions</strong>
                   <span class={permMode() === "custom" ? "npill npill-purple" : "subtle-tag"}>
                     {permMode() === "custom" ? "Custom override" : inheritedRowSummary()}
                   </span>
@@ -603,7 +604,7 @@ export function BlockSettingsModal(props: {
             <div class="perm-collapsible-head">
               <div>
                 <div class="row" style="gap: 6px; flex-wrap: wrap">
-                  <strong style="font-size: 12.5px">⚡ Inline Row Actions</strong>
+                  <strong style="font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px"><IconZap size={13} /> Inline Row Actions</strong>
                   <span class="subtle-tag">
                     {selectedRowActions().length > 0
                       ? `${selectedRowActions().length} active`

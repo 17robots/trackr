@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { notionColorForValue, type PageBlock, type TrackrNode } from "../api";
 import { pageIcon } from "../pageView";
 import { evaluateQueryWidget } from "./dashboardEngine";
+import { IconSettings } from "../Icons";
 
 export interface QueryBlockProps {
   block: PageBlock;
@@ -57,7 +58,7 @@ export function QueryBlock(props: QueryBlockProps) {
               props.onEditBlock(props.block);
             }}
           >
-            ⚙
+            <IconSettings size={14} />
           </button>
           <button
             type="button"

@@ -5,6 +5,7 @@ import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighl
 import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
 import { buildPresetPatch, VIEW_PRESETS } from "./viewPresets";
+import { IconPencil } from "../Icons";
 
 export interface ViewsPopoverProps {
   /** Open straight on the New View form (Alt+V). */
@@ -290,7 +291,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       title={`Edit "${v.name}" view`}
                       onClick={() => beginEditView(v)}
                     >
-                      ✎
+                      <IconPencil size={12} />
                     </button>
                     <Show when={props.viewsList.length > 1}>
                       <button

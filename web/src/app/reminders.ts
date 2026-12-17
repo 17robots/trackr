@@ -101,7 +101,7 @@ export function startReminderWatcher(opts: {
       if (fired.has(item.key)) continue;
       fired.add(item.key);
       changed = true;
-      const msg = `⏰ ${item.node.title || "Upcoming event"} · ${item.label}`;
+      const msg = `Reminder: ${item.node.title || "Upcoming event"} · ${item.label}`;
       opts.onNotify(msg);
       if (typeof Notification !== "undefined" && Notification.permission === "granted") {
         try {

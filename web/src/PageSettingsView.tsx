@@ -1,4 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import {
   parseFlatDcf,
   type PageBlock,
@@ -8,6 +9,7 @@ import {
 } from "./api";
 import { PageAutomations, type AutomationsPageProps } from "./AutomationsView";
 import { PagePermissionsPanel } from "./PagePermissionsPanel";
+import { IconLock } from "./Icons";
 import { ReportsPanel } from "./ReportsPanel";
 import { parsePagePolicy } from "./app/access";
 import {
@@ -133,7 +135,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
     }
   }
 
-  const TABS: { id: PageSettingsTab; icon: string; label: string; count?: () => number }[] = [
+  const TABS: { id: PageSettingsTab; icon: string | (() => JSX.Element); label: string; count?: () => number }[] = [
     { id: "general", icon: "≡", label: "General" },
     { id: "models", icon: "❖", label: "Models", count: () => props.models.length },
     { id: "import", icon: "⇥", label: "Import" },
@@ -146,7 +148,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
     { id: "reports", icon: "▤", label: "Reports", count: () => props.reports.length },
     {
       id: "permissions",
-      icon: "🔒",
+      icon: () => <IconLock size={13} />,
       label: "Permissions",
       count: () => {
         const pol = parsePagePolicy(props.page);
@@ -224,7 +226,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 class={props.section === t.id ? "csettings-tab active" : "csettings-tab"}
                 onClick={() => props.onChangeSection(t.id)}
               >
-                <span>{t.icon}</span>
+                <span>{typeof t.icon === "function" ? t.icon() : t.icon}</span>
                 <span>{t.label}</span>
                 <Show when={t.count && t.count() > 0}>
                   <span class="csettings-badge">{t.count!()}</span>

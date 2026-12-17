@@ -168,12 +168,12 @@ export type AutomationDraft = Omit<Automation, "id" | "containerId">;
 /* --- Labels --- */
 
 export const TRIGGER_META: Record<TriggerKind, { label: string; icon: string; hint: string }> = {
-  manual: { label: "When I run it", icon: "▶", hint: "Run from the list, the command palette or a canvas button." },
-  form: { label: "When a form is submitted", icon: "☰", hint: "Gives you a form link; each submission runs the steps." },
+  manual: { label: "When I run it", icon: "play", hint: "Run from the list, the command palette or a canvas button." },
+  form: { label: "When a form is submitted", icon: "list", hint: "Gives you a form link; each submission runs the steps." },
   webhook: { label: "When a webhook is called", icon: "⇥", hint: "Another app POSTs JSON to a URL; the JSON fields become inputs." },
-  item_created: { label: "When a page is created", icon: "＋", hint: "Runs for new pages, from the app, MCP, the API or imports." },
-  prop_changed: { label: "When a property changes", icon: "✎", hint: "Runs when a page's property changes, optionally to one value." },
-  schedule: { label: "On a schedule", icon: "◷", hint: "Runs every few minutes, hourly, daily or on chosen weekdays." },
+  item_created: { label: "When a page is created", icon: "plus", hint: "Runs for new pages, from the app, MCP, the API or imports." },
+  prop_changed: { label: "When a property changes", icon: "pencil", hint: "Runs when a page's property changes, optionally to one value." },
+  schedule: { label: "On a schedule", icon: "clock", hint: "Runs every few minutes, hourly, daily or on chosen weekdays." },
   items_match: {
     label: "When pages match filters",
     icon: "⧩",
@@ -182,9 +182,9 @@ export const TRIGGER_META: Record<TriggerKind, { label: string; icon: string; hi
 };
 
 export const STEP_META: Record<StepKind, { label: string; icon: string; hint: string }> = {
-  create_item: { label: "Create a page", icon: "＋", hint: "Adds a page, in a collection or under a page." },
-  update_item: { label: "Update a page", icon: "✎", hint: "Sets fields (dates like today + 7 days) or clears them, on the page that started the run, one a step created, or pages that match." },
-  trash_item: { label: "Move pages to Trash", icon: "🗑", hint: "Puts the pages in Trash as one step; they can be restored." },
+  create_item: { label: "Create a page", icon: "plus", hint: "Adds a page, in a collection or under a page." },
+  update_item: { label: "Update a page", icon: "pencil", hint: "Sets fields (dates like today + 7 days) or clears them, on the page that started the run, one a step created, or pages that match." },
+  trash_item: { label: "Move pages to Trash", icon: "trash", hint: "Puts the pages in Trash as one step; they can be restored." },
   move_item: { label: "Move pages", icon: "⇢", hint: "Moves the pages into a collection or under a page." },
   send_webhook: { label: "Send a message or webhook", icon: "⇤", hint: "Posts to Slack, Discord or any URL." },
   import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates pages." },

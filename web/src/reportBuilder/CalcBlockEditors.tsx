@@ -9,6 +9,7 @@ import {
   type ReportValueFormat,
 } from "../reportStudio";
 import type { StudioEditor } from "./studioHelpers";
+import { IconAlertTriangle } from "../Icons";
 
 export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Accessor<ReportDocBlock> }) {
   const { spec, evaluated, patchBlock } = props.studio;
@@ -149,7 +150,7 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
                         onInput={(e) => patchRow(row().id, { expr: e.currentTarget.value })}
                       />
                       <Show when={live()?.error}>
-                        <div class="expr-preview-line err">⚠ {live()!.error}</div>
+                        <div class="expr-preview-line err" style="display: inline-flex; align-items: center; gap: 4px"><IconAlertTriangle size={12} /> {live()!.error}</div>
                       </Show>
                       <div class="expr-chips">
                         <For each={spec().sources}>

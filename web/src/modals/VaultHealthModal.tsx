@@ -10,6 +10,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { analyzeVaultHealth } from "../vaultGraph";
+import { IconPaperclip } from "../Icons";
 
 export interface VaultHealthModalProps {
   allNodes: TrackrNode[];
@@ -452,7 +453,7 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
                                   rel="noreferrer"
                                   title={`Open ${att.filename}`}
                                 >
-                                  ⎙
+                                  <IconPaperclip size={15} />
                                 </a>
                               }
                             >

@@ -4,6 +4,7 @@
 
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { serverCall, type ServerVault } from "../servers";
+import { IconLink, IconMail } from "../Icons";
 
 export interface TeamOrgSummary {
   id: number;
@@ -405,7 +406,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
                       onInput={(e) => setInviteEmail(e.currentTarget.value)}
                     />
                     <button type="submit" class="btn compact">
-                      {inviteEmail().trim() && props.emailEnabled ? "✉ Send invite" : "🔗 Copy invite link"}
+                      {inviteEmail().trim() && props.emailEnabled ? <><IconMail size={13} /> Send invite</> : <><IconLink size={13} /> Copy invite link</>}
                     </button>
                   </form>
                   <Show when={lastInviteUrl()}>

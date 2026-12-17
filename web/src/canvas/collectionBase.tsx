@@ -23,6 +23,7 @@ import { shallowArrayEqual } from "../reactive";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { type PageView } from "../pageView";
 import type { PageKeyActions } from "../pageKeys";
+import { IconLock } from "../Icons";
 import {
   collectionCanCreate,
   collectionCanEditNode,
@@ -82,7 +83,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       if (res.source === "default") return "";
       const summary = formatCollectionPermsSummary(res.perms);
       if (summary === "Editors & owners") return "";
-      return `🔒 ${summary}`;
+      return summary;
     };
     const defaultOwnerProps = (): Record<string, PropValue> => {
       const field = colPerms().ownerField;
@@ -264,8 +265,8 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
               </Show>
               <span>{colDisplayTitle()}</span>
               <Show when={permBadgeLabel()}>
-                <span class="subtle-tag" title="Collection write permissions enforced by server">
-                  {permBadgeLabel()}
+                <span class="subtle-tag" style="display: inline-flex; align-items: center; gap: 4px" title="Collection write permissions enforced by server">
+                  <IconLock size={11} /> {permBadgeLabel()}
                 </span>
               </Show>
               <Show when={badgeText()}>

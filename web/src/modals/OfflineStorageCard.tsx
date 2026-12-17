@@ -19,6 +19,7 @@ import {
   subscribeOfflineEdits,
 } from "../app/offlineEdits";
 import { exportLocalVaultJson, promoteLocalVaultToServer } from "../app/promoteLocalVault";
+import { IconCloud, IconSmartphone } from "../Icons";
 import {
   clearAllVaultSnapshots,
   deleteVaultSnapshotsForUrl,
@@ -233,8 +234,8 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
               {(lv) => (
                 <div class="surface-card" style="padding: 8px 10px; gap: 6px; font-size: 12px">
                   <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                    <span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-                      📱 {lv.title}
+                    <span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px">
+                      <IconSmartphone size={13} /> {lv.title}
                     </span>
                     <div class="row" style="gap: 4px; flex-shrink: 0">
                       <button
@@ -263,7 +264,7 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
                             }
                           }}
                         >
-                          ☁ Upload to server
+                          <IconCloud size={13} /> Upload to server
                         </button>
                       </Show>
                     </div>

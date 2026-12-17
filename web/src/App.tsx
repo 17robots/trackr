@@ -33,6 +33,7 @@ import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
 import { createWorkspaceData } from "./app/workspaceData";
 import { createFeedback } from "./app/feedback";
+import { IconAlertTriangle } from "./Icons";
 import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setUndoHost } from "./undoHost";
@@ -1828,8 +1829,8 @@ export function App() {
           >
           <Show when={offlineConflicts().length > 0}>
             <div class="offline-pending-banner is-conflict" role="alert">
-              <span>
-                ⚠ <strong>{offlineConflicts().length}</strong> offline edit conflict
+              <span style="display: inline-flex; align-items: center; gap: 6px">
+                <IconAlertTriangle size={14} /> <strong>{offlineConflicts().length}</strong> offline edit conflict
                 {offlineConflicts().length === 1 ? "" : "s"} (server changed while offline)
               </span>
               <button

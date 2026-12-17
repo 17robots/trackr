@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { PageTemplate } from "../api";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
+import { IconPencil } from "../Icons";
 
 export interface TemplatesPopoverProps {
   templates: PageTemplate[];
@@ -113,7 +114,7 @@ export function TemplatesPopover(props: TemplatesPopoverProps) {
                           props.onEditTemplate?.(tpl);
                         }}
                       >
-                        ✎
+                        <IconPencil size={12} />
                       </button>
                     </Show>
                     <Show when={props.onDeleteTemplate}>

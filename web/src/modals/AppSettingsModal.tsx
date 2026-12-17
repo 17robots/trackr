@@ -23,6 +23,7 @@ import {
   type ServerUser,
 } from "../servers";
 import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
+import { IconClock, IconKeyboard, IconLock, IconPencil, IconScissors, IconSmartphone, IconUnlock } from "../Icons";
 import { loadRemindersEnabled, saveRemindersEnabled } from "../app/reminders";
 import {
   checkLatestGithubRelease,
@@ -308,7 +309,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               class={props.vimMode ? "active" : ""}
               onClick={() => props.onSetVimMode(true)}
             >
-              ⌨ Vim Mode
+              <IconKeyboard size={13} /> Vim Mode
             </button>
           </div>
           <div class="muted" style="font-size: 11.5px; margin-top: 4px">
@@ -350,7 +351,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                   class={remOn() ? "active" : ""}
                   onClick={() => void toggleReminders(true)}
                 >
-                  ⏰ Notify before events
+                  <IconClock size={13} /> Notify before events
                 </button>
               </div>
               <div class="muted" style="font-size: 11.5px; margin-top: 4px">
@@ -530,7 +531,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                             setEditingWsName(w.name);
                           }}
                         >
-                          ✎
+                          <IconPencil size={13} />
                         </button>
                         <Show when={props.serverWorkspaces.length > 1}>
                           <Show
@@ -618,7 +619,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 }}
                 title="Drag to your browser bookmarks bar (or click to copy)"
               >
-                ✂ Clip to Trackr
+                <IconScissors size={13} /> Clip to Trackr
               </a>
               <button
                 type="button"
@@ -889,8 +890,8 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                                   style="justify-content: space-between; text-align: left"
                                   onClick={() => setRelayVaultUid(rv.uid)}
                                 >
-                                  <span>
-                                    {rv.unlocked ? "🔓 " : "🔒 "}
+                                  <span style="display: inline-flex; align-items: center; gap: 5px">
+                                    {rv.unlocked ? <IconUnlock size={12} /> : <IconLock size={12} />}
                                     {rv.name || rv.uid.slice(0, 12)}
                                   </span>
                                   <span class="muted" style="font-size: 10.5px; font-family: var(--mono)">
@@ -1297,8 +1298,8 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 class="field"
                 style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
               >
-                <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 3px">
-                  📱 Install Trackr on your Home Screen
+                <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 3px; display: flex; align-items: center; gap: 6px">
+                  <IconSmartphone size={14} /> Install Trackr on your Home Screen
                 </div>
                 <div class="muted" style="font-size: 12px; line-height: 1.45">
                   {isIos

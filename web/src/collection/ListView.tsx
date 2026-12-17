@@ -2,6 +2,7 @@ import { For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { rowActionNeedsIcon } from "./rowActions";
+import { IconPlay } from "../Icons";
 
 export interface ListViewProps {
   visibleNodes: TrackrNode[];
@@ -183,7 +184,7 @@ export function ListView(props: ListViewProps) {
                     }}
                   >
                     <Show when={rowActionNeedsIcon(a.name)}>
-                      <span class="row-action-glyph">▶</span>
+                      <span class="row-action-glyph"><IconPlay size={10} /></span>
                     </Show>
                     <span>{a.name}</span>
                   </button>

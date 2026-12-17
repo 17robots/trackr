@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { FormField } from "../api";
 import { propTypeIcon } from "../collectionEngine";
+import { IconPencil } from "../Icons";
 
 export interface PropertiesPopoverProps {
   allColumns: string[];
@@ -96,7 +97,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
                           props.onEditCol(col, e.currentTarget);
                         }}
                       >
-                        ✎
+                        <IconPencil size={12} />
                       </button>
                     </Show>
                     <Show when={isShared() && props.sharedModelName && props.onEditSharedModel}>

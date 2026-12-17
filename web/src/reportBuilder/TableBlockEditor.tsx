@@ -11,6 +11,7 @@ import {
   type ReportValueFormat,
 } from "../reportStudio";
 import type { StudioEditor } from "./studioHelpers";
+import { IconAlertTriangle } from "../Icons";
 
 export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<ReportDocBlock> }) {
   const modal = props.studio.modal;
@@ -478,8 +479,8 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                             />
                             <Show when={preview()}>
                               {(pv) => (
-                                <div class={pv().ok ? "expr-preview-line" : "expr-preview-line err"}>
-                                  {pv().ok ? pv().text : `⚠ ${pv().text}`}
+                                <div class={pv().ok ? "expr-preview-line" : "expr-preview-line err"} style={pv().ok ? undefined : "display: inline-flex; align-items: center; gap: 4px"}>
+                                  {pv().ok ? pv().text : <><IconAlertTriangle size={12} /> {pv().text}</>}
                                 </div>
                               )}
                             </Show>

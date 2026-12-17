@@ -1,10 +1,12 @@
 import { For } from "solid-js";
 import {
   choiceColorsOf,
+  coerceFieldValue,
   formatMultiValue,
   isMultiSelectField,
   multiSelectChoicesOf,
   notionColorForValue,
+  parseCheckboxValue,
   parseMultiValue,
   relationCandidates,
   relationTargetOf,
@@ -12,6 +14,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
+export { coerceFieldValue };
 import { isNarrowViewport } from "../app/mobile";
 import { DateRangeInput } from "../InlineCellEditors";
 
@@ -25,20 +28,6 @@ export function focusInput(el: HTMLInputElement | HTMLTextAreaElement, select = 
       if (select && el instanceof HTMLInputElement) el.select();
     });
   });
-}
-
-export function coerceFieldValue(
-  field: FormField,
-  raw: string | boolean,
-): PropValue | undefined {
-  if (field.widget === "checkbox") return Boolean(raw);
-  const s = String(raw).trim();
-  if (s === "") return undefined;
-  if (field.widget === "number" || field.widget === "relation" || relationTargetOf(field)) {
-    const n = Number(s);
-    return Number.isNaN(n) ? s : n;
-  }
-  return s;
 }
 
 export function renderDcfField(
@@ -108,7 +97,7 @@ export function renderDcfField(
     return (
       <input
         type="checkbox"
-        checked={Boolean(getVal() ?? f.default === "true")}
+        checked={parseCheckboxValue(getVal() ?? (f.default === "true"))}
         onChange={(e) => setVal(e.currentTarget.checked)}
       />
     );

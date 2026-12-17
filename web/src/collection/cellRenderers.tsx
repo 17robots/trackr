@@ -1,4 +1,5 @@
 import { For, Show, type Element as SolidElement } from "solid-js";
+import { IconCheckSquare, IconPencil, IconSquare } from "../Icons";
 import {
   currencySymbolOf,
   formatCurrencyValue,
@@ -13,6 +14,7 @@ import {
   isRatingField,
   multiSelectChoicesOf,
   notionColorForValue,
+  parseCheckboxValue,
   parseMultiValue,
   parseProgressValue,
   parseRatingValue,
@@ -158,7 +160,7 @@ export function createCellRenderers(deps: CollectionActions) {
                 setRenamingNode(node.id);
               }}
             >
-              ✎
+              <IconPencil size={12} />
             </button>
           </Show>
           <Show when={props.onDeleteNode}>
@@ -446,13 +448,13 @@ export function createCellRenderers(deps: CollectionActions) {
       );
     }
     if (f?.widget === "checkbox" || typeof raw === "boolean") {
-      const checked = raw === true || raw === "true";
+      const checked = parseCheckboxValue(raw);
       return (
         <span
           class={checked ? "compact-prop-badge checked" : "compact-prop-badge muted-val"}
           title={`${col}: ${checked ? "Yes" : "No"}`}
         >
-          {checked ? "☑" : "☐"} {col}
+          {checked ? <IconCheckSquare size={12} /> : <IconSquare size={12} />} {col}
         </span>
       );
     }
@@ -720,7 +722,7 @@ export function createCellRenderers(deps: CollectionActions) {
         >
           <input
             type="checkbox"
-            checked={Boolean(raw)}
+            checked={parseCheckboxValue(raw)}
             disabled={!canEdit}
             onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
           />
@@ -767,7 +769,7 @@ export function createCellRenderers(deps: CollectionActions) {
                 title={`Change ${col}`}
                 onClick={() => setEditingCell({ nodeId: node.id, col })}
               >
-                ✎
+                <IconPencil size={11} />
               </button>
             </Show>
           </span>
@@ -1088,7 +1090,7 @@ export function createCellRenderers(deps: CollectionActions) {
         >
           <input
             type="checkbox"
-            checked={Boolean(raw)}
+            checked={parseCheckboxValue(raw)}
             disabled={!canEdit}
             onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
           />

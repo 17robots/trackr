@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { EventRecord, TrackrNode } from "../api";
+import { renderUiIcon } from "../Icons";
 
 export interface ActivityFeedModalProps {
   workspaceName: string;
@@ -14,7 +15,7 @@ type EventCategory = "all" | "pages" | "blocks" | "sync" | "models";
 function describeEvent(ev: EventRecord): { icon: string; label: string; category: EventCategory } {
   const t = ev.event_type || "";
   if (t === "node.created") return { icon: "+", label: "Created page", category: "pages" };
-  if (t === "node.updated") return { icon: "✎", label: "Edited page", category: "pages" };
+  if (t === "node.updated") return { icon: "pencil", label: "Edited page", category: "pages" };
   if (t === "node.deleted") return { icon: "✕", label: "Deleted page", category: "pages" };
   if (t === "node.trashed") return { icon: "⌫", label: "Moved to trash", category: "pages" };
   if (t === "node.restored") return { icon: "↺", label: "Restored page", category: "pages" };
@@ -22,7 +23,7 @@ function describeEvent(ev: EventRecord): { icon: string; label: string; category
   if (t.startsWith("block.")) return { icon: "⊞", label: t.replace("block.", "Block "), category: "blocks" };
   if (t.startsWith("model.")) return { icon: "❖", label: t.replace("model.", "Model "), category: "models" };
   if (t.startsWith("sync.")) return { icon: "⇅", label: t.replace("sync.", "Sync "), category: "sync" };
-  if (t.startsWith("workspace.")) return { icon: "⚙", label: "Updated workspace settings", category: "pages" };
+  if (t.startsWith("workspace.")) return { icon: "settings", label: "Updated workspace settings", category: "pages" };
   return { icon: "•", label: t || "Event", category: "pages" };
 }
 
@@ -166,7 +167,7 @@ export function ActivityFeedModal(props: ActivityFeedModalProps) {
                     const targetNode = () => (ev.node_id ? props.nodesById.get(ev.node_id) ?? null : null);
                     return (
                       <div class="activity-row">
-                        <span class="activity-icon" aria-hidden="true">{info().icon}</span>
+                        <span class="activity-icon" aria-hidden="true">{renderUiIcon(info().icon, 13)}</span>
                         <div class="activity-main">
                           <div class="activity-line">
                             <span class="activity-label">{info().label}</span>

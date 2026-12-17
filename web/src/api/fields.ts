@@ -431,6 +431,28 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
   }
 }
 
+/** Parse a checkbox property value safely (never treating the string "false" as true). */
+export function parseCheckboxValue(raw: unknown): boolean {
+  if (raw === true) return true;
+  if (typeof raw === "string") return raw.trim().toLowerCase() === "true";
+  return false;
+}
+
+/** Coerce a form field value into a typed PropValue (or undefined when blank). */
+export function coerceFieldValue(
+  field: FormField,
+  raw: string | boolean,
+): PropValue | undefined {
+  if (field.widget === "checkbox") return parseCheckboxValue(raw);
+  const s = String(raw).trim();
+  if (s === "") return undefined;
+  if (field.widget === "number" || field.widget === "relation" || relationTargetOf(field)) {
+    const n = Number(s);
+    return Number.isNaN(n) ? s : n;
+  }
+  return s;
+}
+
 export function resolveDefaultProps(form?: ModelForm): Record<string, PropValue> {
   const out: Record<string, PropValue> = {};
   if (!form) return out;

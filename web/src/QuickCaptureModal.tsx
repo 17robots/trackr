@@ -9,6 +9,7 @@ import {
   isTrashedNode,
   multiSelectChoicesOf,
   notionColorForValue,
+  parseCheckboxValue,
   parseMultiValue,
   relationTargetOf,
   templatesInContext,
@@ -20,6 +21,7 @@ import {
 } from "./api";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { TemplatePicker } from "./modals/TemplatePicker";
+import { IconCamera, IconCheckSquare, IconClock, IconPencil, IconSquare } from "./Icons";
 import { pageIcon, pageViewOf, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
 import {
   parseQuickCaptureInput,
@@ -736,7 +738,7 @@ export function QuickCaptureModal(props: {
                   onClick={() => void handleSaveTemplateClick(true)}
                   title="Make a new template and open it in the full editor"
                 >
-                  ✎
+                  <IconPencil size={12} />
                 </button>
               </Show>
             </div>
@@ -945,14 +947,14 @@ export function QuickCaptureModal(props: {
             {(f) => {
               const curVal = () => fieldOverrides()[f.name];
               if (f.widget === "checkbox") {
-                const checked = () => curVal() === true;
+                const checked = () => parseCheckboxValue(curVal());
                 return (
                   <button
                     type="button"
                     class={checked() ? "qc-prop-pill filled" : "qc-prop-pill"}
                     onClick={() => setFieldVal(f.name, !checked())}
                   >
-                    <span>{checked() ? "☑" : "☐"}</span>
+                    <span>{checked() ? <IconCheckSquare size={12} /> : <IconSquare size={12} />}</span>
                     <span>{f.name}</span>
                   </button>
                 );
@@ -1122,7 +1124,7 @@ export function QuickCaptureModal(props: {
             {(d) => <span class="npill npill-blue">◷ {d()}</span>}
           </Show>
           <Show when={parsed().time}>
-            {(tm) => <span class="npill npill-blue">⏰ {tm()}</span>}
+            {(tm) => <span class="npill npill-blue" style="display: inline-flex; align-items: center; gap: 3px"><IconClock size={11} /> {tm()}</span>}
           </Show>
           <Show when={parsed().recurrence}>
             {(rc) => <span class="npill npill-green">↻ {rc()}</span>}
@@ -1237,7 +1239,7 @@ export function QuickCaptureModal(props: {
                 title="Attach photo or file"
                 onClick={() => photoInputEl?.click()}
               >
-                {uploadingPhoto() ? "Uploading…" : "📷 Attach"}
+                {uploadingPhoto() ? "Uploading…" : <><IconCamera size={13} /> Attach</>}
               </button>
             </Show>
             <label class="qc-more-toggle" title="Keep open to rapidly create multiple pages">

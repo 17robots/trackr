@@ -9,6 +9,7 @@ import {
   type ReportOption,
 } from "./automations/model";
 import { InputField, inputDefaults, missingRequired, TokenField } from "./automations/fields";
+import { IconPlay } from "./Icons";
 
 export type { ReportOption } from "./automations/model";
 export { AutomationEditorModal, type AutomationEditorProps } from "./automations/AutomationEditorModal";
@@ -63,7 +64,7 @@ export function RunAutomationModal(props: {
       <form class="modal" style="max-width: 480px" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
         <div class="modal-head">
           <div>
-            <h3>▶ {props.automation.name}</h3>
+            <h3 style="display: inline-flex; align-items: center; gap: 6px"><IconPlay size={14} /> {props.automation.name}</h3>
             <Show when={props.automation.description}>
               <div class="muted" style="margin-top: 2px">
                 {props.automation.description}

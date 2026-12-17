@@ -4,6 +4,7 @@ import {
   isComputedField,
   isMultiSelectField,
   notionColorForValue,
+  parseCheckboxValue,
   rollupSpecOf,
   type ColumnSummaryAgg,
   type PropValue,
@@ -15,6 +16,7 @@ import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from ".
 import { clearNodeDrag } from "../dragTransfer";
 import { summarizeColumn } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
+import { IconPlay } from "../Icons";
 import type { CollectionCtx } from "./context";
 
 // The table view: sortable, resizable, draggable column headers, grouped or
@@ -470,7 +472,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                               }}
                             >
                               <Show when={rowActionNeedsIcon(a.name)}>
-                                <span class="row-action-glyph">▶</span>
+                                <span class="row-action-glyph"><IconPlay size={10} /></span>
                               </Show>
                               <span>{a.name}</span>
                             </button>
@@ -711,7 +713,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                               return (
                                 <input
                                   type="checkbox"
-                                  checked={Boolean(val())}
+                                  checked={parseCheckboxValue(val())}
                                   onChange={(e) => setVal(e.currentTarget.checked)}
                                   onKeyDown={(e) => handleQuickAddKeyDown(e)}
                                 />

@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { EnterpriseLicenseInfo } from "./EnterpriseAuditPanel";
+import { IconCloud } from "../Icons";
 
 export interface PlanSpec {
   id: "free" | "pro" | "team" | "enterprise";
@@ -204,7 +205,7 @@ export function PlansBillingPanel(props: PlansBillingPanelProps) {
                   disabled={props.offboxBusy}
                   onClick={() => props.onRunOffboxBackup()}
                 >
-                  {props.offboxBusy ? "Uploading…" : "☁ Backup All Vaults to S3/R2"}
+                  {props.offboxBusy ? "Uploading…" : <><IconCloud size={13} /> Backup All Vaults to S3/R2</>}
                 </button>
               </div>
 

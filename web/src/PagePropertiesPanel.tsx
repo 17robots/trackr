@@ -12,6 +12,7 @@ import {
   isMultiSelectField,
   multiSelectChoicesOf,
   notionColorForValue,
+  parseCheckboxValue,
   parseMultiValue,
   relationCandidates,
   relationTargetOf,
@@ -327,7 +328,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     const f = mFields[slot];
     if (!f) return false;
     if (f.widget === "checkbox" || typeof props.node.props[f.name] === "boolean") {
-      props.onUpdateProp(props.node, f.name, !Boolean(props.node.props[f.name]));
+      props.onUpdateProp(props.node, f.name, !parseCheckboxValue(props.node.props[f.name]));
       return true;
     }
     if (f.widget === "select" && !isMultiSelectField(f) && f.choices.length > 0) {
@@ -355,7 +356,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     if (slot >= 0 && slot < mFields.length) {
       const f = mFields[slot];
       if (f && (f.widget === "checkbox" || typeof props.node.props[f.name] === "boolean")) {
-        props.onUpdateProp(props.node, f.name, !Boolean(props.node.props[f.name]));
+        props.onUpdateProp(props.node, f.name, !parseCheckboxValue(props.node.props[f.name]));
         return;
       }
     }
@@ -692,14 +693,15 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     }
 
     if (f.widget === "checkbox") {
+      const isChecked = () => parseCheckboxValue(raw());
       return (
         <label class="row" style="gap: 8px; cursor: pointer">
           <input
             type="checkbox"
-            checked={Boolean(raw())}
+            checked={isChecked()}
             onChange={(e) => props.onUpdateProp(props.node, f.name, e.currentTarget.checked)}
           />
-          <span class="muted">{raw() ? "Checked" : "Unchecked"}</span>
+          <span class="muted">{isChecked() ? "Checked" : "Unchecked"}</span>
         </label>
       );
     }

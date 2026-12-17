@@ -284,6 +284,12 @@ body,
   background: var(--scroll-thumb-hover);
 }
 
+.ui-icon {
+  display: inline-block;
+  vertical-align: -0.15em;
+  flex-shrink: 0;
+}
+
 .icon-btn {
   width: var(--icon-btn);
   height: var(--icon-btn);

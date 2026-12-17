@@ -5,6 +5,7 @@ import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
+import { renderUiIcon } from "./Icons";
 import {
   fuzzyMatch,
   loadRecentCommandIds,
@@ -797,7 +798,7 @@ export function CommandPaletteModal(props: {
         cmds.push({
           id: "cmd:page-settings",
           group: "Workspace",
-          icon: "⚙",
+          icon: "settings",
           label: "Page settings",
           keywords: "settings properties models automations reports page",
           run: props.onOpenPageSettings,
@@ -850,7 +851,7 @@ export function CommandPaletteModal(props: {
             {
               id: "cmd:settings",
               group: "Workspace",
-              icon: "⚙",
+              icon: "settings",
               label: "Trackr Settings, Backups & Export",
               shortcut: COMMAND_SHORTCUTS.appSettings,
               keywords: "settings preferences backups snapshot zip export theme",
@@ -939,7 +940,7 @@ export function CommandPaletteModal(props: {
             {
               id: "cmd:vim",
               group: "Workspace",
-              icon: "⌨",
+              icon: "keyboard",
               label: props.vimMode ? "Disable Vim Mode" : "Enable Vim Mode",
               hint: props.vimMode ? "ON" : "OFF",
               keywords: "vim vi modal editing keybindings editor",
@@ -1024,7 +1025,7 @@ export function CommandPaletteModal(props: {
         cmds.push({
           id: `auto:form:${a.id}`,
           group: "Automations",
-          icon: "☰",
+          icon: "list",
           label: `Open form: ${a.name}`,
           keywords: `automation form ${a.name}`,
           run: () => props.onOpenIntakeForm(a),
@@ -1035,7 +1036,7 @@ export function CommandPaletteModal(props: {
       cmds.push({
         id: `auto:${a.id}`,
         group: "Automations",
-        icon: "▶",
+        icon: "play",
         label: `Run: ${a.name}`,
         keywords: `automation run ${a.name}`,
         run: () => props.onRunAutomation(a),
@@ -1046,7 +1047,7 @@ export function CommandPaletteModal(props: {
       cmds.push({
         id: `model:edit:${m.name}`,
         group: "Models",
-        icon: "✎",
+        icon: "pencil",
         label: `Edit Model: ${m.name}`,
         keywords: `model edit ${m.name}`,
         run: () => props.onEditModel(m),
@@ -1387,7 +1388,7 @@ export function CommandPaletteModal(props: {
                           })
                         }
                       >
-                        <span class="cmd-item-icon">{entry.cmd.icon}</span>
+                        <span class="cmd-item-icon">{renderUiIcon(entry.cmd.icon, 14)}</span>
                         <span class="cmd-item-main">
                           <span class="cmd-item-title-row">
                             <span class="cmd-item-label">

@@ -4,6 +4,7 @@ import { describeTrigger, runsByHand, STEP_META, TRIGGER_META, type Automation, 
 import { canManageAutomation, canRunAutomation, formatRunPermLabel, resolveAutomationPerms } from "../app/access";
 import { writeClipboardText } from "../clipboardText";
 import { formatWhen } from "./fields";
+import { IconPlay, renderUiIcon } from "../Icons";
 
 export interface AutomationsPageProps {
   automations: Automation[];
@@ -161,7 +162,7 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
     <div class={a().enabled ? "auto-row" : "auto-row paused"}>
       <div class="auto-row-main">
         <span class="auto-row-icon" title={TRIGGER_META[a().trigger.kind].label}>
-          {TRIGGER_META[a().trigger.kind].icon}
+          {renderUiIcon(TRIGGER_META[a().trigger.kind].icon, 14)}
         </span>
         <div class="auto-row-text">
           <div class="auto-row-title">
@@ -217,7 +218,7 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
               disabled={!a().enabled || !canRunAutomation(a(), undefined, props.allNodes)}
               title={canRunAutomation(a(), undefined, props.allNodes) ? "Run now" : "You don't have permission to run this automation"}
             >
-              ▶ Run
+              <IconPlay size={11} /> Run
             </button>
           </Show>
           <Show when={canManageAutomation(a(), props.allNodes)}>

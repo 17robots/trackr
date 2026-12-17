@@ -5,6 +5,7 @@ import { getNodeTitleMap, isInternalPropKey, type TrackrNode } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import { redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
 import { toggleLinePrefix, toggleWrapSelection, wrapAsLink } from "./commands";
+import { IconPaperclip, IconSquare } from "../Icons";
 
 const WIKILINK_SELECTOR = ".cm-md-wikilink, .md-wikilink";
 
@@ -408,7 +409,7 @@ export function TouchFormatToolbar(props: {
             onMouseDown={prevent}
             onClick={() => props.run((view) => toggleLinePrefix(view, "- [ ] "))}
           >
-            ☐
+            <IconSquare size={14} />
           </button>
           <button
             type="button"
@@ -554,7 +555,7 @@ export function TouchFormatToolbar(props: {
               onMouseDown={prevent}
               onClick={() => props.onAttach?.()}
             >
-              📎
+              <IconPaperclip size={14} />
             </button>
           </Show>
         </div>

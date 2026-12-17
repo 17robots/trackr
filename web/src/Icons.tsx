@@ -1,9 +1,11 @@
-interface IconProps {
+import type { JSX } from "@solidjs/web";
+
+export interface IconProps {
   size?: number;
   class?: string;
 }
 
-const base = (size = 16) => ({
+const base = (size = 16, cls?: string) => ({
   width: size,
   height: size,
   viewBox: "0 0 24 24",
@@ -13,11 +15,12 @@ const base = (size = 16) => ({
   "stroke-linecap": "round" as const,
   "stroke-linejoin": "round" as const,
   "aria-hidden": "true" as const,
+  class: cls ? `ui-icon ${cls}` : "ui-icon",
 });
 
 export function IconSidebar(p: IconProps) {
   return (
-    <svg {...base(p.size)} class={p.class}>
+    <svg {...base(p.size, p.class)}>
       <rect x="3" y="3" width="18" height="18" rx="3" />
       <line x1="9" y1="3" x2="9" y2="21" />
     </svg>
@@ -26,7 +29,7 @@ export function IconSidebar(p: IconProps) {
 
 export function IconSearch(p: IconProps) {
   return (
-    <svg {...base(p.size)} class={p.class}>
+    <svg {...base(p.size, p.class)}>
       <circle cx="11" cy="11" r="7" />
       <line x1="20" y1="20" x2="16.2" y2="16.2" />
     </svg>
@@ -35,7 +38,7 @@ export function IconSearch(p: IconProps) {
 
 export function IconPlus(p: IconProps) {
   return (
-    <svg {...base(p.size ?? 14)} class={p.class}>
+    <svg {...base(p.size ?? 14, p.class)}>
       <line x1="12" y1="5" x2="12" y2="19" />
       <line x1="5" y1="12" x2="19" y2="12" />
     </svg>
@@ -45,8 +48,7 @@ export function IconPlus(p: IconProps) {
 export function IconChevron(p: IconProps & { open?: boolean }) {
   return (
     <svg
-      {...base(p.size ?? 13)}
-      class={p.class}
+      {...base(p.size ?? 13, p.class)}
       style={{
         transform: p.open ? "rotate(90deg)" : "rotate(0deg)",
         transition: "transform 150ms cubic-bezier(0.16, 1, 0.3, 1)",
@@ -55,4 +57,278 @@ export function IconChevron(p: IconProps & { open?: boolean }) {
       <polyline points="9 18 15 12 9 6" />
     </svg>
   );
+}
+
+export function IconLock(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+export function IconUnlock(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+    </svg>
+  );
+}
+
+export function IconZap(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+    </svg>
+  );
+}
+
+export function IconSettings(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
+export function IconPlay(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <polygon points="6 4 20 12 6 20 6 4" />
+    </svg>
+  );
+}
+
+export function IconPencil(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+    </svg>
+  );
+}
+
+export function IconTrash(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+    </svg>
+  );
+}
+
+export function IconPaperclip(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  );
+}
+
+export function IconCamera(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+      <circle cx="12" cy="13" r="4" />
+    </svg>
+  );
+}
+
+export function IconClock(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="12 7 12 12 15 15" />
+    </svg>
+  );
+}
+
+export function IconSmartphone(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <rect x="6" y="2" width="12" height="20" rx="2" />
+      <line x1="12" y1="18" x2="12.01" y2="18" />
+    </svg>
+  );
+}
+
+export function IconLink(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
+export function IconMail(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <polyline points="22 6 12 13 2 6" />
+    </svg>
+  );
+}
+
+export function IconCloud(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+    </svg>
+  );
+}
+
+export function IconScissors(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <circle cx="6" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+      <line x1="20" y1="4" x2="8.12" y2="15.88" />
+      <line x1="14.47" y1="14.48" x2="20" y2="20" />
+      <line x1="8.12" y1="8.12" x2="12" y2="12" />
+    </svg>
+  );
+}
+
+export function IconAlertTriangle(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+      <line x1="12" y1="9" x2="12" y2="13" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
+  );
+}
+
+export function IconKeyboard(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <line x1="6" y1="9" x2="6.01" y2="9" />
+      <line x1="10" y1="9" x2="10.01" y2="9" />
+      <line x1="14" y1="9" x2="14.01" y2="9" />
+      <line x1="18" y1="9" x2="18.01" y2="9" />
+      <line x1="8" y1="15" x2="16" y2="15" />
+    </svg>
+  );
+}
+
+export function IconCheckSquare(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <polyline points="8.5 12.5 11 15 16 9.5" />
+    </svg>
+  );
+}
+
+export function IconSquare(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+    </svg>
+  );
+}
+
+export function IconPrinter(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <polyline points="6 9 6 2 18 2 18 9" />
+      <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+      <rect x="6" y="14" width="12" height="8" />
+    </svg>
+  );
+}
+
+export function IconMusic(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </svg>
+  );
+}
+
+export function IconList(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <line x1="8" y1="6" x2="21" y2="6" />
+      <line x1="8" y1="12" x2="21" y2="12" />
+      <line x1="8" y1="18" x2="21" y2="18" />
+      <line x1="3" y1="6" x2="3.01" y2="6" />
+      <line x1="3" y1="12" x2="3.01" y2="12" />
+      <line x1="3" y1="18" x2="3.01" y2="18" />
+    </svg>
+  );
+}
+
+export type UiIconName =
+  | "sidebar"
+  | "search"
+  | "plus"
+  | "lock"
+  | "unlock"
+  | "zap"
+  | "settings"
+  | "play"
+  | "pencil"
+  | "trash"
+  | "paperclip"
+  | "camera"
+  | "clock"
+  | "smartphone"
+  | "link"
+  | "mail"
+  | "cloud"
+  | "scissors"
+  | "alert"
+  | "keyboard"
+  | "check-square"
+  | "square"
+  | "printer"
+  | "music"
+  | "list";
+
+const UI_ICON_MAP: Record<UiIconName, (p: IconProps) => JSX.Element> = {
+  sidebar: IconSidebar,
+  search: IconSearch,
+  plus: IconPlus,
+  lock: IconLock,
+  unlock: IconUnlock,
+  zap: IconZap,
+  settings: IconSettings,
+  play: IconPlay,
+  pencil: IconPencil,
+  trash: IconTrash,
+  paperclip: IconPaperclip,
+  camera: IconCamera,
+  clock: IconClock,
+  smartphone: IconSmartphone,
+  link: IconLink,
+  mail: IconMail,
+  cloud: IconCloud,
+  scissors: IconScissors,
+  alert: IconAlertTriangle,
+  keyboard: IconKeyboard,
+  "check-square": IconCheckSquare,
+  square: IconSquare,
+  printer: IconPrinter,
+  music: IconMusic,
+  list: IconList,
+};
+
+export function UiIcon(p: IconProps & { name: UiIconName }): JSX.Element {
+  const Comp = UI_ICON_MAP[p.name];
+  return Comp({ size: p.size, class: p.class });
+}
+
+export function renderUiIcon(icon: string, size = 14): JSX.Element {
+  const Comp = (UI_ICON_MAP as Record<string, ((p: IconProps) => JSX.Element) | undefined>)[icon];
+  return Comp ? Comp({ size }) : icon;
 }

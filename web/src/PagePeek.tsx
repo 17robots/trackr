@@ -21,6 +21,7 @@ import { downloadCanvasFile, parseCanvasDocument } from "./canvasDiagram";
 import { bodyRows, normalizeBlockMarkers, stripAllEmbedMarkers } from "./docEmbeds";
 import { PageHeader } from "./PageHeader";
 import { PageMenu } from "./PageMenu";
+import { IconPaperclip } from "./Icons";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
 import {
   loadPropsCollapsed,
@@ -649,7 +650,7 @@ export function PagePeek(props: PagePeekProps) {
                               title="Attach photo or file"
                               onClick={() => peekFileInputEl?.click()}
                             >
-                              {uploadingFile() ? "Uploading…" : "📎 Attach"}
+                              {uploadingFile() ? "Uploading…" : <><IconPaperclip size={12} /> Attach</>}
                             </button>
                           </Show>
                           <button

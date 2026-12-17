@@ -11,6 +11,7 @@ import {
 } from "../canvasDiagram";
 import type { DiagramActions } from "./diagramActions";
 import type { DiagramState } from "./diagramState";
+import { IconPencil } from "../Icons";
 
 interface ChromeProps {
   state: DiagramState;
@@ -95,7 +96,7 @@ export function DiagramSelectionBar(props: ChromeProps) {
                   if (sn) s.setEditingNodeId(sn.id);
                 }}
               >
-                ✎
+                <IconPencil size={13} />
               </button>
             </Show>
             <button

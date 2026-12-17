@@ -1,4 +1,4 @@
-import { isComputedField, type TrackrNode } from "../api";
+import { isComputedField, parseCheckboxValue, type TrackrNode } from "../api";
 import type { CollectionState } from "./collectionState";
 import type { OverlayActions } from "./overlayActions";
 
@@ -165,7 +165,7 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
     }
     const raw = node.props[col];
     if (f?.widget === "checkbox" || typeof raw === "boolean") {
-      props.onQuickPropChange(node, col, !Boolean(raw));
+      props.onQuickPropChange(node, col, !parseCheckboxValue(raw));
       return;
     }
     const anchor = refs.root?.querySelector(

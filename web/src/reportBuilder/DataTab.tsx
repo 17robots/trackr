@@ -10,6 +10,7 @@ import {
   type ReportSourceFilterRule,
 } from "../reportStudio";
 import type { StudioEditor } from "./studioHelpers";
+import { IconAlertTriangle } from "../Icons";
 
 const FILTER_OP_OPTIONS: { op: ReportSourceFilterOp; label: string; needsVal: boolean }[] = [
   { op: "is", label: "is", needsVal: true },
@@ -413,8 +414,8 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                       </div>
                       <Show when={evaluated().sourceErrors[src().id]}>
                         {(err) => (
-                          <div class="expr-preview-line err" role="alert">
-                            ⚠ {err()}
+                          <div class="expr-preview-line err" role="alert" style="display: inline-flex; align-items: center; gap: 4px">
+                            <IconAlertTriangle size={12} /> {err()}
                           </div>
                         )}
                       </Show>

@@ -4,6 +4,7 @@ import type { Automation } from "../automations/model";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { resolveCardThumbnail } from "../pageCovers";
 import { rowActionNeedsIcon } from "./rowActions";
+import { IconPlay } from "../Icons";
 
 export interface CardsViewProps {
   visibleNodes: TrackrNode[];
@@ -157,7 +158,7 @@ export function CardsView(props: CardsViewProps) {
                         }}
                       >
                         <Show when={rowActionNeedsIcon(a.name)}>
-                          <span class="row-action-glyph">▶</span>
+                          <span class="row-action-glyph"><IconPlay size={10} /></span>
                         </Show>
                         <span>{a.name}</span>
                       </button>

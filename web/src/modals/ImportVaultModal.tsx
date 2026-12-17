@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import { encodeFlatDcf, type TrackrClient, type TrackrNode } from "../api";
 import { PAGE_TILE } from "../pageTile";
+import { IconPaperclip } from "../Icons";
 import {
   planNotionImport,
   planObsidianImport,
@@ -405,7 +406,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
                   </Show>
                   <span class="subtle-tag">• {p().stats.items} items</span>
                   <Show when={p().stats.assets > 0}>
-                    <span class="subtle-tag">⎙ {p().stats.assets} local assets</span>
+                    <span class="subtle-tag" style="display: inline-flex; align-items: center; gap: 4px"><IconPaperclip size={11} /> {p().stats.assets} local assets</span>
                   </Show>
                 </div>
 
