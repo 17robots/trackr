@@ -82,9 +82,23 @@ struct CreatedRow {
   at: str,
 }
 
-// Every page of a workspace with its props, models, change times and when it
-// was made (its node.created event, else its updated_at); text is left out.
-pub fn load_graph(eng: *const Engine, workspace_id: i64) Graph!io.IoErr in region {
+fn filters_need_times(rows: []const FilterRow) bool {
+  for r in rows {
+    if r.op == "unchanged_for" { return true }
+  }
+  return false
+}
+
+fn filters_need_created(rows: []const FilterRow) bool {
+  for r in rows {
+    if r.field == "created_at" { return true }
+  }
+  return false
+}
+
+// Every page of a workspace with its props, models, and optionally change times
+// (for unchanged_for filters) and creation times (for created_at filters).
+pub fn load_graph_opts(eng: *const Engine, workspace_id: i64, load_times: bool, load_created: bool) Graph!io.IoErr in region {
   rows := try orm.query_sql<Node>(
     &eng.db,
     "SELECT id, workspace_id, parent_id, kind, title, '' AS body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} ORDER BY id",
@@ -92,16 +106,22 @@ pub fn load_graph(eng: *const Engine, workspace_id: i64) Graph!io.IoErr in regio
   )
   props := try list_workspace_props(eng, workspace_id)
   models := try list_workspace_node_models(eng, workspace_id)
-  times := try orm.query_sql<TimeRow>(
-    &eng.db,
-    "SELECT t.node_id AS node_id, t.key AS key, t.changed_at AS changed_at FROM prop_times t JOIN nodes n ON n.id = t.node_id WHERE n.workspace_id = {} ORDER BY t.node_id",
-    workspace_id,
-  )
-  created := try orm.query_sql<CreatedRow>(
-    &eng.db,
-    "SELECT node_id, MIN(created_at) AS at FROM events_log WHERE workspace_id = {} AND event_type = 'node.created' AND node_id IS NOT NULL GROUP BY node_id ORDER BY node_id",
-    workspace_id,
-  )
+  times: []TimeRow
+  if load_times {
+    times = try orm.query_sql<TimeRow>(
+      &eng.db,
+      "SELECT t.node_id AS node_id, t.key AS key, t.changed_at AS changed_at FROM prop_times t JOIN nodes n ON n.id = t.node_id WHERE n.workspace_id = {} ORDER BY t.node_id",
+      workspace_id,
+    )
+  }
+  created: []CreatedRow
+  if load_created {
+    created = try orm.query_sql<CreatedRow>(
+      &eng.db,
+      "SELECT node_id, MIN(created_at) AS at FROM events_log WHERE workspace_id = {} AND event_type = 'node.created' AND node_id IS NOT NULL GROUP BY node_id ORDER BY node_id",
+      workspace_id,
+    )
+  }
   blocks := try list_all_blocks(eng, workspace_id)
 
   g := Graph{ nodes: #alloc([]GraphNode, rows.len), blocks: blocks }
@@ -135,20 +155,24 @@ pub fn load_graph(eng: *const Engine, workspace_id: i64) Graph!io.IoErr in regio
     for k in start..mi { names[k - start] = models[k].name }
     g.nodes[at].models = names
   }
-  ti: usize = 0
-  for ti < times.len {
-    start := ti
-    id := times[ti].node_id
-    for ti < times.len && times[ti].node_id == id { ti += 1 }
-    at := (g.index[id] catch rows.len)
-    if at >= rows.len { continue }
-    list := #alloc([]PropTime, ti - start)
-    for k in start..ti { list[k - start] = PropTime{ key: times[k].key, at: times[k].changed_at } }
-    g.nodes[at].times = list
+  if load_times {
+    ti: usize = 0
+    for ti < times.len {
+      start := ti
+      id := times[ti].node_id
+      for ti < times.len && times[ti].node_id == id { ti += 1 }
+      at := (g.index[id] catch rows.len)
+      if at >= rows.len { continue }
+      list := #alloc([]PropTime, ti - start)
+      for k in start..ti { list[k - start] = PropTime{ key: times[k].key, at: times[k].changed_at } }
+      g.nodes[at].times = list
+    }
   }
-  for c in created {
-    at := (g.index[c.node_id] catch rows.len)
-    if at < rows.len && c.at.len > 0 { g.nodes[at].created_at = c.at }
+  if load_created {
+    for c in created {
+      at := (g.index[c.node_id] catch rows.len)
+      if at < rows.len && c.at.len > 0 { g.nodes[at].created_at = c.at }
+    }
   }
   for b in blocks {
     if b.kind != "page" { continue }
@@ -156,6 +180,12 @@ pub fn load_graph(eng: *const Engine, workspace_id: i64) Graph!io.IoErr in regio
     if at < rows.len { g.nodes[at].tiled = true }
   }
   return #take(&g)
+}
+
+// Every page of a workspace with its props, models, change times and when it
+// was made (its node.created event, else its updated_at); text is left out.
+pub fn load_graph(eng: *const Engine, workspace_id: i64) Graph!io.IoErr in region {
+  return try load_graph_opts(eng, workspace_id, true, true)
 }
 
 pub fn facts_of(gn: *const GraphNode) ItemFacts {
@@ -316,14 +346,15 @@ pub fn collection_members(g: *const Graph, block_id: i64) map[i64]bool in region
 pub fn collection_rows(eng: *const Engine, workspace_id: i64, block_id: i64) []Node!io.IoErr in region {
   blk := try get_block(eng, workspace_id, block_id)
   if blk.kind != "collection" { fail .NotFound }
-  g := try load_graph(eng, workspace_id)
+  g := try load_graph_opts(eng, workspace_id, false, false)
   members := collection_members(&g, block_id)
-  out: [..]Node
+  if members.len == 0 { return [] }
+  ids: [..]i64
   for gn in g.nodes {
     if !(gn.node.id in members) { continue }
-    #push(&out, try get_node(eng, workspace_id, gn.node.id))
+    #push(&ids, gn.node.id)
   }
-  return out[..]
+  return try list_nodes_by_ids(eng, workspace_id, ids[..])
 }
 
 // A scope (see the top of this file) read from a trigger or a step's match.
@@ -469,10 +500,15 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
   sync.lock(lock)
   autos := list_automations(eng, workspace_id)
   wanted := false
+  need_times := false
+  need_created := false
   for def in autos {
     if def.trigger_kind != "items_match" { continue }
     if def.enabled {
       wanted = true
+      frows := parse_filters(json.object_get(def.trigger, "filters"))
+      if filters_need_times(frows) { need_times = true }
+      if filters_need_created(frows) { need_created = true }
     } else {
       forget_rule(eng, def.block_id)
     }
@@ -482,7 +518,7 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
     return 0
   }
   forget_gone_automations(eng)
-  g := load_graph(eng, workspace_id) catch {
+  g := load_graph_opts(eng, workspace_id, need_times, need_created) catch {
     sync.unlock(lock)
     return 0
   }
@@ -494,13 +530,10 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
     rule := rule_text(def.trigger)
     rows := parse_filters(json.object_get(def.trigger, "filters"))
     scope := read_scope(&g, def.trigger)
-    fires: [..]i64
-
-    sync.lock(lock)
-    first := stored_rule(eng, def.block_id) != rule
     run_existing := json.get<bool>(def.trigger, "runExisting") catch false
-    noted: map[i64]bool
-    for id in noted_matches(eng, def.block_id) { noted[id] = true }
+
+    // Evaluate matching pages against the in-memory graph outside the DB lock.
+    matched: [..]i64
     seen: map[i64]bool
     for i in 0..g.nodes.len {
       gn := &g.nodes[i]
@@ -509,27 +542,54 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
       facts := facts_of(gn)
       if !item_matches(&facts, rows, clock) { continue }
       seen[gn.node.id] = true
-      if (gn.node.id in noted) { continue }
+      #push(&matched, gn.node.id)
+    }
+
+    fires: [..]i64
+    to_note: [..]i64
+    to_drop: [..]i64
+
+    sync.lock(lock)
+    first := stored_rule(eng, def.block_id) != rule
+    noted: map[i64]bool
+    for id in noted_matches(eng, def.block_id) { noted[id] = true }
+    for id in matched[..] {
+      if (id in noted) { continue }
       if first && !run_existing {
-        note_match(eng, def.block_id, gn.node.id)
+        #push(&to_note, id)
         continue
       }
       // Past the cap a page is left unnoted, so the next pass fires it.
       if #cast(i64, fires.len) >= MatchFiresPerPass { continue }
-      note_match(eng, def.block_id, gn.node.id)
-      #push(&fires, gn.node.id)
+      #push(&to_note, id)
+      #push(&fires, id)
     }
     for id in noted {
       if (id in seen) { continue }
       gn := node_at(&g, id)
       // A page in Trash keeps its row; a page gone for good loses it by cascade.
       if gn != nil && gn.trashed { continue }
-      drop_match(eng, def.block_id, id)
+      #push(&to_drop, id)
     }
-    if first {
-      set_rule(eng, def.block_id, rule)
+    if to_note.len > 0 || to_drop.len > 0 || first {
+      tx := orm.begin(&eng.db) catch {
+        for id in to_note[..] { note_match(eng, def.block_id, id) }
+        for id in to_drop[..] { drop_match(eng, def.block_id, id) }
+        if first { set_rule(eng, def.block_id, rule) }
+        sync.unlock(lock)
+        break orm.Tx{}
+      }
+      if tx.open {
+        defer orm.rollback_if_open(&tx)
+        for id in to_note[..] { note_match(eng, def.block_id, id) }
+        for id in to_drop[..] { drop_match(eng, def.block_id, id) }
+        if first { set_rule(eng, def.block_id, rule) }
+        _ = orm.commit(&tx) catch {}
+        sync.unlock(lock)
+      }
+    } else {
+      sync.unlock(lock)
     }
-    sync.unlock(lock)
 
     for id in fires[..] {
       _ = run_automation(eng, lock, RunRequest{
@@ -569,7 +629,7 @@ pub fn only_if_holds_for_user(eng: *const Engine, workspace_id: i64, def: *const
     facts := item_facts(eng, workspace_id, item_id) catch { return false }
     return item_matches(&facts, rows, clock)
   }
-  g := load_graph(eng, workspace_id) catch { return false }
+  g := load_graph_opts(eng, workspace_id, filters_need_times(rows), filters_need_created(rows)) catch { return false }
   scope := read_scope(&g, def.trigger)
   return pick_items(&g, &scope, rows, clock, 1).ids.len > 0
 }
@@ -591,8 +651,6 @@ pub struct Preview {
 // The pages a scope and filter list (a trigger, or a step's match) pick
 // right now, at most limit of them. Read only.
 pub fn preview_matches(eng: *const Engine, workspace_id: i64, spec: *const json.Value, clock: *const Clock, limit: i64) Preview!io.IoErr in region {
-  g := try load_graph(eng, workspace_id)
-  scope := read_scope(&g, spec)
   all := parse_filters(json.object_get(spec, "filters"))
   rows: [..]FilterRow
   templated: i64 = 0
@@ -603,6 +661,8 @@ pub fn preview_matches(eng: *const Engine, workspace_id: i64, spec: *const json.
     }
     #push(&rows, r)
   }
+  g := try load_graph_opts(eng, workspace_id, filters_need_times(rows[..]), filters_need_created(rows[..]))
+  scope := read_scope(&g, spec)
   picked := pick_items(&g, &scope, rows[..], clock, limit)
   items := #alloc([]PreviewItem, picked.ids.len)
   for i in 0..picked.ids.len {

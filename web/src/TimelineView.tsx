@@ -293,7 +293,7 @@ export function TimelineView(props: TimelineViewProps) {
     return off * colPx() + Math.round(colPx() / 2);
   };
 
-  const partitioned = () => {
+  const partitioned = createMemo(() => {
     const scheduled: { node: TrackrNode; start: Date; end: Date }[] = [];
     const unscheduled: TrackrNode[] = [];
 
@@ -317,7 +317,7 @@ export function TimelineView(props: TimelineViewProps) {
 
     scheduled.sort((a, b) => diffDays(a.start, b.start));
     return { scheduled, unscheduled };
-  };
+  });
 
   function colorForNode(n: TrackrNode): NotionColor {
     const sf = props.statusField;

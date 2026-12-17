@@ -70,51 +70,70 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       at_offset: offset >= 0,
       offset: offset,
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    caller_user := current_vault_username()
-    for nid in ids {
-      err := core.check_edit_node_collections(app.engine, ws_id, nid, [], [], true, vault_access, caller_user, vault_is_admin)
-      if err.len > 0 {
-        try send_json(res, 403, encode_error(err))
-        return
+    err_status: u16 = 0
+    err_msg: str = ""
+    payload: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      caller_user := current_vault_username()
+      perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
+      if perm_ctx.collection_blocks.len > 0 || perm_ctx.has_policies {
+        for nid in ids {
+          err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, nid, [], [], true, vault_access, caller_user, vault_is_admin)
+          if err.len > 0 {
+            err_status = 403
+            err_msg = err
+            break
+          }
+        }
+      }
+      if err_status == 0 && to.collection_block > 0 {
+        err := core.check_create_in_collection(app.engine, ws_id, to.collection_block, orm.none<i64>(), [], vault_access, caller_user, vault_is_admin)
+        if err.len > 0 {
+          err_status = 403
+          err_msg = err
+        }
+      }
+      if err_status == 0 {
+        moved := core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to move" }
+          err_status = 422
+          err_msg = #clone(msg)
+          break core.MoveResult{}
+        }
+        if err_status == 0 {
+          steps: str = "[]"
+          if moved.step.stamp.len > 0 {
+            steps = strings.format(
+              "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
+              json.write_string(moved.step.stamp),
+              ids_json(moved.step.blocks),
+              ids_json(moved.step.hosts),
+              nodes_member(app.engine, ws_id, moved.step.nodes, moved.step.hosts),
+            )
+          }
+          page_ids: [..]i64
+          for p in moved.pages { #push(&page_ids, p.id) }
+          // The page the tiles went on: its text changed.
+          hosts: [..]i64
+          for h in moved.step.hosts { #push(&hosts, h) }
+          if moved.made.len > 0 { #push(&hosts, to.page) }
+          payload = strings.format(
+            "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
+            page_befores_json(moved.pages),
+            steps,
+            member_array(encode_blocks(moved.made)),
+            nodes_member(app.engine, ws_id, page_ids[..], hosts[..]),
+          )
+        }
       }
     }
-    if to.collection_block > 0 {
-      err := core.check_create_in_collection(app.engine, ws_id, to.collection_block, orm.none<i64>(), [], vault_access, caller_user, vault_is_admin)
-      if err.len > 0 {
-        try send_json(res, 403, encode_error(err))
-        return
-      }
-    }
-    moved := core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to move" }
-      try send_json(res, 422, encode_error(msg))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    steps: str = "[]"
-    if moved.step.stamp.len > 0 {
-      steps = strings.format(
-        "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
-        json.write_string(moved.step.stamp),
-        ids_json(moved.step.blocks),
-        ids_json(moved.step.hosts),
-        nodes_member(app.engine, ws_id, moved.step.nodes, moved.step.hosts),
-      )
-    }
-    page_ids: [..]i64
-    for p in moved.pages { #push(&page_ids, p.id) }
-    // The page the tiles went on: its text changed.
-    hosts: [..]i64
-    for h in moved.step.hosts { #push(&hosts, h) }
-    if moved.made.len > 0 { #push(&hosts, to.page) }
-    try send_json(res, 200, strings.format(
-      "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
-      page_befores_json(moved.pages),
-      steps,
-      member_array(encode_blocks(moved.made)),
-      nodes_member(app.engine, ws_id, page_ids[..], hosts[..]),
-    ))
+    try send_json(res, 200, payload)
   }
 }

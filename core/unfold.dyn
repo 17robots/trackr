@@ -42,6 +42,8 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
   }
 
   if nodes.len > 0 {
+    all_models := list_workspace_node_models(eng, workspace_id) catch []
+    all_props := list_workspace_props(eng, workspace_id) catch []
     strings.push(&b, "\nnodes = [\n")
     for n in nodes {
       strings.push(&b, "  {\n")
@@ -53,23 +55,28 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
       strings.push_format(&b, "    title = {}\n", dcf_str_lit(n.title))
       strings.push_format(&b, "    view_mode = {}\n", dcf_str_lit(n.view_mode))
 
-      mnames := list_node_models(eng, n.id) catch []
-      if mnames.len > 0 {
+      mi := lower_bound_models(all_models, n.id)
+      if mi < all_models.len && all_models[mi].node_id == n.id {
         strings.push(&b, "    models = [")
-        for i in 0..mnames.len {
-          if i != 0 { strings.push(&b, ", ") }
-          strings.push(&b, dcf_str_lit(mnames[i]))
+        first := true
+        for mi < all_models.len && all_models[mi].node_id == n.id {
+          if !first { strings.push(&b, ", ") }
+          first = false
+          strings.push(&b, dcf_str_lit(all_models[mi].name))
+          mi += 1
         }
         strings.push(&b, "]\n")
       }
 
-      props := list_props(eng, n.id) catch []
-      if props.len > 0 {
+      pi := lower_bound_props(all_props, n.id)
+      if pi < all_props.len && all_props[pi].node_id == n.id {
         strings.push(&b, "    props {\n")
-        for p in props {
+        for pi < all_props.len && all_props[pi].node_id == n.id {
+          p := all_props[pi]
           val_out := p.val_dcf
           if val_out.len == 0 { val_out = dcf_str_lit(p.val_text) }
           strings.push_format(&b, "      {} = {}\n", p.key, val_out)
+          pi += 1
         }
         strings.push(&b, "    }\n")
       }

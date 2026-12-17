@@ -18,6 +18,7 @@ export interface VaultSnapshot {
   blocks: PageBlock[];
   formsByModelId: Record<number, ModelForm>;
   savedAt: number;
+  approxBytes?: number;
 }
 
 export function snapshotKeyFor(url: string, workspaceId?: number): string {
@@ -104,7 +105,7 @@ export async function readVaultSnapshot(url: string, workspaceId?: number): Prom
   });
 }
 
-export async function writeVaultSnapshot(snap: Omit<VaultSnapshot, "key" | "savedAt">): Promise<void> {
+export async function writeVaultSnapshot(snap: Omit<VaultSnapshot, "key" | "savedAt" | "approxBytes">): Promise<void> {
   const db = await openCacheDb();
   if (!db) return;
   const savedAt = Date.now();
@@ -114,6 +115,11 @@ export async function writeVaultSnapshot(snap: Omit<VaultSnapshot, "key" | "save
     key: specificKey,
     savedAt,
   };
+  try {
+    specific.approxBytes = JSON.stringify(specific).length * 2;
+  } catch {
+    specific.approxBytes = 0;
+  }
   // Store a tiny pointer for the default lookup instead of duplicating the full vault payload.
   const fallbackPointer: VaultSnapshotPointer = {
     key: snapshotKeyFor(snap.url, undefined),
@@ -157,11 +163,13 @@ export async function listVaultSnapshots(): Promise<VaultSnapshotSummary[]> {
         const out: VaultSnapshotSummary[] = [];
         for (const rec of rows) {
           if (isPointer(rec)) continue;
-          let approxBytes = 0;
-          try {
-            approxBytes = JSON.stringify(rec).length * 2;
-          } catch {
-            approxBytes = 0;
+          let approxBytes = typeof rec.approxBytes === "number" ? rec.approxBytes : -1;
+          if (approxBytes < 0) {
+            try {
+              approxBytes = JSON.stringify(rec).length * 2;
+            } catch {
+              approxBytes = 0;
+            }
           }
           out.push({
             key: rec.key,

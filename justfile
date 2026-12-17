@@ -83,10 +83,13 @@ install-desktop prefix=(env('HOME') / ".local"): build-web release build-desktop
 package-linux: build-web release build-desktop-release
     ./packaging/linux/build-package.sh
 
-# Build the web UI and sync it into the native iOS/Android Capacitor wrapper (mobile/)
-mobile-sync:
-    cd web && bun run build
-    cd mobile && bun install && bunx cap sync
+# Start the native Expo mobile app (connects to Trackr over Tailscale/LAN)
+mobile-start:
+    cd mobile && bun install && bun start
+
+# Typecheck the native Expo mobile app
+mobile-check:
+    cd mobile && bun run typecheck
 
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).

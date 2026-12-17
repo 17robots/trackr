@@ -81,19 +81,25 @@ fn open_vault_path_locked(name: str, file: str, full_path: str, title: str, exte
     eng := try core.open_sqlite(path)
     ws_title := title
     if ws_title.len == 0 { ws_title = "Personal" }
-    // A synced copy takes its home's workspaces as they are: making one here
-    // would send it home.
-    if core.is_device(eng) {
-      list := core.list_workspaces(eng) catch []
-      if list.len > 0 {
-        slot.title = #clone(list[0].name)
+    // Run workspace lookup/creation in a temporary region so query scratch does not leak into slot.mem.
+    title_buf: [256]u8
+    title_len: usize = 0
+    region {
+      // A synced copy takes its home's workspaces as they are: making one here
+      // would send it home.
+      if core.is_device(eng) {
+        list := core.list_workspaces(eng) catch []
+        if list.len > 0 {
+          title_len = slice.copy(title_buf[..], list[0].name)
+        } else {
+          title_len = slice.copy(title_buf[..], name)
+        }
       } else {
-        slot.title = #clone(name)
+        ws := try core.ensure_workspace(eng, "default", ws_title)
+        title_len = slice.copy(title_buf[..], ws.name)
       }
-    } else {
-      ws := try core.ensure_workspace(eng, "default", ws_title)
-      slot.title = #clone(ws.name)
     }
+    slot.title = #clone(#cast(str, title_buf[..title_len]))
     slot.name = #clone(name)
     slot.file = #clone(file)
     slot.full_path = path
@@ -467,6 +473,8 @@ fn handle_archive_vault(res: *http.Response, req: *const http.Request, vault_nam
     try send_json(res, 503, "{\"error\":\"the vault is busy running automations; try again in a moment\"}")
     return
   }
+  slot_name := #clone(slot.name)
+  slot_file := #clone(slot.file)
   {
     sync.lock(&vault_host.lock)
     defer sync.unlock(&vault_host.lock)
@@ -476,21 +484,27 @@ fn handle_archive_vault(res: *http.Response, req: *const http.Request, vault_nam
     sync.lock(&slot.app.lock)
     defer sync.unlock(&slot.app.lock)
     core.close_engine(slot.app.engine)
+    slot.app.engine = nil
+    slot.name = ""
+    slot.file = ""
+    slot.full_path = ""
+    slot.title = ""
+    #clear(&slot.mem)
   }
-  moved := core.move_to_removed(vault_host.dir, slot.file) catch err {
-    console.eprintln("trackr: archiving vault {}: {}", slot.name, err)
+  moved := core.move_to_removed(vault_host.dir, slot_file) catch err {
+    console.eprintln("trackr: archiving vault {}: {}", slot_name, err)
     try send_json(res, 500, "{\"error\":\"the vault was closed but its file could not be moved\"}")
     return
   }
   if accounts_holder.acc != nil {
     sync.lock(&accounts_lock)
-    members := core.list_members(accounts_holder.acc, slot.name) catch []
+    members := core.list_members(accounts_holder.acc, slot_name) catch []
     for m in members {
-      core.remove_member(accounts_holder.acc, slot.name, m.user_id) catch {}
+      core.remove_member(accounts_holder.acc, slot_name, m.user_id) catch {}
     }
     sync.unlock(&accounts_lock)
   }
-  console.println("trackr: archived vault {} (kept at {})", slot.name, moved)
+  console.println("trackr: archived vault {} (kept at {})", slot_name, moved)
   try send_json(res, 200, strings.format("{{\"archived\":{}}}", json.write_string(moved)))
 }
 
@@ -735,6 +749,8 @@ fn remove_copy(res: *http.Response, req: *const http.Request, name: str) !io.IoE
     try send_json(res, 409, strings.format("{{\"error\":{},\"pending\":{}}}", json.write_string(msg), pending))
     return
   }
+  slot_name := #clone(slot.name)
+  slot_file := #clone(slot.file)
   {
     sync.lock(&vault_host.lock)
     defer sync.unlock(&vault_host.lock)
@@ -744,21 +760,27 @@ fn remove_copy(res: *http.Response, req: *const http.Request, name: str) !io.IoE
     sync.lock(&slot.app.lock)
     defer sync.unlock(&slot.app.lock)
     core.close_engine(slot.app.engine)
+    slot.app.engine = nil
+    slot.name = ""
+    slot.file = ""
+    slot.full_path = ""
+    slot.title = ""
+    #clear(&slot.mem)
   }
-  moved := core.move_to_removed(vault_host.dir, slot.file) catch err {
-    console.eprintln("trackr: moving the copy {} aside: {}", slot.name, err)
+  moved := core.move_to_removed(vault_host.dir, slot_file) catch err {
+    console.eprintln("trackr: moving the copy {} aside: {}", slot_name, err)
     try send_json(res, 500, "{\"error\":\"the copy stopped syncing but its file could not be moved\"}")
     return
   }
   if accounts_holder.acc != nil {
     sync.lock(&accounts_lock)
-    members := core.list_members(accounts_holder.acc, slot.name) catch []
+    members := core.list_members(accounts_holder.acc, slot_name) catch []
     for m in members {
-      core.remove_member(accounts_holder.acc, slot.name, m.user_id) catch {}
+      core.remove_member(accounts_holder.acc, slot_name, m.user_id) catch {}
     }
     sync.unlock(&accounts_lock)
   }
-  console.println("trackr: removed the offline copy {} (kept at {})", slot.name, moved)
+  console.println("trackr: removed the offline copy {} (kept at {})", slot_name, moved)
   try send_json(res, 200, strings.format("{{\"removed\":{},\"pending\":{}}}", json.write_string(moved), pending))
 }
 

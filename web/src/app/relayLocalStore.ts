@@ -14,8 +14,11 @@ import { DirectRelayClient } from "./relayDirectClient";
 export const DEVICE_SPAN = 1099511627776; // 2^40 — matches core/replica.dyn DeviceSpan
 
 const IDB_NAME = "trackr-relay-local-v1";
+const IDB_VERSION = 2;
 const IDB_STORE = "vaults";
+const IDB_BLOB_STORE = "relay_blobs";
 const PROFILES_KEY = "trackr.relayProfiles.v1";
+export const MAX_RELAY_BLOB_CACHE_BYTES = 32 * 1024 * 1024; // 32 MB in-memory LRU cap
 
 export interface RawWorkspaceRow {
   id: number;
@@ -131,6 +134,53 @@ export interface LocalRelayVaultState {
 
 const memFallback = new Map<string, LocalRelayVaultState>();
 
+// Bounded in-memory LRU cache for binary blobs (capped at 32 MB) so attachments
+// never bloat the monolithic vault state or memFallback.
+const blobLru = new Map<string, Uint8Array>();
+let blobLruBytes = 0;
+
+function blobStoreKey(vaultUid: string, hash: string): string {
+  return `${vaultUid}:${hash}`;
+}
+
+function lruPutBlob(key: string, bytes: Uint8Array): void {
+  const existing = blobLru.get(key);
+  if (existing) {
+    blobLruBytes -= existing.byteLength;
+    blobLru.delete(key);
+  }
+  // If a single blob exceeds the entire LRU budget, only cache it when IDB is unavailable.
+  if (bytes.byteLength > MAX_RELAY_BLOB_CACHE_BYTES && typeof indexedDB !== "undefined") {
+    return;
+  }
+  blobLru.set(key, bytes);
+  blobLruBytes += bytes.byteLength;
+  while (blobLruBytes > MAX_RELAY_BLOB_CACHE_BYTES && blobLru.size > 1) {
+    const oldest = blobLru.entries().next().value as [string, Uint8Array] | undefined;
+    if (!oldest) break;
+    blobLru.delete(oldest[0]);
+    blobLruBytes -= oldest[1].byteLength;
+  }
+}
+
+function lruGetBlob(key: string): Uint8Array | undefined {
+  const hit = blobLru.get(key);
+  if (!hit) return undefined;
+  // Refresh LRU recency
+  blobLru.delete(key);
+  blobLru.set(key, hit);
+  return hit;
+}
+
+export function clearLocalRelayBlobCache(): void {
+  blobLru.clear();
+  blobLruBytes = 0;
+}
+
+export function getLocalRelayBlobCacheStats(): { count: number; bytes: number } {
+  return { count: blobLru.size, bytes: blobLruBytes };
+}
+
 export function relayUrlFor(vaultUid: string): string {
   return `relay://${vaultUid}`;
 }
@@ -173,48 +223,181 @@ export function removeRelayProfile(vaultUid: string): void {
   }
 }
 
+let cachedRelayDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openRelayIdb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedRelayDbPromise) return cachedRelayDbPromise;
+  cachedRelayDbPromise = new Promise((resolve) => {
     try {
-      const req = indexedDB.open(IDB_NAME, 1);
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(IDB_STORE)) {
           db.createObjectStore(IDB_STORE);
         }
+        if (!db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+          db.createObjectStore(IDB_BLOB_STORE);
+        }
+        // Migrate any v1 inline `state.blobs` out of monolithic vault records into `relay_blobs`.
+        const tx = req.transaction;
+        if (tx && db.objectStoreNames.contains(IDB_STORE)) {
+          const vaultStore = tx.objectStore(IDB_STORE);
+          const blobStore = tx.objectStore(IDB_BLOB_STORE);
+          const cursorReq = vaultStore.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor) return;
+            const rec = cursor.value as LocalRelayVaultState | undefined;
+            const vaultUid = String(cursor.key);
+            if (rec && rec.blobs && typeof rec.blobs === "object") {
+              const entries = Object.entries(rec.blobs);
+              if (entries.length > 0) {
+                for (const [hash, bytes] of entries) {
+                  if (bytes instanceof Uint8Array) {
+                    blobStore.put(bytes, blobStoreKey(vaultUid, hash));
+                  }
+                }
+                cursor.update({ ...rec, blobs: {} });
+              }
+            }
+            cursor.continue();
+          };
+        }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          cachedRelayDbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          cachedRelayDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedRelayDbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      cachedRelayDbPromise = null;
+      resolve(null);
+    }
+  });
+  return cachedRelayDbPromise;
+}
+
+export async function putLocalRelayBlob(
+  vaultUid: string,
+  hash: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const key = blobStoreKey(vaultUid, hash);
+  lruPutBlob(key, bytes);
+  const db = await openRelayIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, "readwrite");
+      tx.objectStore(IDB_BLOB_STORE).put(bytes, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function getLocalRelayBlob(
+  vaultUid: string,
+  hash: string,
+): Promise<Uint8Array | null> {
+  const key = blobStoreKey(vaultUid, hash);
+  const cached = lruGetBlob(key);
+  if (cached) return cached;
+  const db = await openRelayIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, "readonly");
+      const req = tx.objectStore(IDB_BLOB_STORE).get(key);
+      req.onsuccess = () => {
+        const bytes = (req.result as Uint8Array | undefined) ?? null;
+        if (bytes) lruPutBlob(key, bytes);
+        resolve(bytes);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
+    }
+  });
+}
+
+export async function hasLocalRelayBlob(vaultUid: string, hash: string): Promise<boolean> {
+  const key = blobStoreKey(vaultUid, hash);
+  if (blobLru.has(key)) return true;
+  const db = await openRelayIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, "readonly");
+      const req = tx.objectStore(IDB_BLOB_STORE).getKey(key);
+      req.onsuccess = () => resolve(req.result !== undefined);
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
     }
   });
 }
 
 export async function readLocalRelayState(vaultUid: string): Promise<LocalRelayVaultState | null> {
   const db = await openRelayIdb();
-  if (!db) return memFallback.get(vaultUid) ?? null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, "readonly");
-      const req = tx.objectStore(IDB_STORE).get(vaultUid);
-      req.onsuccess = () => resolve((req.result as LocalRelayVaultState | undefined) ?? null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
+  let rec: LocalRelayVaultState | null = null;
+  if (!db) {
+    rec = memFallback.get(vaultUid) ?? null;
+  } else {
+    rec = await new Promise<LocalRelayVaultState | null>((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const req = tx.objectStore(IDB_STORE).get(vaultUid);
+        req.onsuccess = () => resolve((req.result as LocalRelayVaultState | undefined) ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  if (rec && rec.blobs && Object.keys(rec.blobs).length > 0) {
+    // Lazily migrate any inline legacy blobs out of state into the dedicated blob store.
+    for (const [hash, bytes] of Object.entries(rec.blobs)) {
+      if (bytes instanceof Uint8Array) {
+        await putLocalRelayBlob(vaultUid, hash, bytes);
+      }
     }
-  });
+    rec.blobs = {};
+  }
+  return rec;
 }
 
 export async function writeLocalRelayState(state: LocalRelayVaultState): Promise<void> {
-  memFallback.set(state.profile.vaultUid, state);
+  // Never keep monolithic binary blobs inside the vault state record or memFallback.
+  if (state.blobs && Object.keys(state.blobs).length > 0) {
+    for (const [hash, bytes] of Object.entries(state.blobs)) {
+      if (bytes instanceof Uint8Array) {
+        await putLocalRelayBlob(state.profile.vaultUid, hash, bytes);
+      }
+    }
+    state.blobs = {};
+  }
+  const leanState: LocalRelayVaultState = { ...state, blobs: {} };
+  memFallback.set(state.profile.vaultUid, leanState);
   const db = await openRelayIdb();
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).put(state, state.profile.vaultUid);
+      tx.objectStore(IDB_STORE).put(leanState, state.profile.vaultUid);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -530,17 +713,65 @@ export function apiValueToPropRow(
   };
 }
 
-export function hydrateNode(state: LocalRelayVaultState, raw: RawNodeRow): TrackrNode {
-  const models: string[] = [];
-  for (const nm of Object.values(state.node_models)) {
-    if (nm.node_id !== raw.id) continue;
-    const m = state.models[String(nm.model_id)];
-    if (m && !models.includes(m.name)) models.push(m.name);
-  }
-  const props: Record<string, PropValue> = {};
+export interface HydrateIndex {
+  propsByNode: Map<number, RawNodePropRow[]>;
+  modelsByNode: Map<number, string[]>;
+}
+
+/**
+ * Builds an O(P + M) lookup index over `state.node_props` and `state.node_models`
+ * so bulk node hydration (`hydrateNodes`, `listNodes`, `searchNodes`, `eventsDelta`)
+ * runs in O(N + P + M) instead of O(N × (P + M)).
+ */
+export function buildHydrateIndex(state: LocalRelayVaultState): HydrateIndex {
+  const propsByNode = new Map<number, RawNodePropRow[]>();
   for (const p of Object.values(state.node_props)) {
-    if (p.node_id !== raw.id) continue;
-    props[p.key] = propRowToApiValue(p);
+    let list = propsByNode.get(p.node_id);
+    if (!list) {
+      list = [];
+      propsByNode.set(p.node_id, list);
+    }
+    list.push(p);
+  }
+  const modelsByNode = new Map<number, string[]>();
+  for (const nm of Object.values(state.node_models)) {
+    const m = state.models[String(nm.model_id)];
+    if (!m) continue;
+    let list = modelsByNode.get(nm.node_id);
+    if (!list) {
+      list = [];
+      modelsByNode.set(nm.node_id, list);
+    }
+    if (!list.includes(m.name)) list.push(m.name);
+  }
+  return { propsByNode, modelsByNode };
+}
+
+export function hydrateNode(
+  state: LocalRelayVaultState,
+  raw: RawNodeRow,
+  idx?: HydrateIndex,
+): TrackrNode {
+  let models: string[];
+  const props: Record<string, PropValue> = {};
+  if (idx) {
+    const mList = idx.modelsByNode.get(raw.id);
+    models = mList ? mList.slice() : [];
+    const pList = idx.propsByNode.get(raw.id);
+    if (pList) {
+      for (const p of pList) props[p.key] = propRowToApiValue(p);
+    }
+  } else {
+    models = [];
+    for (const nm of Object.values(state.node_models)) {
+      if (nm.node_id !== raw.id) continue;
+      const m = state.models[String(nm.model_id)];
+      if (m && !models.includes(m.name)) models.push(m.name);
+    }
+    for (const p of Object.values(state.node_props)) {
+      if (p.node_id !== raw.id) continue;
+      props[p.key] = propRowToApiValue(p);
+    }
   }
   return {
     id: raw.id,
@@ -554,6 +785,16 @@ export function hydrateNode(state: LocalRelayVaultState, raw: RawNodeRow): Track
     models,
     props,
   };
+}
+
+/** Hydrates a batch of raw node rows in O(N + P + M) time using a single shared index. */
+export function hydrateNodes(
+  state: LocalRelayVaultState,
+  rawNodes: readonly RawNodeRow[],
+): TrackrNode[] {
+  if (rawNodes.length === 0) return [];
+  const idx = buildHydrateIndex(state);
+  return rawNodes.map((raw) => hydrateNode(state, raw, idx));
 }
 
 export function listWorkspacesFromState(state: LocalRelayVaultState): Workspace[] {
@@ -606,9 +847,15 @@ export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<
   const relay = new DirectRelayClient(profile.relayUrl, profile.token);
   const keys: WebVaultKeys = await vaultKeysFromMasterHex(profile.masterKeyHex, profile.saltHex);
 
-  const missingHashes = Object.values(state.attachments)
+  const attachmentHashes = Object.values(state.attachments)
     .map((a) => a.hash)
-    .filter((h) => h.length === 64 && !state.blobs[h]);
+    .filter((h) => h.length === 64);
+  const missingHashes: string[] = [];
+  for (const h of attachmentHashes) {
+    if (!(await hasLocalRelayBlob(profile.vaultUid, h))) {
+      missingHashes.push(h);
+    }
+  }
 
   try {
     const headInfo = await relay.head(profile.vaultUid);
@@ -648,9 +895,10 @@ export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<
 
     // 3. Download any missing attachments referenced by pulled rows.
     for (const h of Object.values(state.attachments).map((a) => a.hash)) {
-      if (h.length !== 64 || state.blobs[h]) continue;
+      if (h.length !== 64 || (await hasLocalRelayBlob(profile.vaultUid, h))) continue;
       try {
-        state.blobs[h] = await relay.getEncryptedBlob(profile.vaultUid, keys, h);
+        const bytes = await relay.getEncryptedBlob(profile.vaultUid, keys, h);
+        await putLocalRelayBlob(profile.vaultUid, h, bytes);
       } catch {
         // retry on next sync round
       }
@@ -660,7 +908,7 @@ export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<
     if (state.pendingBlobHashes.length > 0) {
       const remaining: string[] = [];
       for (const h of state.pendingBlobHashes) {
-        const bytes = state.blobs[h];
+        const bytes = await getLocalRelayBlob(profile.vaultUid, h);
         if (!bytes) continue;
         try {
           await relay.putEncryptedBlob(profile.vaultUid, keys, h, bytes);

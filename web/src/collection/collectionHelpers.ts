@@ -177,8 +177,62 @@ export interface VirtualRowWindow {
   bottomPad: number;
 }
 
-// Tables with more than this many rows render only a window of them.
+export interface VirtualSliceWindow<T> {
+  items: T[];
+  topPad: number;
+  bottomPad: number;
+}
+
+export type GroupedTableItem =
+  | { kind: "group"; groupLabel: string; count: number; firstNode: TrackrNode | undefined }
+  | { kind: "row"; node: TrackrNode };
+
+// Tables with this many or more rows render only a window of them.
 export const VIRTUAL_TABLE_MIN_ROWS = 120;
+
+export function flattenGroupedTableItems(
+  groups: readonly [string, TrackrNode[]][],
+  collapsedGroups: Readonly<Record<string, boolean>>,
+): GroupedTableItem[] {
+  const out: GroupedTableItem[] = [];
+  for (const [groupLabel, groupNodes] of groups) {
+    out.push({ kind: "group", groupLabel, count: groupNodes.length, firstNode: groupNodes[0] });
+    if (!collapsedGroups[groupLabel]) {
+      for (const node of groupNodes) {
+        out.push({ kind: "row", node });
+      }
+    }
+  }
+  return out;
+}
+
+// Generic row windowing helper shared by flat and grouped tables.
+export function virtualSliceWindow<T>(
+  rows: T[],
+  viewportHeight: number,
+  scrollTop: number,
+  focusIndex: number,
+  minRows = VIRTUAL_TABLE_MIN_ROWS,
+): VirtualSliceWindow<T> {
+  if (rows.length < minRows) {
+    return { items: rows, topPad: 0, bottomPad: 0 };
+  }
+  const rowH = 40;
+  const overscan = 20;
+  const windowSize = Math.max(64, Math.ceil(viewportHeight / rowH) + overscan * 2);
+  const maxStart = Math.max(0, rows.length - windowSize);
+  let start = Math.min(maxStart, Math.max(0, Math.floor(scrollTop / rowH) - overscan));
+  let end = Math.min(rows.length, start + windowSize);
+  if (focusIndex >= 0 && (focusIndex < start || focusIndex >= end)) {
+    start = Math.min(maxStart, Math.max(0, focusIndex - overscan));
+    end = Math.min(rows.length, start + windowSize);
+  }
+  return {
+    items: rows.slice(start, end),
+    topPad: start * rowH,
+    bottomPad: Math.max(0, (rows.length - end) * rowH),
+  };
+}
 
 // The rows of a long table to render, given how far it is scrolled, with
 // padding heights standing in for the rest. The focused row is always kept
@@ -192,24 +246,8 @@ export function virtualRowWindow(
   if (rows.length <= VIRTUAL_TABLE_MIN_ROWS) {
     return { items: rows, topPad: 0, bottomPad: 0 };
   }
-  const rowH = 40;
-  const overscan = 20;
-  const windowSize = Math.max(64, Math.ceil(viewportHeight / rowH) + overscan * 2);
-  const maxStart = Math.max(0, rows.length - windowSize);
-  let start = Math.min(maxStart, Math.max(0, Math.floor(scrollTop / rowH) - overscan));
-  let end = Math.min(rows.length, start + windowSize);
-  if (focusedId !== null) {
-    const fIdx = rows.findIndex((r) => r.id === focusedId);
-    if (fIdx >= 0 && (fIdx < start || fIdx >= end)) {
-      start = Math.min(maxStart, Math.max(0, fIdx - overscan));
-      end = Math.min(rows.length, start + windowSize);
-    }
-  }
-  return {
-    items: rows.slice(start, end),
-    topPad: start * rowH,
-    bottomPad: Math.max(0, (rows.length - end) * rowH),
-  };
+  const focusIdx = focusedId !== null ? rows.findIndex((r) => r.id === focusedId) : -1;
+  return virtualSliceWindow(rows, viewportHeight, scrollTop, focusIdx, VIRTUAL_TABLE_MIN_ROWS + 1);
 }
 
 // Built-in columns (page, view, ...) are not properties: nothing to prefill.

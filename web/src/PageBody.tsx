@@ -116,6 +116,7 @@ type BodyBlockHandlers = Partial<Pick<
 export interface PageBodyProps extends BodyBlockHandlers {
   node: TrackrNode;
   allNodes: TrackrNode[];
+  structuralNodes?: TrackrNode[];
   allBlocks?: PageBlock[];
   formsByModel: Record<string, ModelForm>;
   availableModels?: Model[];
@@ -836,7 +837,7 @@ export function createPageBody(props: PageBodyProps) {
 
   const embeddablePages = () => {
     const q = embedPageFilter().trim().toLowerCase();
-    return props.allNodes
+    return (props.structuralNodes ?? props.allNodes)
       .filter(
         (n) =>
           n.id !== props.node.id &&
@@ -850,7 +851,7 @@ export function createPageBody(props: PageBodyProps) {
 
   const embeddableItems = () => {
     const q = embedNodeFilter().trim().toLowerCase();
-    return props.allNodes
+    return (props.structuralNodes ?? props.allNodes)
       .filter(
         (n) =>
           n.id !== props.node.id &&

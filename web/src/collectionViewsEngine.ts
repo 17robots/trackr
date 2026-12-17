@@ -474,27 +474,67 @@ export function buildCollectionGraph(opts: {
     const kDist = Math.sqrt((width * height) / Math.max(1, nCount)) * 0.65;
     const iters = Math.min(80, nCount > 80 ? 40 : 75);
 
+    const repulsePair = (i: number, j: number, maxDist2: number) => {
+      let dx = gNodes[i].x - gNodes[j].x;
+      let dy = gNodes[i].y - gNodes[j].y;
+      const d2 = dx * dx + dy * dy;
+      if (maxDist2 > 0 && d2 > maxDist2) return;
+      let dist = Math.sqrt(d2);
+      if (dist < 1) {
+        dx = (i % 2 === 0 ? 1 : -1) * 1.5;
+        dy = (j % 2 === 0 ? -1 : 1) * 1.5;
+        dist = Math.hypot(dx, dy);
+      }
+      const force = (kDist * kDist) / dist;
+      const fx = (dx / dist) * force * 0.25;
+      const fy = (dy / dist) * force * 0.25;
+      vx[i] += fx;
+      vy[i] += fy;
+      vx[j] -= fx;
+      vy[j] -= fy;
+    };
+
+    const useGrid = nCount > 300;
+    const cellSize = Math.max(80, kDist * 3.5);
+    const maxDist2 = useGrid ? cellSize * cellSize : 0;
+    const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+
     for (let iter = 0; iter < iters; iter++) {
       vx.fill(0);
       vy.fill(0);
-      // Repulsion
-      for (let i = 0; i < nCount; i++) {
-        for (let j = i + 1; j < nCount; j++) {
-          let dx = gNodes[i].x - gNodes[j].x;
-          let dy = gNodes[i].y - gNodes[j].y;
-          let dist = Math.hypot(dx, dy);
-          if (dist < 1) {
-            dx = (i % 2 === 0 ? 1 : -1) * 1.5;
-            dy = (j % 2 === 0 ? -1 : 1) * 1.5;
-            dist = Math.hypot(dx, dy);
+      // Repulsion: spatial grid cell cutoff for large graphs (>300 nodes) so it scales ~O(N).
+      if (useGrid) {
+        const grid = new Map<number, number[]>();
+        for (let i = 0; i < nCount; i++) {
+          const cx = Math.floor(gNodes[i].x / cellSize);
+          const cy = Math.floor(gNodes[i].y / cellSize);
+          const k = cellKey(cx, cy);
+          let bucket = grid.get(k);
+          if (!bucket) {
+            bucket = [];
+            grid.set(k, bucket);
           }
-          const force = (kDist * kDist) / dist;
-          const fx = (dx / dist) * force * 0.25;
-          const fy = (dy / dist) * force * 0.25;
-          vx[i] += fx;
-          vy[i] += fy;
-          vx[j] -= fx;
-          vy[j] -= fy;
+          bucket.push(i);
+        }
+        for (let i = 0; i < nCount; i++) {
+          const cx = Math.floor(gNodes[i].x / cellSize);
+          const cy = Math.floor(gNodes[i].y / cellSize);
+          for (let ox = -1; ox <= 1; ox++) {
+            for (let oy = -1; oy <= 1; oy++) {
+              const bucket = grid.get(cellKey(cx + ox, cy + oy));
+              if (!bucket) continue;
+              for (let bi = 0; bi < bucket.length; bi++) {
+                const j = bucket[bi];
+                if (j > i) repulsePair(i, j, maxDist2);
+              }
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < nCount; i++) {
+          for (let j = i + 1; j < nCount; j++) {
+            repulsePair(i, j, 0);
+          }
         }
       }
       // Edge spring attraction

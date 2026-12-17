@@ -5,6 +5,8 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   encodeFlatDcf,
+  extractWikilinks,
+  getWikilinkBacklinkIndex,
   isTrashedNode,
   parseCollectionFields,
   parseFlatDcf,
@@ -43,6 +45,7 @@ export interface NodeEditDeps {
   setNodes: (next: NodesUpdate) => void;
   handleQuickBodyChange: (node: TrackrNode, nextBody: string) => Promise<void>;
   nodesById: Accessor<Map<number, TrackrNode>>;
+  nodes?: Accessor<TrackrNode[]>;
   setNodeSettingsId: Setter<number | null>;
   setExpandedBlockId: (next: number | null) => void;
   setExpanded: Setter<Record<number, boolean>>;
@@ -347,6 +350,40 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     }
   }
 
+  // Fast case-insensitive check for whether a markdown body contains a [[from]] / [[from|alias]] /
+  // [[from#heading]] / [[from#^block]] wikilink referencing `fromLow`.
+  function bodyReferencesWikilink(body: string | undefined, fromLow: string): boolean {
+    if (!body || !fromLow || !body.includes("[[")) return false;
+    if (!body.toLowerCase().includes(fromLow)) return false;
+    for (const target of extractWikilinks(body)) {
+      if (target.trim().toLowerCase() === fromLow) return true;
+    }
+    return false;
+  }
+
+  // Runs `worker` across `items` with at most `concurrency` in-flight promises at a time.
+  async function runWithConcurrency<T>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<void>,
+  ): Promise<void> {
+    if (items.length === 0) return;
+    const limit = Math.max(1, Math.min(concurrency, items.length));
+    let cursor = 0;
+    const runners: Promise<void>[] = [];
+    for (let i = 0; i < limit; i++) {
+      runners.push(
+        (async () => {
+          while (cursor < items.length) {
+            const idx = cursor++;
+            await worker(items[idx]);
+          }
+        })(),
+      );
+    }
+    await Promise.all(runners);
+  }
+
   // Rewrites [[from]] links to [[to]] on the server. Each body is fetched fresh right before
   // it is rewritten (the local cache can be stale while an editor is focused), so edits made
   // elsewhere are kept. A node that changes between the fetch and the write is retried once,
@@ -357,54 +394,104 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     to: string,
     onlyIds?: ReadonlySet<number>,
   ): Promise<{ ids: number[]; links: number; skipped: number }> {
-    const candidateIds = onlyIds
-      ? [...onlyIds]
-      : (await client().listNodes(wsId)).nodes
-          .filter((n) => !isTrashedNode(n) && n.body_md?.includes("[["))
-          .map((n) => n.id);
+    const fromLow = from.trim().toLowerCase();
+    if (!fromLow) return { ids: [], links: 0, skipped: 0 };
+
+    let candidateIds: number[];
+    if (onlyIds) {
+      candidateIds = [...onlyIds];
+    } else {
+      const candidateSet = new Set<number>();
+      const localNodes = deps.nodes ? deps.nodes() : Array.from(nodesById().values());
+      const hasOmittedBodies = localNodes.some((n) => n.body_omitted);
+
+      // 1. O(1) lookup against the local wikilink backlink index + any queued local saves.
+      if (localNodes.length > 0) {
+        const hits = getWikilinkBacklinkIndex(localNodes).get(fromLow);
+        if (hits) {
+          for (const h of hits) {
+            if (h.propKey === null && !isTrashedNode(h.node)) {
+              candidateSet.add(h.node.id);
+            }
+          }
+        }
+        for (const n of localNodes) {
+          if (isTrashedNode(n) || candidateSet.has(n.id)) continue;
+          const queued = bodySaves.latestBody(`${wsId}:${n.id}`);
+          if (queued !== undefined && bodyReferencesWikilink(queued, fromLow)) {
+            candidateSet.add(n.id);
+          }
+        }
+      }
+
+      // 2. When bodies are lazily omitted (large vaults) or local cache is empty, ask the server
+      //    for matching candidates via `searchNodes` instead of downloading the entire vault.
+      if (localNodes.length === 0 || hasOmittedBodies) {
+        try {
+          const searchRes = await client().searchNodes(wsId, from, 500);
+          for (const n of searchRes.nodes) {
+            if (isTrashedNode(n)) continue;
+            if (n.body_omitted || bodyReferencesWikilink(n.body_md, fromLow)) {
+              candidateSet.add(n.id);
+            }
+          }
+        } catch {
+          // Fallback for older servers without /search: list nodes but strictly filter by `from`.
+          const listed = await client().listNodes(wsId);
+          for (const n of listed.nodes) {
+            if (isTrashedNode(n)) continue;
+            if (n.body_omitted || bodyReferencesWikilink(n.body_md, fromLow)) {
+              candidateSet.add(n.id);
+            }
+          }
+        }
+      }
+
+      candidateIds = [...candidateSet];
+    }
+
     const ids: number[] = [];
     let links = 0;
     let skipped = 0;
-    await Promise.all(
-      candidateIds.map(async (id) => {
-        const key = `${wsId}:${id}`;
-        // A node with a queued local save: rewrite that newer text and queue it after.
-        const rewriteQueued = () => {
-          const queued = bodySaves.latestBody(key);
-          if (queued === undefined) return false;
-          const res = rewriteWikilinksInMarkdown(queued, from, to);
-          if (res.count > 0) {
-            ids.push(id);
-            links += res.count;
-            void saveBody(wsId, id, res.next);
-          }
-          return true;
-        };
-        if (rewriteQueued()) return;
-        try {
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const fresh = await client().getNode(wsId, id);
-            const res = rewriteWikilinksInMarkdown(fresh.body_md, from, to);
-            if (res.count === 0) return;
-            const check = await client().getNode(wsId, id);
-            if (rewriteQueued()) return;
-            if (check.updated_at !== fresh.updated_at || check.body_md !== fresh.body_md) continue;
-            const updated = await client().updateNode(wsId, id, { body_md: res.next });
-            setRawNodes((prev) =>
-              prev.map((n) =>
-                n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
-              ),
-            );
-            ids.push(id);
-            links += res.count;
-            return;
-          }
-        } catch {
-          // Counted as skipped below; the rename itself still stands.
+    const RENAME_CONCURRENCY = 6;
+    await runWithConcurrency(candidateIds, RENAME_CONCURRENCY, async (id) => {
+      const key = `${wsId}:${id}`;
+      // A node with a queued local save: rewrite that newer text and queue it after.
+      const rewriteQueued = () => {
+        const queued = bodySaves.latestBody(key);
+        if (queued === undefined) return false;
+        const res = rewriteWikilinksInMarkdown(queued, from, to);
+        if (res.count > 0) {
+          ids.push(id);
+          links += res.count;
+          void saveBody(wsId, id, res.next);
         }
-        skipped++;
-      }),
-    );
+        return true;
+      };
+      if (rewriteQueued()) return;
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const fresh = await client().getNode(wsId, id);
+          const res = rewriteWikilinksInMarkdown(fresh.body_md, from, to);
+          if (res.count === 0) return;
+          const check = await client().getNode(wsId, id);
+          if (rewriteQueued()) return;
+          if (check.updated_at !== fresh.updated_at || check.body_md !== fresh.body_md) continue;
+          const updated = await client().updateNode(wsId, id, { body_md: res.next });
+          setRawNodes((prev) =>
+            prev.map((n) =>
+              n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
+            ),
+          );
+          ids.push(id);
+          links += res.count;
+          return;
+        }
+      } catch {
+        // Counted as skipped below; the rename itself still stands.
+      }
+      skipped++;
+    });
     return { ids, links, skipped };
   }
 

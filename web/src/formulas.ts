@@ -14,6 +14,7 @@ import {
   formulaExprOf,
   isComputedField,
   rollupSpecOf,
+  structuralKeyOf,
   type BaseFilter,
   type FormField,
   type ModelForm,
@@ -1044,15 +1045,16 @@ interface NodeTreeIndex {
   reverseRelByKey: Map<string, Map<number, TrackrNode[]>>;
 }
 
-const nodeTreeIndexCache = new WeakMap<TrackrNode[], NodeTreeIndex>();
+const nodeTreeIndexCache = new WeakMap<readonly TrackrNode[], NodeTreeIndex>();
 
-/** Cached O(1) lookup tables (by id, by parent_id, and lazy reverse relation maps) per allNodes snapshot. */
-export function getNodeTreeIndex(allNodes: TrackrNode[]): NodeTreeIndex {
-  const hit = nodeTreeIndexCache.get(allNodes);
+/** Cached O(1) lookup tables (by id, by parent_id, and lazy reverse relation maps) per structural snapshot. */
+export function getNodeTreeIndex(allNodes: readonly TrackrNode[]): NodeTreeIndex {
+  const key = structuralKeyOf(allNodes);
+  const hit = nodeTreeIndexCache.get(key);
   if (hit) return hit;
   const byId = new Map<number, TrackrNode>();
   const byParent = new Map<number, TrackrNode[]>();
-  for (const n of allNodes) {
+  for (const n of key) {
     byId.set(n.id, n);
     if (n.parent_id !== null) {
       let kids = byParent.get(n.parent_id);
@@ -1064,7 +1066,7 @@ export function getNodeTreeIndex(allNodes: TrackrNode[]): NodeTreeIndex {
     }
   }
   const idx: NodeTreeIndex = { byId, byParent, reverseRelByKey: new Map() };
-  nodeTreeIndexCache.set(allNodes, idx);
+  nodeTreeIndexCache.set(key, idx);
   return idx;
 }
 

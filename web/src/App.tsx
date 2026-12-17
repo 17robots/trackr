@@ -31,7 +31,8 @@ import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
 import { createModelActions } from "./app/modelActions";
 import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
-import { createWorkspaceData } from "./app/workspaceData";
+import { createWorkspaceData, evictColdBodies } from "./app/workspaceData";
+import { isMobileOfflineEnabled } from "./app/localVaults";
 import { createFeedback } from "./app/feedback";
 import { IconAlertTriangle } from "./Icons";
 import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
@@ -967,22 +968,36 @@ export function App() {
     return ps ? (nodesById().get(ps.nodeId) ?? null) : null;
   };
 
-  // Lazy-body hydration: when bootstrap omits bodies on very large vaults, fetch the
-  // full body_md on demand as soon as a page is opened in the primary pane, split pane, or peek.
+  // Lazy-body hydration & bounded LRU body cache: when bootstrap/reload omits bodies on large vaults,
+  // fetch the full body_md on demand as soon as a page is opened in the primary pane, split pane, or peek,
+  // and evict cold non-dirty hydrated bodies beyond the 80-page cap so long sessions stay bounded in RAM.
   const inflightBodyFetches = new Set<string>();
+  const hydratedBodyLru = new Set<number>();
+  let lastBodyLruWsId: number | null = null;
+  const touchHydratedBodyLru = (id: number) => {
+    hydratedBodyLru.delete(id);
+    hydratedBodyLru.add(id);
+  };
   createEffect(
     () => {
       const ws = workspace();
-      if (!ws || !connected()) return [] as Array<{ wsId: number; nodeId: number }>;
+      if (!ws || !connected()) {
+        return { wsId: ws?.id ?? null, fetchIds: [] as number[], activeIds: [] as number[] };
+      }
       const activeIds: number[] = [];
+      const fetchIds: number[] = [];
       const addWithTiles = (node: TrackrNode | null | undefined) => {
         if (!node) return;
-        if (node.body_omitted && !activeIds.includes(node.id)) activeIds.push(node.id);
+        if (!activeIds.includes(node.id)) activeIds.push(node.id);
+        if (node.body_omitted && !fetchIds.includes(node.id)) fetchIds.push(node.id);
         for (const blk of docBlocksForNode(node.id)) {
           if (!isPageTile(blk)) continue;
           const tid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
-          if (tid > 0 && !activeIds.includes(tid) && nodesById().get(tid)?.body_omitted) {
-            activeIds.push(tid);
+          if (tid > 0) {
+            if (!activeIds.includes(tid)) activeIds.push(tid);
+            if (!fetchIds.includes(tid) && nodesById().get(tid)?.body_omitted) {
+              fetchIds.push(tid);
+            }
           }
         }
       };
@@ -993,10 +1008,28 @@ export function App() {
         const st = tabs().find((t) => t.id === stId);
         addWithTiles(st ? nodesById().get(st.openNodeId ?? st.containerId) : undefined);
       }
-      return activeIds.map((nodeId) => ({ wsId: ws.id, nodeId }));
+      return { wsId: ws.id, fetchIds, activeIds };
     },
-    (targets) => {
-      for (const { wsId, nodeId } of targets) {
+    ({ wsId, fetchIds, activeIds }) => {
+      if (wsId !== lastBodyLruWsId) {
+        hydratedBodyLru.clear();
+        lastBodyLruWsId = wsId;
+      }
+      if (wsId === null) return;
+      for (const id of activeIds) touchHydratedBodyLru(id);
+
+      const maybeEvict = () => {
+        if (!connected() || isMobileOfflineEnabled(activeUrl())) return;
+        const pinned = new Set<number>(activeIds);
+        for (const t of tabs()) {
+          if (t.containerId > 0) pinned.add(t.containerId);
+          if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
+        }
+        setRawNodes((prev) => evictColdBodies(prev, hydratedBodyLru, pinned, isBodyDirty));
+      };
+      maybeEvict();
+
+      for (const nodeId of fetchIds) {
         const key = `${wsId}:${nodeId}`;
         if (inflightBodyFetches.has(key)) continue;
         inflightBodyFetches.add(key);
@@ -1004,8 +1037,9 @@ export function App() {
           .getNode(wsId, nodeId)
           .then((full) => {
             if (workspace()?.id !== wsId) return;
-            setRawNodes((prev) =>
-              prev.map((n) =>
+            touchHydratedBodyLru(full.id);
+            setRawNodes((prev) => {
+              const updated = prev.map((n) =>
                 n.id === full.id
                   ? {
                       ...n,
@@ -1014,8 +1048,15 @@ export function App() {
                       updated_at: full.updated_at,
                     }
                   : n,
-              ),
-            );
+              );
+              if (!connected() || isMobileOfflineEnabled(activeUrl())) return updated;
+              const pinned = new Set<number>(activeIds);
+              for (const t of tabs()) {
+                if (t.containerId > 0) pinned.add(t.containerId);
+                if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
+              }
+              return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
+            });
           })
           .catch(() => {})
           .finally(() => {
@@ -1066,7 +1107,7 @@ export function App() {
   } = createNodeEditActions({
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
-    nodesById, setNodeSettingsId, setExpandedBlockId, setExpanded,
+    nodesById, nodes, setNodeSettingsId, setExpandedBlockId, setExpanded,
     patchFocusedPaneTab, focusedTab, peekNode, markLocalMutation,
     pushHistory, bodySaves, saveBody, setRawNodes, refreshPageBlocks,
   });
@@ -1140,7 +1181,7 @@ export function App() {
   const {
     sharedPageProps, sharedSettingsProps, sharedEmptyTabProps,
   } = createPageProps({
-    nodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
+    nodes, structuralNodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
     pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget, pendingPageEdit, setPendingPageEdit,
     vimMode: effectiveVimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
     collectionBadgeLabelForNode, presenceViewersForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,

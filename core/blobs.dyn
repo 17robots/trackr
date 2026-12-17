@@ -214,6 +214,7 @@ pub fn save_blob(
     id_row.id,
   )
   emit_event(eng, workspace_id, "blob_uploaded", node_id, "local", safe_name) catch {}
+  eng.blobs_dirty = true
   return att
 }
 
@@ -288,4 +289,5 @@ pub fn delete_attachment(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in 
     }
   }
   emit_event(eng, workspace_id, "blob_deleted", att.node_id, "local", att.filename) catch {}
+  eng.blobs_dirty = true
 }

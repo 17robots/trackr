@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.20.19"
+pub const Version: str = "0.20.20"
 
 const MaxPresence: usize = 64
 
@@ -811,17 +811,15 @@ fn query_include_bodies_mode(req: *const http.Request) str in region {
   return http.query_or(req, "include_bodies", buf, "1") catch "1"
 }
 
-// Returns max body byte length to include per node:
-// -1 = include all bodies, 0 = omit all bodies, >0 = omit only bodies larger than this cap.
-fn resolve_max_body_bytes(mode: str, nodes: []const core.Node) i64 {
+// Determines SQL-level body omission cap BEFORE querying nodes so SQLite never
+// reads body_md overflow pages when bodies will be omitted:
+// -1 = include all bodies, 0 = omit all bodies, >0 = omit bodies larger than cap.
+fn resolve_sql_body_limit(eng: *const core.Engine, ws_id: i64, mode: str) i64 in region {
   if mode == "0" || mode == "false" { return 0 }
   if mode == "auto" {
-    if nodes.len > 500 { return 0 }
-    total_body: usize = 0
-    for n in nodes {
-      total_body += n.body_md.len
-      if total_body > 1500000 { return 4096 }
-    }
+    stats := core.workspace_body_stats(eng, ws_id) catch { return -1 }
+    if stats.count > 500 { return 0 }
+    if stats.total_bytes > 1500000 { return 4096 }
   }
   return -1
 }
@@ -833,6 +831,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     ws_id: i64 = 0
     models: []const core.Model
     nodes: []const core.Node
+    body_omitted: []const bool
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
     blocks: []const core.ContainerBlock
@@ -840,6 +839,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     form_ids: []i64
     forms: []core.ModelForm
     form_count: usize = 0
+    max_body_bytes: i64 = -1
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
@@ -870,14 +870,21 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
             form_count += 1
           }
         }
-        nodes = core.query_collection( app.engine, core.CollectionQuery{
+        max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
+        cap_bytes: i64 = 0
+        if max_body_bytes > 0 { cap_bytes = max_body_bytes }
+        res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
           workspace_id: ws_id,
           scope: .Global,
+          omit_bodies: max_body_bytes == 0,
+          max_body_bytes: cap_bytes,
           limit: core.NoLimit,
         }) catch {
           try send_json(res, 500, encode_error("failed to query nodes"))
           return
         }
+        nodes = res_nodes.nodes
+        body_omitted = res_nodes.body_omitted
         if nodes.len > 0 {
           all_models = core.list_workspace_node_models(app.engine, ws_id) catch []
           all_props = core.list_workspace_props(app.engine, ws_id) catch []
@@ -886,8 +893,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
         event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
       }
     }
-    max_body_bytes := resolve_max_body_bytes(body_mode, nodes)
-    try send_json(res, 200, encode_bootstrap_preloaded(
+    try send_json(res, 200, encode_bootstrap_preloaded_with_omitted(
       Version,
       workspaces,
       ws_id,
@@ -900,6 +906,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
       blocks,
       event_seq,
       max_body_bytes,
+      body_omitted,
     ))
   }
 }
@@ -931,25 +938,34 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     }
     body_mode := query_include_bodies_mode(req)
     nodes: []const core.Node
+    body_omitted: []const bool
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
+    max_body_bytes: i64 = -1
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
-      nodes = core.query_collection( app.engine, core.CollectionQuery{
+      max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
+      cap_bytes: i64 = 0
+      if max_body_bytes > 0 { cap_bytes = max_body_bytes }
+      res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
         workspace_id: ws_id,
         scope: .Global,
+        omit_bodies: max_body_bytes == 0,
+        max_body_bytes: cap_bytes,
         limit: core.NoLimit,
       }) catch {
         try send_json(res, 500, encode_error("failed to query nodes"))
         return
       }
+      nodes = res_nodes.nodes
+      body_omitted = res_nodes.body_omitted
       if nodes.len > 0 {
         all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
         all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
       }
     }
-    try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, resolve_max_body_bytes(body_mode, nodes)))
+    try send_json(res, 200, encode_nodes_preloaded_with_omitted(nodes, all_models, all_props, max_body_bytes, body_omitted))
   }
 }
 
@@ -989,49 +1005,62 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     table_open_in := json.get<str>(table, "open_in") catch ""
     table_scope := json.get<str>(table, "scope") catch ""
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    caller_user := current_vault_username()
-    perm_err := core.check_create_in_collection(app.engine, ws_id, collection_block, parent_id, props, vault_access, caller_user, vault_is_admin)
-    if perm_err.len > 0 {
-      try send_json(res, 403, encode_error(perm_err))
+    payload: str = ""
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      caller_user := current_vault_username()
+      perm := core.check_and_prepare_create_in_collection(app.engine, ws_id, collection_block, parent_id, props, vault_access, caller_user, vault_is_admin)
+      if perm.err.len > 0 {
+        err_status = 403
+        err_msg = perm.err
+      } else {
+        create_props := props
+        if perm.owner_field.len > 0 {
+          stamped: [..]core.PropInput
+          for p in props { #push(&stamped, p) }
+          #push(&stamped, core.PropInput{
+            key: perm.owner_field,
+            val_type: .String,
+            val_text: caller_user,
+            val_dcf: caller_user,
+          })
+          create_props = stamped[..]
+        }
+        made := core.create_page( app.engine, core.NewPage{
+          workspace_id: ws_id,
+          parent_id: parent_id,
+          title: title,
+          body_md: body_md,
+          view: view_mode,
+          models: models,
+          props: create_props,
+          actor: request_actor(req),
+          collection_block: collection_block,
+          template: template,
+          own_blocks: own_blocks,
+          table_model: table_model,
+          table_open_in: table_open_in,
+          table_scope: table_scope,
+        }) catch {
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to create node" }
+          err_status = 422
+          err_msg = #clone(msg)
+          break core.MadePage{}
+        }
+        if err_status == 0 {
+          payload = encode_made_page(app.engine, made)
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    create_props := props
-    owner_key := core.default_owner_field_for_create(app.engine, ws_id, collection_block, parent_id, props, vault_access, caller_user, vault_is_admin)
-    if owner_key.len > 0 {
-      stamped: [..]core.PropInput
-      for p in props { #push(&stamped, p) }
-      #push(&stamped, core.PropInput{
-        key: owner_key,
-        val_type: .String,
-        val_text: caller_user,
-        val_dcf: caller_user,
-      })
-      create_props = stamped[..]
-    }
-    made := core.create_page( app.engine, core.NewPage{
-      workspace_id: ws_id,
-      parent_id: parent_id,
-      title: title,
-      body_md: body_md,
-      view: view_mode,
-      models: models,
-      props: create_props,
-      actor: request_actor(req),
-      collection_block: collection_block,
-      template: template,
-      own_blocks: own_blocks,
-      table_model: table_model,
-      table_open_in: table_open_in,
-      table_scope: table_scope,
-    }) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to create node" }
-      try send_json(res, 422, encode_error(msg))
-      return
-    }
-    try send_json(res, 201, encode_made_page(app.engine, made))
+    try send_json(res, 201, payload)
   }
 }
 
@@ -1058,13 +1087,27 @@ fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerAp
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    node := core.get_node(app.engine, ws_id, node_id) catch {
+    node := core.Node{}
+    mnames: []const str
+    props: []const core.NodeProp
+    found := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      node = core.get_node(app.engine, ws_id, node_id) catch {
+        found = false
+        break core.Node{}
+      }
+      if found {
+        mnames = core.list_node_models(app.engine, node.id) catch []
+        props = core.list_props(app.engine, node.id) catch []
+      }
+    }
+    if !found {
       try send_json(res, 404, encode_error("node not found"))
       return
     }
-    try send_json(res, 200, encode_node(app.engine, node))
+    try send_json(res, 200, encode_node_parts(node, mnames, props))
   }
 }
 
@@ -1111,41 +1154,60 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
     }
 
     models_v := json.object_get(doc, "models")
+    parsed_models := parse_str_array(doc, "models")
     parsed_props := parse_props_object(doc, "props")
     delete_keys := parse_null_prop_keys(doc, "props")
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    caller_user := current_vault_username()
-    perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, parsed_props, delete_keys, upd.set_parent, vault_access, caller_user, vault_is_admin)
-    if perm_err.len == 0 {
-      for p in parsed_props {
-        if p.key == "_collection" && strings.trim(p.val_text).len > 0 {
-          perm_err = core.check_create_in_collection(app.engine, ws_id, 0, orm.none<i64>(), parsed_props, vault_access, caller_user, vault_is_admin)
-          break
+    node := core.Node{}
+    mnames: []const str
+    props: []const core.NodeProp
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      caller_user := current_vault_username()
+      perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, parsed_props, delete_keys, upd.set_parent, vault_access, caller_user, vault_is_admin)
+      if perm_err.len == 0 {
+        for p in parsed_props {
+          if p.key == "_collection" && strings.trim(p.val_text).len > 0 {
+            perm_err = core.check_create_in_collection(app.engine, ws_id, 0, orm.none<i64>(), parsed_props, vault_access, caller_user, vault_is_admin)
+            break
+          }
+        }
+      }
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = perm_err
+      } else {
+        node = core.patch_node( app.engine, core.PatchNode{
+          update: upd,
+          set_models: json.is_array(models_v),
+          models: parsed_models,
+          props: parsed_props,
+          delete_keys: delete_keys,
+        }) catch {
+          msg := core.last_error(app.engine)
+          if msg.len > 0 {
+            err_status = 422
+            err_msg = #clone(msg)
+          } else {
+            err_status = 404
+            err_msg = "node not found"
+          }
+          break core.Node{}
+        }
+        if err_status == 0 {
+          mnames = core.list_node_models(app.engine, node.id) catch []
+          props = core.list_props(app.engine, node.id) catch []
         }
       }
     }
-    if perm_err.len > 0 {
-      try send_json(res, 403, encode_error(perm_err))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    node := core.patch_node( app.engine, core.PatchNode{
-      update: upd,
-      set_models: json.is_array(models_v),
-      models: parse_str_array(doc, "models"),
-      props: parsed_props,
-      delete_keys: delete_keys,
-    }) catch {
-      msg := core.last_error(app.engine)
-      if msg.len > 0 {
-        try send_json(res, 422, encode_error(msg))
-      } else {
-        try send_json(res, 404, encode_error("node not found"))
-      }
-      return
-    }
-    try send_json(res, 200, encode_node(app.engine, node))
+    try send_json(res, 200, encode_node_parts(node, mnames, props))
   }
 }
 
@@ -1335,13 +1397,27 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid block id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    nodes := core.collection_rows(app.engine, ws_id, bid) catch {
+    nodes: []const core.Node
+    all_models: []const core.NodeModelRow
+    all_props: []const core.NodeProp
+    found := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      nodes = core.collection_rows(app.engine, ws_id, bid) catch {
+        found = false
+        break []
+      }
+      if found && nodes.len > 0 {
+        all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
+        all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
+      }
+    }
+    if !found {
       try send_json(res, 404, encode_error("collection not found"))
       return
     }
-    try send_json(res, 200, encode_nodes(app.engine, nodes))
+    try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
   }
 }
 

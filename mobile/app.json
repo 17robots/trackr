@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "Trackr",
+    "slug": "trackr-mobile",
+    "version": "0.1.0",
+    "scheme": "trackr",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090b",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#09090b"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.17robots.trackr",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan server QR codes and capture photos for Trackr notes.",
+        "NSPhotoLibraryUsageDescription": "Attach images and screenshots to Trackr pages.",
+        "NSLocalNetworkUsageDescription": "Connect to your Trackr server over local Wi-Fi or Tailscale."
+      }
+    },
+    "android": {
+      "package": "com.seventeenrobots.trackr",
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#09090b"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.INTERNET"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Trackr to scan server QR codes and take photos for notes."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Trackr to attach photos and screenshots to pages."
+        }
+      ],
+      "expo-secure-store",
+      "expo-status-bar"
+    ]
+  }
+}

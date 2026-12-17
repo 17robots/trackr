@@ -198,9 +198,14 @@ fn verify_password(encoded: str, pw: str) bool {
   }
 }
 
+pub fn hash_user_password(pw: str) str!io.IoErr in region {
+  if !valid_password(pw) { fail .InvalidInput }
+  return try hash_password(pw)
+}
+
 // The first account is always an admin who can create vaults.
-pub fn create_user(acc: *Accounts, username: str, pw: str, is_admin: bool, can_create: bool) User!io.IoErr in region {
-  if !valid_username(username) || !valid_password(pw) { fail .InvalidInput }
+pub fn create_user_with_hash(acc: *Accounts, username: str, pw_hash: str, is_admin: bool, can_create: bool) User!io.IoErr in region {
+  if !valid_username(username) || pw_hash.len == 0 { fail .InvalidInput }
   existing := try orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM users WHERE username = {}", username)
   if existing.len > 0 && existing[0].n > 0 { fail .AlreadyExists }
   first := user_count(acc) == 0
@@ -210,13 +215,19 @@ pub fn create_user(acc: *Accounts, username: str, pw: str, is_admin: bool, can_c
     &acc.db,
     "INSERT INTO users (username, pw_hash, is_admin, can_create_vaults, mcp_allowed, created_at) VALUES ({}, {}, {}, {}, {}, {})",
     username,
-    try hash_password(pw),
+    pw_hash,
     flag(admin),
     flag(create),
     flag(admin),
     now_iso(),
   )
   return try user_by_name(acc, username)
+}
+
+pub fn create_user(acc: *Accounts, username: str, pw: str, is_admin: bool, can_create: bool) User!io.IoErr in region {
+  if !valid_username(username) || !valid_password(pw) { fail .InvalidInput }
+  pw_hash := try hash_password(pw)
+  return try create_user_with_hash(acc, username, pw_hash, is_admin, can_create)
 }
 
 fn flag(b: bool) i64 {
@@ -263,11 +274,16 @@ pub fn check_password(acc: *Accounts, username: str, pw: str) User!io.IoErr in r
   return user
 }
 
-pub fn set_password(acc: *Accounts, user_id: i64, pw: str) !io.IoErr in region {
-  if !valid_password(pw) { fail .InvalidInput }
-  _ = try orm.exec_sql(&acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", try hash_password(pw), user_id)
+pub fn set_password_hash(acc: *Accounts, user_id: i64, pw_hash: str) !io.IoErr in region {
+  if pw_hash.len == 0 { fail .InvalidInput }
+  _ = try orm.exec_sql(&acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", pw_hash, user_id)
   // A new password signs out every session.
   _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
+}
+
+pub fn set_password(acc: *Accounts, user_id: i64, pw: str) !io.IoErr in region {
+  pw_hash := try hash_user_password(pw)
+  try set_password_hash(acc, user_id, pw_hash)
 }
 
 fn admin_count(acc: *Accounts) i64 in region {

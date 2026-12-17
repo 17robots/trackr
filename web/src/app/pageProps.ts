@@ -37,6 +37,7 @@ import { rowOrderSiblings } from "./nodeInheritance";
 
 export interface PagePropsDeps {
   nodes: Accessor<TrackrNode[]>;
+  structuralNodes?: Accessor<TrackrNode[]>;
   handleRunReportById: (reportId: number) => Promise<void>;
   modelsForScope: (scopeNodeId: number | null) => Model[];
   formsForScope: (scopeNodeId: number | null) => Record<string, ModelForm>;
@@ -194,6 +195,7 @@ export function createPageProps(deps: PagePropsDeps) {
     return {
       get node() { return node(); },
       get allNodes() { return nodes(); },
+      get structuralNodes() { return (deps.structuralNodes ?? nodes)(); },
       onRunReportById: (id: number) => void handleRunReportById(id),
       get availableModels() { return modelsForScope(node().id); },
       get formsByModel() { return formsForScope(node().id); },

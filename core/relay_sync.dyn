@@ -30,8 +30,9 @@ pub struct RelayPushPayload {
   last_event: i64,
 }
 
-struct RelayPkRow {
+struct RelayExportRow {
   pk: str,
+  row: str,
 }
 
 struct RelaySeqRow {
@@ -120,6 +121,8 @@ pub fn relay_export_full_batch(eng: *const Engine) str!io.IoErr in region {
   strings.push(&out, "{\"changes\":[")
   wrote: i64 = 0
   for t in synced_tables {
+    columns := table_columns(&eng.db, t.name)
+    if columns.len == 0 { continue }
     keys := strings.split(t.keys, ",")
     pk_expr := strings.make_builder(64)
     strings.push(&pk_expr, "json_array(")
@@ -128,20 +131,20 @@ pub fn relay_export_full_batch(eng: *const Engine) str!io.IoErr in region {
       strings.push(&pk_expr, keys[k_i])
     }
     strings.push(&pk_expr, ")")
-    sql := strings.format("SELECT {} AS pk FROM {}", strings.text(&pk_expr), t.name)
-    pks := orm.query_sql<RelayPkRow>(&eng.db, sql) catch []
-    for r in pks {
-      row := row_json(&eng.db, t.name, r.pk)
-      if row.len == 0 { continue }
+    sql := strings.format("SELECT {} AS pk, {} AS row FROM {}", strings.text(&pk_expr), json_row(t.name, columns), t.name)
+    rows := orm.query_sql<RelayExportRow>(&eng.db, sql) catch []
+    tbl_json := json.write_string(t.name)
+    for r in rows {
+      if r.row.len == 0 { continue }
       if wrote > 0 { strings.push(&out, ",") }
       wrote += 1
       strings.push_format(
         &out,
         "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"at\":1,\"row\":{},\"base\":null,\"new\":true}}",
-        json.write_string(t.name),
+        tbl_json,
         r.pk,
         wrote,
-        row,
+        r.row,
       )
     }
   }
@@ -216,7 +219,7 @@ pub fn relay_apply_remote_batch(
 
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 1")
   defer { _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0") catch 0 }
-  outcome := try merge_push(eng, sender_device, plaintext_json)
+  outcome := try merge_push_opts(eng, sender_device, plaintext_json, false)
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
 
   // Emit PulledEvent so any open browser/mobile tabs refresh live.

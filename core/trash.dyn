@@ -89,11 +89,13 @@ fn iso_ms(ms: i64) str in region {
   return strings.format("{}.{}Z", base[..base.len - 1], pad_ms(ms % 1000))
 }
 
-fn stamp_in_use(eng: *const Engine, stamp: str) bool in region {
+fn stamp_in_use(eng: *const Engine, workspace_id: i64, stamp: str) bool in region {
   rows := orm.query_sql<NumRow>(
     &eng.db,
-    "SELECT (SELECT COUNT(*) FROM node_props WHERE key = '_trashed_at' AND val_text = {}) + (SELECT COUNT(*) FROM container_blocks WHERE trashed = {}) AS seq",
+    "SELECT (EXISTS (SELECT 1 FROM node_props WHERE workspace_id = {} AND key = '_trashed_at' AND val_text = {} LIMIT 1) OR EXISTS (SELECT 1 FROM container_blocks WHERE workspace_id = {} AND trashed = {} LIMIT 1)) AS seq",
+    workspace_id,
     stamp,
+    workspace_id,
     stamp,
   ) catch []
   return rows.len > 0 && rows[0].seq > 0
@@ -101,13 +103,13 @@ fn stamp_in_use(eng: *const Engine, stamp: str) bool in region {
 
 // A stamp for a new step: now, a millisecond later for each step already
 // stamped then.
-fn new_stamp(eng: *const Engine) str in region {
+fn new_stamp(eng: *const Engine, workspace_id: i64) str in region {
   now := time.realtime_now()
   ms := now.seconds * 1000 + now.nanoseconds / 1000000
   stamp := iso_ms(ms)
   for tries in 0..10000 {
     _ = tries
-    if !stamp_in_use(eng, stamp) { return stamp }
+    if !stamp_in_use(eng, workspace_id, stamp) { return stamp }
     ms += 1
     stamp = iso_ms(ms)
   }
@@ -256,7 +258,7 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
   }
   if nodes.len == 0 && blocks.len == 0 { return TrashStep{} }
 
-  stamp := new_stamp(eng)
+  stamp := new_stamp(eng, workspace_id)
   hosts: [..]i64
   host_set: map[i64]bool
   tx := try orm.begin(&eng.db)

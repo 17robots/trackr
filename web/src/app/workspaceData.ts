@@ -8,6 +8,7 @@ import {
   isCanvasBlock,
   isTemplateNode,
   isTrashedNode,
+  linkStructuralNodes,
   parseFlatDcf,
   templateList,
   resolveCollectionNodes,
@@ -37,6 +38,52 @@ export interface WorkspaceDataDeps {
 }
 
 const EMPTY_DOC_BLOCKS: PageBlock[] = [];
+
+/** Minimum vault size before lazily-loaded cold page bodies are evicted from JS heap. */
+export const BODY_LRU_NODE_THRESHOLD = 500;
+/** Maximum non-dirty, non-pinned hydrated page bodies retained in JS heap on large vaults. */
+export const BODY_LRU_MAX_HYDRATED = 80;
+
+/**
+ * Evicts the coldest hydrated non-dirty, non-pinned page bodies on large vaults (>500 nodes)
+ * back to `body_md: ""`, `body_omitted: true` so long sessions stay bounded in RAM.
+ */
+export function evictColdBodies(
+  nodes: TrackrNode[],
+  lruSet: Set<number>,
+  pinnedIds: ReadonlySet<number>,
+  isDirty: (id: number) => boolean,
+  maxHydrated = BODY_LRU_MAX_HYDRATED,
+  minVaultNodes = BODY_LRU_NODE_THRESHOLD,
+): TrackrNode[] {
+  if (nodes.length <= minVaultNodes) return nodes;
+  let evictableCount = 0;
+  for (const id of lruSet) {
+    if (!pinnedIds.has(id) && !isDirty(id)) evictableCount++;
+  }
+  if (evictableCount <= maxHydrated) return nodes;
+
+  const toEvict = new Set<number>();
+  let remaining = evictableCount;
+  for (const id of lruSet) {
+    if (remaining <= maxHydrated) break;
+    if (pinnedIds.has(id) || isDirty(id)) continue;
+    toEvict.add(id);
+    remaining--;
+  }
+  if (toEvict.size === 0) return nodes;
+  for (const id of toEvict) lruSet.delete(id);
+
+  let changed = false;
+  const next = nodes.map((n) => {
+    if (toEvict.has(n.id) && !n.body_omitted) {
+      changed = true;
+      return { ...n, body_md: "", body_omitted: true };
+    }
+    return n;
+  });
+  return changed ? next : nodes;
+}
 
 export function createWorkspaceData(deps: WorkspaceDataDeps) {
   const { sidebarOrder } = deps;
@@ -80,11 +127,13 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     rawNodes().filter((n) => !isTrashedNode(n) && !isOrphanedNode(n)),
   );
 
-  // Structural view of nodes that ignores body_md / updated_at changes so typing & autosave
-  // never force O(N log N) sidebar sorts, ancestor walks, or due-today scans to re-run.
+  // Structural view of nodes that ignores body_md / updated_at / body_omitted changes so typing,
+  // autosave and cold-body eviction never force O(N log N) sidebar sorts, ancestor walks, due-today
+  // scans or structural WeakMap cache rebuilds.
   const structuralNodes = createMemo<TrackrNode[]>((prev) => {
     const cur = nodes();
     if (!prev || prev.length !== cur.length) return cur;
+    let bodyDiff: Map<number, TrackrNode> | null = null;
     for (let i = 0; i < cur.length; i++) {
       const a = prev[i];
       const b = cur[i];
@@ -100,7 +149,10 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
       ) {
         return cur;
       }
+      if (!bodyDiff) bodyDiff = new Map();
+      bodyDiff.set(b.id, b);
     }
+    linkStructuralNodes(cur, prev, bodyDiff ?? undefined);
     return prev;
   });
 
@@ -115,7 +167,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     return m;
   });
   function modelsForScope(scopeNodeId: number | null): Model[] {
-    return resolveModelsForScope(models(), scopeNodeId, nodesById());
+    return resolveModelsForScope(models(), scopeNodeId, structuralNodesById());
   }
   function formsForScope(scopeNodeId: number | null): Record<string, ModelForm> {
     const resolved = modelsForScope(scopeNodeId);
@@ -276,12 +328,12 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   }
 
   const siblingsForNode = (node: TrackrNode, sourceBlockId?: number) => {
-    const inCollection = resolveSiblingsForNode(node, nodes(), allBlocks(), sourceBlockId);
+    const inCollection = resolveSiblingsForNode(node, structuralNodes(), allBlocks(), sourceBlockId);
     if (inCollection.length > 0) return inCollection;
     // Pages outside a collection step through their sidebar siblings.
     if (isRow(node)) return [];
     return sortBySidebarOrder(
-      nodes().filter((n) => n.parent_id === node.parent_id && !isRow(n) && !isTemplateNode(n)),
+      structuralNodes().filter((n) => n.parent_id === node.parent_id && !isRow(n) && !isTemplateNode(n)),
     );
   };
 
@@ -291,7 +343,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     const scope = cfg.scope || "local";
     const explicitPages = (cfg.source_containers || "").trim();
     if (scope !== "local" || explicitPages.length > 0) return [];
-    return resolveCollectionNodes(block, nodes(), allBlocks()).filter(
+    return resolveCollectionNodes(block, structuralNodes(), allBlocks()).filter(
       (n) => n.parent_id === block.container_id,
     );
   }

@@ -16,6 +16,7 @@
 
 use "core/io"
 use "core/parse"
+use "core/slice"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/console"
@@ -684,18 +685,34 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
     return join_failed("home sent an answer this version does not understand")
   }
   dev_headers: [1]http.Header = [http.Header{ name: "Authorization", value: strings.format("Bearer {}", device_token) }]
-  data := strings.make_builder(#cast(usize, size))
-  for #cast(i64, strings.len(&data)) < size {
-    part := http.client_request(strings.format("{}/api/v1/sync/snapshot?offset={}", url, strings.len(&data)), "GET", dev_headers[..], "") catch err {
-      return join_failed(strings.format("copying the vault failed: {}", err))
-    }
-    if part.status != 200 || part.body.len == 0 {
-      return join_failed(strings.format("copying the vault failed: {}", join_reply_message(&part)))
-    }
-    strings.push_bytes(&data, part.body)
+  out_file := fs.create_private(db_path) catch err {
+    return join_failed(strings.format("creating {}: {}", db_path, err))
   }
-  fs.write_all(db_path, strings.bytes(&data)) catch err {
-    return join_failed(strings.format("writing {}: {}", db_path, err))
+  written: i64 = 0
+  err_buf: [512]u8
+  err_len: usize = 0
+  for written < size {
+    region {
+      part := http.client_request(strings.format("{}/api/v1/sync/snapshot?offset={}", url, written), "GET", dev_headers[..], "") catch err {
+        err_len = slice.copy(err_buf[..], strings.format("copying the vault failed: {}", err))
+        break
+      }
+      if part.status != 200 || part.body.len == 0 {
+        err_len = slice.copy(err_buf[..], strings.format("copying the vault failed: {}", join_reply_message(&part)))
+        break
+      }
+      fs.write(&out_file, part.body) catch err {
+        err_len = slice.copy(err_buf[..], strings.format("writing {}: {}", db_path, err))
+        break
+      }
+      written += #cast(i64, part.body.len)
+    }
+    if err_len > 0 { break }
+  }
+  fs.close(&out_file)
+  if err_len > 0 {
+    _ = fs.remove(db_path) catch {}
+    return join_failed(#clone(#cast(str, err_buf[..err_len])))
   }
   eng := core.open_sqlite(db_path) catch err {
     return join_failed(strings.format("opening {}: {}", db_path, err))

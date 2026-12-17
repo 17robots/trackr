@@ -461,7 +461,7 @@ export function createCellRenderers(deps: CollectionActions) {
     const relTarget = f ? relationTargetOf(f) : null;
     if (relTarget) {
       const str = raw !== undefined && raw !== "" ? String(raw) : "";
-      const linked = str ? resolveRelationNode(poolNodes(), str) : null;
+      const linked = str ? resolveRelationNode(getNodeByIdMap(poolNodes()), str) : null;
       if (!str && hideEmpty) return null;
       return (
         <span class="compact-prop-badge" title={`${col}: ${linked?.title ?? (str || "—")}`}>

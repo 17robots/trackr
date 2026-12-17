@@ -196,7 +196,7 @@ export function fieldValueOf(
   const v = node.props[field];
   if (v === undefined) return "";
   if (f && relationTargetOf(f) && allNodes) {
-    const target = resolveRelationNode(allNodes, v);
+    const target = resolveRelationNode(getNodeByIdMap(allNodes), v);
     if (target) return target.title;
   }
   return String(v);

@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { isTemplateNode, isTextTemplate, type BlockPlace, type PageTemplate, type TrackrNode } from "../api";
 import { utf8Offset } from "../docEmbeds";
@@ -124,14 +124,14 @@ export function createEditorAutocomplete(
     });
   }
 
-  const wikiMatches = (): TrackrNode[] => {
+  const wikiMatches = createMemo((): TrackrNode[] => {
     const s = wikiSuggest();
     if (!s || !props.allNodes) return [];
     const q = s.query.trim().toLowerCase();
     return props.allNodes
       .filter((n) => !isTemplateNode(n) && (!q || n.title.toLowerCase().includes(q)))
       .slice(0, 8);
-  };
+  });
 
   const slashMatches = (): SlashCommandItem[] => {
     const s = slashSuggest();

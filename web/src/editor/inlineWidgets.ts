@@ -103,19 +103,19 @@ export class HrWidget extends WidgetType {
 export class CodeFenceCapWidget extends WidgetType {
   constructor(
     readonly lang: string,
-    readonly codeText: string,
     readonly isEnd: boolean,
+    readonly hasCodeBody = true,
   ) {
     super();
   }
   eq(other: CodeFenceCapWidget) {
     return (
       other.lang === this.lang &&
-      other.codeText === this.codeText &&
-      other.isEnd === this.isEnd
+      other.isEnd === this.isEnd &&
+      other.hasCodeBody === this.hasCodeBody
     );
   }
-  toDOM() {
+  toDOM(view: EditorView) {
     const wrap = document.createElement("span");
     wrap.className = this.isEnd ? "cm-md-fence-cap is-end" : "cm-md-fence-cap";
     if (this.isEnd) return wrap;
@@ -123,7 +123,7 @@ export class CodeFenceCapWidget extends WidgetType {
     langEl.className = "cm-md-fence-lang";
     langEl.textContent = this.lang || "code";
     wrap.appendChild(langEl);
-    if (this.codeText) {
+    if (this.hasCodeBody) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cm-md-copy-btn";
@@ -136,7 +136,20 @@ export class CodeFenceCapWidget extends WidgetType {
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        void writeClipboardText(this.codeText).then((ok) => {
+        // Read the fenced code block lazily from the live CM6 doc on click instead of
+        // concatenating every code block on every cursor move.
+        const pos = view.posAtDOM(wrap);
+        const doc = view.state.doc;
+        const startLine = doc.lineAt(pos).number;
+        const codeLines: string[] = [];
+        for (let k = startLine + 1; k <= doc.lines; k++) {
+          const t = doc.line(k).text;
+          if (/^\s*```/.test(t)) break;
+          codeLines.push(t);
+        }
+        const codeText = codeLines.join("\n");
+        if (!codeText) return;
+        void writeClipboardText(codeText).then((ok) => {
           if (!ok) return;
           btn.textContent = "✓ Copied";
           btn.classList.add("copied");

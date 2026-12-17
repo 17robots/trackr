@@ -201,30 +201,53 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
       try relay_send_json(res, 429, "{\"error\":\"too many signup attempts; try again in a minute\"}")
       return
     }
-    sess: core.RelaySessionResult
+    if !core.relay_valid_email_addr(email) || pw.len < 6 {
+      try relay_send_json(res, 400, "{\"error\":\"valid email and password (6+ chars) required\"}")
+      return
+    }
+    // Hash password once outside RelayApp.lock (and skip redundant 2nd Argon2id verify on session creation).
+    pw_hash := core.relay_hash_user_password(pw) catch {
+      try relay_send_json(res, 500, "{\"error\":\"failed to create account\"}")
+      return
+    }
+    acc := core.RelayAccount{}
+    tok: str = ""
     used: i64 = 0
+    err_status: u16 = 0
+    err_body: str = ""
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
-      _ = core.relay_create_account(app.store, email, pw, "free", app.default_quota_bytes) catch err {
+      acc = core.relay_create_account_with_hash(app.store, email, pw_hash, "free", app.default_quota_bytes) catch err {
         if err == .AlreadyExists {
-          try relay_send_json(res, 409, "{\"error\":\"account already exists\"}")
-          return
+          err_status = 409
+          err_body = "{\"error\":\"account already exists\"}"
+        } else {
+          err_status = 400
+          err_body = "{\"error\":\"valid email and password (6+ chars) required\"}"
         }
-        try relay_send_json(res, 400, "{\"error\":\"valid email and password (6+ chars) required\"}")
-        return
+        break core.RelayAccount{}
       }
-      sess = core.relay_authenticate(app.store, email, pw) catch {
-        try relay_send_json(res, 500, "{\"error\":\"failed to start session\"}")
-        return
+      if err_status == 0 {
+        tok = core.relay_start_session(app.store, acc.id) catch {
+          err_status = 500
+          err_body = "{\"error\":\"failed to start session\"}"
+          break ""
+        }
       }
-      used = core.relay_account_bytes_used(app.store, sess.account.id)
+      if err_status == 0 {
+        used = core.relay_account_bytes_used(app.store, acc.id)
+      }
+    }
+    if err_status != 0 {
+      try relay_send_json(res, err_status, err_body)
+      return
     }
     w := json.writer(#alloc([]u8, 1024))
     json.object_begin(&w)
-    json.field(&w, "token", sess.token)
+    json.field(&w, "token", tok)
     json.key(&w, "account")
-    write_relay_account(&w, &sess.account, used)
+    write_relay_account(&w, &acc, used)
     json.object_end(&w)
     try relay_send_json(res, 201, json.finish(&w) catch "{}")
   }
@@ -239,22 +262,47 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
       try relay_send_json(res, 429, "{\"error\":\"too many login attempts; wait 60 seconds\"}")
       return
     }
-    sess: core.RelaySessionResult
+    pw_hash: str = ""
+    {
+      sync.lock(&app.lock)
+      pw_hash = core.relay_account_password_hash(app.store, email) catch ""
+      sync.unlock(&app.lock)
+    }
+    // Verify Argon2id password outside RelayApp.lock so concurrent relay sync traffic isn't stalled.
+    if pw_hash.len == 0 || !core.relay_verify_user_password(pw_hash, pw) {
+      try relay_send_json(res, 401, "{\"error\":\"invalid email or password\"}")
+      return
+    }
+    acc := core.RelayAccount{}
+    tok: str = ""
     used: i64 = 0
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
-      sess = core.relay_authenticate(app.store, email, pw) catch {
-        try relay_send_json(res, 401, "{\"error\":\"invalid email or password\"}")
-        return
+      acc = core.relay_account_by_email(app.store, email) catch {
+        ok = false
+        break core.RelayAccount{}
       }
-      used = core.relay_account_bytes_used(app.store, sess.account.id)
+      if ok {
+        tok = core.relay_start_session(app.store, acc.id) catch {
+          ok = false
+          break ""
+        }
+      }
+      if ok {
+        used = core.relay_account_bytes_used(app.store, acc.id)
+      }
+    }
+    if !ok {
+      try relay_send_json(res, 401, "{\"error\":\"invalid email or password\"}")
+      return
     }
     w := json.writer(#alloc([]u8, 1024))
     json.object_begin(&w)
-    json.field(&w, "token", sess.token)
+    json.field(&w, "token", tok)
     json.key(&w, "account")
-    write_relay_account(&w, &sess.account, used)
+    write_relay_account(&w, &acc, used)
     json.object_end(&w)
     try relay_send_json(res, 200, json.finish(&w) catch "{}")
   }
@@ -281,18 +329,38 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     cur_pw := json.get<str>(doc, "current_password") catch ""
     new_pw := json.get<str>(doc, "new_password") catch ""
+    if new_pw.len < 6 {
+      try relay_send_json(res, 400, "{\"error\":\"new password must be at least 6 characters\"}")
+      return
+    }
+    cur_hash: str = ""
+    {
+      sync.lock(&app.lock)
+      cur_hash = core.relay_account_password_hash_by_id(app.store, acc.id) catch ""
+      sync.unlock(&app.lock)
+    }
+    // Verify current password and hash new password outside RelayApp.lock.
+    if cur_hash.len == 0 || !core.relay_verify_user_password(cur_hash, cur_pw) {
+      try relay_send_json(res, 403, "{\"error\":\"current password is incorrect\"}")
+      return
+    }
+    next_hash := core.relay_hash_user_password(new_pw) catch {
+      try relay_send_json(res, 400, "{\"error\":\"new password must be at least 6 characters\"}")
+      return
+    }
     tok: str = ""
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
-      tok = core.relay_change_password(app.store, acc.id, cur_pw, new_pw) catch err {
-        if err == .PermissionDenied {
-          try relay_send_json(res, 403, "{\"error\":\"current password is incorrect\"}")
-          return
-        }
-        try relay_send_json(res, 400, "{\"error\":\"new password must be at least 6 characters\"}")
-        return
+      tok = core.relay_set_password_hash(app.store, acc.id, next_hash) catch {
+        ok = false
+        break ""
       }
+    }
+    if !ok {
+      try relay_send_json(res, 500, "{\"error\":\"failed to update password\"}")
+      return
     }
     w := json.writer(#alloc([]u8, 256))
     json.object_begin(&w)

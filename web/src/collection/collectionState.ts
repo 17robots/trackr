@@ -442,10 +442,24 @@ export function createCollectionState(props: CollectionProps) {
 
   const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
 
-  const { setTableEl, virtualTableWindow } = createTableVirtualization({
+  const activeRowGroups = createMemo((): [string, TrackrNode[]][] | null => {
+    const v = activeView();
+    if (v.type !== "table" && v.type !== "list") return null;
+    const grpCol = (v.groupBy ?? "").trim();
+    if (!grpCol) return null;
+    const f = fieldByCol(grpCol);
+    const pool = poolNodes();
+    return groupNodesByValue(displayedNodes(), f?.choices, (n) =>
+      fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+    );
+  });
+
+  const { setTableEl, virtualTableWindow, virtualGroupedTableWindow } = createTableVirtualization({
     activeView,
     displayedNodes,
     focusedNodeId,
+    activeRowGroups,
+    collapsedGroups,
   });
 
   const board = createMemo(() => {
@@ -477,18 +491,6 @@ export function createCollectionState(props: CollectionProps) {
     },
     { equals: shallowArrayEqual },
   );
-
-  const activeRowGroups = createMemo((): [string, TrackrNode[]][] | null => {
-    const v = activeView();
-    if (v.type !== "table" && v.type !== "list") return null;
-    const grpCol = (v.groupBy ?? "").trim();
-    if (!grpCol) return null;
-    const f = fieldByCol(grpCol);
-    const pool = poolNodes();
-    return groupNodesByValue(displayedNodes(), f?.choices, (n) =>
-      fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
-    );
-  });
 
   // Visual row order matching what is rendered on screen (respects activeRowGroups & skips collapsed groups!)
   const navRows = createMemo(
@@ -634,6 +636,7 @@ export function createCollectionState(props: CollectionProps) {
     displayedNodes,
     remainingCount,
     virtualTableWindow,
+    virtualGroupedTableWindow,
     board,
     boardColNames,
     boardColMap,

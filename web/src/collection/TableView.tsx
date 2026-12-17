@@ -66,6 +66,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     activeSorts,
     visibleNodes,
     virtualTableWindow,
+    virtualGroupedTableWindow,
     activeRowGroups,
     openRowContextMenu,
     openColEditPopover,
@@ -494,6 +495,69 @@ export function TableView(p: { ctx: CollectionCtx }) {
               (hasRowActions() ? 1 : 0) +
               (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0);
 
+            const renderGroupHeader = (
+              groupLabel: string,
+              count: number,
+              firstNode: TrackrNode | undefined,
+            ) => {
+              const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
+              const grpCol = () => activeView().groupBy ?? "";
+              const grpColors = () => colorsForCol(grpCol());
+              const isPillGroup = () =>
+                groupLabel !== UNASSIGNED_GROUP &&
+                isStatusLikeCol(grpCol(), fieldByCol(grpCol()));
+              return (
+                <tr
+                  class="table-group-row"
+                  onClick={() => toggleGroupCollapsed(groupLabel)}
+                >
+                  <td colspan={totalColSpan()}>
+                    <div class="table-group-head-inner">
+                      <span class="group-fold-caret">
+                        {isCollapsed() ? "▸" : "▾"}
+                      </span>
+                      <Show
+                        when={isPillGroup()}
+                        fallback={
+                          <span class="group-header-label">{groupLabel}</span>
+                        }
+                      >
+                        {(() => {
+                          const c = notionColorForValue(groupLabel, grpColors());
+                          return (
+                            <span class={`npill npill-${c}`}>
+                              <span class={`status-mini-dot ndot-${c}`} />
+                              <span>{groupLabel}</span>
+                            </span>
+                          );
+                        })()}
+                      </Show>
+                      <span class="group-header-count">{count}</span>
+                      <Show when={props.onQuickCreate && groupLabel !== UNASSIGNED_GROUP}>
+                        <button
+                          type="button"
+                          class="group-quick-add-btn"
+                          title={`Add page in "${groupLabel}" (prefills ${grpCol()} = ${groupLabel})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isCollapsed()) toggleGroupCollapsed(groupLabel);
+                            // Prefill the stored value, not the label (a relation
+                            // group shows the target's title but stores its id).
+                            const raw = firstNode?.props[grpCol()];
+                            openTableQuickAdd(
+                              raw !== undefined && raw !== null && raw !== "" ? String(raw) : groupLabel,
+                            );
+                          }}
+                        >
+                          +
+                        </button>
+                      </Show>
+                    </div>
+                  </td>
+                </tr>
+              );
+            };
+
             return (
               <Show
                 when={activeRowGroups()}
@@ -521,73 +585,31 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   </>
                 }
               >
-                {(groups) => (
-                  <For each={groups()}>
-                    {([groupLabel, groupNodes]) => {
-                      const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
-                      const grpCol = () => activeView().groupBy ?? "";
-                      const grpColors = () => colorsForCol(grpCol());
-                      const isPillGroup = () =>
-                        groupLabel !== UNASSIGNED_GROUP &&
-                        isStatusLikeCol(grpCol(), fieldByCol(grpCol()));
-                      return (
-                        <>
-                          <tr
-                            class="table-group-row"
-                            onClick={() => toggleGroupCollapsed(groupLabel)}
-                          >
-                            <td colspan={totalColSpan()}>
-                              <div class="table-group-head-inner">
-                                <span class="group-fold-caret">
-                                  {isCollapsed() ? "▸" : "▾"}
-                                </span>
-                                <Show
-                                  when={isPillGroup()}
-                                  fallback={
-                                    <span class="group-header-label">{groupLabel}</span>
-                                  }
-                                >
-                                  {(() => {
-                                    const c = notionColorForValue(groupLabel, grpColors());
-                                    return (
-                                      <span class={`npill npill-${c}`}>
-                                        <span class={`status-mini-dot ndot-${c}`} />
-                                        <span>{groupLabel}</span>
-                                      </span>
-                                    );
-                                  })()}
-                                </Show>
-                                <span class="group-header-count">{groupNodes.length}</span>
-                                <Show when={props.onQuickCreate && groupLabel !== UNASSIGNED_GROUP}>
-                                  <button
-                                    type="button"
-                                    class="group-quick-add-btn"
-                                    title={`Add page in "${groupLabel}" (prefills ${grpCol()} = ${groupLabel})`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (isCollapsed()) toggleGroupCollapsed(groupLabel);
-                                      // Prefill the stored value, not the label (a relation
-                                      // group shows the target's title but stores its id).
-                                      const raw = groupNodes[0]?.props[grpCol()];
-                                      openTableQuickAdd(
-                                        raw !== undefined && raw !== null && raw !== "" ? String(raw) : groupLabel,
-                                      );
-                                    }}
-                                  >
-                                    +
-                                  </button>
-                                </Show>
-                              </div>
-                            </td>
-                          </tr>
-                          <Show when={!isCollapsed()}>
-                            <For each={groupNodes}>{(n) => renderTableRow(n)}</For>
-                          </Show>
-                        </>
-                      );
-                    }}
+                <>
+                  <Show when={virtualGroupedTableWindow().topPad > 0}>
+                    <tr aria-hidden="true">
+                      <td
+                        colspan={totalColSpan()}
+                        style={`height: ${virtualGroupedTableWindow().topPad}px; padding: 0; border: none`}
+                      />
+                    </tr>
+                  </Show>
+                  <For each={virtualGroupedTableWindow().items}>
+                    {(item) =>
+                      item.kind === "group"
+                        ? renderGroupHeader(item.groupLabel, item.count, item.firstNode)
+                        : renderTableRow(item.node)
+                    }
                   </For>
-                )}
+                  <Show when={virtualGroupedTableWindow().bottomPad > 0}>
+                    <tr aria-hidden="true">
+                      <td
+                        colspan={totalColSpan()}
+                        style={`height: ${virtualGroupedTableWindow().bottomPad}px; padding: 0; border: none`}
+                      />
+                    </tr>
+                  </Show>
+                </>
               </Show>
             );
           })()}

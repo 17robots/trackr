@@ -644,3 +644,179 @@ fn test_retired_block_kinds_are_refused() {
     testing.expect(ok.id > 0, "a page block is stored")
   }
 }
+
+fn test_perms_fast_path_and_combined_create() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "pfp", "PermsFast") catch { break Workspace{} }
+    root := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Root" }) catch { break Node{} }
+    child := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(root.id), title: "Child" }) catch { break Node{} }
+
+    testing.expect(!has_any_perm_policy(eng, ws.id), "no perm policy initially")
+    _ = upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: root.id, kind: "page", config_dcf: "node_id = 1" }, "test") catch { break ContainerBlock{} }
+    col := upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: root.id,
+      kind: "collection",
+      config_dcf: "perm_mode = \"custom\"\nowner_field = \"Owner\"\nperm_create = \"editors\"\nperm_edit = \"editors\"\n",
+    }, "test") catch { break ContainerBlock{} }
+
+    cblocks := list_collection_blocks(eng, ws.id) catch []
+    testing.expect(cblocks.len == 1 && cblocks[0].id == col.id, "list_collection_blocks returns only collection blocks")
+
+    // Combined create check + default owner_field lookup.
+    prep_ok := check_and_prepare_create_in_collection(eng, ws.id, col.id, orm.some<i64>(root.id), [], "editor", "alice", false)
+    testing.expect(prep_ok.err.len == 0 && prep_ok.owner_field == "Owner", "combined create stamps default Owner for editor")
+
+    bad_props: [1]PropInput = [PropInput{ key: "Owner", val_type: .String, val_text: "bob", val_dcf: "bob" }]
+    prep_bad := check_and_prepare_create_in_collection(eng, ws.id, col.id, orm.some<i64>(root.id), bad_props[..], "editor", "alice", false)
+    testing.expect(prep_bad.err.len > 0, "combined create rejects spoofing another owner")
+
+    // Preloaded workspace perm ctx enforces policies after _perm_policy is added.
+    ctx0 := load_workspace_perm_ctx(eng, ws.id)
+    testing.expect(!ctx0.has_policies && ctx0.collection_blocks.len == 1, "ctx0 sees 1 collection block and no policies")
+
+    policy_json := "{\"row\":{\"enabled\":true,\"create\":\"editors\",\"edit\":\"owners\"},\"automation\":{\"enabled\":false}}"
+    _ = set_prop(eng, ws.id, root.id, PropInput{ key: "_perm_policy", val_type: .String, val_text: policy_json, val_dcf: policy_json }, "test") catch {
+      testing.expect(false, "set _perm_policy failed")
+      return
+    }
+    testing.expect(has_any_perm_policy(eng, ws.id), "has_any_perm_policy is true after setting policy")
+    pol := resolve_page_policy(eng, ws.id, child.id)
+    testing.expect(pol.found && pol.source_page_id == root.id && pol.row_enabled && pol.row.edit == "owners", "resolve_page_policy walks parent_id without body_md")
+
+    ctx1 := load_workspace_perm_ctx(eng, ws.id)
+    testing.expect(ctx1.has_policies, "ctx1 sees policies")
+    move_err := check_edit_node_collections_with_ctx(eng, ws.id, &ctx1, child.id, [], [], true, "editor", "alice", false)
+    testing.expect(move_err.len > 0, "non-owner cannot move page inside protected policy scope")
+  }
+}
+
+fn test_search_nodes_fts5_props_and_zero_matches() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "fts2", "FTS2") catch { break Workspace{} }
+    n := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Field Report", body_md: "Alpha sensor calibration" }) catch { break Node{} }
+    _ = set_prop(eng, ws.id, n.id, PropInput{ key: "city", val_type: .String, val_text: "Lausanne", val_dcf: "Lausanne" }, "test") catch {}
+
+    h1 := search_nodes(eng, ws.id, "Lausanne", 20) catch []
+    testing.expect(h1.len == 1 && h1[0].id == n.id, "node_props_fts matches inserted property")
+
+    _ = set_prop(eng, ws.id, n.id, PropInput{ key: "city", val_type: .String, val_text: "Geneva", val_dcf: "Geneva" }, "test") catch {}
+    h2 := search_nodes(eng, ws.id, "Lausanne", 20) catch []
+    testing.expect(h2.len == 0, "updated property removes stale term from node_props_fts")
+    h3 := search_nodes(eng, ws.id, "Geneva", 20) catch []
+    testing.expect(h3.len == 1 && h3[0].id == n.id, "updated property is indexed in node_props_fts")
+
+    _ = delete_prop(eng, ws.id, n.id, "city", "test") catch {}
+    h4 := search_nodes(eng, ws.id, "Geneva", 20) catch []
+    testing.expect(h4.len == 0, "deleted property is removed from node_props_fts")
+
+    h5 := search_nodes(eng, ws.id, "nonexistent_fts_token_xyz", 20) catch []
+    testing.expect(h5.len == 0, "0-match FTS5 query returns empty cleanly")
+  }
+}
+
+fn test_query_collection_sql_body_omission() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "bo", "BodyOmit") catch { break Workspace{} }
+    small := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Small", body_md: "tiny" }) catch { break Node{} }
+    empty := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Empty", body_md: "" }) catch { break Node{} }
+    big := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Big", body_md: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" }) catch { break Node{} }
+    _ = small
+    _ = empty
+    _ = big
+
+    stats := workspace_body_stats(eng, ws.id) catch { break WorkspaceBodyStats{} }
+    testing.expect(stats.count == 3 && stats.total_bytes == 66, "workspace_body_stats reports exact count and byte total")
+
+    all_omitted := query_collection_with_omitted(eng, CollectionQuery{
+      workspace_id: ws.id,
+      scope: .Global,
+      omit_bodies: true,
+      limit: NoLimit,
+    }) catch { break NodesWithOmitted{} }
+    testing.expect(all_omitted.nodes.len == 3 && all_omitted.body_omitted.len == 3, "omit_bodies returns all rows with omitted flags")
+    for i in 0..all_omitted.nodes.len {
+      testing.expect(all_omitted.nodes[i].body_md.len == 0 && all_omitted.body_omitted[i], "omit_bodies empties body_md and sets body_omitted")
+    }
+
+    capped := query_collection_with_omitted(eng, CollectionQuery{
+      workspace_id: ws.id,
+      scope: .Global,
+      max_body_bytes: 16,
+      limit: NoLimit,
+    }) catch { break NodesWithOmitted{} }
+    testing.expect(capped.nodes.len == 3 && capped.body_omitted.len == 3, "max_body_bytes returns all rows with accurate omitted flags")
+    testing.expect(capped.nodes[0].body_md == "tiny" && !capped.body_omitted[0], "small body is included")
+    testing.expect(capped.nodes[1].body_md == "" && !capped.body_omitted[1], "genuinely empty body is NOT marked omitted")
+    testing.expect(capped.nodes[2].body_md == "" && capped.body_omitted[2], "large body is omitted in SQL and marked body_omitted=true")
+  }
+}
+
+fn test_collection_rows_batched_and_preserves_body() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "crb", "ColRows") catch { break Workspace{} }
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Tasks", view_mode: "collection" }) catch { break Node{} }
+    col := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "scope = \"local\"\n" }, "test") catch { break ContainerBlock{} }
+    r1 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 1", body_md: "Body one" }) catch { break Node{} }
+    r2 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 2", body_md: "Body two" }) catch { break Node{} }
+    r3 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Trashed Row", body_md: "Hidden" }) catch { break Node{} }
+    tr_ids: [1]i64 = [r3.id]
+    _ = trash_items(eng, ws.id, tr_ids[..], [], "test") catch { break TrashStep{} }
+
+    rows := collection_rows(eng, ws.id, col.id) catch []
+    testing.expect(rows.len == 2, "collection_rows returns only live rows")
+    testing.expect(rows[0].id == r1.id && rows[0].body_md == "Body one", "first row keeps full body_md")
+    testing.expect(rows[1].id == r2.id && rows[1].body_md == "Body two", "second row keeps full body_md")
+  }
+}
+
+fn test_replica_bulk_export_and_missing_blobs_cache() {
+  region {
+    src := open_memory() catch {
+      testing.expect(false, "open src failed")
+      return
+    }
+    defer close_engine(src)
+    ws := ensure_workspace(src, "exp", "Export") catch { break Workspace{} }
+    n := create_node(src, CreateNode{ workspace_id: ws.id, title: "Bulk Synced", body_md: "Payload" }) catch { break Node{} }
+    _ = set_prop(src, ws.id, n.id, PropInput{ key: "tag", val_type: .String, val_text: "fast", val_dcf: "fast" }, "test") catch {}
+
+    batch_json := relay_export_full_batch(src) catch ""
+    testing.expect(strings.contains(batch_json, "Bulk Synced") && strings.contains(batch_json, "\"fast\""), "relay_export_full_batch exports nodes and props in bulk")
+
+    dst := open_memory() catch {
+      testing.expect(false, "open dst failed")
+      return
+    }
+    defer close_engine(dst)
+    testing.expect(missing_blobs(dst, 10).len == 0, "initial missing_blobs is empty")
+    testing.expect(!dst.blobs_dirty, "blobs_dirty cleared after empty scan so idle ticks short-circuit")
+
+    _ = relay_apply_remote_batch(dst, 1, batch_json) catch {
+      testing.expect(false, "relay_apply_remote_batch failed")
+      return
+    }
+    got := get_node(dst, ws.id, n.id) catch { break Node{} }
+    testing.expect(got.id == n.id && got.title == "Bulk Synced" && got.body_md == "Payload", "bulk-exported batch applies cleanly to fresh engine")
+  }
+}

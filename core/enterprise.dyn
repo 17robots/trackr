@@ -397,13 +397,13 @@ pub fn create_password_reset(
   return token
 }
 
-pub fn consume_password_reset(
+pub fn consume_password_reset_with_hash(
   acc: *Accounts,
   raw_token: str,
-  new_password: str,
+  pw_hash: str,
 ) User!io.IoErr in region {
   t := strings.trim(raw_token)
-  if !strings.starts_with(t, ResetPrefix) || !valid_password(new_password) {
+  if !strings.starts_with(t, ResetPrefix) || pw_hash.len == 0 {
     fail .InvalidInput
   }
   h := token_hash(t)
@@ -416,8 +416,18 @@ pub fn consume_password_reset(
   now_s := time.realtime_now().seconds
   _ = orm.exec_sql(&acc.db, "DELETE FROM password_resets WHERE hash = {}", h) catch 0
   if rows[0].expires_at < now_s { fail .PermissionDenied }
-  try set_password(acc, rows[0].user_id, new_password)
+  try set_password_hash(acc, rows[0].user_id, pw_hash)
   return try user_by_id(acc, rows[0].user_id)
+}
+
+pub fn consume_password_reset(
+  acc: *Accounts,
+  raw_token: str,
+  new_password: str,
+) User!io.IoErr in region {
+  if !valid_password(new_password) { fail .InvalidInput }
+  pw_hash := try hash_user_password(new_password)
+  return try consume_password_reset_with_hash(acc, raw_token, pw_hash)
 }
 
 // --- Self-Hosted Enterprise License Verification ---

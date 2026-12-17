@@ -187,9 +187,24 @@ pub struct CollectionQuery {
   prop_eq: orm.Null<str>,
   // Leaves out pages in Trash and template pages.
   live_only: bool,
+  // SQL-level body omission: omit_bodies selects '' AS body_md (zero overflow reads);
+  // max_body_bytes > 0 selects body_md only when its byte length <= max_body_bytes.
+  omit_bodies: bool,
+  max_body_bytes: i64,
   // 0 means the default page of 200; NoLimit returns every match.
   limit: usize,
   offset: usize,
+}
+
+pub struct NodesWithOmitted {
+  nodes: []Node,
+  // Empty when all bodies are included, or len == nodes.len with true for omitted bodies.
+  body_omitted: []bool,
+}
+
+pub struct WorkspaceBodyStats {
+  count: i64,
+  total_bytes: i64,
 }
 
 pub const NoLimit: usize = 1 << 62

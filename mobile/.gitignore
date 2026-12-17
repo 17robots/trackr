@@ -1,3 +1,11 @@
 node_modules/
-ios/
+.expo/
+dist/
 android/
+ios/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*

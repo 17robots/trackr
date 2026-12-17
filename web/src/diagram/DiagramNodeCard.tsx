@@ -248,6 +248,11 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
   const isSelected = () => s.selectedNodeIds().has(node.id);
   const isEditing = () => s.editingNodeId() === node.id;
   const isConnectHover = () => s.connectDrag()?.hoverNodeId === node.id;
+  const dragOffset = () => s.dragPreview()?.offsets.get(node.id) ?? null;
+  const resizeBox = () => {
+    const rp = s.resizePreview();
+    return rp && rp.nodeId === node.id ? rp : null;
+  };
   const col = () => resolveCanvasColor(node.color);
   const linkedFileNode = createMemo(() => {
     if (node.type !== "file" || !node.file) return null;
@@ -268,10 +273,13 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
         .filter(Boolean)
         .join(" ")}
       style={{
-        left: `${node.x}px`,
-        top: `${node.y}px`,
-        width: `${node.width}px`,
-        height: `${node.height}px`,
+        left: `${resizeBox()?.x ?? node.x}px`,
+        top: `${resizeBox()?.y ?? node.y}px`,
+        width: `${resizeBox()?.width ?? node.width}px`,
+        height: `${resizeBox()?.height ?? node.height}px`,
+        transform: dragOffset()
+          ? `translate3d(${dragOffset()!.dx}px, ${dragOffset()!.dy}px, 0)`
+          : undefined,
         ...(col()
           ? {
               "--cd-card-bg": col()!.bg,

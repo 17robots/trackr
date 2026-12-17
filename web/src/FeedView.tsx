@@ -1,6 +1,7 @@
 import "./styles/03-collections-views.css";
 import {
   createEffect,
+  createMemo,
   createSignal,
   For,
   Show,
@@ -32,11 +33,40 @@ export interface FeedViewProps {
   highlightClassFor?: (id: number) => string;
 }
 
+const FEED_INITIAL_BATCH = 30;
+const FEED_BATCH_STEP = 30;
+
 export function FeedView(props: FeedViewProps) {
   const [focusedId, setFocusedId] = createSignal<number | null>(null);
   const [toggledIds, setToggledIds] = createSignal<Record<number, boolean>>({});
   const [quickTitle, setQuickTitle] = createSignal("");
+  const [visibleCount, setVisibleCount] = createSignal(FEED_INITIAL_BATCH);
+  const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement | null>(null);
   let rootRef: HTMLDivElement | undefined;
+
+  const visibleFeedNodes = createMemo(() => props.nodes.slice(0, visibleCount()));
+  const remainingCount = () => Math.max(0, props.nodes.length - visibleFeedNodes().length);
+
+  function loadMoreFeed() {
+    setVisibleCount((prev) => Math.min(props.nodes.length, prev + FEED_BATCH_STEP));
+  }
+
+  createEffect(
+    () => ({ el: sentinelEl(), hasMore: remainingCount() > 0 }),
+    ({ el, hasMore }) => {
+      if (!el || !hasMore || typeof IntersectionObserver === "undefined") return;
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            loadMoreFeed();
+          }
+        },
+        { rootMargin: "400px 0px" },
+      );
+      obs.observe(el);
+      return () => obs.disconnect();
+    },
+  );
 
   const isExpanded = (id: number): boolean => {
     const ov = toggledIds()[id];
@@ -48,6 +78,10 @@ export function FeedView(props: FeedViewProps) {
   }
 
   function focusEntry(id: number) {
+    const idx = props.nodes.findIndex((n) => n.id === id);
+    if (idx >= visibleCount()) {
+      setVisibleCount(Math.min(props.nodes.length, idx + 10));
+    }
     setFocusedId(id);
     queueMicrotask(() => {
       rootRef
@@ -171,7 +205,7 @@ export function FeedView(props: FeedViewProps) {
         fallback={<div class="base-empty">No entries in this feed yet.</div>}
       >
         <div class="feed-stream">
-          <For each={props.nodes}>
+          <For each={visibleFeedNodes()}>
             {(n) => {
               const isFoc = () => focusedId() === n.id;
               const expanded = () => isExpanded(n.id);
@@ -267,6 +301,21 @@ export function FeedView(props: FeedViewProps) {
               );
             }}
           </For>
+          <Show when={remainingCount() > 0}>
+            <div
+              ref={(el) => setSentinelEl(el)}
+              class="feed-load-more"
+              style="display: flex; justify-content: center; padding: 12px 0"
+            >
+              <button
+                type="button"
+                class="ghost-tool"
+                onClick={() => loadMoreFeed()}
+              >
+                Load more ({remainingCount()} remaining)
+              </button>
+            </div>
+          </Show>
         </div>
       </Show>
     </div>

@@ -76,37 +76,62 @@ fn nodes_member(eng: *const core.Engine, ws_id: i64, a: []const i64, b: []const 
 // Puts pages `node_ids` and blocks `block_ids` in Trash as one step and
 // answers with it; `deleted` counts the pages (or else blocks) that went.
 fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerApp, ws_id: i64, node_ids: []const i64, block_ids: []const i64) !io.IoErr in region {
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  caller_user := current_vault_username()
-  for nid in node_ids {
-    err := core.check_edit_node_collections(app.engine, ws_id, nid, [], [], false, vault_access, caller_user, vault_is_admin)
-    if err.len > 0 {
-      try send_json(res, 403, encode_error(err))
-      return
+  err_status: u16 = 0
+  err_msg: str = ""
+  payload: str = ""
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    caller_user := current_vault_username()
+    if node_ids.len > 0 {
+      perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
+      // When no collection blocks exist (and moving_parent is false), skip per-node checks.
+      if perm_ctx.collection_blocks.len > 0 {
+        for nid in node_ids {
+          err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, nid, [], [], false, vault_access, caller_user, vault_is_admin)
+          if err.len > 0 {
+            err_status = 403
+            err_msg = err
+            break
+          }
+        }
+      }
+    }
+    if err_status == 0 {
+      for bid in block_ids {
+        err := core.check_delete_block_perms(app.engine, ws_id, bid, vault_access, vault_is_admin)
+        if err.len > 0 {
+          err_status = 403
+          err_msg = err
+          break
+        }
+      }
+    }
+    if err_status == 0 {
+      step := core.trash_items(app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
+        err_status = 500
+        err_msg = "failed to move to Trash"
+        break core.TrashStep{}
+      }
+      if err_status == 0 {
+        deleted := step.nodes.len
+        if deleted == 0 { deleted = step.blocks.len }
+        payload = strings.format(
+          "{{\"stamp\":{},\"deleted\":{},\"blocks\":{},\"hosts\":{},{}}}",
+          json.write_string(step.stamp),
+          deleted,
+          ids_json(step.blocks),
+          ids_json(step.hosts),
+          nodes_member(app.engine, ws_id, step.nodes, step.hosts),
+        )
+      }
     }
   }
-  for bid in block_ids {
-    err := core.check_delete_block_perms(app.engine, ws_id, bid, vault_access, vault_is_admin)
-    if err.len > 0 {
-      try send_json(res, 403, encode_error(err))
-      return
-    }
-  }
-  step := core.trash_items(app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
-    try send_json(res, 500, encode_error("failed to move to Trash"))
+  if err_status != 0 {
+    try send_json(res, err_status, encode_error(err_msg))
     return
   }
-  deleted := step.nodes.len
-  if deleted == 0 { deleted = step.blocks.len }
-  try send_json(res, 200, strings.format(
-    "{{\"stamp\":{},\"deleted\":{},\"blocks\":{},\"hosts\":{},{}}}",
-    json.write_string(step.stamp),
-    deleted,
-    ids_json(step.blocks),
-    ids_json(step.hosts),
-    nodes_member(app.engine, ws_id, step.nodes, step.hosts),
-  ))
+  try send_json(res, 200, payload)
 }
 
 fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -134,7 +159,16 @@ fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    _ = core.get_node(app.engine, ws_id, node_id) catch {
+    exists := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      _ = core.get_node(app.engine, ws_id, node_id) catch {
+        exists = false
+        break core.Node{}
+      }
+    }
+    if !exists {
       try send_json(res, 404, encode_error("node not found"))
       return
     }
@@ -185,9 +219,17 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    list := core.list_trashed_blocks(app.engine, ws_id) catch {
+    list: []const core.TrashedBlock
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      list = core.list_trashed_blocks(app.engine, ws_id) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list Trash"))
       return
     }
@@ -322,22 +364,41 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, 400, encode_error("block_id is required"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    node := core.get_node(app.engine, ws_id, node_id) catch {
-      try send_json(res, 404, encode_error("node not found"))
-      return
-    }
-    back := core.place_block_back(before, after, node.body_md, block_id)
-    if back != node.body_md {
-      node = core.patch_node( app.engine, core.PatchNode{
-        update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
-      }) catch {
-        try send_json(res, 500, encode_error("failed to put the place back"))
-        return
+    node := core.Node{}
+    mnames: []const str
+    props: []const core.NodeProp
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      node = core.get_node(app.engine, ws_id, node_id) catch {
+        err_status = 404
+        err_msg = "node not found"
+        break core.Node{}
+      }
+      if err_status == 0 {
+        back := core.place_block_back(before, after, node.body_md, block_id)
+        if back != node.body_md {
+          node = core.patch_node( app.engine, core.PatchNode{
+            update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
+          }) catch {
+            err_status = 500
+            err_msg = "failed to put the place back"
+            break core.Node{}
+          }
+        }
+        if err_status == 0 {
+          mnames = core.list_node_models(app.engine, node.id) catch []
+          props = core.list_props(app.engine, node.id) catch []
+        }
       }
     }
-    try send_json(res, 200, encode_node(app.engine, node))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_node_parts(node, mnames, props))
   }
 }
 
@@ -360,25 +421,43 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
     }
     from := json.get<str>(doc, "from") catch ""
     to := json.get<str>(doc, "to") catch ""
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    node := core.get_node(app.engine, ws_id, node_id) catch {
-      try send_json(res, 404, encode_error("node not found"))
-      return
-    }
-    merged := core.merge_text(from, node.body_md, to)
-    if !merged.clean {
-      try send_json(res, 409, encode_error("the text changed since"))
-      return
-    }
-    if merged.text != node.body_md {
-      node = core.patch_node( app.engine, core.PatchNode{
-        update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(merged.text), actor: request_actor(req) },
-      }) catch {
-        try send_json(res, 500, encode_error("failed to change the text"))
-        return
+    node := core.Node{}
+    mnames: []const str
+    props: []const core.NodeProp
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      node = core.get_node(app.engine, ws_id, node_id) catch {
+        err_status = 404
+        err_msg = "node not found"
+        break core.Node{}
+      }
+      if err_status == 0 {
+        merged := core.merge_text(from, node.body_md, to)
+        if !merged.clean {
+          err_status = 409
+          err_msg = "the text changed since"
+        } else if merged.text != node.body_md {
+          node = core.patch_node( app.engine, core.PatchNode{
+            update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(merged.text), actor: request_actor(req) },
+          }) catch {
+            err_status = 500
+            err_msg = "failed to change the text"
+            break core.Node{}
+          }
+        }
+        if err_status == 0 {
+          mnames = core.list_node_models(app.engine, node.id) catch []
+          props = core.list_props(app.engine, node.id) catch []
+        }
       }
     }
-    try send_json(res, 200, encode_node(app.engine, node))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_node_parts(node, mnames, props))
   }
 }

@@ -32,6 +32,9 @@ function fallbackGradient(id: number): string {
   return COVER_GRADIENTS[Math.abs(id) % COVER_GRADIENTS.length].css;
 }
 
+const FILMSTRIP_WINDOW_THRESHOLD = 80;
+const FILMSTRIP_WINDOW_RADIUS = 30;
+
 export function LightboxView(props: LightboxViewProps) {
   const [selectedId, setSelectedId] = createSignal<number | null>(null);
   const [containFit, setContainFit] = createSignal(false);
@@ -55,6 +58,27 @@ export function LightboxView(props: LightboxViewProps) {
   const activeItem = createMemo(() => {
     const idx = activeIdx();
     return idx >= 0 ? media()[idx] : null;
+  });
+
+  // Window large filmstrips (±30 items around active index) so full-res image bitmaps
+  // don't flood WebKit / browser memory when a collection has hundreds of photos.
+  const filmstripWindow = createMemo(() => {
+    const list = media();
+    if (list.length <= FILMSTRIP_WINDOW_THRESHOLD) {
+      return {
+        start: 0,
+        end: list.length,
+        entries: list.map((m, index) => ({ m, index })),
+      };
+    }
+    const center = Math.max(0, activeIdx());
+    const start = Math.max(0, center - FILMSTRIP_WINDOW_RADIUS);
+    const end = Math.min(list.length, center + FILMSTRIP_WINDOW_RADIUS + 1);
+    const entries: { m: (typeof list)[number]; index: number }[] = [];
+    for (let i = start; i < end; i++) {
+      entries.push({ m: list[i], index: i });
+    }
+    return { start, end, entries };
   });
 
   function selectIdx(nextIdx: number) {
@@ -155,6 +179,7 @@ export function LightboxView(props: LightboxViewProps) {
                   class="lb-hero-img"
                   src={(item().cover as { kind: "image"; url: string }).url}
                   alt={item().node.title || "Media"}
+                  decoding="async"
                 />
               </Show>
 
@@ -218,9 +243,21 @@ export function LightboxView(props: LightboxViewProps) {
             </div>
 
             <div class="lb-filmstrip">
-              <For each={media()}>
-                {(m, idx) => {
-                  const isSel = () => idx() === activeIdx();
+              <Show when={filmstripWindow().start > 0}>
+                <button
+                  type="button"
+                  class="lb-thumb lb-thumb-more"
+                  title={`Show earlier items (${filmstripWindow().start} before)`}
+                  onClick={() => selectIdx(Math.max(0, filmstripWindow().start - 1))}
+                >
+                  <span class="lb-thumb-label">‹ +{filmstripWindow().start}</span>
+                </button>
+              </Show>
+              <For each={filmstripWindow().entries}>
+                {(entry) => {
+                  const m = entry.m;
+                  const idx = entry.index;
+                  const isSel = () => idx === activeIdx();
                   return (
                     <button
                       type="button"
@@ -233,7 +270,7 @@ export function LightboxView(props: LightboxViewProps) {
                             ? { background: fallbackGradient(m.node.id) }
                             : undefined
                       }
-                      onClick={() => selectIdx(idx())}
+                      onClick={() => selectIdx(idx)}
                       onDblClick={() => props.onOpenNode(m.node)}
                     >
                       <Show when={m.cover?.kind === "image"}>
@@ -241,6 +278,8 @@ export function LightboxView(props: LightboxViewProps) {
                           class="lb-thumb-img"
                           src={(m.cover as { kind: "image"; url: string }).url}
                           alt={m.node.title || "Thumbnail"}
+                          loading="lazy"
+                          decoding="async"
                         />
                       </Show>
                       <span class="lb-thumb-label">{m.node.title || "Untitled"}</span>
@@ -248,6 +287,16 @@ export function LightboxView(props: LightboxViewProps) {
                   );
                 }}
               </For>
+              <Show when={filmstripWindow().end < media().length}>
+                <button
+                  type="button"
+                  class="lb-thumb lb-thumb-more"
+                  title={`Show later items (${media().length - filmstripWindow().end} more)`}
+                  onClick={() => selectIdx(Math.min(media().length - 1, filmstripWindow().end))}
+                >
+                  <span class="lb-thumb-label">+{media().length - filmstripWindow().end} ›</span>
+                </button>
+              </Show>
             </div>
           </>
         )}

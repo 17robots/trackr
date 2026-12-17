@@ -74,23 +74,69 @@ export function parseCsvStrings(raw: string | undefined): string[] {
 
 /** rootId plus the ids of every page under it. */
 export function descendantIdSet(rootId: number, all: readonly TrackrNode[]): Set<number> {
+  const byParent = getNodesByParentMap(all);
   const out = new Set<number>([rootId]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const n of all) {
-      if (n.parent_id !== null && out.has(n.parent_id) && !out.has(n.id)) {
-        out.add(n.id);
-        grew = true;
+  const queue: number[] = [rootId];
+  for (let head = 0; head < queue.length; head++) {
+    const children = byParent.get(queue[head]);
+    if (!children) continue;
+    for (const child of children) {
+      if (!out.has(child.id)) {
+        out.add(child.id);
+        queue.push(child.id);
       }
     }
   }
   return out;
 }
 
-function descendantsOfPage(allNodes: TrackrNode[], rootId: number): TrackrNode[] {
-  const allowed = descendantIdSet(rootId, allNodes);
-  return allNodes.filter((n) => n.id !== rootId && n.parent_id !== null && allowed.has(n.parent_id));
+function descendantsOfPage(allNodes: readonly TrackrNode[], rootId: number): TrackrNode[] {
+  const byParent = getNodesByParentMap(allNodes);
+  const visited = new Set<number>([rootId]);
+  const out: TrackrNode[] = [];
+  const queue: number[] = [rootId];
+  for (let head = 0; head < queue.length; head++) {
+    const children = byParent.get(queue[head]);
+    if (!children) continue;
+    for (const child of children) {
+      if (!visited.has(child.id)) {
+        visited.add(child.id);
+        out.push(child);
+        queue.push(child.id);
+      }
+    }
+  }
+  return out;
+}
+
+// Links a live `nodes()` snapshot whose only changes are non-structural (body_md / updated_at /
+// body_omitted) to its stable `structuralNodes()` snapshot so structural WeakMap caches stay warm
+// across 600ms body autosaves without losing fresh bodies on nodes that actually changed.
+interface StructuralLink {
+  structural: readonly TrackrNode[];
+  bodyDiff: ReadonlyMap<number, TrackrNode>;
+}
+const structuralLinkMap = new WeakMap<readonly TrackrNode[], StructuralLink>();
+
+export function linkStructuralNodes(
+  nodes: readonly TrackrNode[],
+  structural: readonly TrackrNode[],
+  bodyDiff?: ReadonlyMap<number, TrackrNode>,
+): void {
+  if (nodes === structural) return;
+  let diff = bodyDiff;
+  if (!diff) {
+    const computed = new Map<number, TrackrNode>();
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i] !== structural[i]) computed.set(nodes[i].id, nodes[i]);
+    }
+    diff = computed;
+  }
+  structuralLinkMap.set(nodes, { structural, bodyDiff: diff });
+}
+
+export function structuralKeyOf(allNodes: readonly TrackrNode[]): readonly TrackrNode[] {
+  return structuralLinkMap.get(allNodes)?.structural ?? allNodes;
 }
 
 const nodesByParentCache = new WeakMap<readonly TrackrNode[], Map<number | null, TrackrNode[]>>();
@@ -98,16 +144,21 @@ const blocksIndexCache = new WeakMap<
   readonly PageBlock[],
   { byId: Map<number, PageBlock>; pinnedDocIds: Set<number> }
 >();
+interface ResolvedCollectionEntry {
+  nodes: TrackrNode[];
+  idSet: Set<number>;
+}
 const resolvedCollectionCache = new WeakMap<
   readonly TrackrNode[],
-  WeakMap<readonly PageBlock[], Map<string, TrackrNode[]>>
+  WeakMap<readonly PageBlock[], Map<string, ResolvedCollectionEntry>>
 >();
 
-function getNodesByParentMap(allNodes: readonly TrackrNode[]): Map<number | null, TrackrNode[]> {
-  let cached = nodesByParentCache.get(allNodes);
+export function getNodesByParentMap(allNodes: readonly TrackrNode[]): Map<number | null, TrackrNode[]> {
+  const key = structuralKeyOf(allNodes);
+  let cached = nodesByParentCache.get(key);
   if (!cached) {
     cached = new Map();
-    for (const n of allNodes) {
+    for (const n of key) {
       let list = cached.get(n.parent_id);
       if (!list) {
         list = [];
@@ -115,7 +166,7 @@ function getNodesByParentMap(allNodes: readonly TrackrNode[]): Map<number | null
       }
       list.push(n);
     }
-    nodesByParentCache.set(allNodes, cached);
+    nodesByParentCache.set(key, cached);
   }
   return cached;
 }
@@ -147,16 +198,42 @@ export function resolveCollectionNodes(
 ): TrackrNode[] {
   if (visited.has(block.id)) return [];
 
-  // Shared O(1) cache per (allNodes, allBlocks, block.id + config_dcf) — huge speedup
-  // on pages with multiple collections and rollup unions (source_collections).
+  // Shared O(1) cache per (structuralNodes, allBlocks, block.id + config_dcf) — huge speedup
+  // on pages with multiple collections and rollup unions (source_collections), staying warm
+  // across 600ms body autosaves while overlaying fresh bodies only for edited rows in this collection.
   const isRootCall = visited.size === 0;
-  let blockCache: Map<string, TrackrNode[]> | undefined;
+  const link = structuralLinkMap.get(allNodes);
+  const structNodes = link ? link.structural : allNodes;
+  let blockCache: Map<string, ResolvedCollectionEntry> | undefined;
   const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}`;
+
+  const overlayBodyDiff = (entry: ResolvedCollectionEntry): TrackrNode[] => {
+    if (!link || link.bodyDiff.size === 0) return entry.nodes;
+    let hasOverlap = false;
+    if (link.bodyDiff.size <= entry.idSet.size) {
+      for (const id of link.bodyDiff.keys()) {
+        if (entry.idSet.has(id)) {
+          hasOverlap = true;
+          break;
+        }
+      }
+    } else {
+      for (const id of entry.idSet) {
+        if (link.bodyDiff.has(id)) {
+          hasOverlap = true;
+          break;
+        }
+      }
+    }
+    if (!hasOverlap) return entry.nodes;
+    return entry.nodes.map((n) => link.bodyDiff.get(n.id) ?? n);
+  };
+
   if (isRootCall) {
-    let byBlocks = resolvedCollectionCache.get(allNodes);
+    let byBlocks = resolvedCollectionCache.get(structNodes);
     if (!byBlocks) {
       byBlocks = new WeakMap();
-      resolvedCollectionCache.set(allNodes, byBlocks);
+      resolvedCollectionCache.set(structNodes, byBlocks);
     }
     blockCache = byBlocks.get(allBlocks);
     if (!blockCache) {
@@ -164,11 +241,11 @@ export function resolveCollectionNodes(
       byBlocks.set(allBlocks, blockCache);
     }
     const hit = blockCache.get(cacheKey);
-    if (hit) return hit;
+    if (hit) return overlayBodyDiff(hit);
   }
 
   visited.add(block.id);
-  const byParent = getNodesByParentMap(allNodes);
+  const byParent = getNodesByParentMap(structNodes);
 
   const cfg = parseFlatDcf(block.config_dcf);
   const byId = new Map<number, TrackrNode>();
@@ -181,9 +258,10 @@ export function resolveCollectionNodes(
     if (!srcBlock) continue;
     // Reuse root cache for non-cyclic children when possible
     const subKey = `${srcBlock.id}:${srcBlock.container_id}:${srcBlock.kind}:${srcBlock.config_dcf}`;
-    const cachedSub = !visited.has(srcBlock.id) ? blockCache?.get(subKey) : undefined;
+    const cachedSub = !visited.has(srcBlock.id) ? blockCache?.get(subKey)?.nodes : undefined;
     const subNodes =
-      cachedSub ?? resolveCollectionNodes(srcBlock, allNodes, allBlocks, new Set(visited));
+      cachedSub ??
+      resolveCollectionNodes(srcBlock, structNodes as TrackrNode[], allBlocks, new Set(visited));
     for (const n of subNodes) byId.set(n.id, n);
   }
 
@@ -199,15 +277,15 @@ export function resolveCollectionNodes(
       const gathered = new Map<number, TrackrNode>();
       for (const cid of explicitPages) {
         const subset = includeSubs
-          ? descendantsOfPage(allNodes, cid)
+          ? descendantsOfPage(structNodes, cid)
           : (byParent.get(cid) ?? []);
         for (const n of subset) gathered.set(n.id, n);
       }
       list = Array.from(gathered.values());
     } else if (scope === "global") {
-      list = allNodes;
+      list = structNodes as TrackrNode[];
     } else if (scope === "subtree") {
-      list = descendantsOfPage(allNodes, block.container_id);
+      list = descendantsOfPage(structNodes, block.container_id);
     } else {
       list = byParent.get(block.container_id) ?? [];
     }
@@ -236,9 +314,12 @@ export function resolveCollectionNodes(
     for (const n of list) byId.set(n.id, n);
   }
 
-  const out = Array.from(byId.values());
-  blockCache?.set(cacheKey, out);
-  return out;
+  const entry: ResolvedCollectionEntry = {
+    nodes: Array.from(byId.values()),
+    idSet: new Set(byId.keys()),
+  };
+  blockCache?.set(cacheKey, entry);
+  return isRootCall ? overlayBodyDiff(entry) : entry.nodes;
 }
 
 const resolvedSourcesCache = new WeakMap<
@@ -294,10 +375,11 @@ export function resolveCollectionSources(
   allBlocks: PageBlock[],
 ): Map<number, string> {
   const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}`;
-  let byBlocks = resolvedSourcesCache.get(allNodes);
+  const structNodes = structuralKeyOf(allNodes);
+  let byBlocks = resolvedSourcesCache.get(structNodes);
   if (!byBlocks) {
     byBlocks = new WeakMap();
-    resolvedSourcesCache.set(allNodes, byBlocks);
+    resolvedSourcesCache.set(structNodes, byBlocks);
   }
   let blockCache = byBlocks.get(allBlocks);
   if (!blockCache) {
@@ -307,7 +389,7 @@ export function resolveCollectionSources(
   const hit = blockCache.get(cacheKey);
   if (hit) return hit;
 
-  const nodesById = getNodeByIdMap(allNodes);
+  const nodesById = getNodeByIdMap(structNodes);
   const { byId: blocksById } = getBlocksIndex(allBlocks);
   const cfg = parseFlatDcf(block.config_dcf);
   const result = new Map<number, string>();
@@ -320,14 +402,14 @@ export function resolveCollectionSources(
   const linkedLabels = disambiguatedLabels(linkedBlocks, nodesById);
   for (const srcBlock of linkedBlocks) {
     const label = linkedLabels.get(srcBlock.id) ?? baseLabelForCollectionBlock(srcBlock, nodesById);
-    const subNodes = resolveCollectionNodes(srcBlock, allNodes, allBlocks, new Set([block.id]));
+    const subNodes = resolveCollectionNodes(srcBlock, structNodes as TrackrNode[], allBlocks, new Set([block.id]));
     for (const n of subNodes) {
       if (!result.has(n.id)) result.set(n.id, label);
     }
   }
 
   // 2. Attribute any remaining resolved items (own query, subtree, global, source_containers)
-  const resolved = resolveCollectionNodes(block, allNodes, allBlocks);
+  const resolved = resolveCollectionNodes(block, structNodes as TrackrNode[], allBlocks);
   if (resolved.some((n) => !result.has(n.id))) {
     const colBlocks = allBlocks.filter((b) => b.kind === "collection");
     const allColLabels = disambiguatedLabels(colBlocks, nodesById);
@@ -388,7 +470,7 @@ export function resolveRelationNode(
   const id = Number(rawVal);
   if (!Number.isFinite(id) || id <= 0) return null;
   if (allNodes instanceof Map) return allNodes.get(id) ?? null;
-  return (allNodes as TrackrNode[]).find((n) => n.id === id) ?? null;
+  return getNodeByIdMap(allNodes as TrackrNode[]).get(id) ?? null;
 }
 
 /**
@@ -433,14 +515,15 @@ export function getNodeByIdMap(
 /** O(1) cached set of lowercased non-template node titles, shared across all cells & editors. */
 export function getNodeTitleSet(allNodes: readonly TrackrNode[] | undefined): Set<string> {
   if (!allNodes || allNodes.length === 0) return new Set();
-  let cached = nodeTitleSetCache.get(allNodes);
+  const key = structuralKeyOf(allNodes);
+  let cached = nodeTitleSetCache.get(key);
   if (!cached) {
     cached = new Set<string>();
-    for (const n of allNodes) {
+    for (const n of key) {
       if (isTemplateNode(n)) continue;
       cached.add(n.title.trim().toLowerCase());
     }
-    nodeTitleSetCache.set(allNodes, cached);
+    nodeTitleSetCache.set(key, cached);
   }
   return cached;
 }
@@ -463,7 +546,7 @@ export function getNodeTitleMap(
   return cached;
 }
 
-type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
+export type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
 const wikilinkBacklinkIndexCache = new WeakMap<readonly TrackrNode[], WikilinkBacklinkIndex>();
 const nodeBodyLinksCache = new WeakMap<TrackrNode, string[]>();
 
@@ -487,7 +570,7 @@ function bodyWikilinksFor(n: TrackrNode): string[] {
   return out;
 }
 
-function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
+export function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
   let index = wikilinkBacklinkIndexCache.get(allNodes);
   if (index) return index;
   index = new Map();

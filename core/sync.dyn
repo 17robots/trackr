@@ -231,28 +231,37 @@ fn frontmatter_key(key: str) str in region {
   return frontmatter_value(key, quote)
 }
 
-fn format_node_markdown(eng: *const Engine, n: Node) str in region {
+fn format_node_markdown(
+  n: Node,
+  all_models: []const NodeModelRow,
+  all_props: []const NodeProp,
+) str in region {
   b := strings.make_builder(512)
   strings.push(&b, "---\n")
   strings.push_format(&b, "id: {}\n", n.id)
   strings.push_format(&b, "kind: {}\n", n.kind)
   strings.push_format(&b, "title: {}\n", frontmatter_value(n.title, false))
 
-  mnames := list_node_models(eng, n.id) catch []
-  if mnames.len > 0 {
+  mi := lower_bound_models(all_models, n.id)
+  if mi < all_models.len && all_models[mi].node_id == n.id {
     strings.push(&b, "models: ")
-    for i in 0..mnames.len {
-      if i != 0 { strings.push(&b, ", ") }
-      strings.push(&b, mnames[i])
+    first := true
+    for mi < all_models.len && all_models[mi].node_id == n.id {
+      if !first { strings.push(&b, ", ") }
+      first = false
+      strings.push(&b, all_models[mi].name)
+      mi += 1
     }
     strings.push(&b, "\n")
   }
 
-  props := list_props(eng, n.id) catch []
-  for p in props {
+  pi := lower_bound_props(all_props, n.id)
+  for pi < all_props.len && all_props[pi].node_id == n.id {
+    p := all_props[pi]
     // Strings that would read back as a bool or number stay strings.
     force := p.val_type == "string" && looks_typed(p.val_text)
     strings.push_format(&b, "{}: {}\n", frontmatter_key(p.key), frontmatter_value(p.val_text, force))
+    pi += 1
   }
 
   strings.push(&b, "---\n")
@@ -498,6 +507,7 @@ pub fn export_workspace_dir(
     scope: .Global,
     limit: NoLimit,
   })
+  all_models := list_workspace_node_models(eng, workspace_id) catch []
   all_props := list_workspace_props(eng, workspace_id) catch []
   all_blocks := list_all_blocks(eng, workspace_id) catch []
   names := build_export_names(nodes)
@@ -597,12 +607,12 @@ pub fn export_workspace_dir(
         n_prose := n
         n_prose.body_md = sp.prose
         fname := strings.format("{}/{}.md", target_dir, names.segments[i])
-        try fs.write_text(fname, format_node_markdown(eng, n_prose))
+        try fs.write_text(fname, format_node_markdown(n_prose, all_models, all_props))
       }
       report.nodes_exported += 1
     } else {
       fname := strings.format("{}/{}.md", target_dir, names.segments[i])
-      try fs.write_text(fname, format_node_markdown(eng, n))
+      try fs.write_text(fname, format_node_markdown(n, all_models, all_props))
       report.nodes_exported += 1
     }
 

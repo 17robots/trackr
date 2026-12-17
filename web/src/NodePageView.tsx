@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, lazy, Loading, merge, onCleanup, onSettled, Show } from "solid-js";
 import {
+  getNodeByIdMap,
+  getNodesByParentMap,
   isComputedField,
   isTemplateNode,
   isTrashedNode,
@@ -53,6 +55,7 @@ export type OpenDisplayMode = "center" | "side" | "full";
 export interface NodePageViewProps {
   node: TrackrNode;
   allNodes: TrackrNode[];
+  structuralNodes?: TrackrNode[];
   availableModels?: Model[];
   formsByModel: Record<string, ModelForm>;
   collectionFields?: CollectionFieldSpec[];
@@ -184,6 +187,7 @@ export function NodePageView(props: NodePageViewProps) {
   const body = createPageBody({
     get node() { return props.node; },
     get allNodes() { return props.allNodes; },
+    get structuralNodes() { return props.structuralNodes; },
     get allBlocks() { return props.allBlocks; },
     get formsByModel() { return props.formsByModel; },
     get availableModels() { return props.availableModels; },
@@ -731,7 +735,7 @@ export function NodePageView(props: NodePageViewProps) {
 
   const parentPage = () =>
     props.node.parent_id !== null
-      ? (props.allNodes.find((n) => n.id === props.node.parent_id) ?? null)
+      ? (getNodeByIdMap(props.structuralNodes ?? props.allNodes).get(props.node.parent_id) ?? null)
       : null;
 
   const modelFields = createMemo(() =>
@@ -859,8 +863,8 @@ export function NodePageView(props: NodePageViewProps) {
     const placedBlocks = nodeBlocks.filter((b) => isPlaced(b.id));
     if (placedBlocks.some((b) => b.kind === "collection")) return null;
     const unplacedCol = nodeBlocks.find((b) => b.kind === "collection" && !isPlaced(b.id));
-    const directKids = props.allNodes.filter(
-      (n) => n.parent_id === props.node.id && !isTrashedNode(n) && !isTemplateNode(n),
+    const directKids = (getNodesByParentMap(props.structuralNodes ?? props.allNodes).get(props.node.id) ?? []).filter(
+      (n) => !isTrashedNode(n) && !isTemplateNode(n),
     );
     if (directKids.length === 0) return null;
     const placedPageIds = new Set(

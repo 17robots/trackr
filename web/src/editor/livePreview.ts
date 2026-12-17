@@ -151,18 +151,13 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         if (!inCodeBlock) {
           inCodeBlock = true;
           codeLang = fenceMatch[1].trim();
-          const codeLines: string[] = [];
-          for (let k = ln + 1; inView && k <= doc.lines; k++) {
-            const t = doc.line(k).text;
-            if (/^\s*```/.test(t)) break;
-            codeLines.push(t);
-          }
-          const codeText = codeLines.join("\n");
+          const hasCodeBody =
+            inView && ln + 1 <= doc.lines && !/^\s*```/.test(doc.line(ln + 1).text);
           out.push(Decoration.line({ class: "cm-md-code-line cm-md-code-start" }).range(line.from));
           if (!onLine && line.from < line.to) {
             out.push(
               Decoration.replace({
-                widget: new CodeFenceCapWidget(codeLang, codeText, false),
+                widget: new CodeFenceCapWidget(codeLang, false, hasCodeBody),
               }).range(line.from, line.to),
             );
           } else if (line.from < line.to) {
@@ -175,7 +170,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           if (!onLine && line.from < line.to) {
             out.push(
               Decoration.replace({
-                widget: new CodeFenceCapWidget("", "", true),
+                widget: new CodeFenceCapWidget("", true, false),
               }).range(line.from, line.to),
             );
           } else if (line.from < line.to) {

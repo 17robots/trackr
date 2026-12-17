@@ -1046,14 +1046,14 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets in regio
     rows := parse_filters(json.object_get(spec, "filters"))
     for i in 0..rows.len { rows[i].value = tpl(r, rows[i].value) }
     sync.lock(r.lock)
-    g := load_graph(r.eng, r.req.workspace_id) catch {
+    g := load_graph_opts(r.eng, r.req.workspace_id, filters_need_times(rows), filters_need_created(rows)) catch {
       sync.unlock(r.lock)
       log_step(r, kind, false, "Could not read the pages to match")
       return Targets{}
     }
+    sync.unlock(r.lock)
     scope := read_scope(&g, spec)
     picked := pick_items(&g, &scope, rows, &r.clock, limit)
-    sync.unlock(r.lock)
     if picked.capped { r.capped = true }
     return Targets{ ok: true, ids: picked.ids }
   }
@@ -1105,7 +1105,19 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
   new_title := ""
   if strings.trim(title_tpl).len > 0 { new_title = strings.trim(tpl(r, title_tpl)) }
 
-  changed := 0
+  set_props: [..]PropInput
+  del_keys: [..]str
+  for p in props {
+    if p.val_text.len == 0 {
+      #push(&del_keys, p.key)
+    } else {
+      #push(&set_props, p)
+    }
+  }
+  title_opt := orm.none<str>()
+  if new_title.len > 0 { title_opt = orm.some<str>(new_title) }
+
+  changed: i64 = 0
   failed_what: str = ""
   failed_title: str = ""
   err := ""
@@ -1113,33 +1125,49 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
   touched: [..]i64
   for id in targets.ids {
     sync.lock(r.lock)
-    if new_title.len > 0 {
-      ok := true
-      _ = update_node(r.eng, UpdateNode{
-        workspace_id: r.req.workspace_id,
-        id: id,
-        title: orm.some<str>(new_title),
-        actor: r.actor,
+    patch_ok := true
+    if new_title.len > 0 || set_props.len > 0 || del_keys.len > 0 {
+      _ = patch_node(r.eng, PatchNode{
+        update: UpdateNode{
+          workspace_id: r.req.workspace_id,
+          id: id,
+          title: title_opt,
+          actor: r.actor,
+        },
+        props: set_props[..],
+        delete_keys: del_keys[..],
       }) catch {
-        ok = false
+        patch_ok = false
         break Node{}
       }
-      if ok { changed += 1 } else if failed_what.len == 0 { failed_what = "the title" }
     }
-    for p in props {
-      ok := true
-      if p.val_text.len == 0 {
-        delete_prop(r.eng, r.req.workspace_id, id, p.key, r.actor) catch { ok = false }
+    if patch_ok {
+      if new_title.len > 0 { changed += 1 }
+      changed += #cast(i64, props.len)
+    } else {
+      err = last_error(r.eng)
+      if set_props.len == 1 && new_title.len == 0 {
+        failed_what = set_props[0].key
       } else {
-        set_prop(r.eng, r.req.workspace_id, id, p, r.actor) catch { ok = false }
-      }
-      if ok {
-        changed += 1
-      } else if failed_what.len == 0 {
-        failed_what = p.key
+        // Identify the specific field that caused validation/update failure.
+        for p in props {
+          ok := true
+          if p.val_text.len == 0 {
+            delete_prop(r.eng, r.req.workspace_id, id, p.key, r.actor) catch { ok = false }
+          } else {
+            set_prop(r.eng, r.req.workspace_id, id, p, r.actor) catch { ok = false }
+          }
+          if !ok {
+            failed_what = p.key
+            err = last_error(r.eng)
+            break
+          }
+        }
+        if failed_what.len == 0 {
+          if new_title.len > 0 { failed_what = "the title" } else { failed_what = "the item" }
+        }
       }
     }
-    if failed_what.len > 0 && err.len == 0 { err = last_error(r.eng) }
     fresh := item_view(r.eng, r.req.workspace_id, id)
     sync.unlock(r.lock)
     last_title = fresh.title
@@ -1385,17 +1413,17 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
     if key.len > 0 { existing = existing_imported(r, container_id, key) }
     if existing > 0 {
       ok := true
-      _ = update_node(r.eng, UpdateNode{
-        workspace_id: r.req.workspace_id,
-        id: existing,
-        title: orm.some<str>(title),
-        actor: r.actor,
+      _ = patch_node(r.eng, PatchNode{
+        update: UpdateNode{
+          workspace_id: r.req.workspace_id,
+          id: existing,
+          title: orm.some<str>(title),
+          actor: r.actor,
+        },
+        props: props[..],
       }) catch {
         ok = false
         break Node{}
-      }
-      for p in props[..] {
-        set_prop(r.eng, r.req.workspace_id, existing, p, r.actor) catch { ok = false }
       }
       if ok {
         updated += 1

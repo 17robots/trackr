@@ -1,26 +1,48 @@
 import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 import type { SavedBaseView, TrackrNode } from "../api";
 import { shallowArrayEqual } from "../reactive";
-import { VIRTUAL_TABLE_MIN_ROWS, virtualRowWindow, type VirtualRowWindow } from "./collectionHelpers";
+import {
+  flattenGroupedTableItems,
+  VIRTUAL_TABLE_MIN_ROWS,
+  virtualRowWindow,
+  virtualSliceWindow,
+  type GroupedTableItem,
+  type VirtualRowWindow,
+  type VirtualSliceWindow,
+} from "./collectionHelpers";
 
-// Row virtualization for long tables: while the table view shows more than
-// VIRTUAL_TABLE_MIN_ROWS rows, track how much of the table its scrolling
+// Row virtualization for long tables (both flat and grouped): while the table view
+// shows >= VIRTUAL_TABLE_MIN_ROWS rows, track how much of the table its scrolling
 // ancestors show and render only that window of rows.
 export function createTableVirtualization(deps: {
   activeView: Accessor<SavedBaseView>;
   displayedNodes: Accessor<TrackrNode[]>;
   focusedNodeId: Accessor<number | null>;
+  activeRowGroups?: Accessor<[string, TrackrNode[]][] | null>;
+  collapsedGroups?: Accessor<Record<string, boolean>>;
 }) {
-  const { activeView, displayedNodes, focusedNodeId } = deps;
+  const { activeView, displayedNodes, focusedNodeId, activeRowGroups, collapsedGroups } = deps;
   const [tableEl, setTableEl] = createSignal<HTMLTableElement | null>(null);
   const [tableScrollTop, setTableScrollTop] = createSignal(0);
   const [tableViewportHeight, setTableViewportHeight] = createSignal(800);
 
+  const groupedItems = createMemo((): GroupedTableItem[] => {
+    const groups = activeRowGroups?.() ?? null;
+    if (!groups) return [];
+    return flattenGroupedTableItems(groups, collapsedGroups?.() ?? {});
+  });
+
   createEffect(
-    () => ({
-      virtual: activeView().type === "table" && displayedNodes().length > VIRTUAL_TABLE_MIN_ROWS,
-      tbl: tableEl(),
-    }),
+    () => {
+      const isTable = activeView().type === "table";
+      const hasGroups = Boolean(activeRowGroups?.());
+      const virtual =
+        isTable &&
+        (hasGroups
+          ? groupedItems().length >= VIRTUAL_TABLE_MIN_ROWS
+          : displayedNodes().length > VIRTUAL_TABLE_MIN_ROWS);
+      return { virtual, tbl: tableEl() };
+    },
     ({ virtual, tbl }) => {
       if (!virtual || !tbl) {
         setTableScrollTop(0);
@@ -101,5 +123,30 @@ export function createTableVirtualization(deps: {
     },
   );
 
-  return { setTableEl, virtualTableWindow };
+  const virtualGroupedTableWindow = createMemo(
+    (): VirtualSliceWindow<GroupedTableItem> => {
+      const items = groupedItems();
+      if (items.length < VIRTUAL_TABLE_MIN_ROWS) {
+        return { items, topPad: 0, bottomPad: 0 };
+      }
+      const fid = focusedNodeId();
+      const focusIdx =
+        fid !== null ? items.findIndex((it) => it.kind === "row" && it.node.id === fid) : -1;
+      return virtualSliceWindow(
+        items,
+        tableViewportHeight(),
+        tableScrollTop(),
+        focusIdx,
+        VIRTUAL_TABLE_MIN_ROWS,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
+
+  return { setTableEl, virtualTableWindow, virtualGroupedTableWindow };
 }

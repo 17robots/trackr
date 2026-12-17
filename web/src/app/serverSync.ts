@@ -185,18 +185,24 @@ export function createServerSync(deps: ServerSyncDeps) {
     const pullFullWorkspace = async (wsId: number) => {
       const askedAt = Date.now();
       const [nRes, bRes, meta] = await Promise.all([
-        client().listNodes(wsId),
+        client().listNodes(wsId, { includeBodies: "auto" }),
         client().listAllBlocks(wsId),
         client().meta(),
       ]);
       setRawNodes((prev) => {
-        // Keep bodies that still have a queued or retrying save.
-        const localBody = new Map(prev.map((n) => [n.id, n.body_md]));
-        const fresh = nRes.nodes.map((n) =>
-          isBodyDirty(`${wsId}:${n.id}`) && localBody.has(n.id)
-            ? { ...n, body_md: localBody.get(n.id)! }
-            : n,
-        );
+        // Keep bodies that still have a queued or retrying save, and preserve already-hydrated
+        // bodies whose updated_at did not change when the server omits bodies on large vaults.
+        const prevById = new Map(prev.map((n) => [n.id, n]));
+        const fresh = nRes.nodes.map((n) => {
+          const old = prevById.get(n.id);
+          if (old && isBodyDirty(`${wsId}:${n.id}`)) {
+            return { ...n, body_md: old.body_md, body_omitted: false };
+          }
+          if (n.body_omitted && old && !old.body_omitted && old.updated_at === n.updated_at) {
+            return { ...n, body_md: old.body_md, body_omitted: false };
+          }
+          return n;
+        });
         return reconcileNodesById(prev, fresh);
       });
       setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));

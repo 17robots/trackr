@@ -1,5 +1,6 @@
 import { createMemo } from "solid-js";
 import {
+  getNodeByIdMap,
   parseFlatDcf,
   resolveCollectionNodes,
   type PageBlock,
@@ -13,11 +14,7 @@ export function createCanvasModel(props: {
   allBlocks: PageBlock[];
   allNodes: TrackrNode[];
 }) {
-  const nodesByIdMap = createMemo(() => {
-    const m = new Map<number, TrackrNode>();
-    for (const n of props.allNodes) m.set(n.id, n);
-    return m;
-  });
+  const nodesByIdMap = createMemo(() => getNodeByIdMap(props.allNodes));
 
   const blocksByIdMap = createMemo(() => {
     const m = new Map<number, PageBlock>();

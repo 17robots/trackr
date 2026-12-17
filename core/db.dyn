@@ -118,6 +118,41 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
       if !fts_had_triggers {
         _ = orm.exec_sql(db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
       }
+
+      // FTS5 full-text index on node_props(val_text) so property search avoids full table LIKE scans.
+      prop_fts_had_triggers := true
+      _ = orm.one_sql<IdRow>(
+        db,
+        "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'node_props_fts_au' LIMIT 1",
+      ) catch {
+        prop_fts_had_triggers = false
+        break IdRow{}
+      }
+      prop_fts_ok := true
+      _ = orm.exec_sql(
+        db,
+        "CREATE VIRTUAL TABLE IF NOT EXISTS node_props_fts USING fts5(val_text, content='node_props', content_rowid='rowid')",
+      ) catch {
+        prop_fts_ok = false
+        break 0
+      }
+      if prop_fts_ok {
+        _ = orm.exec_sql(
+          db,
+          "CREATE TRIGGER IF NOT EXISTS node_props_fts_ai AFTER INSERT ON node_props BEGIN INSERT INTO node_props_fts(rowid, val_text) VALUES (new.rowid, new.val_text); END",
+        ) catch 0
+        _ = orm.exec_sql(
+          db,
+          "CREATE TRIGGER IF NOT EXISTS node_props_fts_ad AFTER DELETE ON node_props BEGIN INSERT INTO node_props_fts(node_props_fts, rowid, val_text) VALUES('delete', old.rowid, old.val_text); END",
+        ) catch 0
+        _ = orm.exec_sql(
+          db,
+          "CREATE TRIGGER IF NOT EXISTS node_props_fts_au AFTER UPDATE OF val_text ON node_props BEGIN INSERT INTO node_props_fts(node_props_fts, rowid, val_text) VALUES('delete', old.rowid, old.val_text); INSERT INTO node_props_fts(rowid, val_text) VALUES (new.rowid, new.val_text); END",
+        ) catch 0
+        if !prop_fts_had_triggers {
+          _ = orm.exec_sql(db, "INSERT INTO node_props_fts(node_props_fts) VALUES('rebuild')") catch 0
+        }
+      }
     }
     // Covering / ordering indexes eliminating TEMP B-TREE sorts on bootstrap, node lists, and blocks.
     _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch 0
@@ -129,7 +164,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   // text before and after their place went. Stamped via PRAGMA user_version so
   // already-current vaults skip 54+ unbatched DDL trigger writes on every open.
   if db.dialect == .Sqlite {
-    const VaultSchemaStamp: i64 = 1808
+    const VaultSchemaStamp: i64 = 1809
     uv_rows := orm.query_sql<IdRow>(db, "PRAGMA user_version") catch []
     cur_uv: i64 = 0
     if uv_rows.len > 0 { cur_uv = uv_rows[0].id }
@@ -143,11 +178,12 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
       _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch 0
       _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch 0
       _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node ON events_log(workspace_id, event_type, node_id)") catch 0
+      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node_at ON events_log(workspace_id, event_type, node_id, created_at)") catch 0
       _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch 0
       try ensure_relay_sync_table(db)
       try ensure_sync_tables(db)
       try ensure_prop_time_triggers(db)
-      _ = orm.exec_sql(db, "PRAGMA user_version = 1808") catch 0
+      _ = orm.exec_sql(db, "PRAGMA user_version = 1809") catch 0
       try orm.commit(&tx)
     } else {
       _ = orm.exec_sql(db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch 0

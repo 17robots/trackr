@@ -46,6 +46,19 @@ export interface MarqueeState {
   curY: number;
 }
 
+export interface DragPreviewState {
+  /** Per-node snapped world-space offset from its committed (x, y) during an active drag. */
+  offsets: ReadonlyMap<string, { dx: number; dy: number }>;
+}
+
+export interface ResizePreviewState {
+  nodeId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export const MIN_ZOOM = 0.12;
 export const MAX_ZOOM = 2.5;
 export const GRID_STEP = 20;
@@ -91,6 +104,8 @@ export function createDiagramState(deps: DiagramDeps) {
 
   const [connectDrag, setConnectDrag] = createSignal<DragConnectState | null>(null);
   const [marquee, setMarquee] = createSignal<MarqueeState | null>(null);
+  const [dragPreview, setDragPreview] = createSignal<DragPreviewState | null>(null);
+  const [resizePreview, setResizePreview] = createSignal<ResizePreviewState | null>(null);
 
   const [notePickerOpen, setNotePickerOpen] = createSignal(false);
   const [noteQuery, setNoteQuery] = createSignal("");
@@ -101,6 +116,7 @@ export function createDiagramState(deps: DiagramDeps) {
   let lastLoadedNodeId = deps.nodeId();
   let saveTimer: number | undefined;
   let dirtyPending = false;
+  let pendingSaveDoc: CanvasDocument | null = null;
 
   const titleSet = createMemo(() => getNodeTitleSet(deps.allNodes()));
   const titleMap = createMemo(() => getNodeTitleMap(deps.allNodes()));
@@ -147,6 +163,19 @@ export function createDiagramState(deps: DiagramDeps) {
     viewportEl?.focus({ preventScroll: true });
   }
 
+  function liveNodeBox(node: CanvasNode): CanvasNode {
+    const dp = dragPreview();
+    if (dp) {
+      const off = dp.offsets.get(node.id);
+      if (off) return { ...node, x: node.x + off.dx, y: node.y + off.dy };
+    }
+    const rp = resizePreview();
+    if (rp && rp.nodeId === node.id) {
+      return { ...node, x: rp.x, y: rp.y, width: rp.width, height: rp.height };
+    }
+    return node;
+  }
+
   function flushSaveNow() {
     if (saveTimer !== undefined) {
       window.clearTimeout(saveTimer);
@@ -154,21 +183,24 @@ export function createDiagramState(deps: DiagramDeps) {
     }
     if (!dirtyPending) return;
     dirtyPending = false;
-    const serialized = serializeCanvasDocument(doc());
+    const serialized = serializeCanvasDocument(pendingSaveDoc ?? doc());
+    pendingSaveDoc = null;
     lastSerialized = serialized;
     deps.onSaveBody(serialized);
   }
 
   function scheduleSave(nextDoc: CanvasDocument) {
     dirtyPending = true;
-    const serialized = serializeCanvasDocument(nextDoc);
-    lastSerialized = serialized;
+    pendingSaveDoc = nextDoc;
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       saveTimer = undefined;
       if (!dirtyPending) return;
       dirtyPending = false;
-      deps.onSaveBody(lastSerialized);
+      const serialized = serializeCanvasDocument(pendingSaveDoc ?? doc());
+      pendingSaveDoc = null;
+      lastSerialized = serialized;
+      deps.onSaveBody(serialized);
     }, 240);
   }
 
@@ -269,6 +301,8 @@ export function createDiagramState(deps: DiagramDeps) {
       setSelectedEdgeId(null);
       setEditingNodeId(null);
       setEditingEdgeId(null);
+      setDragPreview(null);
+      setResizePreview(null);
       typing = null;
       requestAnimationFrame(() => zoomToFit());
       return;
@@ -351,6 +385,7 @@ export function createDiagramState(deps: DiagramDeps) {
     editingNodeId, setEditingNodeId, editingEdgeId, setEditingEdgeId,
     edgeLabelDraft, setEdgeLabelDraft,
     connectDrag, setConnectDrag, marquee, setMarquee,
+    dragPreview, setDragPreview, resizePreview, setResizePreview, liveNodeBox,
     notePickerOpen, setNotePickerOpen, noteQuery, setNoteQuery,
     linkPromptOpen, setLinkPromptOpen, linkUrlDraft, setLinkUrlDraft,
     canUndo, canRedo,

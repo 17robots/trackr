@@ -1,5 +1,5 @@
-import { createSignal, For, Show, type Element as SolidElement } from "solid-js";
-import { resolveBlobUrl, type TrackrNode } from "../api";
+import { createMemo, createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import { getNodeTitleSet, resolveBlobUrl, type TrackrNode } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import {
   extractFootnoteDefs,
@@ -33,8 +33,7 @@ function InlineRich(props: {
   function targetExists(rawTarget: string): boolean {
     const ref = parseWikilinkRef(rawTarget);
     if (!ref.page) return true;
-    const low = ref.page.toLowerCase();
-    return (props.allNodes ?? []).some((n) => n.title.trim().toLowerCase() === low);
+    return getNodeTitleSet(props.allNodes).has(ref.page.trim().toLowerCase());
   }
 
   return (
@@ -191,9 +190,9 @@ function InlineRich(props: {
 function CodeBlockPreview(props: { lang: string; code: string }) {
   const [copied, setCopied] = createSignal(false);
   const [showSource, setShowSource] = createSignal(false);
-  const lines = () => props.code.split("\n");
+  const lines = createMemo(() => props.code.split("\n"));
   const isMermaid = () => props.lang.trim().toLowerCase() === "mermaid";
-  const mermaidRes = () => (isMermaid() ? renderMermaidSvg(props.code) : null);
+  const mermaidRes = createMemo(() => (isMermaid() ? renderMermaidSvg(props.code) : null));
 
   return (
     <Show
@@ -307,8 +306,8 @@ export interface MarkdownPreviewProps {
 }
 
 export function MarkdownPreview(props: MarkdownPreviewProps) {
-  const blocks = () => parseMarkdownBlocks(props.value);
-  const fnDefs = () => extractFootnoteDefs(props.value);
+  const blocks = createMemo(() => parseMarkdownBlocks(props.value));
+  const fnDefs = createMemo(() => extractFootnoteDefs(props.value));
   return (
     <div
       class={props.expanded ? "md-preview expanded" : "md-preview"}

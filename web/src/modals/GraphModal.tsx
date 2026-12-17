@@ -146,7 +146,19 @@ export function GraphModal(props: GraphModalProps) {
   let movedDuringDrag = false;
   let graphPinch: { dist: number; midX: number; midY: number } | null = null;
   let rafId = 0;
+  let disposed = false;
+  let stageW = 600;
+  let stageH = 400;
   let alpha = 1;
+
+  function needsNextFrame(): boolean {
+    return alpha >= 0.015 || dragNode !== null || panning || graphPinch !== null;
+  }
+
+  function kickRender() {
+    if (disposed || rafId) return;
+    rafId = requestAnimationFrame(drawFrame);
+  }
 
   function screenToWorld(sx: number, sy: number, w: number, h: number) {
     return {
@@ -205,6 +217,22 @@ export function GraphModal(props: GraphModalProps) {
     camY = 0;
     camScale = count > 120 ? 0.78 : count > 40 ? 0.95 : 1.15;
     alpha = 1;
+    kickRender();
+  }
+
+  function applyRepulsionPair(a: SimNode, b: SimNode, repulse: number) {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    const d2 = dx * dx + dy * dy + 0.01;
+    if (d2 > 140_000) return;
+    const f = (repulse / d2) * alpha;
+    const d = Math.sqrt(d2);
+    dx /= d;
+    dy /= d;
+    a.vx -= dx * f;
+    a.vy -= dy * f;
+    b.vx += dx * f;
+    b.vy += dy * f;
   }
 
   function stepPhysics() {
@@ -215,23 +243,45 @@ export function GraphModal(props: GraphModalProps) {
     const springK = 0.032;
     const centerK = 0.008;
 
-    // Pairwise repulsion (capped distance for smooth 60fps up to 400+ nodes)
-    for (let i = 0; i < nLen; i++) {
-      const a = simNodes[i];
-      for (let j = i + 1; j < nLen; j++) {
-        const b = simNodes[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        const d2 = dx * dx + dy * dy + 0.01;
-        if (d2 > 140_000) continue;
-        const f = (repulse / d2) * alpha;
-        const d = Math.sqrt(d2);
-        dx /= d;
-        dy /= d;
-        a.vx -= dx * f;
-        a.vy -= dy * f;
-        b.vx += dx * f;
-        b.vy += dy * f;
+    // Pairwise repulsion: spatial hash grid cutoff for large graphs (>300 nodes) so force
+    // scales ~O(N) instead of O(N^2), exact pairwise loop for smaller graphs.
+    if (nLen > 300) {
+      const cellSize = 380; // >= sqrt(140_000) ≈ 374 cutoff radius
+      const grid = new Map<number, number[]>();
+      const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+      for (let i = 0; i < nLen; i++) {
+        const n = simNodes[i];
+        const cx = Math.floor(n.x / cellSize);
+        const cy = Math.floor(n.y / cellSize);
+        const k = cellKey(cx, cy);
+        let bucket = grid.get(k);
+        if (!bucket) {
+          bucket = [];
+          grid.set(k, bucket);
+        }
+        bucket.push(i);
+      }
+      for (let i = 0; i < nLen; i++) {
+        const a = simNodes[i];
+        const cx = Math.floor(a.x / cellSize);
+        const cy = Math.floor(a.y / cellSize);
+        for (let ox = -1; ox <= 1; ox++) {
+          for (let oy = -1; oy <= 1; oy++) {
+            const bucket = grid.get(cellKey(cx + ox, cy + oy));
+            if (!bucket) continue;
+            for (let bi = 0; bi < bucket.length; bi++) {
+              const j = bucket[bi];
+              if (j > i) applyRepulsionPair(a, simNodes[j], repulse);
+            }
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < nLen; i++) {
+        const a = simNodes[i];
+        for (let j = i + 1; j < nLen; j++) {
+          applyRepulsionPair(a, simNodes[j], repulse);
+        }
       }
     }
 
@@ -261,11 +311,11 @@ export function GraphModal(props: GraphModalProps) {
   }
 
   function drawFrame() {
-    if (!canvasEl || !stageEl) return;
-    const rect = stageEl.getBoundingClientRect();
+    rafId = 0;
+    if (disposed || !canvasEl || !stageEl) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(200, Math.floor(rect.width));
-    const h = Math.max(200, Math.floor(rect.height));
+    const w = Math.max(200, Math.floor(stageW));
+    const h = Math.max(200, Math.floor(stageH));
     if (canvasEl.width !== Math.floor(w * dpr) || canvasEl.height !== Math.floor(h * dpr)) {
       canvasEl.width = Math.floor(w * dpr);
       canvasEl.height = Math.floor(h * dpr);
@@ -295,20 +345,45 @@ export function GraphModal(props: GraphModalProps) {
       }
     }
 
-    // Edges
-    for (const e of simEdges) {
-      const lit = hovId !== null && (e.a.id === hovId || e.b.id === hovId);
+    // Batched edges (2 stroke calls instead of O(E) individual draw calls)
+    if (hovId !== null) {
       ctx.beginPath();
-      ctx.moveTo(e.a.x, e.a.y);
-      ctx.lineTo(e.b.x, e.b.y);
-      ctx.lineWidth = lit ? 1.6 / camScale : 0.9 / camScale;
-      ctx.strokeStyle = lit
-        ? "rgba(96, 165, 250, 0.78)"
-        : hovId !== null
-          ? "rgba(148, 163, 184, 0.08)"
-          : e.kind === "prop"
-            ? "rgba(148, 163, 184, 0.24)"
-            : "rgba(148, 163, 184, 0.20)";
+      for (const e of simEdges) {
+        if (e.a.id === hovId || e.b.id === hovId) continue;
+        ctx.moveTo(e.a.x, e.a.y);
+        ctx.lineTo(e.b.x, e.b.y);
+      }
+      ctx.lineWidth = 0.9 / camScale;
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
+      ctx.stroke();
+
+      ctx.beginPath();
+      for (const e of simEdges) {
+        if (e.a.id !== hovId && e.b.id !== hovId) continue;
+        ctx.moveTo(e.a.x, e.a.y);
+        ctx.lineTo(e.b.x, e.b.y);
+      }
+      ctx.lineWidth = 1.6 / camScale;
+      ctx.strokeStyle = "rgba(96, 165, 250, 0.78)";
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = 0.9 / camScale;
+      ctx.beginPath();
+      for (const e of simEdges) {
+        if (e.kind === "prop") continue;
+        ctx.moveTo(e.a.x, e.a.y);
+        ctx.lineTo(e.b.x, e.b.y);
+      }
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.20)";
+      ctx.stroke();
+
+      ctx.beginPath();
+      for (const e of simEdges) {
+        if (e.kind !== "prop") continue;
+        ctx.moveTo(e.a.x, e.a.y);
+        ctx.lineTo(e.b.x, e.b.y);
+      }
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
       ctx.stroke();
     }
 
@@ -352,7 +427,9 @@ export function GraphModal(props: GraphModalProps) {
     }
 
     ctx.restore();
-    rafId = requestAnimationFrame(drawFrame);
+    if (needsNextFrame()) {
+      rafId = requestAnimationFrame(drawFrame);
+    }
   }
 
   createEffect(
@@ -375,7 +452,38 @@ export function GraphModal(props: GraphModalProps) {
     },
   );
 
+  // Redraw on demand when visual-only signals change while physics is settled.
+  createEffect(
+    () => [query(), selectedId(), hovered()?.v.id ?? null] as const,
+    () => {
+      kickRender();
+    },
+  );
+
   onSettled(() => {
+    disposed = false;
+    const measureStage = () => {
+      if (!stageEl) return;
+      const r = stageEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        stageW = r.width;
+        stageH = r.height;
+        kickRender();
+      }
+    };
+    measureStage();
+    let ro: ResizeObserver | null = null;
+    if (stageEl && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (entry) {
+          stageW = entry.contentRect.width;
+          stageH = entry.contentRect.height;
+          kickRender();
+        }
+      });
+      ro.observe(stageEl);
+    }
     const onKey = (e: KeyboardEvent) => {
       if (props.paneActive === false) return;
       if (e.defaultPrevented) return;
@@ -401,10 +509,15 @@ export function GraphModal(props: GraphModalProps) {
       }
     };
     window.addEventListener("keydown", onKey);
-    rafId = requestAnimationFrame(drawFrame);
+    kickRender();
     return () => {
+      disposed = true;
       window.removeEventListener("keydown", onKey);
-      if (rafId) cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
   });
 
@@ -423,6 +536,7 @@ export function GraphModal(props: GraphModalProps) {
       panCamStartX = camX;
       panCamStartY = camY;
     }
+    kickRender();
   }
 
   function handlePointerMove(e: PointerEvent) {
@@ -436,6 +550,7 @@ export function GraphModal(props: GraphModalProps) {
       dragNode.vx = 0;
       dragNode.vy = 0;
       setHovered({ v: dragNode.v, x: e.clientX - rect.left, y: e.clientY - rect.top });
+      kickRender();
       return;
     }
     if (panning) {
@@ -444,6 +559,7 @@ export function GraphModal(props: GraphModalProps) {
       if (Math.hypot(dx, dy) > 3) movedDuringDrag = true;
       camX = panCamStartX + dx / camScale;
       camY = panCamStartY + dy / camScale;
+      kickRender();
       return;
     }
     const hit = findNodeAt(e.clientX, e.clientY);
@@ -458,6 +574,7 @@ export function GraphModal(props: GraphModalProps) {
     const clickedNode = dragNode;
     dragNode = null;
     panning = false;
+    kickRender();
     if (clickedNode && !movedDuringDrag) {
       const target = props.allNodes.find((n) => n.id === clickedNode.id);
       if (target) {
@@ -476,6 +593,7 @@ export function GraphModal(props: GraphModalProps) {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
     camScale = Math.max(0.25, Math.min(4.5, camScale * factor));
+    kickRender();
   }
 
   function handleTouchStart(e: TouchEvent) {
@@ -488,6 +606,7 @@ export function GraphModal(props: GraphModalProps) {
         midX: (a.clientX + b.clientX) / 2,
         midY: (a.clientY + b.clientY) / 2,
       };
+      kickRender();
     }
   }
 
@@ -505,12 +624,14 @@ export function GraphModal(props: GraphModalProps) {
         camScale = Math.max(0.25, Math.min(4.5, camScale * factor));
       }
       graphPinch = { dist, midX, midY };
+      kickRender();
     }
   }
 
   function handleTouchEnd(e: TouchEvent) {
     if (e.touches.length < 2) {
       graphPinch = null;
+      kickRender();
     }
   }
 

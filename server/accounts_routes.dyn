@@ -315,6 +315,11 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
     try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
     return
   }
+  // Hash Argon2id password outside accounts_lock so concurrent requests aren't stalled.
+  pw_hash := core.hash_user_password(pw) catch {
+    try send_json(res, 500, "{\"error\":\"could not create the account\"}")
+    return
+  }
   // The first admin owns the vaults that already exist. (Lock order: the
   // vault table before the accounts.)
   names: [MaxVaults]str
@@ -328,21 +333,33 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
   sync.unlock(&vault_host.lock)
   user: core.User
   token: str
+  already := false
+  failed := false
   {
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
     if core.user_count(accounts_holder.acc) > 0 {
-      try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
-      return
+      already = true
+    } else {
+      user = core.create_user_with_hash(accounts_holder.acc, username, pw_hash, true, true) catch {
+        failed = true
+        break core.User{}
+      }
+      if !failed {
+        for i in 0..count {
+          core.set_member(accounts_holder.acc, names[i], user.id, "owner") catch {}
+        }
+        token = core.start_session(accounts_holder.acc, user.id) catch ""
+      }
     }
-    user = core.create_user(accounts_holder.acc, username, pw, true, true) catch {
-      try send_json(res, 500, "{\"error\":\"could not create the account\"}")
-      return
-    }
-    for i in 0..count {
-      core.set_member(accounts_holder.acc, names[i], user.id, "owner") catch {}
-    }
-    token = core.start_session(accounts_holder.acc, user.id) catch ""
+  }
+  if already {
+    try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
+    return
+  }
+  if failed {
+    try send_json(res, 500, "{\"error\":\"could not create the account\"}")
+    return
   }
   setup_code_len = 0
   console.println("trackr: {} is now this server's admin", user.username)
@@ -436,6 +453,7 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     return
   }
 
+  // Pre-check invite / signup policy under lock before running Argon2id outside lock.
   user: core.User
   token: str = ""
   inv := core.Invite{}
@@ -458,9 +476,47 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
       closed = true
     }
     if !bad_invite && !closed {
+      if (core.user_by_name(accounts_holder.acc, username) catch core.User{}).id != 0 {
+        taken = true
+      }
+    }
+  }
+  if bad_invite {
+    time.sleep(500 * time.Millisecond)
+    try send_json(res, 403, "{\"error\":\"that invite code is not valid or has already been used\"}")
+    return
+  }
+  if closed {
+    try send_json(res, 403, "{\"error\":\"registration is closed on this server; ask an admin for an invite code\"}")
+    return
+  }
+  if taken {
+    try send_json(res, 409, "{\"error\":\"that username is taken\"}")
+    return
+  }
+  // Hash password outside accounts_lock so concurrent requests aren't stalled.
+  pw_hash := core.hash_user_password(pw) catch {
+    try send_json(res, 500, "{\"error\":\"could not create the account\"}")
+    return
+  }
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    if code.len > 0 {
+      found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
+      if found.code.len == 0 {
+        bad_invite = true
+      } else {
+        inv = found
+        used_invite = true
+      }
+    } else if !allow_signup_flag && !core.open_signup_enabled(accounts_holder.acc) {
+      closed = true
+    }
+    if !bad_invite && !closed {
       can_create := true
       if used_invite { can_create = inv.can_create_vaults != 0 }
-      created := core.create_user(accounts_holder.acc, username, pw, false, can_create) catch err {
+      created := core.create_user_with_hash(accounts_holder.acc, username, pw_hash, false, can_create) catch err {
         if err == .AlreadyExists { taken = true }
         break core.User{}
       }
@@ -913,14 +969,32 @@ fn handle_change_password(res: *http.Response, req: *const http.Request, user: c
   body := body_json(req)
   current := json.get<str>(body, "current") catch ""
   next := json.get<str>(body, "password") catch ""
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
-  ok := core.check_password(accounts_holder.acc, user.username, current) catch core.User{}
-  if ok.id == 0 {
+  if !core.valid_password(next) {
+    try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+    return
+  }
+  pw_hash: str = ""
+  {
+    sync.lock(&accounts_lock)
+    pw_hash = core.user_password_hash(accounts_holder.acc, user.username) catch ""
+    sync.unlock(&accounts_lock)
+  }
+  // Verify current password and hash new password outside accounts_lock.
+  if !core.verify_user_password(pw_hash, current) {
     try send_json(res, 403, "{\"error\":\"the current password is wrong\"}")
     return
   }
-  core.set_password(accounts_holder.acc, user.id, next) catch {
+  next_hash := core.hash_user_password(next) catch {
+    try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+    return
+  }
+  ok := true
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    core.set_password_hash(accounts_holder.acc, user.id, next_hash) catch { ok = false }
+  }
+  if !ok {
     try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
     return
   }
@@ -1014,33 +1088,98 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     try send_json(res, 403, "{\"error\":\"only admins manage accounts\"}")
     return
   }
+  // Handle password-hashing admin routes (add user, set password) with Argon2id outside accounts_lock.
+  if rest.len == 0 && req.method == "POST" {
+    body := body_json(req)
+    uname := strings.trim(json.get<str>(body, "username") catch "")
+    pw := json.get<str>(body, "password") catch ""
+    want_admin := body_bool(body, "is_admin")
+    want_create := body_bool(body, "can_create_vaults")
+    want_mcp := body_bool(body, "mcp_allowed")
+    if !core.valid_username(uname) || !core.valid_password(pw) {
+      try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -; passwords at least 8 characters\"}")
+      return
+    }
+    pw_hash := core.hash_user_password(pw) catch {
+      try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -; passwords at least 8 characters\"}")
+      return
+    }
+    created := core.User{}
+    taken := false
+    failed := false
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      created = core.create_user_with_hash(accounts_holder.acc, uname, pw_hash, want_admin, want_create) catch err {
+        if err == .AlreadyExists { taken = true } else { failed = true }
+        break core.User{}
+      }
+      if !taken && !failed {
+        if want_mcp {
+          core.set_user_flags(accounts_holder.acc, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
+          created = core.user_by_id(accounts_holder.acc, created.id) catch created
+        }
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.created", created.username, "admin created user", request_client_ip(req))
+      }
+    }
+    if taken {
+      try send_json(res, 409, "{\"error\":\"that username is taken\"}")
+      return
+    }
+    if failed {
+      try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -; passwords at least 8 characters\"}")
+      return
+    }
+    try send_json(res, 201, encode_user(created))
+    return
+  }
+  if rest.len > 0 {
+    seg := rest[1..]
+    end: usize = 0
+    for end < seg.len && seg[end] != '/' { end += 1 }
+    tail := seg[end..]
+    if tail == "/password" && req.method == "POST" {
+      id := parse.value<i64>(seg[..end]) catch 0
+      next_pw := json.get<str>(body_json(req), "password") catch ""
+      if !core.valid_password(next_pw) {
+        try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+        return
+      }
+      pw_hash := core.hash_user_password(next_pw) catch {
+        try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+        return
+      }
+      found := true
+      ok := true
+      {
+        sync.lock(&accounts_lock)
+        defer sync.unlock(&accounts_lock)
+        target := core.user_by_id(accounts_holder.acc, id) catch {
+          found = false
+          break core.User{}
+        }
+        if found {
+          core.set_password_hash(accounts_holder.acc, target.id, pw_hash) catch { ok = false }
+          if ok {
+            core.record_audit(accounts_holder.acc, user.id, user.username, "user.password_changed", target.username, "admin reset password", request_client_ip(req))
+          }
+        }
+      }
+      if !found {
+        try send_json(res, 404, "{\"error\":\"no such account\"}")
+        return
+      }
+      if !ok {
+        try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
+        return
+      }
+      try send_json(res, 200, "{\"ok\":true}")
+      return
+    }
+  }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
   if rest.len == 0 {
-    if req.method == "POST" {
-      body := body_json(req)
-      created := core.create_user(
-        accounts_holder.acc,
-        strings.trim(json.get<str>(body, "username") catch ""),
-        json.get<str>(body, "password") catch "",
-        body_bool(body, "is_admin"),
-        body_bool(body, "can_create_vaults"),
-      ) catch err {
-        if err == .AlreadyExists {
-          try send_json(res, 409, "{\"error\":\"that username is taken\"}")
-        } else {
-          try send_json(res, 400, "{\"error\":\"usernames are 2-32 of a-z, 0-9, . _ and -; passwords at least 8 characters\"}")
-        }
-        return
-      }
-      if body_bool(body, "mcp_allowed") {
-        core.set_user_flags(accounts_holder.acc, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
-        created = core.user_by_id(accounts_holder.acc, created.id) catch created
-      }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "user.created", created.username, "admin created user", request_client_ip(req))
-      try send_json(res, 201, encode_user(created))
-      return
-    }
     users := core.list_users(accounts_holder.acc) catch []
     w := json.writer(#alloc([]u8, 256 + users.len * 1024))
     json.object_begin(&w)
@@ -1054,7 +1193,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
-  // rest is "/ID" or "/ID/password".
+  // rest is "/ID" or "/ID/plan" or "/ID/reset-link".
   seg := rest[1..]
   end: usize = 0
   for end < seg.len && seg[end] != '/' { end += 1 }
@@ -1097,15 +1236,6 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     sync.unlock(&accounts_lock)
     try handle_admin_user_reset_link(res, req, user, target.id)
     sync.lock(&accounts_lock)
-    return
-  }
-  if tail == "/password" && req.method == "POST" {
-    core.set_password(accounts_holder.acc, target.id, json.get<str>(body_json(req), "password") catch "") catch {
-      try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
-      return
-    }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "user.password_changed", target.username, "admin reset password", request_client_ip(req))
-    try send_json(res, 200, "{\"ok\":true}")
     return
   }
   if tail.len == 0 && req.method == "PATCH" {

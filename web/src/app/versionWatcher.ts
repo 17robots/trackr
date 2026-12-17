@@ -52,6 +52,17 @@ export async function reloadFreshApp(): Promise<void> {
 export function startServiceWorkerUpdateWatcher(onUpdate: () => void): () => void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return () => {};
   let active = true;
+  let attachedReg: ServiceWorkerRegistration | null = null;
+
+  const onUpdateFound = () => {
+    const sw = attachedReg?.installing;
+    if (!sw) return;
+    sw.addEventListener("statechange", () => {
+      if (sw.state === "installed" && navigator.serviceWorker.controller && active) {
+        onUpdate();
+      }
+    });
+  };
 
   const checkReg = async () => {
     try {
@@ -61,15 +72,11 @@ export function startServiceWorkerUpdateWatcher(onUpdate: () => void): () => voi
         onUpdate();
         return;
       }
-      reg.addEventListener("updatefound", () => {
-        const sw = reg.installing;
-        if (!sw) return;
-        sw.addEventListener("statechange", () => {
-          if (sw.state === "installed" && navigator.serviceWorker.controller && active) {
-            onUpdate();
-          }
-        });
-      });
+      if (attachedReg !== reg) {
+        attachedReg?.removeEventListener("updatefound", onUpdateFound);
+        attachedReg = reg;
+        reg.addEventListener("updatefound", onUpdateFound);
+      }
       await reg.update().catch(() => {});
     } catch {
       // ignore SW registration errors
@@ -84,6 +91,8 @@ export function startServiceWorkerUpdateWatcher(onUpdate: () => void): () => voi
   return () => {
     active = false;
     document.removeEventListener("visibilitychange", onVis);
+    attachedReg?.removeEventListener("updatefound", onUpdateFound);
+    attachedReg = null;
   };
 }
 

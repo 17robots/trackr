@@ -15,9 +15,11 @@ import type { DiagramState } from "./diagramState";
 
 /** The curve for an edge, or null while either end card is missing. */
 function edgeGeometry(state: DiagramState, edge: CanvasEdge) {
-  const fn = state.nodeById().get(edge.fromNode);
-  const tn = state.nodeById().get(edge.toNode);
-  if (!fn || !tn) return null;
+  const fnRaw = state.nodeById().get(edge.fromNode);
+  const tnRaw = state.nodeById().get(edge.toNode);
+  if (!fnRaw || !tnRaw) return null;
+  const fn = state.liveNodeBox(fnRaw);
+  const tn = state.liveNodeBox(tnRaw);
   return edgeCurveBetween(edge, fn, tn);
 }
 

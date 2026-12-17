@@ -270,27 +270,33 @@ fn key_match(keys: []const str) str in region {
   return strings.join(parts[..], " AND ")
 }
 
-// The row of table with primary key pk (a JSON array) as a JSON object, or
-// "" when there is none.
-pub fn row_json(db: *const orm.Db, table: str, pk: str) str in region {
-  if !is_synced_table(table) { return "" }
-  keys := table_keys(table)
-  sql := strings.format("SELECT {} AS t FROM {} WHERE {}", json_row(table, table_columns(db, table)), table, key_match(keys))
-  rows: []TextRow
-  if keys.len == 1 {
-    rows = orm.query_sql<TextRow>(db, sql, pk) catch []
-  } else {
-    rows = orm.query_sql<TextRow>(db, sql, pk, pk) catch []
+fn synced_table_index(name: str) i64 {
+  for i in 0..synced_tables.len {
+    if synced_tables[i].name == name { return #cast(i64, i) }
   }
-  if rows.len == 0 { return "" }
-  return rows[0].t
+  return -1
 }
 
-// Writes row (a JSON object of every column) into table, inserting or
-// updating by primary key.
-fn upsert_row(db: *const orm.Db, table: str, row: str) !io.IoErr in region {
-  keys := table_keys(table)
+struct SyncSchemaCache {
+  loaded: [8]bool,
+  cols: [8][]ColumnRow,
+  keys_count: [8]usize,
+  select_sql: [8]str,
+  upsert_sql: [8]str,
+  delete_sql: [8]str,
+}
+
+fn ensure_table_schema(db: *const orm.Db, cache: *SyncSchemaCache, idx: usize) in region {
+  if cache.loaded[idx] { return }
+  table := synced_tables[idx].name
+  keys := strings.split(synced_tables[idx].keys, ",")
   columns := table_columns(db, table)
+  cache.cols[idx] = columns
+  cache.keys_count[idx] = keys.len
+  km := key_match(keys)
+  cache.select_sql[idx] = strings.format("SELECT {} AS t FROM {} WHERE {}", json_row(table, columns), table, km)
+  cache.delete_sql[idx] = strings.format("DELETE FROM {} WHERE {}", table, km)
+
   names: [..]str
   values: [..]str
   sets: [..]str
@@ -301,7 +307,7 @@ fn upsert_row(db: *const orm.Db, table: str, row: str) !io.IoErr in region {
   }
   action: str = "DO NOTHING"
   if sets.len > 0 { action = strings.format("DO UPDATE SET {}", strings.join(sets[..], ", ")) }
-  sql := strings.format(
+  cache.upsert_sql[idx] = strings.format(
     "INSERT INTO {} ({}) SELECT {} FROM (SELECT {{}} AS j) WHERE true ON CONFLICT ({}) {}",
     table,
     strings.join(names[..], ", "),
@@ -309,17 +315,72 @@ fn upsert_row(db: *const orm.Db, table: str, row: str) !io.IoErr in region {
     strings.join(keys, ", "),
     action,
   )
-  _ = try orm.exec_sql(db, sql, row)
+  cache.loaded[idx] = true
+}
+
+fn row_json_cached(db: *const orm.Db, cache: *SyncSchemaCache, table: str, pk: str) str in region {
+  idx := synced_table_index(table)
+  if idx < 0 { return "" }
+  u := #cast(usize, idx)
+  ensure_table_schema(db, cache, u)
+  rows: []TextRow
+  if cache.keys_count[u] == 1 {
+    rows = orm.query_sql<TextRow>(db, cache.select_sql[u], pk) catch []
+  } else {
+    rows = orm.query_sql<TextRow>(db, cache.select_sql[u], pk, pk) catch []
+  }
+  if rows.len == 0 { return "" }
+  return rows[0].t
+}
+
+fn upsert_row_cached(db: *const orm.Db, cache: *SyncSchemaCache, table: str, row: str) !io.IoErr in region {
+  idx := synced_table_index(table)
+  if idx < 0 { fail .InvalidInput }
+  u := #cast(usize, idx)
+  ensure_table_schema(db, cache, u)
+  _ = try orm.exec_sql(db, cache.upsert_sql[u], row)
+}
+
+fn delete_row_cached(db: *const orm.Db, cache: *SyncSchemaCache, table: str, pk: str) !io.IoErr in region {
+  idx := synced_table_index(table)
+  if idx < 0 { fail .InvalidInput }
+  u := #cast(usize, idx)
+  ensure_table_schema(db, cache, u)
+  if cache.keys_count[u] == 1 {
+    _ = try orm.exec_sql(db, cache.delete_sql[u], pk)
+  } else {
+    _ = try orm.exec_sql(db, cache.delete_sql[u], pk, pk)
+  }
+}
+
+fn same_json_row(was_text: str, incoming: *const json.Value, cols: []const ColumnRow) bool in region {
+  was_doc := json.parse_borrowed(was_text) catch { return false }
+  if json.kind(was_doc) != .Object { return false }
+  for c in cols {
+    if !same_value(json.object_get(was_doc, c.name), json.object_get(incoming, c.name)) {
+      return false
+    }
+  }
+  return true
+}
+
+// The row of table with primary key pk (a JSON array) as a JSON object, or
+// "" when there is none.
+pub fn row_json(db: *const orm.Db, table: str, pk: str) str in region {
+  cache := SyncSchemaCache{}
+  return row_json_cached(db, &cache, table, pk)
+}
+
+// Writes row (a JSON object of every column) into table, inserting or
+// updating by primary key.
+fn upsert_row(db: *const orm.Db, table: str, row: str) !io.IoErr in region {
+  cache := SyncSchemaCache{}
+  try upsert_row_cached(db, &cache, table, row)
 }
 
 fn delete_row(db: *const orm.Db, table: str, pk: str) !io.IoErr in region {
-  keys := table_keys(table)
-  sql := strings.format("DELETE FROM {} WHERE {}", table, key_match(keys))
-  if keys.len == 1 {
-    _ = try orm.exec_sql(db, sql, pk)
-  } else {
-    _ = try orm.exec_sql(db, sql, pk, pk)
-  }
+  cache := SyncSchemaCache{}
+  try delete_row_cached(db, &cache, table, pk)
 }
 
 // After applying rows with foreign keys deferred: a page whose parent is gone
@@ -462,13 +523,14 @@ pub fn pull_page(eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr i
   more := #cast(i64, rows.len) > limit
   n := rows.len
   if more { n = #cast(usize, limit) }
+  cache := SyncSchemaCache{}
   out := strings.make_builder(4096)
   seq := since
   strings.push(&out, "{\"changes\":[")
   for i in 0..n {
     r := rows[i]
     if i > 0 { strings.push(&out, ",") }
-    row := row_json(&eng.db, r.tbl, r.pk)
+    row := row_json_cached(&eng.db, &cache, r.tbl, r.pk)
     if row.len == 0 { row = "null" }
     strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"row\":{}}}", json.write_string(r.tbl), r.pk, row)
     seq = r.seq
@@ -547,15 +609,18 @@ fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: st
 }
 
 // Merges one device change into home. Returns whether it conflicted.
-fn merge_change(eng: *Engine, device_label: str, change: *const json.Value) bool!io.IoErr in region {
+fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change: *const json.Value) bool!io.IoErr in region {
   table := json.get<str>(change, "tbl") catch { fail .InvalidInput }
-  if !is_synced_table(table) { fail .InvalidInput }
+  idx := synced_table_index(table)
+  if idx < 0 { fail .InvalidInput }
+  u := #cast(usize, idx)
+  ensure_table_schema(&eng.db, cache, u)
   pk := json.encode(json.object_get(change, "pk"))
   theirs := json.object_get(change, "row")
   base := json.object_get(change, "base")
   is_new := json.get<bool>(change, "new") catch false
   their_at := json.get<i64>(change, "at") catch 0
-  ours_text := row_json(&eng.db, table, pk)
+  ours_text := row_json_cached(&eng.db, cache, table, pk)
   has_theirs := json.kind(theirs) == .Object
   has_base := json.kind(base) == .Object && !is_new
 
@@ -564,7 +629,7 @@ fn merge_change(eng: *Engine, device_label: str, change: *const json.Value) bool
     // that home also made merges field by field with the newer side winning.
     if !has_theirs { return false }
     if ours_text.len == 0 {
-      try upsert_row(&eng.db, table, value_json(theirs))
+      try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
       return false
     }
     base = &json.Nil
@@ -578,11 +643,11 @@ fn merge_change(eng: *Engine, device_label: str, change: *const json.Value) bool
       if !same_value(member, json.object_get(base, member.key)) { unchanged = false }
       member = member.next
     }
-    if unchanged { try delete_row(&eng.db, table, pk) }
+    if unchanged { try delete_row_cached(&eng.db, cache, table, pk) }
     return false
   } else if ours_text.len == 0 {
     // Deleted at home but edited on the device: the edit wins.
-    try upsert_row(&eng.db, table, value_json(theirs))
+    try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
     return false
   }
 
@@ -593,7 +658,7 @@ fn merge_change(eng: *Engine, device_label: str, change: *const json.Value) bool
   out := strings.make_builder(ours_text.len + 256)
   strings.push(&out, "{")
   first := true
-  for c in table_columns(&eng.db, table) {
+  for c in cache.cols[u] {
     b := json.object_get(base, c.name)
     o := json.object_get(ours, c.name)
     t := json.object_get(theirs, c.name)
@@ -626,25 +691,32 @@ fn merge_change(eng: *Engine, device_label: str, change: *const json.Value) bool
     strings.push_format(&out, "{}:{}", json.write_string(c.name), picked)
   }
   strings.push(&out, "}")
-  try upsert_row(&eng.db, table, strings.text(&out))
+  try upsert_row_cached(&eng.db, cache, table, strings.text(&out))
   return conflicted
 }
 
 // Applies a device's push on home:
 // {"changes":[{"tbl","pk","seq","at","row","base","new"}],"events":[..]}.
-// Answers {"results":[{"tbl","pk","seq","row"}],"conflicts":n}, the rows as
-// home now has them, for the device to take.
-pub fn merge_push(eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr in region {
+// When want_results is true, answers {"results":[{"tbl","pk","seq","row"}],"conflicts":n}.
+fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool) PushOutcome!io.IoErr in region {
   doc := json.parse_borrowed(body) catch { fail .InvalidInput }
   changes := json.object_get(doc, "changes")
   events := json.object_get(doc, "events")
   label := device_name(eng, device)
   conflicts: i64 = 0
+  cache := SyncSchemaCache{}
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(&eng.db, "PRAGMA defer_foreign_keys = ON")
-  for i in 0..json.count(changes) {
-    if try merge_change(eng, label, json.at(changes, i)) { conflicts += 1 }
+  needs_reshape := false
+  touched_blobs := false
+  n_changes := json.count(changes)
+  for i in 0..n_changes {
+    ch := json.at(changes, i)
+    tbl := json.get<str>(ch, "tbl") catch ""
+    if tbl == "container_blocks" || tbl == "node_props" { needs_reshape = true }
+    if tbl == "attachments" { touched_blobs = true }
+    if try merge_change(eng, &cache, label, ch) { conflicts += 1 }
   }
   for i in 0..json.count(events) {
     ev := json.at(events, i)
@@ -676,34 +748,34 @@ pub fn merge_push(eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr in 
   try repair_foreign_keys(&eng.db)
   try orm.commit(&tx)
   eng.dirty_events = true
+  if touched_blobs { eng.blobs_dirty = true }
   // A computer on older code may have sent shapes this vault no longer
   // keeps (unify.dyn); only run shape sweeps when blocks or props changed.
-  needs_reshape := false
-  for i in 0..json.count(changes) {
-    ch := json.at(changes, i)
-    tbl := json.get<str>(ch, "tbl") catch ""
-    if tbl == "container_blocks" || tbl == "node_props" {
-      needs_reshape = true
-      break
-    }
-  }
   if needs_reshape {
     try reshape_after_push(eng)
   }
 
+  if !want_results {
+    return PushOutcome{ json: "", conflicts: conflicts }
+  }
+
   out := strings.make_builder(4096)
   strings.push(&out, "{\"results\":[")
-  for i in 0..json.count(changes) {
+  for i in 0..n_changes {
     ch := json.at(changes, i)
     table := json.get<str>(ch, "tbl") catch ""
     pk := json.encode(json.object_get(ch, "pk"))
-    row := row_json(&eng.db, table, pk)
+    row := row_json_cached(&eng.db, &cache, table, pk)
     if row.len == 0 { row = "null" }
     if i > 0 { strings.push(&out, ",") }
     strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"row\":{}}}", json.write_string(table), pk, json.get<i64>(ch, "seq") catch 0, row)
   }
   strings.push_format(&out, "],\"conflicts\":{}}}", conflicts)
   return PushOutcome{ json: strings.text(&out), conflicts: conflicts }
+}
+
+pub fn merge_push(eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr in region {
+  return try merge_push_opts(eng, device, body, true)
 }
 
 // --- Device: what to push, and taking home's rows ---
@@ -735,11 +807,12 @@ pub fn pending_count(eng: *const Engine) i64 in region {
 pub fn push_batch(eng: *const Engine, limit: i64) PushBatch!io.IoErr in region {
   me := sync_self(eng)
   rows := try orm.query_sql<LogRow>(&eng.db, "SELECT seq, tbl, pk, at FROM sync_log ORDER BY seq LIMIT {}", limit)
+  cache := SyncSchemaCache{}
   out := strings.make_builder(4096)
   strings.push(&out, "{\"changes\":[")
   for i in 0..rows.len {
     r := rows[i]
-    row := row_json(&eng.db, r.tbl, r.pk)
+    row := row_json_cached(&eng.db, &cache, r.tbl, r.pk)
     if row.len == 0 { row = "null" }
     bases := orm.query_sql<BaseRow>(&eng.db, "SELECT body IS NULL AS is_new, COALESCE(body, '') AS body FROM sync_base WHERE tbl = {} AND pk = {}", r.tbl, r.pk) catch []
     base: str = "null"
@@ -799,15 +872,20 @@ pub const PulledEvent: str = "sync.pulled"
 // waiting is left alone, since home merges it on the next push. When any
 // row ends up different, each workspace gets a PulledEvent.
 pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io.IoErr in region {
+  cache := SyncSchemaCache{}
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 1")
   _ = try orm.exec_sql(&eng.db, "PRAGMA defer_foreign_keys = ON")
   changed: i64 = 0
+  touched_blobs := false
   for i in 0..json.count(items) {
     item := json.at(items, i)
     table := json.get<str>(item, "tbl") catch ""
-    if !is_synced_table(table) { continue }
+    idx := synced_table_index(table)
+    if idx < 0 { continue }
+    u := #cast(usize, idx)
+    ensure_table_schema(&eng.db, &cache, u)
     pk := json.encode(json.object_get(item, "pk"))
     local := orm.query_sql<NumRow>(&eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
     if pushed {
@@ -816,14 +894,19 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
       _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
       _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
     } else if local.len > 0 { continue }
-    was := row_json(&eng.db, table, pk)
+    was := row_json_cached(&eng.db, &cache, table, pk)
     row := json.object_get(item, "row")
     if json.kind(row) == .Object {
-      try upsert_row(&eng.db, table, json.encode(row))
-    } else {
-      try delete_row(&eng.db, table, pk)
+      if was.len == 0 || !same_json_row(was, row, cache.cols[u]) {
+        try upsert_row_cached(&eng.db, &cache, table, json.encode(row))
+        changed += 1
+        if table == "attachments" { touched_blobs = true }
+      }
+    } else if was.len > 0 {
+      try delete_row_cached(&eng.db, &cache, table, pk)
+      changed += 1
+      if table == "attachments" { touched_blobs = true }
     }
-    if was != row_json(&eng.db, table, pk) { changed += 1 }
   }
   try repair_foreign_keys(&eng.db)
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
@@ -837,6 +920,7 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
     )
   }
   try orm.commit(&tx)
+  if touched_blobs { eng.blobs_dirty = true }
 }
 
 pub fn set_pulled_seq(eng: *Engine, seq: i64) !io.IoErr in region {
@@ -871,10 +955,14 @@ pub fn become_device(eng: *Engine, device: i64, remote: str, token: str, name: s
     access,
   )
   eng.device = device
+  eng.blobs_dirty = true
 }
 
 // Blob hashes the vault's attachments use that have no file here.
-pub fn missing_blobs(eng: *const Engine, limit: usize) []str in region {
+// Short-circuits in O(1) when a previous scan verified all blobs exist on disk
+// and no attachment/sync changes have occurred since.
+pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
+  if !eng.blobs_dirty { return [] }
   rows := orm.query_sql<TextRow>(&eng.db, "SELECT DISTINCT hash AS t FROM attachments ORDER BY hash") catch []
   out: [..]str
   for r in rows {
@@ -882,6 +970,9 @@ pub fn missing_blobs(eng: *const Engine, limit: usize) []str in region {
     if !is_valid_blob_hash(r.t) { continue }
     path := strings.format("{}/{}", blobs_dir(eng), r.t)
     if !fs.exists(path) { #push(&out, r.t) }
+  }
+  if out.len == 0 {
+    eng.blobs_dirty = false
   }
   return out[..]
 }

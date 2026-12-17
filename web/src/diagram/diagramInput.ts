@@ -64,6 +64,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     selectedNodeIds, setSelectedNodeIds, setSelectedEdgeId,
     editingNodeId, setEditingNodeId, setEditingEdgeId,
     connectDrag, setConnectDrag, marquee, setMarquee,
+    dragPreview, setDragPreview, resizePreview, setResizePreview,
     notePickerOpen, setNotePickerOpen, linkPromptOpen, setLinkPromptOpen,
     commitDoc, updateDocLive, pushUndo, screenToWorld, zoomByFactor, viewport, focusViewport,
   } = state;
@@ -261,19 +262,27 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
         if (!moved && Math.hypot(dx, dy) < 2) return;
         moved = true;
         const useSnap = snapToGrid() && !ev.altKey;
-        const nextNodes = doc().nodes.map((n) => {
-          const orig = origPositions.get(n.id);
-          if (!orig) return n;
-          return {
-            ...n,
-            x: snapVal(orig.x + dx, useSnap),
-            y: snapVal(orig.y + dy, useSnap),
-          };
-        });
-        updateDocLive({ nodes: nextNodes, edges: doc().edges });
+        const offsets = new Map<string, { dx: number; dy: number }>();
+        for (const [id, orig] of origPositions) {
+          offsets.set(id, {
+            dx: snapVal(orig.x + dx, useSnap) - orig.x,
+            dy: snapVal(orig.y + dy, useSnap) - orig.y,
+          });
+        }
+        setDragPreview({ offsets });
       },
       () => {
-        if (moved) pushUndo(beforeSnapshot);
+        const finalDrag = dragPreview();
+        setDragPreview(null);
+        if (moved && finalDrag) {
+          const nextNodes = doc().nodes.map((n) => {
+            const off = finalDrag.offsets.get(n.id);
+            if (!off || (off.dx === 0 && off.dy === 0)) return n;
+            return { ...n, x: n.x + off.dx, y: n.y + off.dy };
+          });
+          updateDocLive({ nodes: nextNodes, edges: doc().edges });
+          pushUndo(beforeSnapshot);
+        }
       },
     );
   }
@@ -314,15 +323,22 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
         }
 
         resized = true;
-        updateDocLive({
-          nodes: doc().nodes.map((n) =>
-            n.id === node.id ? { ...n, x: nx, y: ny, width: nw, height: nh } : n,
-          ),
-          edges: doc().edges,
-        });
+        setResizePreview({ nodeId: node.id, x: nx, y: ny, width: nw, height: nh });
       },
       () => {
-        if (resized) pushUndo(beforeSnapshot);
+        const finalResize = resizePreview();
+        setResizePreview(null);
+        if (resized && finalResize) {
+          updateDocLive({
+            nodes: doc().nodes.map((n) =>
+              n.id === finalResize.nodeId
+                ? { ...n, x: finalResize.x, y: finalResize.y, width: finalResize.width, height: finalResize.height }
+                : n,
+            ),
+            edges: doc().edges,
+          });
+          pushUndo(beforeSnapshot);
+        }
       },
     );
   }

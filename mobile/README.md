@@ -1,33 +1,29 @@
-# Trackr Mobile (Native iOS & Android via Capacitor)
+# Trackr Mobile (Native Expo / React Native)
 
-Packages Trackr's SolidJS web client (`../web/dist`) into a true native iOS & Android app shell with:
-- Native keyboard resizing (no iOS Safari floating URL pill or `visualViewport` gap)
-- Native status bar theme syncing via `web/src/app/nativeBridge.ts`
-- Native haptics on gestures and actions
-- Deep-link URL scheme (`trackr://daily`, `trackr://search`, `trackr://capture?title=...`)
-- Direct Tailscale HTTPS (`https://<host>.ts.net`) vault connections
+Native iOS and Android client for Trackr built with Expo SDK 58 and React Native.
 
-## Prerequisites
-- **iOS:** macOS with Xcode 15+ and CocoaPods (`brew install cocoapods`)
-- **Android:** Android Studio + Android SDK (works directly on Arch Linux!)
+## Features
+- **Multi-server & Multi-vault**: Connect to Tailscale HTTPS (`https://arch-desktop.tail341698.ts.net`) or LAN servers (`http://...:7331`) with automatic URL failover, username/password login (`POST /api/v1/auth/login`), bearer token auth, QR scanning, and 1-tap vault switching.
+- **Instant Offline Snapshots**: Vault snapshots and opened page bodies are cached on-device via `expo-file-system` so pages open immediately and remain readable offline.
+- **Native Markdown & Interactive Tasks**: Full native renderer supporting headings, callouts, fenced code blocks with copy, tables, images, tappable `[[wikilinks]]`, and interactive `- [ ]` / `- [x]` checkboxes that save directly.
+- **Native Markdown Editor**: Keyboard-avoiding editor with quick formatting bar (`Heading`, `Task`, `[[ ]]`, `Bold`, `Code`, `Photo` upload via `expo-image-picker`) and debounced autosave.
+- **Collections**: Mobile-native **List**, **Cards**, and **Board** (status tab) views with search, quick filter pills, inline checkbox/status updates, and model-aware Quick Capture.
+- **Spring Slide-out Drawer**: Vault & workspace switcher, Today's Daily Note shortcut, Favorites, virtualized collapsible page tree, Collections, Trash, and 6 themes (`Codex Minimal`, `Obsidian`, `Tokyo Night`, `Catppuccin`, `Nordic Frost`, `Daylight Paper`).
 
 ## Quick Start
 
 ```bash
-# 1. Build the Trackr web bundle and install Capacitor plugins
-just mobile-sync
-
-# 2. First time only: generate native Xcode / Android Studio projects
 cd mobile
-bun run add:ios       # macOS only
-bun run add:android   # Linux / macOS / Windows
-
-# 3. Open in Xcode or Android Studio to run on your phone / build APK / TestFlight
-bun run ios
-bun run android
+bun install
+bun start            # Start Expo dev server (scan QR in Expo Go)
+bun run android      # Launch on Android device / emulator
+bun run ios          # Launch on iOS simulator (macOS)
+bun run typecheck    # Verify TypeScript types
 ```
 
-## Connecting to Your Self-Hosted Server
-1. Open Trackr on your phone and tap the **Vault Switcher** (bottom-right) → **Add server**.
-2. Enter your Tailscale HTTPS address (e.g. `https://arch-desktop.tail341698.ts.net`).
-3. Sign in once — your token and offline vault cache persist across restarts.
+## EAS Builds (APK / App Store)
+
+```bash
+eas build --platform android --profile preview
+eas build --platform ios --profile preview
+```

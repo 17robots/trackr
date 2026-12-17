@@ -401,8 +401,12 @@ fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoEr
     try send_json(res, 400, "{\"error\":\"password must be at least 8 characters\"}")
     return
   }
+  pw_hash := core.hash_user_password(pw) catch {
+    try send_json(res, 500, "{\"error\":\"could not hash password\"}")
+    return
+  }
   sync.lock(&accounts_lock)
-  u := core.consume_password_reset(accounts_holder.acc, token, pw) catch {
+  u := core.consume_password_reset_with_hash(accounts_holder.acc, token, pw_hash) catch {
     sync.unlock(&accounts_lock)
     try send_json(res, 400, "{\"error\":\"that reset link is invalid or has expired\"}")
     return

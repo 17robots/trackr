@@ -212,20 +212,33 @@ pub fn close_relay_store(st: *RelayStore) {
   orm.close(&st.db)
 }
 
-pub fn relay_create_account(
+pub fn relay_valid_email_addr(raw_email: str) bool in region {
+  return relay_valid_email(strings.ascii_lower(strings.trim(raw_email)))
+}
+
+pub fn relay_hash_user_password(pw: str) str!io.IoErr in region {
+  if pw.len < 6 { fail .InvalidInput }
+  return try relay_hash_password(pw)
+}
+
+pub fn relay_verify_user_password(encoded: str, pw: str) bool {
+  if encoded.len == 0 { return false }
+  return relay_verify_password(encoded, pw)
+}
+
+pub fn relay_create_account_with_hash(
   st: *RelayStore,
   raw_email: str,
-  pw: str,
+  pw_hash: str,
   plan: str,
   limit_bytes: i64,
 ) RelayAccount!io.IoErr in region {
   email := strings.ascii_lower(strings.trim(raw_email))
-  if !relay_valid_email(email) || pw.len < 6 { fail .InvalidInput }
+  if !relay_valid_email(email) || pw_hash.len == 0 { fail .InvalidInput }
   use_plan := strings.trim(plan)
   if use_plan.len == 0 { use_plan = "free" }
   use_limit := limit_bytes
   if use_limit <= 0 { use_limit = DefaultRelayQuotaBytes }
-  pw_hash := try relay_hash_password(pw)
   now := now_iso()
   _ = orm.exec_sql(
     &st.db,
@@ -245,35 +258,74 @@ pub fn relay_create_account(
   return rows[0]
 }
 
-pub fn relay_authenticate(
-  st: *RelayStore,
-  raw_email: str,
-  pw: str,
-) RelaySessionResult!io.IoErr in region {
+pub fn relay_start_session(st: *RelayStore, account_id: i64) str!io.IoErr in region {
+  tok := try relay_random_token()
+  _ = try orm.exec_sql(
+    &st.db,
+    "INSERT INTO relay_sessions (token_hash, account_id, created_at) VALUES ({}, {}, {})",
+    relay_token_hash(tok),
+    account_id,
+    now_iso(),
+  )
+  return tok
+}
+
+pub fn relay_account_password_hash(st: *RelayStore, raw_email: str) str!io.IoErr in region {
   email := strings.ascii_lower(strings.trim(raw_email))
   hrows := orm.query_sql<RelayHashRow>(
     &st.db,
     "SELECT pw_hash FROM relay_accounts WHERE email = {} AND disabled = 0 LIMIT 1",
     email,
   ) catch []
-  if hrows.len == 0 || !relay_verify_password(hrows[0].pw_hash, pw) {
-    fail .PermissionDenied
-  }
+  if hrows.len == 0 { fail .PermissionDenied }
+  return hrows[0].pw_hash
+}
+
+pub fn relay_account_password_hash_by_id(st: *RelayStore, account_id: i64) str!io.IoErr in region {
+  hrows := orm.query_sql<RelayHashRow>(
+    &st.db,
+    "SELECT pw_hash FROM relay_accounts WHERE id = {} AND disabled = 0 LIMIT 1",
+    account_id,
+  ) catch []
+  if hrows.len == 0 { fail .PermissionDenied }
+  return hrows[0].pw_hash
+}
+
+pub fn relay_account_by_email(st: *RelayStore, raw_email: str) RelayAccount!io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(raw_email))
   arows := try orm.query_sql<RelayAccount>(
     &st.db,
-    "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts WHERE email = {} LIMIT 1",
+    "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts WHERE email = {} AND disabled = 0 LIMIT 1",
     email,
   )
   if arows.len == 0 { fail .PermissionDenied }
-  tok := try relay_random_token()
-  _ = try orm.exec_sql(
-    &st.db,
-    "INSERT INTO relay_sessions (token_hash, account_id, created_at) VALUES ({}, {}, {})",
-    relay_token_hash(tok),
-    arows[0].id,
-    now_iso(),
-  )
-  return RelaySessionResult{ token: tok, account: arows[0] }
+  return arows[0]
+}
+
+pub fn relay_create_account(
+  st: *RelayStore,
+  raw_email: str,
+  pw: str,
+  plan: str,
+  limit_bytes: i64,
+) RelayAccount!io.IoErr in region {
+  if !relay_valid_email_addr(raw_email) || pw.len < 6 { fail .InvalidInput }
+  pw_hash := try relay_hash_password(pw)
+  return try relay_create_account_with_hash(st, raw_email, pw_hash, plan, limit_bytes)
+}
+
+pub fn relay_authenticate(
+  st: *RelayStore,
+  raw_email: str,
+  pw: str,
+) RelaySessionResult!io.IoErr in region {
+  pw_hash := try relay_account_password_hash(st, raw_email)
+  if !relay_verify_password(pw_hash, pw) {
+    fail .PermissionDenied
+  }
+  acc := try relay_account_by_email(st, raw_email)
+  tok := try relay_start_session(st, acc.id)
+  return RelaySessionResult{ token: tok, account: acc }
 }
 
 pub fn relay_session_account(st: *RelayStore, token: str) RelayAccount!io.IoErr in region {
@@ -323,22 +375,12 @@ pub fn relay_account_bytes_used(st: *RelayStore, account_id: i64) i64 in region 
   return rows[0].v
 }
 
-pub fn relay_change_password(
+pub fn relay_set_password_hash(
   st: *RelayStore,
   account_id: i64,
-  current_pw: str,
-  new_pw: str,
+  next_hash: str,
 ) str!io.IoErr in region {
-  if new_pw.len < 6 { fail .InvalidInput }
-  hrows := orm.query_sql<RelayHashRow>(
-    &st.db,
-    "SELECT pw_hash FROM relay_accounts WHERE id = {} AND disabled = 0 LIMIT 1",
-    account_id,
-  ) catch []
-  if hrows.len == 0 || !relay_verify_password(hrows[0].pw_hash, current_pw) {
-    fail .PermissionDenied
-  }
-  next_hash := try relay_hash_password(new_pw)
+  if next_hash.len == 0 { fail .InvalidInput }
   tok := try relay_random_token()
   now := now_iso()
   tx := try orm.begin(&st.db)
@@ -354,6 +396,21 @@ pub fn relay_change_password(
   )
   try orm.commit(&tx)
   return tok
+}
+
+pub fn relay_change_password(
+  st: *RelayStore,
+  account_id: i64,
+  current_pw: str,
+  new_pw: str,
+) str!io.IoErr in region {
+  if new_pw.len < 6 { fail .InvalidInput }
+  cur_hash := try relay_account_password_hash_by_id(st, account_id)
+  if !relay_verify_password(cur_hash, current_pw) {
+    fail .PermissionDenied
+  }
+  next_hash := try relay_hash_password(new_pw)
+  return try relay_set_password_hash(st, account_id, next_hash)
 }
 
 pub fn relay_create_vault(

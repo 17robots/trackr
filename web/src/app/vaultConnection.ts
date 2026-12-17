@@ -206,8 +206,21 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     const ws = workspace();
     if (!ws) return;
     try {
-      const [nRes, bRes] = await Promise.all([client().listNodes(ws.id), client().listAllBlocks(ws.id)]);
-      setRawNodes((prev) => reconcileNodesById(prev, nRes.nodes));
+      const [nRes, bRes] = await Promise.all([
+        client().listNodes(ws.id, { includeBodies: "auto" }),
+        client().listAllBlocks(ws.id),
+      ]);
+      setRawNodes((prev) => {
+        const prevById = new Map(prev.map((n) => [n.id, n]));
+        const merged = nRes.nodes.map((n) => {
+          const old = prevById.get(n.id);
+          if (n.body_omitted && old && !old.body_omitted && old.updated_at === n.updated_at) {
+            return { ...n, body_md: old.body_md, body_omitted: false };
+          }
+          return n;
+        });
+        return reconcileNodesById(prev, merged);
+      });
       setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
     } catch {
       // The regular event sync catches up.
@@ -400,7 +413,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         const useBoot = !!boot && boot.workspace_id === ws.id;
         const [mRes, nRes] = useBoot
           ? [{ models: boot!.models ?? [] }, { nodes: boot!.nodes ?? [] }]
-          : await Promise.all([c.listModels(ws.id), c.listNodes(ws.id)]);
+          : await Promise.all([
+              c.listModels(ws.id),
+              c.listNodes(ws.id, { includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto" }),
+            ]);
         setModels(mRes.models);
         setRawNodes((prev) => (hydratedFromCache ? reconcileNodesById(prev, nRes.nodes) : nRes.nodes));
 

@@ -32,11 +32,13 @@ import {
   createEmptyLocalRelayState,
   exportFullStateBatchJson,
   hydrateNode,
+  hydrateNodes,
   listAttachmentsFromState,
   listBlocksFromState,
   listModelsFromState,
   listWorkspacesFromState,
   loadRelayProfiles,
+  putLocalRelayBlob,
   readLocalRelayState,
   recordPendingChange,
   removeRelayProfile,
@@ -53,15 +55,51 @@ import {
   type RawWorkspaceRow,
 } from "./relayLocalStore";
 
+const MAX_OBJECT_URLS = 100;
+
 export class RelayLocalClient extends TrackrClient {
   readonly vaultUid: string;
   protected statePromise: Promise<LocalRelayVaultState> | null = null;
   private syncInFlight: Promise<void> | null = null;
   private lastHeadPollMs = 0;
+  private objectUrls = new Map<string, string>();
 
   constructor(relayVaultUrl: string) {
     super(relayVaultUrl);
     this.vaultUid = vaultUidFromRelayUrl(relayVaultUrl);
+  }
+
+  private createTrackedObjectUrl(key: string, blob: Blob): string {
+    const existing = this.objectUrls.get(key);
+    if (existing) {
+      this.objectUrls.delete(key);
+      this.objectUrls.set(key, existing);
+      return existing;
+    }
+    const url = URL.createObjectURL(blob);
+    this.objectUrls.set(key, url);
+    while (this.objectUrls.size > MAX_OBJECT_URLS) {
+      const oldest = this.objectUrls.entries().next().value as [string, string] | undefined;
+      if (!oldest) break;
+      this.objectUrls.delete(oldest[0]);
+      try {
+        URL.revokeObjectURL(oldest[1]);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+    return url;
+  }
+
+  revokeObjectUrls(): void {
+    for (const url of this.objectUrls.values()) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+    this.objectUrls.clear();
   }
 
   protected async getState(): Promise<LocalRelayVaultState> {
@@ -110,10 +148,8 @@ export class RelayLocalClient extends TrackrClient {
 
   override async listNodes(wsId: number): Promise<{ nodes: TrackrNode[] }> {
     const state = await this.getState();
-    const nodes = Object.values(state.nodes)
-      .filter((n) => n.workspace_id === wsId)
-      .map((n) => hydrateNode(state, n))
-      .sort((a, b) => a.id - b.id);
+    const rawList = Object.values(state.nodes).filter((n) => n.workspace_id === wsId);
+    const nodes = hydrateNodes(state, rawList).sort((a, b) => a.id - b.id);
     return { nodes };
   }
 
@@ -435,14 +471,19 @@ export class RelayLocalClient extends TrackrClient {
   }
 
   override async searchNodes(wsId: number, q: string, limit = 50): Promise<{ nodes: TrackrNode[] }> {
-    const { nodes } = await this.listNodes(wsId);
+    const state = await this.getState();
     const needle = q.trim().toLowerCase();
-    if (!needle) return { nodes: nodes.slice(0, limit) };
-    return {
-      nodes: nodes
-        .filter((n) => n.title.toLowerCase().includes(needle) || n.body_md.toLowerCase().includes(needle))
-        .slice(0, limit),
-    };
+    const matchedRaw = Object.values(state.nodes)
+      .filter(
+        (n) =>
+          n.workspace_id === wsId &&
+          (!needle ||
+            n.title.toLowerCase().includes(needle) ||
+            n.body_md.toLowerCase().includes(needle)),
+      )
+      .sort((a, b) => a.id - b.id)
+      .slice(0, limit);
+    return { nodes: hydrateNodes(state, matchedRaw) };
   }
 
   override async listAllBlocks(wsId: number): Promise<{ blocks: PageBlock[] }> {
@@ -655,7 +696,7 @@ export class RelayLocalClient extends TrackrClient {
     const hash = await sha256Hex(bytes);
     const fname = filename || (file instanceof File && file.name ? file.name : "pasted-image.png");
     const mime = file.type || "application/octet-stream";
-    state.blobs[hash] = bytes;
+    await putLocalRelayBlob(this.vaultUid, hash, bytes);
     if (!state.pendingBlobHashes.includes(hash)) state.pendingBlobHashes.push(hash);
 
     const id = allocDeviceId(state);
@@ -672,7 +713,8 @@ export class RelayLocalClient extends TrackrClient {
     state.attachments[String(id)] = raw;
     recordPendingChange(state, "attachments", [id], raw as unknown as Record<string, unknown>, null, true);
     await this.persistAndSync(state);
-    return { attachment: { ...raw, url: URL.createObjectURL(new Blob([bytes], { type: mime })) } };
+    const url = this.createTrackedObjectUrl(`${hash}:${mime}`, new Blob([bytes], { type: mime }));
+    return { attachment: { ...raw, url } };
   }
 
   override async listAttachments(wsId: number, nodeId?: number | null): Promise<{ attachments: Attachment[] }> {
@@ -701,6 +743,7 @@ export class RelayLocalClient extends TrackrClient {
   }
 
   override async disconnectRelay(): Promise<RelaySyncStatus> {
+    this.revokeObjectUrls();
     removeRelayProfile(this.vaultUid);
     return {
       enabled: false,
