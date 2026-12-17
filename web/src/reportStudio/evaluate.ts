@@ -322,6 +322,16 @@ function resolveReportSourceRows(
   if (src.sortField?.trim()) {
     const sf = src.sortField.trim();
     const mult = src.sortDir === "desc" ? -1 : 1;
+    const clk = systemClock();
+    const momentForSort = (raw: string) => {
+      const span = parseDateRange(raw);
+      const text = span
+        ? span.startTime
+          ? `${span.start}T${span.startTime}`
+          : span.start
+        : raw;
+      return parseMoment(text, clk);
+    };
     rows = [...rows].sort((a, b) => {
       const av = String(readNodeField(a, sf, fieldCtx) ?? "").trim();
       const bv = String(readNodeField(b, sf, fieldCtx) ?? "").trim();
@@ -331,6 +341,13 @@ function resolveReportSourceRows(
       const an = toNumber(av);
       const bn = toNumber(bv);
       if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * mult;
+      const ma = momentForSort(av);
+      const mb = momentForSort(bv);
+      if (ma && mb) {
+        const cmp = ma.day !== mb.day ? ma.day - mb.day : ma.at - mb.at;
+        if (cmp !== 0) return cmp * mult;
+        return a.id - b.id;
+      }
       return av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" }) * mult;
     });
   }
@@ -375,7 +392,7 @@ export function discoverSourceFields(
   }
 
   const unfiltered = resolveReportSourceRows(
-    { ...src, dateField: undefined, filterField: undefined, filterScript: undefined },
+    { ...src, dateField: undefined, filterField: undefined, filterRules: undefined, filterScript: undefined },
     page,
     allNodes,
     allBlocks,
@@ -386,6 +403,70 @@ export function discoverSourceFields(
   }
   add("updated_at");
   return fields;
+}
+
+/**
+ * Returns the set of field names on `src` that hold dates (based on collection
+ * field definitions, model schemas, date-like names, or ISO date values).
+ */
+export function discoverSourceDateFields(
+  src: ReportDataSource,
+  page: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  formsByModel?: Record<string, ModelForm>,
+): Set<string> {
+  const out = new Set<string>(["updated_at", "created_at"]);
+  const colBlk =
+    src.collectionBlockId !== undefined
+      ? allBlocks.find((b) => b.id === src.collectionBlockId)
+      : src.collectionTag
+        ? allBlocks.find(
+            (b) =>
+              b.kind === "collection" &&
+              (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === src.collectionTag!.trim(),
+          )
+        : undefined;
+
+  if (colBlk) {
+    const cfg = parseFlatDcf(colBlk.config_dcf);
+    for (const f of parseCollectionFields(cfg)) {
+      if (f.type === "date") out.add(f.name.trim());
+    }
+    const mName = (cfg.model || "").trim();
+    if (mName && formsByModel?.[mName]) {
+      for (const f of formsByModel[mName].fields) {
+        if (f.widget === "date" || f.widget === "datetime") out.add(f.name.trim());
+      }
+    }
+  }
+
+  const unfiltered = resolveReportSourceRows(
+    { ...src, dateField: undefined, filterField: undefined, filterRules: undefined, filterScript: undefined },
+    page,
+    allNodes,
+    allBlocks,
+    {},
+  ).rows;
+  for (const n of unfiltered) {
+    for (const mName of n.models ?? []) {
+      const form = formsByModel?.[mName];
+      if (!form) continue;
+      for (const f of form.fields) {
+        if (f.widget === "date" || f.widget === "datetime") out.add(f.name.trim());
+      }
+    }
+    for (const [k, v] of Object.entries(n.props ?? {})) {
+      const clean = k.trim();
+      if (!clean || clean.startsWith("_")) continue;
+      if (/date|due|deadline|updated_at|created_at/i.test(clean)) {
+        out.add(clean);
+      } else if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}(?:$|[T\s]| -> )/.test(v.trim())) {
+        out.add(clean);
+      }
+    }
+  }
+  return out;
 }
 
 export function distinctValuesForSourceField(

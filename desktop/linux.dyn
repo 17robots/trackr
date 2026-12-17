@@ -28,6 +28,16 @@ extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
 extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
 extern fn object_ref "g_object_ref"(object: rawptr) rawptr
 extern fn object_unref "g_object_unref"(object: rawptr)
+extern fn g_free "g_free"(mem: rawptr)
+extern fn g_get_user_special_dir "g_get_user_special_dir"(directory: c.int) cstr
+extern fn signal_connect_data "g_signal_connect_data"(instance: rawptr, signal: cstr, handler: rawptr, data: rawptr, destroy_data: rawptr, flags: c.int) usize
+extern fn file_chooser_native_new "gtk_file_chooser_native_new"(title: cstr, parent: rawptr, action: c.int, accept_label: cstr, cancel_label: cstr) rawptr
+extern fn file_chooser_set_do_overwrite_confirmation "gtk_file_chooser_set_do_overwrite_confirmation"(chooser: rawptr, confirm: c.int)
+extern fn file_chooser_set_current_folder "gtk_file_chooser_set_current_folder"(chooser: rawptr, filename: cstr) c.int
+extern fn file_chooser_set_current_name "gtk_file_chooser_set_current_name"(chooser: rawptr, name: cstr)
+extern fn file_chooser_get_uri "gtk_file_chooser_get_uri"(chooser: rawptr) rawptr
+extern fn native_dialog_run "gtk_native_dialog_run"(dialog: rawptr) c.int
+extern fn show_uri_on_window "gtk_show_uri_on_window"(parent: rawptr, uri: cstr, timestamp: u32, err: rawptr) c.int
 struct GdkRGBA {
   red: f64,
   green: f64,
@@ -43,6 +53,66 @@ extern fn web_view_set_background_color "webkit_web_view_set_background_color"(v
 extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
 extern fn web_context_set_cache_model "webkit_web_context_set_cache_model"(ctx: rawptr, model: c.int)
 extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"(ctx: rawptr) rawptr
+extern fn download_set_destination "webkit_download_set_destination"(download: rawptr, destination: rawptr)
+extern fn download_set_allow_overwrite "webkit_download_set_allow_overwrite"(download: rawptr, allowed: c.int)
+extern fn download_cancel "webkit_download_cancel"(download: rawptr)
+extern fn navigation_action_get_request "webkit_navigation_action_get_request"(action: rawptr) rawptr
+extern fn uri_request_get_uri "webkit_uri_request_get_uri"(request: rawptr) cstr
+
+// GTK / GLib constants for native Save As dialog on WebKit downloads.
+const GtkFileChooserActionSave: c.int = 1
+const GtkResponseAccept: c.int = -3
+const GUserDirectoryDownload: c.int = 2
+
+fn on_decide_destination(download: rawptr, suggested_filename: cstr, user_data: rawptr) c.int {
+  chooser := file_chooser_native_new("Save File", user_data, GtkFileChooserActionSave, "_Save", "_Cancel")
+  if chooser == nil { return 0 }
+  defer object_unref(chooser)
+
+  file_chooser_set_do_overwrite_confirmation(chooser, 1)
+  dl_dir := g_get_user_special_dir(GUserDirectoryDownload)
+  if dl_dir != nil {
+    _ = file_chooser_set_current_folder(chooser, dl_dir)
+  }
+  if suggested_filename != nil {
+    file_chooser_set_current_name(chooser, suggested_filename)
+  } else {
+    file_chooser_set_current_name(chooser, "download")
+  }
+
+  resp := native_dialog_run(chooser)
+  if resp == GtkResponseAccept {
+    uri := file_chooser_get_uri(chooser)
+    if uri != nil {
+      download_set_allow_overwrite(download, 1)
+      download_set_destination(download, uri)
+      g_free(uri)
+      return 1
+    }
+  }
+  download_cancel(download)
+  return 1
+}
+
+fn on_download_started(ctx: rawptr, download: rawptr, user_data: rawptr) {
+  _ = ctx
+  if download == nil { return }
+  _ = signal_connect_data(download, "decide-destination", #cast(rawptr, on_decide_destination), user_data, nil, 0)
+}
+
+fn on_web_view_create(view: rawptr, action: rawptr, user_data: rawptr) rawptr {
+  _ = view
+  if action != nil {
+    req := navigation_action_get_request(action)
+    if req != nil {
+      uri := uri_request_get_uri(req)
+      if uri != nil {
+        _ = show_uri_on_window(user_data, uri, 0, nil)
+      }
+    }
+  }
+  return nil
+}
 extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() rawptr
 extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
 extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
@@ -119,6 +189,8 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   if ctx != nil {
     // 0 == WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER (avoids multi-tab browser RAM bloat)
     web_context_set_cache_model(ctx, 0)
+    // Native Save As dialog for report & file downloads instead of silent drops into ~/Downloads.
+    _ = signal_connect_data(ctx, "download-started", #cast(rawptr, on_download_started), window, nil, 0)
     cookie_path := platform_cookie_path(arena)
     if cookie_path.len > 0 {
       cm := web_context_get_cookie_manager(ctx)
@@ -129,6 +201,8 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
     }
   }
   view := web_view_new()
+  // Open target="_blank" links (such as report "Open" links) in the system handler.
+  _ = signal_connect_data(view, "create", #cast(rawptr, on_web_view_create), window, nil, 0)
   // Paint dark background immediately before HTML/CSS loads to eliminate startup white flash.
   bg := GdkRGBA{ red: 0.098, green: 0.098, blue: 0.098, alpha: 1.0 }
   web_view_set_background_color(view, &bg)

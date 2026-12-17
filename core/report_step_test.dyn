@@ -292,3 +292,28 @@ fn test_report_step_renders_with_bun() {
     testing.expect(strings.contains(run_emb.summary, "Hours since 2026-02-01") && strings.contains(run_emb.summary, "March task") && !strings.contains(run_emb.summary, "January task"), strings.format(arena, "embedded bundle reached the report: {}", run_emb.summary))
   }
 }
+
+fn test_render_saved_report_direct() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  dir := fresh_dir(arena, "direct_render")
+  defer { _ = fs.remove_tree_in(arena, dir) catch {} }
+  report_bun_path = write_fake_bun_printing(arena, dir, fake_pdf_output)
+  defer report_bun_path = ""
+  fx := report_fixture(arena, "{\"name\": \"Hours\", \"kind\": \"pdf\"}") catch {
+    testing.expect(false, "fixture failed")
+    return
+  }
+  defer close_engine(fx.eng)
+  lock := sync.mutex()
+  params := json.parse(arena, "{\"start\":\"2026-12-01\"}") catch &json.Nil
+  out := render_saved_report(arena, fx.eng, &lock, fx.ws, fx.report, params, "custom")
+  testing.expect(out.ok, strings.format(arena, "direct render ok: {}", out.error))
+  testing.expect(out.filename == "hours.pdf", "filename from renderer")
+  testing.expect(out.mime == "application/pdf", "pdf mime")
+  testing.expect(#cast(str, out.content) == "%PDF-1.4 test", "decoded pdf bytes")
+  testing.expect(out.item_count == 2, "item count propagated")
+
+  missing := render_saved_report(arena, fx.eng, &lock, fx.ws, 999999, &json.Nil, "")
+  testing.expect(!missing.ok && missing.error == "report not found", "missing report returns not found")
+}

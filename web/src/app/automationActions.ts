@@ -18,7 +18,7 @@ export interface AutomationActionsDeps {
   workspace: Accessor<Workspace | null>;
   allBlocks: Accessor<PageBlock[]>;
   setAllBlocks: Setter<PageBlock[]>;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, canUndo?: boolean, durationMs?: number) => void;
   setGlobalError: (msg: string) => void;
   markLocalMutation: () => void;
   /** Called after a run from this tab, so its changes show without waiting for the event sync. */
@@ -51,6 +51,9 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   const [secrets, setSecrets] = createSignal<SecretInfo[]>([]);
   /** The automation whose inputs are being asked for before a run. */
   const [runPrompt, setRunPrompt] = createSignal<Automation | null>(null);
+  let runPromptItemId: number | undefined;
+  /** Automations currently executing on the server, to block accidental double-clicks. */
+  const runningIds = new Set<number>();
   /** Runs this tab started: their result is shown directly, so polling skips them. */
   const ownRunIds = new Set<number>();
   let lastSeenRunId = -1;
@@ -130,10 +133,21 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   async function run(a: Automation, inputs: Record<string, string> = {}, itemId?: number): Promise<AutomationRun | null> {
     const ws = workspace();
     if (!ws) return null;
+    if (runningIds.has(a.id)) {
+      showToast(`“${a.name}” is already running…`);
+      return null;
+    }
+    const effectiveItemId = itemId ?? (runPrompt()?.id === a.id ? runPromptItemId : undefined);
+    if (runPrompt()?.id === a.id) runPromptItemId = undefined;
     const { [RUN_TOKEN_KEY]: typed, ...values } = inputs;
     const token = needsToken(a) ? typed || linkToken() : "";
+    const hasReportStep = a.steps.some((st) => st.kind === "generate_report");
+    runningIds.add(a.id);
+    if (hasReportStep) {
+      showToast(`Generating report for “${a.name}”…`, false, 30_000);
+    }
     try {
-      const result = await client().runAutomation(ws.id, a.id, { inputs: values, item_id: itemId, ...(token ? { token } : {}) });
+      const result = await client().runAutomation(ws.id, a.id, { inputs: values, item_id: effectiveItemId, ...(token ? { token } : {}) });
       ownRunIds.add(result.id);
       setRuns((prev) => [result, ...prev.filter((r) => r.id !== result.id)].slice(0, 200));
       const hasFiles = result.status === "ok" && result.steps.some((st) => Boolean(st.file));
@@ -145,6 +159,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
             noteMatch
               ? `Downloaded ${downloaded.join(", ")} (${noteMatch[0]})`
               : `Downloaded ${downloaded.join(", ")} · also in Automations → History`,
+            false,
+            4500,
           );
         }
       } else {
@@ -155,6 +171,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     } catch (e) {
       showToast(`“${a.name}” did not run: ${errorText(e)}`);
       return null;
+    } finally {
+      runningIds.delete(a.id);
     }
   }
 
@@ -169,8 +187,16 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       showToast(`“${a.name}” is paused`);
       return;
     }
-    if (needsInputs(a)) setRunPrompt(a);
-    else void run(a, {}, itemId);
+    if (runningIds.has(a.id)) {
+      showToast(`“${a.name}” is already running…`);
+      return;
+    }
+    if (needsInputs(a)) {
+      runPromptItemId = itemId;
+      setRunPrompt(a);
+    } else {
+      void run(a, {}, itemId);
+    }
   }
 
   async function refreshRuns() {

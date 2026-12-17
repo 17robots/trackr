@@ -704,6 +704,30 @@ export class TrackrClient {
     });
   }
 
+  /** Renders a saved report on the server (including headless-Chrome PDFs) and returns the raw file bytes. */
+  async renderReport(
+    wsId: number,
+    reportId: number,
+    body: { params?: Record<string, string>; filename?: string } = {},
+  ): Promise<{ bytes: Uint8Array; filename: string; mime: string; itemCount: number; note: string }> {
+    const auth = this.authOptions({ "Content-Type": "application/json" });
+    const res = await fetch(`${this.baseUrl}/api/v1/workspaces/${wsId}/reports/${reportId}/render`, {
+      method: "POST",
+      headers: auth.headers,
+      ...(auth.credentials ? { credentials: auth.credentials } : {}),
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throwHttpError(await res.text(), res.status);
+    }
+    const buf = await res.arrayBuffer();
+    const filename = res.headers.get("X-Trackr-Filename") || "report.pdf";
+    const mime = res.headers.get("Content-Type") || "application/octet-stream";
+    const itemCount = Number(res.headers.get("X-Trackr-Item-Count") || "0") || 0;
+    const note = res.headers.get("X-Trackr-Note") || "";
+    return { bytes: new Uint8Array(buf), filename, mime, itemCount, note };
+  }
+
   /** Newest first. With `sinceId`: only runs after that run id, oldest first (page until a short page). */
   listAutomationRuns(wsId: number, opts: { automationId?: number; sinceId?: number; limit?: number } = {}) {
     const q = new URLSearchParams();

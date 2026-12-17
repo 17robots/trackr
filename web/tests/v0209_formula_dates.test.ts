@@ -8,8 +8,10 @@ import {
 } from "../src/api";
 import {
   buildReportBlueprint,
+  discoverSourceDateFields,
   evaluateStudioSpec,
   normalizeReportSpecFilters,
+  renameSpecParamKey,
   type ReportDocSpec,
 } from "../src/reportStudio";
 
@@ -352,7 +354,84 @@ describe("v0.20.9 formula date math & multi-word field references", () => {
 
     const ts = buildReportBlueprint("timesheet", page, [], [page, ...rows]);
     expect(ts.spec.sources[0]?.dateField).toBeUndefined();
+    expect(ts.spec.sources[0]?.filterField).toBeUndefined();
     expect(ts.spec.sources[0]?.filterRules?.some((r) => r.op === "gte" && r.param === "start_date")).toBe(true);
     expect(ts.spec.sources[0]?.filterRules?.some((r) => r.op === "lte" && r.param === "end_date")).toBe(true);
+  });
+
+  it("renames param references in filterRules, detects model-typed date fields, and sorts dates chronologically", () => {
+    const page = mkNode({});
+    const rows: TrackrNode[] = [
+      { ...page, id: 21, parent_id: 1, title: "Afternoon", models: ["Shift"], props: { Started: "2026-12-05T14:00" } },
+      { ...page, id: 22, parent_id: 1, title: "All Day", models: ["Shift"], props: { Started: "2026-12-05" } },
+      { ...page, id: 23, parent_id: 1, title: "Morning", models: ["Shift"], props: { Started: "2026-12-05T08:30" } },
+      { ...page, id: 24, parent_id: 1, title: "Earlier Span", models: ["Shift"], props: { Started: "2026-12-02 -> 2026-12-06" } },
+    ];
+    const formsByModel = {
+      Shift: {
+        model: "Shift",
+        version: 1,
+        fields: [
+          {
+            name: "Started",
+            widget: "datetime" as const,
+            dcf_type: "string",
+            format: "date-time",
+            doc: "",
+            required: false,
+            default: "",
+            min: "",
+            max: "",
+            choices: [],
+          },
+        ],
+      },
+    };
+    const spec: ReportDocSpec = {
+      version: 2,
+      params: [{ id: "p1", key: "old_start", label: "Start", type: "date", defaultValue: "2026-12-01" }],
+      sources: [
+        {
+          id: "s1",
+          name: "shifts",
+          sortField: "Started",
+          sortDir: "asc",
+          filterRules: [{ id: "rf1", field: "Started", op: "gte", param: "old_start" }],
+        },
+      ],
+      blocks: [],
+      style: {
+        pageSize: "letter",
+        orientation: "portrait",
+        margins: "normal",
+        theme: "clean",
+        fontFamily: "sans",
+        fontSize: 10,
+        accentColor: "#2563eb",
+        currencySymbol: "$",
+        showPageNumbers: true,
+      },
+    };
+
+    // 1. Param key rename updates filterRules automatically
+    const renamed = renameSpecParamKey(
+      { ...spec, params: [{ ...spec.params[0], key: "from_date" }] },
+      "old_start",
+      "from_date",
+    );
+    expect(renamed.sources[0]?.filterRules?.[0]?.param).toBe("from_date");
+
+    // 2. Model-aware date field detection catches fields without "date" in their name
+    const dateFields = discoverSourceDateFields(renamed.sources[0], page, [page, ...rows], [], formsByModel);
+    expect(dateFields.has("Started")).toBe(true);
+
+    // 3. Chronological sorting orders ranges, all-day, morning, and afternoon accurately
+    const evalRes = evaluateStudioSpec(renamed, "Shifts", page, [page, ...rows], [], undefined, formsByModel);
+    expect(evalRes.sourcesById.s1.map((n) => n.title)).toEqual([
+      "Earlier Span",
+      "All Day",
+      "Morning",
+      "Afternoon",
+    ]);
   });
 });

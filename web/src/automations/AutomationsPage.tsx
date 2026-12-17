@@ -321,9 +321,25 @@ function RunHistory(props: {
                           </Show>
                           <Show when={st.file}>
                             {(f) => (
-                              <a class="ghost-tool run-log-file" href={props.fileUrl(f().url)} download={f().filename}>
-                                ↓ Download
-                              </a>
+                              <span class="row" style="gap: 4px; margin-left: auto">
+                                <a
+                                  class="ghost-tool run-log-file"
+                                  href={props.fileUrl(f().url)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Open ${f().filename}`}
+                                >
+                                  ↗ Open
+                                </a>
+                                <a
+                                  class="ghost-tool run-log-file"
+                                  href={props.fileUrl(f().url)}
+                                  download={f().filename}
+                                  title={`Download ${f().filename}`}
+                                >
+                                  ↓ Download
+                                </a>
+                              </span>
                             )}
                           </Show>
                         </div>

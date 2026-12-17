@@ -302,3 +302,41 @@ export function normalizeReportSpecFilters(spec: ReportDocSpec): ReportDocSpec {
   });
   return changed ? { ...spec, sources } : spec;
 }
+
+/**
+ * Updates parameter key references across data sources (filterRules and legacy
+ * fields) when a parameter is renamed in Report Studio.
+ */
+export function renameSpecParamKey(
+  spec: ReportDocSpec,
+  oldKey: string,
+  newKey: string,
+): ReportDocSpec {
+  if (!oldKey || oldKey === newKey) return spec;
+  let changed = false;
+  const sources = spec.sources.map((src) => {
+    let srcChanged = false;
+    const next: ReportDataSource = { ...src };
+    if (next.startDateParam === oldKey) {
+      next.startDateParam = newKey || undefined;
+      srcChanged = true;
+    }
+    if (next.endDateParam === oldKey) {
+      next.endDateParam = newKey || undefined;
+      srcChanged = true;
+    }
+    if (next.filterParam === oldKey) {
+      next.filterParam = newKey || undefined;
+      srcChanged = true;
+    }
+    if (Array.isArray(next.filterRules) && next.filterRules.some((r) => r.param === oldKey)) {
+      next.filterRules = next.filterRules.map((r) =>
+        r.param === oldKey ? { ...r, param: newKey || undefined } : r,
+      );
+      srcChanged = true;
+    }
+    if (srcChanged) changed = true;
+    return srcChanged ? next : src;
+  });
+  return changed ? { ...spec, sources } : spec;
+}

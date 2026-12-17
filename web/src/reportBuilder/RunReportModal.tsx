@@ -102,11 +102,13 @@ export function RunReportModal(props: {
   formsByModel?: Record<string, ModelForm>;
   onClose: () => void;
   onEditInStudio?: () => void;
+  onDownloadPdf?: (params: ReportRuntimeParams) => Promise<void>;
   onNotify?: (msg: string) => void;
 }) {
   const [params, setParams] = createSignal<ReportRuntimeParams>(
     resolveDefaultRuntimeParams(props.output.docSpec),
   );
+  const [downloadingPdf, setDownloadingPdf] = createSignal(false);
   const { copied, copy } = createCopyFlash();
 
   const rendered = createMemo(() =>
@@ -153,25 +155,62 @@ export function RunReportModal(props: {
             <button type="button" class="btn compact" onClick={() => void copy(rendered().content)}>
               {copied() ? "✓ Copied" : "Copy"}
             </button>
-            <button
-              type="button"
-              class="btn compact primary"
-              onClick={() => {
-                const res = executeDocumentReport(
-                  props.output,
-                  props.container,
-                  props.allNodes,
-                  props.allBlocks,
-                  params(),
-                  props.formsByModel,
-                );
-                props.onNotify?.(res.detail);
-              }}
+            <Show
+              when={props.output.kind === "pdf" && props.onDownloadPdf}
+              fallback={
+                <button
+                  type="button"
+                  class="btn compact primary"
+                  onClick={() => {
+                    const res = executeDocumentReport(
+                      props.output,
+                      props.container,
+                      props.allNodes,
+                      props.allBlocks,
+                      params(),
+                      props.formsByModel,
+                    );
+                    props.onNotify?.(res.detail);
+                  }}
+                >
+                  {props.output.kind === "pdf"
+                    ? "↓ Print / Save as PDF"
+                    : `↓ Download ${rendered().filename}`}
+                </button>
+              }
             >
-              {props.output.kind === "pdf"
-                ? "↓ Print / Save as PDF"
-                : `↓ Download ${rendered().filename}`}
-            </button>
+              <>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    const res = executeDocumentReport(
+                      props.output,
+                      props.container,
+                      props.allNodes,
+                      props.allBlocks,
+                      params(),
+                      props.formsByModel,
+                    );
+                    props.onNotify?.(res.detail);
+                  }}
+                >
+                  Print
+                </button>
+                <button
+                  type="button"
+                  class="btn compact primary"
+                  disabled={downloadingPdf()}
+                  onClick={() => {
+                    if (downloadingPdf() || !props.onDownloadPdf) return;
+                    setDownloadingPdf(true);
+                    void props.onDownloadPdf(params()).finally(() => setDownloadingPdf(false));
+                  }}
+                >
+                  {downloadingPdf() ? "Rendering PDF…" : "↓ Download PDF"}
+                </button>
+              </>
+            </Show>
             <button type="button" class="icon-btn" onClick={props.onClose}>
               ×
             </button>

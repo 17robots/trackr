@@ -2,6 +2,7 @@
 import { createSignal, For, Show } from "solid-js";
 import { formatFieldRef } from "../formulas";
 import {
+  discoverSourceDateFields,
   discoverSourceFields,
   makeStudioId,
   type ReportParamType,
@@ -39,6 +40,16 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
               modal.allBlocks,
               modal.formsByModel,
             );
+          const dateFields = () =>
+            discoverSourceDateFields(
+              src(),
+              modal.container,
+              modal.allNodes,
+              modal.allBlocks,
+              modal.formsByModel,
+            );
+          const isDateField = (field: string) =>
+            dateFields().has(field) || /date|due|deadline|updated_at|created_at/i.test(field);
           const matchCount = () => (evaluated().sourcesById[src().id] ?? []).length;
           const rules = () => src().filterRules ?? [];
           const showScript = () => scriptOpen() || Boolean(src().filterScript?.trim());
@@ -48,7 +59,7 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
           const pickParamForRule = (rule: ReportSourceFilterRule): string | undefined => {
             const params = spec().params.filter((p) => p.key.trim());
             if (params.length === 0) return undefined;
-            if (/date|due|deadline|updated_at|created_at/i.test(rule.field)) {
+            if (isDateField(rule.field)) {
               const dateParams = params.filter((p) => p.type === "date");
               if (dateParams.length > 0) {
                 if (rule.op === "lt" || rule.op === "lte") {
@@ -273,7 +284,7 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                                       style="flex: 1; min-width: 0"
                                       value={rule().value ?? ""}
                                       placeholder={
-                                        /date|due|deadline|updated_at|created_at/i.test(rule().field)
+                                        isDateField(rule().field)
                                           ? "YYYY-MM-DD or today"
                                           : "Value (e.g. PTO)..."
                                       }
@@ -281,7 +292,7 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                                         patchRule(rule().id, { value: e.currentTarget.value })
                                       }
                                     />
-                                    <Show when={/date|due|deadline|updated_at|created_at/i.test(rule().field)}>
+                                    <Show when={isDateField(rule().field)}>
                                       <input
                                         type="date"
                                         class="input compact filter-date-pick"

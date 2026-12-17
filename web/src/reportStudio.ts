@@ -4,6 +4,7 @@ export {
   firstUnusedName,
   makeStudioId,
   normalizeReportSpecFilters,
+  renameSpecParamKey,
   resolveDefaultRuntimeParams,
   type ReportCalcRow,
   type ReportDataSource,
@@ -22,6 +23,7 @@ export {
   type ReportValueFormat,
 } from "./reportStudio/spec";
 export {
+  discoverSourceDateFields,
   discoverSourceFields,
   distinctValuesForSourceField,
   evalReportExpr,

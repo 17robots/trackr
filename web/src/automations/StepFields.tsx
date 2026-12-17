@@ -3,12 +3,14 @@ import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
 import type { MatchPreview } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "../pageView";
+import type { ReportParamDef } from "../reportStudio";
 import { PairsEditor, SearchSelect, Select, TextField, type PickOption } from "./fields";
 import type { EditStep } from "./editorState";
 
 export function StepFields(props: {
   step: EditStep;
   itemScoped: boolean;
+  asksInputs?: boolean;
   /** create_item: earlier steps that create a page. */
   stepPages: PickOption[];
   containers: PickOption[];
@@ -21,6 +23,7 @@ export function StepFields(props: {
   preview: (spec: Record<string, unknown>) => Promise<MatchPreview>;
   set: (fn: (s: EditStep) => void) => void;
   applyPreset: (p: Partial<AutomationStep>) => void;
+  onSyncReportInputs?: (params: readonly ReportParamDef[]) => void;
 }) {
   const st = () => props.step;
   const report = () => props.reports.find((r) => r.id === st().reportId);
@@ -336,6 +339,22 @@ export function StepFields(props: {
                 </div>
               )}
             </For>
+            <Show
+              when={
+                props.asksInputs &&
+                props.onSyncReportInputs &&
+                paramRows().some((r) => !r.removed && !r.template.trim())
+              }
+            >
+              <button
+                type="button"
+                class="ghost-tool"
+                style="align-self: flex-start; margin-top: 4px"
+                onClick={() => props.onSyncReportInputs?.(report()?.params ?? [])}
+              >
+                + Ask for these when run
+              </button>
+            </Show>
           </div>
         </Show>
         <div class="field-grid">

@@ -166,6 +166,61 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
   try respond_run(res, arena, app, ws_id, def, trigger, item_id, json.object_get(body, "inputs"))
 }
 
+// POST /workspaces/:ws/reports/:id/render  {"params": {...}, "filename": "..."}
+// Renders a saved report (including headless-Chrome PDFs) and streams the file back directly.
+fn handle_render_report(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  ws_id := parse_id_param(req, "ws") catch {
+    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
+    return
+  }
+  report_id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, encode_error(arena, "invalid report id"))
+    return
+  }
+  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  params := json.object_get(body, "params")
+  if !json.is_object(params) { params = &json.Nil }
+  filename := strings.trim(json.get<str>(body, "filename") catch "")
+  out := core.render_saved_report(arena, app.engine, &app.lock, ws_id, report_id, params, filename)
+  if !out.ok {
+    status: u16 = 500
+    if out.error == "report not found" { status = 404 }
+    try send_json(res, status, encode_error(arena, out.error))
+    return
+  }
+  if out.content.len == 0 {
+    try send_json(res, 500, encode_error(arena, "the report rendered an empty file"))
+    return
+  }
+  clean_name := core.sanitize_blob_filename(arena, out.filename)
+  disp := strings.format(arena, "attachment; filename=\"{}\"", clean_name)
+  count_str := strings.format(arena, "{}", out.item_count)
+  headers: [12]http.Header
+  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+  headers[1] = http.Header{ name: "Content-Disposition", value: disp }
+  headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
+  headers[3] = http.Header{ name: "X-Trackr-Filename", value: clean_name }
+  headers[4] = http.Header{ name: "X-Trackr-Item-Count", value: count_str }
+  headers[5] = http.Header{ name: "Access-Control-Expose-Headers", value: "Content-Disposition, X-Trackr-Filename, X-Trackr-Item-Count, X-Trackr-Note" }
+  n: usize = 6
+  if out.note.len > 0 {
+    clean_note := strings.make_builder(arena, out.note.len)
+    for ch in out.note {
+      if ch != '\r' && ch != '\n' { strings.push_byte(&clean_note, ch) }
+    }
+    headers[n] = http.Header{ name: "X-Trackr-Note", value: strings.text(&clean_note) }
+    n += 1
+  }
+  n = add_cors_headers(headers[..], n)
+  try http.respond(res, out.content, http.ResponseOptions{
+    status: 200,
+    content_type: out.mime,
+    headers: headers[..n],
+  })
+}
+
 // POST /workspaces/:ws/hooks/:id  — for outside callers. Only automations with
 // a webhook or form trigger accept it. The JSON body (or its "inputs" member)
 // becomes {{input.*}}. When the trigger names a secret, the caller must send

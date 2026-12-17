@@ -45,7 +45,7 @@ export function createFeedback(deps: FeedbackDeps) {
     });
   }
 
-  function showToast(msg: string, canUndo?: boolean) {
+  function showToast(msg: string, canUndo?: boolean, durationMs?: number) {
     const offerUndo =
       canUndo ?? (/⌘Z|undo/i.test(msg) && !/^Undid:/i.test(msg) && undoStack().length > 0);
     setToastMsg(msg);
@@ -56,7 +56,7 @@ export function createFeedback(deps: FeedbackDeps) {
         setToastMsg("");
         setToastCanUndo(false);
       },
-      offerUndo ? 4200 : 2400,
+      durationMs ?? (offerUndo ? 4200 : 2400),
     );
   }
 

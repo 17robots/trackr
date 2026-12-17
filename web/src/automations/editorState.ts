@@ -11,6 +11,7 @@ import {
   type ReportChoice,
 } from "./model";
 import { parseCsvStrings } from "../api";
+import type { ReportParamDef } from "../reportStudio";
 
 // The automation editor edits a flat, form-friendly copy of a draft; these convert both ways.
 
@@ -253,4 +254,53 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
     }
   }
   return null;
+}
+
+/**
+ * Adds automation inputs for any unwired report parameters on `st.steps[stepIndex]`
+ * and binds those report params to `{{input.<id>}}`. Returns how many params were wired.
+ */
+export function syncReportParamsToInputs(
+  st: EditorState,
+  stepIndex: number,
+  reportParams: readonly ReportParamDef[],
+): { wired: number; added: number } {
+  const step = st.steps[stepIndex];
+  if (!step || step.kind !== "generate_report") return { wired: 0, added: 0 };
+  const nextParams: Record<string, string> = { ...(step.params ?? {}) };
+  let wired = 0;
+  let added = 0;
+  for (const p of reportParams) {
+    const key = p.key.trim();
+    if (!key) continue;
+    if ((nextParams[key] ?? "").trim()) continue;
+    const inputId = key.replace(/[^A-Za-z0-9_]/g, "_") || slug(p.label || key);
+    const existing = st.inputs.find((inp) => inp.id === inputId);
+    if (!existing) {
+      const staticChoices = (p.choices ?? "").trim();
+      const inputType: InputType =
+        p.type === "date"
+          ? "date"
+          : p.type === "number"
+            ? "number"
+            : p.type === "select" && staticChoices
+              ? "select"
+              : "text";
+      st.inputs.push({
+        uid: uid(),
+        id: inputId,
+        idTouched: true,
+        label: p.label || key,
+        type: inputType,
+        choicesText: inputType === "select" ? staticChoices : "",
+        required: false,
+        default: p.defaultValue ?? "",
+      });
+      added += 1;
+    }
+    nextParams[key] = `{{input.${inputId}}}`;
+    wired += 1;
+  }
+  if (wired > 0) step.params = nextParams;
+  return { wired, added };
 }

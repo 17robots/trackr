@@ -1499,6 +1499,7 @@ export function App() {
           <AutomationFormView
             automation={automations().find((a) => a.id === intakeFormId()) ?? null}
             workspaceName={workspace()?.name ?? "Trackr"}
+            fileUrl={(url) => resolveBlobUrl(activeUrl(), url)}
             onSubmit={(auto, inputs) => autoActions.run(auto, inputs)}
             onBackToWorkspace={closeIntakeForm}
           />

@@ -23,7 +23,7 @@ import {
 } from "./model";
 import { writeClipboardText } from "../clipboardText";
 import { Select, TextField, type PickOption } from "./fields";
-import { fromEditorState, fromEditStep, slug, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
+import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
 import { StepFields } from "./StepFields";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
 import type { MatchPreview } from "../api";
@@ -482,6 +482,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                 <StepFields
                   step={step}
                   itemScoped={itemScoped()}
+                  asksInputs={asksInputs()}
                   stepPages={stepPages(i())}
                   collectionBlocks={props.collectionBlocks}
                   fields={props.fields}
@@ -493,6 +494,15 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   pages={props.pages}
                   set={(fn) => setStep(i(), fn)}
                   applyPreset={(p) => applyPreset(i(), p)}
+                  onSyncReportInputs={(reportParams) => {
+                    let wired = 0;
+                    setS((st) => {
+                      wired = syncReportParamsToInputs(st, i(), reportParams).wired;
+                    });
+                    if (wired > 0) {
+                      props.onNotify(`Wired ${wired} report ${wired === 1 ? "param" : "params"} to "Ask for" fields`);
+                    }
+                  }}
                 />
               </div>
             )}

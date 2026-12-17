@@ -5,6 +5,7 @@
 // server when the vault opens (core/automation_v1.dyn).
 
 import { encodeFlatDcf, parseFlatDcf, type BaseFilterOp, type PageBlock } from "../api";
+import { monthStartIso, todayIso } from "../dates";
 import type { PageView } from "../pageView";
 import type { ReportKind } from "../reports";
 import type { ReportParamDef } from "../reportStudio";
@@ -459,6 +460,21 @@ export const RUN_TOKEN_KEY = "__trackr_token";
 
 /** Optional filename typed in the run prompt when a generate_report step has no preset filename. */
 export const RUN_FILENAME_KEY = "__trackr_filename";
+
+/** Initial form values for an automation's inputs, resolving `{{today}}` and `{{month_start}}`. */
+export function inputDefaults(a: Pick<Automation, "inputs">): Record<string, string> {
+  const today = todayIso();
+  const monthStart = monthStartIso();
+  const out: Record<string, string> = {};
+  for (const inp of a.inputs) {
+    let raw = inp.default ?? (inp.type === "select" ? (inp.choices?.[0] ?? "") : "");
+    raw = raw
+      .replace(/\{\{\s*today\s*\}\}/gi, today)
+      .replace(/\{\{\s*month_start\s*\}\}/gi, monthStart);
+    out[inp.id] = raw;
+  }
+  return out;
+}
 
 /**
  * Options whose label contains every word of the query (any order, any case), best first:

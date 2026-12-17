@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PageBlock, FormField, Model, TrackrNode } from "../src/api";
-import { needsInputs, needsReportFilename, reportStepIssues, reportParamRows, type Automation, type AutomationStep } from "../src/automations/model";
+import { blankAutomation, inputDefaults, needsInputs, needsReportFilename, reportStepIssues, reportParamRows, type Automation, type AutomationStep } from "../src/automations/model";
+import { syncReportParamsToInputs, toEditorState, toEditStep } from "../src/automations/editorState";
+import { monthStartIso, todayIso } from "../src/dates";
 import type { ReportDocSpec } from "../src/reportStudio";
 import { encodeReportConfig, type ReportKind } from "../src/reports";
 import { findChrome } from "../scripts/render-report";
@@ -220,5 +222,36 @@ describe("[R] report rendering for automations", () => {
     };
     expect(needsReportFilename(scheduled)).toBe(false);
     expect(needsInputs(scheduled)).toBe(false);
+  });
+
+  test("syncReportParamsToInputs wires unwired report params and inputDefaults resolves date tokens", () => {
+    const state = toEditorState(blankAutomation());
+    state.steps = [toEditStep({ kind: "generate_report", reportId: 50, params: { fixed: "2026-01-01" }, saveTo: "download" })];
+    const res = syncReportParamsToInputs(state, 0, [
+      { id: "p1", key: "fixed", label: "Fixed", type: "date", defaultValue: "{{month_start}}" },
+      { id: "p2", key: "start_date", label: "Start Date", type: "date", defaultValue: "{{month_start}}" },
+      { id: "p3", key: "end_date", label: "End Date", type: "date", defaultValue: "{{today}}" },
+      { id: "p4", key: "tier", label: "Tier", type: "select", choices: "Pro, Enterprise" },
+    ]);
+    expect(res).toEqual({ wired: 3, added: 3 });
+    expect(state.steps[0]?.params).toEqual({
+      fixed: "2026-01-01",
+      start_date: "{{input.start_date}}",
+      end_date: "{{input.end_date}}",
+      tier: "{{input.tier}}",
+    });
+    expect(state.inputs.map((i) => `${i.id}:${i.type}:${i.choicesText}`)).toEqual([
+      "start_date:date:",
+      "end_date:date:",
+      "tier:select:Pro, Enterprise",
+    ]);
+
+    const defaults = inputDefaults({
+      inputs: [
+        { id: "start_date", label: "Start", type: "date", default: "{{month_start}}" },
+        { id: "end_date", label: "End", type: "date", default: "{{today}}" },
+      ],
+    });
+    expect(defaults).toEqual({ start_date: monthStartIso(), end_date: todayIso() });
   });
 });

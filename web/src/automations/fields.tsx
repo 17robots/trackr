@@ -1,18 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { matchPickOptions, type Automation, type AutomationInput } from "./model";
+import { inputDefaults, matchPickOptions, type Automation, type AutomationInput } from "./model";
 import type { Pair } from "./editorState";
 
 // Form controls shared by the automation editor, run prompt, form view and list.
 
+export { inputDefaults };
+
 export interface PickOption {
   value: string;
   label: string;
-}
-
-export function inputDefaults(a: Automation): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const inp of a.inputs) out[inp.id] = inp.default ?? (inp.type === "select" ? (inp.choices?.[0] ?? "") : "");
-  return out;
 }
 
 export function missingRequired(a: Automation, vals: Record<string, string>): string | null {

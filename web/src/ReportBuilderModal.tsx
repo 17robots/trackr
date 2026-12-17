@@ -9,11 +9,13 @@ import {
 import { executeDocumentReport, renderReportDocument } from "./reportRunner";
 import {
   buildReportBlueprint,
+  discoverSourceDateFields,
   discoverSourceFields,
   evaluateStudioSpec,
   firstUnusedName,
   makeStudioId,
   normalizeReportSpecFilters,
+  renameSpecParamKey,
   REPORT_FORMATS,
   resolveDefaultRuntimeParams,
   type ReportBlueprintId,
@@ -252,10 +254,16 @@ export function ReportStudioModal(props: StudioModalProps) {
 
   function patchParam(paramId: string, patch: Partial<ReportParamDef>) {
     const oldParam = spec().params.find((p) => p.id === paramId);
-    updateSpec((prev) => ({
-      ...prev,
-      params: prev.params.map((p) => (p.id === paramId ? { ...p, ...patch } : p)),
-    }));
+    updateSpec((prev) => {
+      const withParams = {
+        ...prev,
+        params: prev.params.map((p) => (p.id === paramId ? { ...p, ...patch } : p)),
+      };
+      if (oldParam && patch.key !== undefined && patch.key !== oldParam.key) {
+        return renameSpecParamKey(withParams, oldParam.key, patch.key);
+      }
+      return withParams;
+    });
     if (oldParam && patch.key !== undefined && patch.key !== oldParam.key) {
       const oldKey = oldParam.key;
       const newKey = patch.key;
@@ -535,9 +543,17 @@ export function ReportStudioModal(props: StudioModalProps) {
                   dateParams.find((p) => p.key !== startP.key);
                 for (const s of spec().sources) {
                   if (s.dateField?.trim()) continue;
+                  const dateFlds = discoverSourceDateFields(
+                    s,
+                    props.container,
+                    props.allNodes,
+                    props.allBlocks,
+                    props.formsByModel,
+                  );
                   const usedInRules = (s.filterRules ?? []).some(
                     (r) =>
                       (r.param && (r.param === startP.key || (endP && r.param === endP.key))) ||
+                      dateFlds.has(r.field) ||
                       /date|due/i.test(r.field),
                   );
                   const script = s.filterScript ?? "";
@@ -552,7 +568,10 @@ export function ReportStudioModal(props: StudioModalProps) {
                     props.allBlocks,
                     props.formsByModel,
                   );
-                  const candidate = flds.find((f) => /^date$/i.test(f)) ?? flds.find((f) => /date|due/i.test(f));
+                  const candidate =
+                    flds.find((f) => /^date$/i.test(f)) ??
+                    flds.find((f) => dateFlds.has(f) && f !== "updated_at" && f !== "created_at") ??
+                    flds.find((f) => /date|due/i.test(f));
                   if (candidate) {
                     return {
                       source: s,

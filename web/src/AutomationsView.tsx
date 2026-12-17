@@ -122,6 +122,7 @@ export function RunAutomationModal(props: {
 export function AutomationFormView(props: {
   automation: Automation | null;
   workspaceName: string;
+  fileUrl?: (url: string) => string;
   onSubmit: (a: Automation, inputs: Record<string, string>) => Promise<AutomationRun | null>;
   onBackToWorkspace: () => void;
 }) {
@@ -207,6 +208,31 @@ export function AutomationFormView(props: {
                   <div class={result()!.status === "ok" ? "npill npill-green" : "npill npill-red"}>{result()!.status === "ok" ? "✓ Sent" : "✕ Failed"}</div>
                   <h2>{a().name}</h2>
                   <p class="muted">{result()!.summary}</p>
+                  <Show when={result()!.steps.some((st) => Boolean(st.file))}>
+                    <div class="row" style="gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 6px">
+                      <For each={result()!.steps.filter((st) => Boolean(st.file))}>
+                        {(st) => {
+                          const href = () =>
+                            props.fileUrl ? props.fileUrl(st.file!.url) : st.file!.url;
+                          return (
+                            <>
+                              <a class="btn compact primary" href={href()} download={st.file!.filename}>
+                                ↓ Download {st.file!.filename}
+                              </a>
+                              <a
+                                class="btn compact"
+                                href={href()}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                ↗ Open
+                              </a>
+                            </>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
                   <div class="row" style="gap: 10px; margin-top: 8px">
                     <button type="button" class="btn primary" onClick={reset}>
                       Send another

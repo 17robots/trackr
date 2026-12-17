@@ -329,6 +329,30 @@ pub fn run_report_renderer(arena: *mem.Arena, input: str) RenderedReport {
   }
 }
 
+// Renders a saved report block directly (for preview downloads without running
+// an automation). Holds `lock` only while snapshotting workspace rows/blocks.
+pub fn render_saved_report(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) RenderedReport {
+  if report_id <= 0 { return render_failed("report not found") }
+  scratch := mem.arena_alloc(0)
+  defer mem.arena_release(scratch)
+
+  sync.lock(lock)
+  blk := get_block(scratch, eng, workspace_id, report_id) catch { break ContainerBlock{} }
+  input: str = ""
+  if blk.id > 0 && is_report_block(blk) {
+    input = report_input_json(scratch, eng, workspace_id, report_id, params, filename) catch ""
+  }
+  sync.unlock(lock)
+
+  if blk.id <= 0 || !is_report_block(blk) {
+    return render_failed("report not found")
+  }
+  if input.len == 0 {
+    return render_failed("could not read the workspace to render the report")
+  }
+  return run_report_renderer(arena, input)
+}
+
 // Text a later step may insert: Markdown, CSV and JSON, cut at a UTF-8
 // boundary when longer than ReportTextLimit.
 fn report_text(arena: *mem.Arena, mime: str, content: []const u8) str {

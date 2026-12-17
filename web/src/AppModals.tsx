@@ -170,7 +170,7 @@ export interface AppModalsCtx {
   automationPreview: (spec: Record<string, unknown>) => Promise<MatchPreview>;
   setAutoModal: Setter<AutoModalState | null>;
   rootPages: Accessor<TrackrNode[]>;
-  showToast: (msg: string, canUndo?: boolean) => void;
+  showToast: (msg: string, canUndo?: boolean, durationMs?: number) => void;
   runAutoPrompt: Accessor<Automation | null>;
   setRunAutoPrompt: Setter<Automation | null>;
   globalSearchOpen: Accessor<boolean>;
@@ -1169,6 +1169,30 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
                 setSettingsSection("reports");
                 setNodeSettingsId(rm().container.id);
               }}
+              onDownloadPdf={
+                workspace() && rm().output.id > 0
+                  ? async (params) => {
+                      const ws = workspace();
+                      if (!ws) return;
+                      showToast(`Generating PDF for “${rm().output.name}”…`, false, 30_000);
+                      try {
+                        const res = await client().renderReport(ws.id, rm().output.id, { params });
+                        const { downloadFile } = await import("./exporting");
+                        downloadFile(res.filename, res.bytes, res.mime);
+                        showToast(
+                          res.note
+                            ? `Downloaded ${res.filename} (${res.note})`
+                            : `Downloaded ${res.filename}`,
+                          false,
+                          4500,
+                        );
+                      } catch (e) {
+                        const msg = e instanceof Error ? e.message : String(e);
+                        showToast(`Could not render PDF (${msg}) — use Print to save as PDF`, false, 5000);
+                      }
+                    }
+                  : undefined
+              }
               onNotify={showToast}
             />
           </Loading>
