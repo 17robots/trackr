@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { BaseFilter, SavedBaseView, TrackrNode } from "../api";
 import { isZeroArgFilterOp, makeViewId } from "../collectionEngine";
 import { compileFilterScript, filtersToScript, type FormulaVal } from "../formulas";
+import { currentUser } from "../app/access";
 
 export interface FilterPopoverProps {
   activeView: SavedBaseView;
@@ -49,11 +50,13 @@ export function FilterPopover(props: FilterPopoverProps) {
     if (!compiled.ok) return null;
     if (compiled.empty) return props.nodes.length;
     const pool = props.poolNodes;
+    const activeUsername = currentUser()?.username ?? "";
     let count = 0;
     for (const n of props.nodes) {
       if (
         compiled.test(n, {
           allNodes: pool,
+          currentUser: activeUsername,
           resolveField: (nd, name) => props.resolveScriptField(nd, name, pool),
         })
       ) {
@@ -224,9 +227,26 @@ export function FilterPopover(props: FilterPopoverProps) {
                   autofocus
                   value={draftVal()}
                   onInput={(e) => setDraftVal(e.currentTarget.value)}
-                  placeholder={isDraftDateField() ? "YYYY-MM-DD or today" : "value..."}
+                  placeholder={isDraftDateField() ? "YYYY-MM-DD or today" : "value or {{user}}..."}
                 />
-                <Show when={isDraftDateField()}>
+                <Show
+                  when={isDraftDateField()}
+                  fallback={
+                    <button
+                      type="button"
+                      class="btn compact"
+                      style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
+                      title={
+                        currentUser()?.username
+                          ? `Match current user (${currentUser()!.username})`
+                          : "Match the signed-in user's username"
+                      }
+                      onClick={() => setDraftVal("{{user}}")}
+                    >
+                      {"{{user}}"}
+                    </button>
+                  }
+                >
                   <input
                     type="date"
                     class="input compact filter-date-pick"
@@ -389,6 +409,7 @@ export function FilterPopover(props: FilterPopoverProps) {
             <span class="filter-chips-label">Snippets:</span>
             <For
               each={[
+                { label: "me()", code: `== me()` },
                 { label: "contains()", code: `contains(title, "")` },
                 { label: "in()", code: `in(status, "Todo", "Doing")` },
                 { label: "is_overdue()", code: `is_overdue(due)` },

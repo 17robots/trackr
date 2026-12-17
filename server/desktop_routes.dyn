@@ -10,7 +10,6 @@
 
 use "core/io"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 use "std/fs"
@@ -28,24 +27,28 @@ const DesktopStateFile: str = ".trackr-desktop.json"
 const SharingConfigFile: str = ".trackr-sharing.json"
 
 struct SavedDesktopServer {
-  label: str,
-  url: str,
-  token: str,
+  label_buf: [256]u8,
+  label_len: usize,
+  url_buf: [256]u8,
+  url_len: usize,
+  token_buf: [512]u8,
+  token_len: usize,
 }
 
 desktop_state_lock: sync.Mutex
-desktop_state_arena: *mem.Arena
 desktop_servers_count: usize
 desktop_servers: [MaxRemoteOrigins]SavedDesktopServer
-desktop_last_vault: str = ""
+desktop_last_vault_buf: [512]u8
+desktop_last_vault_len: usize
 
 struct RemoteTokenEntry {
-  origin: str,
-  token: str,
+  origin_buf: [256]u8,
+  origin_len: usize,
+  token_buf: [512]u8,
+  token_len: usize,
 }
 
 remote_tokens_lock: sync.Mutex
-remote_tokens_arena: *mem.Arena
 remote_tokens_count: usize
 remote_tokens: [MaxRemoteOrigins]RemoteTokenEntry
 
@@ -75,38 +78,32 @@ fn strip_trailing_slashes(s: str) str {
 fn register_remote_token(origin: str, token: str) {
   sync.lock(&remote_tokens_lock)
   defer sync.unlock(&remote_tokens_lock)
-  if remote_tokens_arena == nil {
-    remote_tokens_arena = mem.arena_alloc(0)
-  }
   clean := strip_trailing_slashes(origin)
   for i in 0..remote_tokens_count {
-    if remote_tokens[i].origin == clean {
-      remote_tokens[i].token = strings.format(remote_tokens_arena, "{}", token)
+    e := &remote_tokens[i]
+    if #cast(str, e.origin_buf[..e.origin_len]) == clean {
+      e.token_len = copy_fixed(e.token_buf[..], token)
       return
     }
   }
+  idx: usize = 0
   if remote_tokens_count < MaxRemoteOrigins {
-    remote_tokens[remote_tokens_count] = RemoteTokenEntry{
-      origin: strings.format(remote_tokens_arena, "{}", clean),
-      token: strings.format(remote_tokens_arena, "{}", token),
-    }
+    idx = remote_tokens_count
     remote_tokens_count += 1
-  } else {
-    // Overwrite oldest slot if full.
-    remote_tokens[0] = RemoteTokenEntry{
-      origin: strings.format(remote_tokens_arena, "{}", clean),
-      token: strings.format(remote_tokens_arena, "{}", token),
-    }
   }
+  e := &remote_tokens[idx]
+  e.origin_len = copy_fixed(e.origin_buf[..], clean)
+  e.token_len = copy_fixed(e.token_buf[..], token)
 }
 
-fn lookup_remote_token(arena: *mem.Arena, origin: str) str {
+fn lookup_remote_token(origin: str) str in region {
   sync.lock(&remote_tokens_lock)
   defer sync.unlock(&remote_tokens_lock)
   clean := strip_trailing_slashes(origin)
   for i in 0..remote_tokens_count {
-    if remote_tokens[i].origin == clean {
-      return strings.format(arena, "{}", remote_tokens[i].token)
+    e := &remote_tokens[i]
+    if #cast(str, e.origin_buf[..e.origin_len]) == clean {
+      return #clone(#cast(str, e.token_buf[..e.token_len]))
     }
   }
   return ""
@@ -117,18 +114,19 @@ fn remote_origin_registered(origin: str) bool {
   defer sync.unlock(&remote_tokens_lock)
   clean := strip_trailing_slashes(origin)
   for i in 0..remote_tokens_count {
-    if remote_tokens[i].origin == clean { return true }
+    e := &remote_tokens[i]
+    if #cast(str, e.origin_buf[..e.origin_len]) == clean { return true }
   }
   return false
 }
 
-fn handle_remote_register(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_remote_register(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   if !try require_local_same_origin(res) { return }
   if req.method != "POST" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(req.body) catch &json.Nil
   origin := strip_trailing_slashes(strings.trim(json.get<str>(body, "origin") catch ""))
   token := strings.trim(json.get<str>(body, "token") catch "")
   if !valid_http_origin(origin) {
@@ -149,63 +147,63 @@ fn safe_remote_blob_path(path: str) bool {
   return true
 }
 
-fn handle_remote_blob(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   if !try require_local_same_origin(res) { return }
   if req.method != "GET" && req.method != "HEAD" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  obuf := mem.push_bytes(arena, 512)
-  pbuf := mem.push_bytes(arena, 1024)
+  obuf := #alloc([]u8, 512)
+  pbuf := #alloc([]u8, 1024)
   origin := strip_trailing_slashes(strings.trim(http.query_or(req, "origin", obuf, "") catch ""))
   rpath := strings.trim(http.query_or(req, "path", pbuf, "") catch "")
   if !valid_http_origin(origin) || !remote_origin_registered(origin) || !safe_remote_blob_path(rpath) {
     try send_json(res, 403, "{\"error\":\"remote blob not allowed\"}")
     return
   }
-  token := lookup_remote_token(arena, origin)
-  url := strings.format(arena, "{}{}", origin, rpath)
-  fetch_arena := mem.arena_alloc(0)
-  defer mem.arena_release(fetch_arena)
-  hdrs: [1]http.Header
-  hdr_count: usize = 0
-  if token.len > 0 {
-    hdrs[0] = http.Header{ name: "Authorization", value: strings.format(fetch_arena, "Bearer {}", token) }
-    hdr_count = 1
+  token := lookup_remote_token(origin)
+  url := strings.format("{}{}", origin, rpath)
+  region {
+    hdrs: [1]http.Header
+    hdr_count: usize = 0
+    if token.len > 0 {
+      hdrs[0] = http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) }
+      hdr_count = 1
+    }
+    reply := http.client_request(url, "GET", hdrs[..hdr_count], "") catch {
+      try send_json(res, 502, "{\"error\":\"could not reach remote server\"}")
+      return
+    }
+    if reply.status != 200 {
+      try send_json(res, reply.status, "{\"error\":\"remote blob unavailable\"}")
+      return
+    }
+    ctype := strings.trim(http.header(reply.raw, "Content-Type") catch "application/octet-stream")
+    if ctype.len == 0 { ctype = "application/octet-stream" }
+    out_hdrs: [2]http.Header = [
+      http.Header{ name: "Cache-Control", value: "private, max-age=3600" },
+      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+    ]
+    try http.respond(res, reply.body, http.ResponseOptions{
+      status: 200,
+      content_type: ctype,
+      headers: out_hdrs[..],
+    })
   }
-  reply := http.client_request(fetch_arena, url, "GET", hdrs[..hdr_count], "") catch {
-    try send_json(res, 502, "{\"error\":\"could not reach remote server\"}")
-    return
-  }
-  if reply.status != 200 {
-    try send_json(res, reply.status, "{\"error\":\"remote blob unavailable\"}")
-    return
-  }
-  ctype := strings.trim(http.header(reply.raw, "Content-Type") catch "application/octet-stream")
-  if ctype.len == 0 { ctype = "application/octet-stream" }
-  out_hdrs: [2]http.Header = [
-    http.Header{ name: "Cache-Control", value: "private, max-age=3600" },
-    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-  ]
-  try http.respond(res, reply.body, http.ResponseOptions{
-    status: 200,
-    content_type: ctype,
-    headers: out_hdrs[..],
-  })
 }
 
 // --- External linked vaults (.trackr files outside vault_host.dir) ---
 
-fn expand_user_path(arena: *mem.Arena, raw: str) str {
+fn expand_user_path(raw: str) str in region {
   s := strings.trim(raw)
   if s.len == 0 { return "" }
   if s == "~" {
-    return strip_trailing_slashes(process.environment_or(arena, "HOME", ""))
+    return strip_trailing_slashes(process.environment_or("HOME", ""))
   }
   if strings.starts_with(s, "~/") {
-    home := strip_trailing_slashes(process.environment_or(arena, "HOME", ""))
+    home := strip_trailing_slashes(process.environment_or("HOME", ""))
     if home.len > 0 {
-      return strip_trailing_slashes(strings.format(arena, "{}{}", home, s[1..]))
+      return strip_trailing_slashes(strings.format("{}{}", home, s[1..]))
     }
   }
   return strip_trailing_slashes(s)
@@ -220,35 +218,35 @@ fn path_basename(path: str) str {
   return path
 }
 
-fn linked_registry_path(arena: *mem.Arena) str {
-  return strings.format(arena, "{}/{}", vault_host.dir, LinkedRegistryFile)
+fn linked_registry_path() str in region {
+  return strings.format("{}/{}", vault_host.dir, LinkedRegistryFile)
 }
 
 // Writes all live external vault paths to DIR/.trackr-linked.json.
 // Call with vault_host.lock held.
-fn save_linked_vaults_locked(arena: *mem.Arena) {
+fn save_linked_vaults_locked() in region {
   size: usize = 128
   for i in 0..vault_host.count {
-    s := vault_host.slots[i]
+    s := &vault_host.slots[i]
     if !s.removed && s.external { size += 16 + s.full_path.len * 6 }
   }
-  w := json.writer(mem.push_bytes(arena, size))
+  w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for i in 0..vault_host.count {
-    s := vault_host.slots[i]
+    s := &vault_host.slots[i]
     if !s.removed && s.external && s.full_path.len > 0 {
       json.text(&w, s.full_path)
     }
   }
   json.array_end(&w)
   data := json.finish(&w) catch { return }
-  reg := linked_registry_path(arena)
+  reg := linked_registry_path()
   fs.write_text(reg, data) catch {}
 }
 
 // Picks a unique vault slug for an external file stem. Call with vault_host.lock held.
-fn unique_vault_slug_locked(arena: *mem.Arena, stem: str) str {
-  base := vaultname.from_title(arena, stem)
+fn unique_vault_slug_locked(stem: str) str in region {
+  base := vaultname.from_title(stem)
   if base.len == 0 { base = "vault" }
   taken := false
   for i in 0..vault_host.count {
@@ -259,7 +257,7 @@ fn unique_vault_slug_locked(arena: *mem.Arena, stem: str) str {
   }
   if !taken { return base }
   for n in 2..99 {
-    cand := strings.format(arena, "{}-{}", base, n)
+    cand := strings.format("{}-{}", base, n)
     if cand.len > vaultname.MaxLength { cand = cand[..vaultname.MaxLength] }
     exists := false
     for i in 0..vault_host.count {
@@ -276,14 +274,14 @@ fn unique_vault_slug_locked(arena: *mem.Arena, stem: str) str {
 // Finds a live slot already serving full_path, or nil. Call with vault_host.lock held.
 fn find_slot_by_path_locked(full_path: str) *VaultSlot {
   for i in 0..vault_host.count {
-    s := vault_host.slots[i]
+    s := &vault_host.slots[i]
     if !s.removed && s.full_path == full_path { return s }
   }
   return nil
 }
 
 // Opens an external .trackr file (or returns its existing slot). Starts its workers if new.
-fn open_or_find_external_vault(arena: *mem.Arena, full_path: str, allow_create: bool) *VaultSlot!io.IoErr {
+fn open_or_find_external_vault(full_path: str, allow_create: bool) *VaultSlot!io.IoErr in region {
   if !strings.ends_with(full_path, vaultname.Extension) { fail .InvalidInput }
   if !allow_create && !fs.exists(full_path) { fail .NotFound }
   if fs.exists(full_path) {
@@ -303,7 +301,7 @@ fn open_or_find_external_vault(arena: *mem.Arena, full_path: str, allow_create: 
     sync.unlock(&vault_host.lock)
     fail .InvalidInput
   }
-  slug := unique_vault_slug_locked(arena, stem)
+  slug := unique_vault_slug_locked(stem)
   if slug.len == 0 {
     sync.unlock(&vault_host.lock)
     fail .Capacity
@@ -312,23 +310,25 @@ fn open_or_find_external_vault(arena: *mem.Arena, full_path: str, allow_create: 
     sync.unlock(&vault_host.lock)
     fail err
   }
-  save_linked_vaults_locked(arena)
+  save_linked_vaults_locked()
   sync.unlock(&vault_host.lock)
 
   ensure_daily_backup_today(&slot.app)
   if core.is_device(slot.app.engine) {
-    start_sync_worker(slot.arena, &slot.app) catch {}
+    in slot.mem {
+      start_sync_worker(&slot.app) catch {}
+    }
   }
   console.println("trackr: opened external vault {} at /v/{}/ ({})", slot.title, slot.name, full_path)
   return slot
 }
 
 // Loads previously linked external vaults from DIR/.trackr-linked.json on startup.
-fn load_linked_vaults(arena: *mem.Arena) {
-  reg := linked_registry_path(arena)
+fn load_linked_vaults() in region {
+  reg := linked_registry_path()
   if !fs.exists(reg) { return }
-  raw := fs.read_text_bounded(arena, reg, 256 * mem.KiB) catch { return }
-  arr := json.parse_borrowed(arena, raw) catch { return }
+  raw := fs.read_text_bounded(reg, 256 * 1024) catch { return }
+  arr := json.parse_borrowed(raw) catch { return }
   if !json.is_array(arr) { return }
   count := json.count(arr)
   for i in 0..count {
@@ -343,7 +343,7 @@ fn load_linked_vaults(arena: *mem.Arena) {
       continue
     }
     stem := vaultname.stem_of(path_basename(p))
-    slug := unique_vault_slug_locked(arena, stem)
+    slug := unique_vault_slug_locked(stem)
     if slug.len > 0 {
       _ = open_vault_path_locked(slug, stem, p, stem, true) catch err {
         console.eprintln("trackr: skipping linked vault {}: {}", p, err)
@@ -355,33 +355,33 @@ fn load_linked_vaults(arena: *mem.Arena) {
   }
 }
 
-fn write_vault_summary_json(arena: *mem.Arena, w: *json.Writer, slot: *VaultSlot) {
+fn write_vault_summary_json(w: *json.Writer, slot: *VaultSlot) in region {
   json.object_begin(w)
   json.field(w, "name", slot.name)
   json.field(w, "title", slot.title)
-  json.field(w, "path", strings.format(arena, "/v/{}", slot.name))
+  json.field(w, "path", strings.format("/v/{}", slot.name))
   json.field(w, "external", slot.external)
   json.field(w, "file_path", slot.full_path)
   json.object_end(w)
 }
 
-fn handle_open_vault_path(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   if !try require_local_same_origin(res) { return }
   if req.method != "POST" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(req.body) catch &json.Nil
   raw_path := strings.trim(json.get<str>(body, "path") catch "")
   allow_create := json.get<bool>(body, "create") catch false
-  full_path := expand_user_path(arena, raw_path)
+  full_path := expand_user_path(raw_path)
   if full_path.len == 0 {
     try send_json(res, 400, "{\"error\":\"give a .trackr file or folder path\"}")
     return
   }
   info := fs.metadata(full_path) catch fs.Metadata{}
   if fs.exists(full_path) && fs.is_directory(info) {
-    entries := fs.list(arena, full_path) catch {
+    entries := fs.list(full_path) catch {
       try send_json(res, 400, "{\"error\":\"could not read that folder\"}")
       return
     }
@@ -389,8 +389,8 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request, arena: 
     opened_n: usize = 0
     for e in entries {
       if !strings.ends_with(e.name, vaultname.Extension) { continue }
-      fpath := strings.format(arena, "{}/{}", full_path, e.name)
-      s := open_or_find_external_vault(arena, fpath, false) catch { continue }
+      fpath := strings.format("{}/{}", full_path, e.name)
+      s := open_or_find_external_vault(fpath, false) catch { continue }
       if opened_n < MaxVaults {
         opened[opened_n] = s
         opened_n += 1
@@ -400,14 +400,14 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request, arena: 
       try send_json(res, 404, "{\"error\":\"no .trackr vaults found in that folder\"}")
       return
     }
-    w := json.writer(mem.push_bytes(arena, 512 + opened_n * 512))
+    w := json.writer(#alloc([]u8, 512 + opened_n * 512))
     json.object_begin(&w)
     json.key(&w, "vault")
-    write_vault_summary_json(arena, &w, opened[0])
+    write_vault_summary_json(&w, opened[0])
     json.key(&w, "vaults")
     json.array_begin(&w)
     for i in 0..opened_n {
-      write_vault_summary_json(arena, &w, opened[i])
+      write_vault_summary_json(&w, opened[i])
     }
     json.array_end(&w)
     json.object_end(&w)
@@ -419,23 +419,23 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request, arena: 
     try send_json(res, 400, "{\"error\":\"pick a .trackr vault file or a folder containing vaults\"}")
     return
   }
-  slot := open_or_find_external_vault(arena, full_path, allow_create) catch err {
+  slot := open_or_find_external_vault(full_path, allow_create) catch err {
     if err == .NotFound {
       try send_json(res, 404, "{\"error\":\"that .trackr file doesn't exist\"}")
       return
     }
-    try send_json(res, 400, encode_error(arena, strings.format(arena, "could not open that vault: {}", err)))
+    try send_json(res, 400, encode_error(strings.format("could not open that vault: {}", err)))
     return
   }
-  w := json.writer(mem.push_bytes(arena, 512 + slot.full_path.len * 6))
+  w := json.writer(#alloc([]u8, 512 + slot.full_path.len * 6))
   json.object_begin(&w)
   json.key(&w, "vault")
-  write_vault_summary_json(arena, &w, slot)
+  write_vault_summary_json(&w, slot)
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn handle_unlink_vault(res: *http.Response, req: *const http.Request, arena: *mem.Arena, name: str) !io.IoErr {
+fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str) !io.IoErr in region {
   if !try require_local_same_origin(res) { return }
   if req.method != "DELETE" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
@@ -444,7 +444,7 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, arena: *me
   sync.lock(&vault_host.lock)
   found: *VaultSlot = nil
   for i in 0..vault_host.count {
-    s := vault_host.slots[i]
+    s := &vault_host.slots[i]
     if !s.removed && s.name == name {
       found = s
       break
@@ -461,7 +461,7 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, arena: *me
     return
   }
   found.removed = true
-  save_linked_vaults_locked(arena)
+  save_linked_vaults_locked()
   sync.unlock(&vault_host.lock)
   try send_json(res, 200, "{\"ok\":true}")
 }
@@ -482,26 +482,26 @@ picker_env_names: [25]str = [
   "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "COMSPEC",
 ]
 
-fn picker_environment(arena: *mem.Arena) []str {
-  out := mem.push_array<str>(arena, picker_env_names.len)
+fn picker_environment() []str in region {
+  out := #alloc([]str, picker_env_names.len)
   n: usize = 0
   for name in picker_env_names {
-    value := process.environment(arena, name) catch { continue }
-    out[n] = strings.format(arena, "{}={}", name, value)
+    value := process.environment(name) catch { continue }
+    out[n] = strings.format("{}={}", name, value)
     n += 1
   }
   return out[..n]
 }
 
-fn pick_via_command(arena: *mem.Arena, bin: str, argv: []const str) PickResult {
-  exe: str = process.find_executable(arena, bin) catch ""
+fn pick_via_command(bin: str, argv: []const str) PickResult in region {
+  exe: str = process.find_executable(bin) catch ""
   if exe.len == 0 { return PickResult{} }
-  captured := process.capture_text(arena, exe, argv, process.Options{
-    environment: picker_environment(arena),
+  captured := process.capture_text( exe, argv, process.Options{
+    environment: picker_environment(),
   }, process.CaptureOptions{
     timeout: 120 * time.Second,
-    output_limit: 16 * mem.KiB,
-    error_limit: 16 * mem.KiB,
+    output_limit: 16 * 1024,
+    error_limit: 16 * 1024,
   }) catch { return PickResult{} }
   if captured.exit.code != 0 {
     err_txt := strings.trim(captured.errors)
@@ -513,13 +513,13 @@ fn pick_via_command(arena: *mem.Arena, bin: str, argv: []const str) PickResult {
   return PickResult{ ran: true, path: strings.trim(captured.output) }
 }
 
-fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_desktop_pick(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   if !try require_local_same_origin(res) { return }
   if req.method != "POST" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  body := json.parse_borrowed_bytes(req.body) catch &json.Nil
   kind := strings.trim(json.get<str>(body, "kind") catch "file")
   want_folder := kind == "folder"
 
@@ -529,29 +529,29 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *me
   if !pick.ran {
     if want_folder {
       a: [4]str = ["zenity", "--file-selection", "--directory", "--title=Open Trackr Vaults Folder"]
-      pick = pick_via_command(arena, "zenity", a[..])
+      pick = pick_via_command("zenity", a[..])
     } else {
       a: [4]str = ["zenity", "--file-selection", "--file-filter=Trackr vaults (*.trackr) | *.trackr", "--title=Open Trackr Vault"]
-      pick = pick_via_command(arena, "zenity", a[..])
+      pick = pick_via_command("zenity", a[..])
     }
   }
   if !pick.ran {
     if want_folder {
       a: [4]str = ["kdialog", "--getexistingdirectory", ".", "--title=Open Trackr Vaults Folder"]
-      pick = pick_via_command(arena, "kdialog", a[..])
+      pick = pick_via_command("kdialog", a[..])
     } else {
       a: [4]str = ["kdialog", "--getopenfilename", ".", "*.trackr|Trackr vaults"]
-      pick = pick_via_command(arena, "kdialog", a[..])
+      pick = pick_via_command("kdialog", a[..])
     }
   }
   // macOS: osascript
   if !pick.ran {
     if want_folder {
       a: [3]str = ["osascript", "-e", "POSIX path of (choose folder with prompt \"Open Trackr Vaults Folder\")"]
-      pick = pick_via_command(arena, "osascript", a[..])
+      pick = pick_via_command("osascript", a[..])
     } else {
       a: [3]str = ["osascript", "-e", "POSIX path of (choose file of type {\"trackr\"} with prompt \"Open Trackr Vault\")"]
-      pick = pick_via_command(arena, "osascript", a[..])
+      pick = pick_via_command("osascript", a[..])
     }
   }
   // Windows: PowerShell
@@ -559,11 +559,11 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *me
     if want_folder {
       script := "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
       a: [4]str = ["powershell", "-NoProfile", "-STA", script]
-      pick = pick_via_command(arena, "powershell", a[..])
+      pick = pick_via_command("powershell", a[..])
     } else {
       script := "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Trackr vaults (*.trackr)|*.trackr'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"
       a: [4]str = ["powershell", "-NoProfile", "-STA", script]
-      pick = pick_via_command(arena, "powershell", a[..])
+      pick = pick_via_command("powershell", a[..])
     }
   }
 
@@ -575,7 +575,7 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *me
     try send_json(res, 200, "{\"cancelled\":true}")
     return
   }
-  w := json.writer(mem.push_bytes(arena, 128 + pick.path.len * 6))
+  w := json.writer(#alloc([]u8, 128 + pick.path.len * 6))
   json.object_begin(&w)
   json.field(&w, "path", pick.path)
   json.object_end(&w)
@@ -587,49 +587,49 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request, arena: *me
 // (local path "/v/NAME" or remote vault URL "http(s)://host/v/NAME") on disk
 // so desktop restarts, cache clears, and browser vs desktop share one state.
 
-fn desktop_state_path(arena: *mem.Arena) str {
-  return strings.format(arena, "{}/{}", vault_host.dir, DesktopStateFile)
+fn desktop_state_path() str in region {
+  return strings.format("{}/{}", vault_host.dir, DesktopStateFile)
 }
 
-fn encode_desktop_state_locked(arena: *mem.Arena) str {
-  size: usize = 256 + desktop_last_vault.len * 6
+fn encode_desktop_state_locked() str in region {
+  last_vault := #cast(str, desktop_last_vault_buf[..desktop_last_vault_len])
+  size: usize = 256 + last_vault.len * 6
   for i in 0..desktop_servers_count {
     s := &desktop_servers[i]
-    size += 64 + (s.label.len + s.url.len + s.token.len) * 6
+    size += 64 + (s.label_len + s.url_len + s.token_len) * 6
   }
-  w := json.writer(mem.push_bytes(arena, size))
+  w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
   json.key(&w, "servers")
   json.array_begin(&w)
   for i in 0..desktop_servers_count {
     s := &desktop_servers[i]
     json.object_begin(&w)
-    json.field(&w, "label", s.label)
-    json.field(&w, "url", s.url)
-    json.field(&w, "token", s.token)
+    json.field(&w, "label", #cast(str, s.label_buf[..s.label_len]))
+    json.field(&w, "url", #cast(str, s.url_buf[..s.url_len]))
+    json.field(&w, "token", #cast(str, s.token_buf[..s.token_len]))
     json.object_end(&w)
   }
   json.array_end(&w)
-  json.field(&w, "last_vault", desktop_last_vault)
+  json.field(&w, "last_vault", last_vault)
   json.object_end(&w)
   return json.finish(&w) catch EncodeFailed
 }
 
-fn save_desktop_state_locked(arena: *mem.Arena) {
-  data := encode_desktop_state_locked(arena)
-  path := desktop_state_path(arena)
+fn save_desktop_state_locked() in region {
+  data := encode_desktop_state_locked()
+  path := desktop_state_path()
   fs.write_text(path, data) catch {}
 }
 
-fn load_desktop_state(arena: *mem.Arena) {
-  path := desktop_state_path(arena)
+fn load_desktop_state() in region {
+  path := desktop_state_path()
   if !fs.exists(path) { return }
-  raw := fs.read_text_bounded(arena, path, 256 * mem.KiB) catch { return }
-  doc := json.parse_borrowed(arena, raw) catch { return }
+  raw := fs.read_text_bounded(path, 256 * 1024) catch { return }
+  doc := json.parse_borrowed(raw) catch { return }
   if !json.is_object(doc) { return }
 
   sync.lock(&desktop_state_lock)
-  if desktop_state_arena == nil { desktop_state_arena = mem.arena_alloc(0) }
   desktop_servers_count = 0
   arr := json.object_get(doc, "servers")
   if json.is_array(arr) {
@@ -643,11 +643,10 @@ fn load_desktop_state(arena: *mem.Arena) {
       label := strings.trim(json.get<str>(item, "label") catch "")
       if label.len == 0 { label = url }
       token := strings.trim(json.get<str>(item, "token") catch "")
-      desktop_servers[desktop_servers_count] = SavedDesktopServer{
-        label: strings.format(desktop_state_arena, "{}", label),
-        url: strings.format(desktop_state_arena, "{}", url),
-        token: strings.format(desktop_state_arena, "{}", token),
-      }
+      dst := &desktop_servers[desktop_servers_count]
+      dst.label_len = copy_fixed(dst.label_buf[..], label)
+      dst.url_len = copy_fixed(dst.url_buf[..], url)
+      dst.token_len = copy_fixed(dst.token_buf[..], token)
       desktop_servers_count += 1
       if token.len > 0 {
         register_remote_token(url, token)
@@ -656,9 +655,9 @@ fn load_desktop_state(arena: *mem.Arena) {
   }
   lv := strip_trailing_slashes(strings.trim(json.get<str>(doc, "last_vault") catch ""))
   if lv.len > 0 && lv.len <= 512 {
-    desktop_last_vault = strings.format(desktop_state_arena, "{}", lv)
+    desktop_last_vault_len = copy_fixed(desktop_last_vault_buf[..], lv)
   } else {
-    desktop_last_vault = ""
+    desktop_last_vault_len = 0
   }
   sync.unlock(&desktop_state_lock)
 }
@@ -666,29 +665,29 @@ fn load_desktop_state(arena: *mem.Arena) {
 // Where GET / should redirect: the last open local vault if still present,
 // /v/<first>/?restore_remote=1 if the last open vault was remote in desktop mode,
 // else /v/<first>/.
-fn desktop_root_redirect(arena: *mem.Arena, first_vault: str) str {
+fn desktop_root_redirect(first_vault: str) str in region {
   if desktop_mode {
     sync.lock(&desktop_state_lock)
-    lv := strings.format(arena, "{}", desktop_last_vault)
+    lv := #clone(#cast(str, desktop_last_vault_buf[..desktop_last_vault_len]))
     sync.unlock(&desktop_state_lock)
     if strings.starts_with(lv, "/v/") {
       name := strip_trailing_slashes(lv[3..])
       if name.len > 0 && find_vault(name) != nil {
-        return strings.format(arena, "/v/{}/", name)
+        return strings.format("/v/{}/", name)
       }
     }
     if strings.starts_with(lv, "http://") || strings.starts_with(lv, "https://") {
-      return strings.format(arena, "/v/{}/?restore_remote=1", first_vault)
+      return strings.format("/v/{}/?restore_remote=1", first_vault)
     }
   }
-  return strings.format(arena, "/v/{}/", first_vault)
+  return strings.format("/v/{}/", first_vault)
 }
 
-fn handle_desktop_state(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   if !try require_local_same_origin(res) { return }
   if req.method == "GET" {
     sync.lock(&desktop_state_lock)
-    out := encode_desktop_state_locked(arena)
+    out := encode_desktop_state_locked()
     sync.unlock(&desktop_state_lock)
     try send_json(res, 200, out)
     return
@@ -697,13 +696,12 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request, arena: *m
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
   if !json.is_object(doc) {
     try send_json(res, 400, "{\"error\":\"invalid JSON body\"}")
     return
   }
   sync.lock(&desktop_state_lock)
-  if desktop_state_arena == nil { desktop_state_arena = mem.arena_alloc(0) }
   servers_v := json.object_get(doc, "servers")
   if json.is_array(servers_v) {
     desktop_servers_count = 0
@@ -717,11 +715,10 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request, arena: *m
       label := strings.trim(json.get<str>(item, "label") catch "")
       if label.len == 0 { label = url }
       token := strings.trim(json.get<str>(item, "token") catch "")
-      desktop_servers[desktop_servers_count] = SavedDesktopServer{
-        label: strings.format(desktop_state_arena, "{}", label),
-        url: strings.format(desktop_state_arena, "{}", url),
-        token: strings.format(desktop_state_arena, "{}", token),
-      }
+      dst := &desktop_servers[desktop_servers_count]
+      dst.label_len = copy_fixed(dst.label_buf[..], label)
+      dst.url_len = copy_fixed(dst.url_buf[..], url)
+      dst.token_len = copy_fixed(dst.token_buf[..], token)
       desktop_servers_count += 1
       if token.len > 0 {
         register_remote_token(url, token)
@@ -732,13 +729,13 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request, arena: *m
   if json.is_string(lv_v) {
     lv := strip_trailing_slashes(strings.trim(lv_v.text))
     if lv.len > 0 && lv.len <= 512 {
-      desktop_last_vault = strings.format(desktop_state_arena, "{}", lv)
+      desktop_last_vault_len = copy_fixed(desktop_last_vault_buf[..], lv)
     } else {
-      desktop_last_vault = ""
+      desktop_last_vault_len = 0
     }
   }
-  save_desktop_state_locked(arena)
-  out := encode_desktop_state_locked(arena)
+  save_desktop_state_locked()
+  out := encode_desktop_state_locked()
   sync.unlock(&desktop_state_lock)
   try send_json(res, 200, out)
 }
@@ -752,8 +749,8 @@ struct DesktopSharingConfig {
   public_url: str,
 }
 
-fn sharing_config_path(arena: *mem.Arena) str {
-  return strings.format(arena, "{}/{}", vault_host.dir, SharingConfigFile)
+fn sharing_config_path() str in region {
+  return strings.format("{}/{}", vault_host.dir, SharingConfigFile)
 }
 
 fn count_local_host_vaults() usize {
@@ -761,7 +758,7 @@ fn count_local_host_vaults() usize {
   defer sync.unlock(&vault_host.lock)
   n: usize = 0
   for i in 0..vault_host.count {
-    slot := vault_host.slots[i]
+    slot := &vault_host.slots[i]
     if slot.removed { continue }
     if core.is_device(slot.app.engine) { continue }
     n += 1
@@ -769,10 +766,10 @@ fn count_local_host_vaults() usize {
   return n
 }
 
-fn load_sharing_config(arena: *mem.Arena) DesktopSharingConfig {
+fn load_sharing_config() DesktopSharingConfig in region {
   cfg := DesktopSharingConfig{ enabled: exposed, host: "0.0.0.0", port: 8080, public_url: "" }
-  raw := fs.read_text_bounded(arena, sharing_config_path(arena), 65536) catch { return cfg }
-  doc := json.parse_borrowed(arena, raw) catch &json.Nil
+  raw := fs.read_text_bounded(sharing_config_path(), 65536) catch { return cfg }
+  doc := json.parse_borrowed(raw) catch &json.Nil
   if !json.is_object(doc) { return cfg }
   cfg.enabled = json.get<bool>(doc, "enabled") catch false
   h := strings.trim(json.get<str>(doc, "host") catch "")
@@ -784,8 +781,8 @@ fn load_sharing_config(arena: *mem.Arena) DesktopSharingConfig {
   return cfg
 }
 
-fn save_sharing_config(arena: *mem.Arena, cfg: DesktopSharingConfig) !io.IoErr {
-  w := json.writer(mem.push_bytes(arena, 1024))
+fn save_sharing_config(cfg: DesktopSharingConfig) !io.IoErr in region {
+  w := json.writer(#alloc([]u8, 1024))
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled)
   json.field(&w, "host", cfg.host)
@@ -793,24 +790,24 @@ fn save_sharing_config(arena: *mem.Arena, cfg: DesktopSharingConfig) !io.IoErr {
   json.field(&w, "public_url", cfg.public_url)
   json.object_end(&w)
   data := json.finish(&w) catch { fail .InvalidInput }
-  try fs.write_text(sharing_config_path(arena), data)
+  try fs.write_text(sharing_config_path(), data)
 }
 
-fn quick_capture_stdout(arena: *mem.Arena, bin: str, argv: []const str) str {
-  exe: str = process.find_executable(arena, bin) catch ""
+fn quick_capture_stdout(bin: str, argv: []const str) str in region {
+  exe: str = process.find_executable(bin) catch ""
   if exe.len == 0 { return "" }
-  captured := process.capture_text(arena, exe, argv, process.Options{}, process.CaptureOptions{
+  captured := process.capture_text( exe, argv, process.Options{}, process.CaptureOptions{
     timeout: 2 * time.Second,
-    output_limit: 64 * mem.KiB,
-    error_limit: 4 * mem.KiB,
+    output_limit: 64 * 1024,
+    error_limit: 4 * 1024,
   }) catch { return "" }
   if captured.exit.code != 0 { return "" }
   return strings.trim(captured.output)
 }
 
-fn detect_lan_ip(arena: *mem.Arena) str {
+fn detect_lan_ip() str in region {
   argv: [2]str = ["hostname", "-I"]
-  out := quick_capture_stdout(arena, "hostname", argv[..])
+  out := quick_capture_stdout("hostname", argv[..])
   if out.len == 0 { return "" }
   // Pick first non-loopback IPv4 token.
   start: usize = 0
@@ -829,11 +826,11 @@ fn detect_lan_ip(arena: *mem.Arena) str {
   return ""
 }
 
-fn detect_tailscale_url(arena: *mem.Arena) str {
+fn detect_tailscale_url() str in region {
   argv: [3]str = ["tailscale", "status", "--json"]
-  raw := quick_capture_stdout(arena, "tailscale", argv[..])
+  raw := quick_capture_stdout("tailscale", argv[..])
   if raw.len == 0 { return "" }
-  doc := json.parse_borrowed(arena, raw) catch &json.Nil
+  doc := json.parse_borrowed(raw) catch &json.Nil
   self_v := json.object_get(doc, "Self")
   if !json.is_object(self_v) { return "" }
   dns := strings.trim(json.get<str>(self_v, "DNSName") catch "")
@@ -841,32 +838,32 @@ fn detect_tailscale_url(arena: *mem.Arena) str {
     dns = dns[..dns.len - 1]
   }
   if dns.len == 0 { return "" }
-  return strings.format(arena, "https://{}", dns)
+  return strings.format("https://{}", dns)
 }
 
-fn can_manage_desktop_sharing(arena: *mem.Arena, req: *const http.Request) bool {
+fn can_manage_desktop_sharing(req: *const http.Request) bool in region {
   if foreign_origin { return false }
   if !exposed { return true }
-  u := request_user(arena, req)
+  u := request_user(req)
   return u.id > 0 && u.is_admin != 0
 }
 
-fn encode_sharing_status(arena: *mem.Arena, cfg: DesktopSharingConfig, new_token: str) str {
-  lan_ip := detect_lan_ip(arena)
-  ts_url := detect_tailscale_url(arena)
+fn encode_sharing_status(cfg: DesktopSharingConfig, new_token: str) str in region {
+  lan_ip := detect_lan_ip()
+  ts_url := detect_tailscale_url()
   pairing := cfg.public_url
   if pairing.len == 0 && ts_url.len > 0 { pairing = ts_url }
   if pairing.len == 0 && lan_ip.len > 0 {
-    pairing = strings.format(arena, "http://{}:{}", lan_ip, cfg.port)
+    pairing = strings.format("http://{}:{}", lan_ip, cfg.port)
   }
   if pairing.len == 0 {
-    pairing = strings.format(arena, "http://127.0.0.1:{}", cfg.port)
+    pairing = strings.format("http://127.0.0.1:{}", cfg.port)
   }
-  active := accounts_active(arena)
+  active := accounts_active()
   needs_restart := cfg.enabled != exposed
   local_vaults := count_local_host_vaults()
 
-  w := json.writer(mem.push_bytes(arena, 4096))
+  w := json.writer(#alloc([]u8, 4096))
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled)
   json.field(&w, "exposed", exposed)
@@ -888,26 +885,26 @@ fn encode_sharing_status(arena: *mem.Arena, cfg: DesktopSharingConfig, new_token
   return json.finish(&w) catch EncodeFailed
 }
 
-fn handle_desktop_sharing(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
-  if !can_manage_desktop_sharing(arena, req) {
+fn handle_desktop_sharing(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  if !can_manage_desktop_sharing(req) {
     try send_json(res, 403, "{\"error\":\"only a local desktop user or server admin can change sharing settings\"}")
     return
   }
   if req.method == "GET" {
-    cfg := load_sharing_config(arena)
-    try send_json(res, 200, encode_sharing_status(arena, cfg, ""))
+    cfg := load_sharing_config()
+    try send_json(res, 200, encode_sharing_status(cfg, ""))
     return
   }
   if req.method != "POST" && req.method != "PUT" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  doc := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+  doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
   if !json.is_object(doc) {
     try send_json(res, 400, "{\"error\":\"invalid JSON body\"}")
     return
   }
-  cfg := load_sharing_config(arena)
+  cfg := load_sharing_config()
   cfg.enabled = json.get<bool>(doc, "enabled") catch cfg.enabled
   port_in := json.get<i64>(doc, "port") catch cfg.port
   if port_in < 1024 || port_in > 65535 {
@@ -933,7 +930,7 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request, arena: 
   }
 
   new_token: str = ""
-  if cfg.enabled && accounts != nil && !accounts_active(arena) {
+  if cfg.enabled && accounts_holder.acc != nil && !accounts_active() {
     admin_user := strings.trim(json.get<str>(doc, "admin_username") catch "")
     admin_pw := json.get<str>(doc, "admin_password") catch ""
     if !core.valid_username(admin_user) {
@@ -949,29 +946,29 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request, arena: 
     sync.lock(&vault_host.lock)
     for i in 0..vault_host.count {
       if vault_host.slots[i].removed { continue }
-      names[count] = vault_host.slots[i].name
+      names[count] = #clone(vault_host.slots[i].name)
       count += 1
     }
     sync.unlock(&vault_host.lock)
     sync.lock(&accounts_lock)
-    created := core.create_user(arena, accounts, admin_user, admin_pw, true, true) catch {
+    created := core.create_user(accounts_holder.acc, admin_user, admin_pw, true, true) catch {
       sync.unlock(&accounts_lock)
       try send_json(res, 500, "{\"error\":\"could not create the admin account\"}")
       return
     }
     for i in 0..count {
-      core.set_member(arena, accounts, names[i], created.id, "owner") catch {}
+      core.set_member(accounts_holder.acc, names[i], created.id, "owner") catch {}
     }
-    new_token = core.start_session(arena, accounts, created.id) catch ""
+    new_token = core.start_session(accounts_holder.acc, created.id) catch ""
     sync.unlock(&accounts_lock)
   }
 
-  save_sharing_config(arena, cfg) catch {
+  save_sharing_config(cfg) catch {
     try send_json(res, 500, "{\"error\":\"could not save sharing settings\"}")
     return
   }
 
-  payload := encode_sharing_status(arena, cfg, new_token)
+  payload := encode_sharing_status(cfg, new_token)
   if new_token.len > 0 {
     try send_with_cookie(res, payload, http.Cookie{
       name: SessionCookie,
@@ -987,35 +984,35 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request, arena: 
 }
 
 // Dispatches local desktop routes; returns true if handled.
-fn desktop_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
+fn desktop_routes(res: *http.Response, req: *const http.Request) bool !io.IoErr in region {
   p := req.path
   if p == "/api/v1/desktop/sharing" {
-    try handle_desktop_sharing(res, req, arena)
+    try handle_desktop_sharing(res, req)
     return true
   }
   if p == "/api/v1/desktop/state" {
-    try handle_desktop_state(res, req, arena)
+    try handle_desktop_state(res, req)
     return true
   }
   if p == "/api/v1/remote/register" {
-    try handle_remote_register(res, req, arena)
+    try handle_remote_register(res, req)
     return true
   }
   if p == "/api/v1/remote/blob" {
-    try handle_remote_blob(res, req, arena)
+    try handle_remote_blob(res, req)
     return true
   }
   if p == "/api/v1/vaults/open" {
-    try handle_open_vault_path(res, req, arena)
+    try handle_open_vault_path(res, req)
     return true
   }
   if strings.starts_with(p, "/api/v1/vaults/unlink/") {
     name := p[22..]
-    try handle_unlink_vault(res, req, arena, name)
+    try handle_unlink_vault(res, req, name)
     return true
   }
   if p == "/api/v1/desktop/pick" {
-    try handle_desktop_pick(res, req, arena)
+    try handle_desktop_pick(res, req)
     return true
   }
   return false

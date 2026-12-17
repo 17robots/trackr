@@ -1,0 +1,528 @@
+// Collection and block permission rules (server-enforced for direct user writes;
+// automations run internally via core/automations.dyn so "automations"-only
+// collections and locked rows can still be mutated by authorized automations).
+
+use json "heap/encoding/json"
+use "heap/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub struct CollectionPerms {
+  // "inherit" (default) | "custom"
+  mode: str,
+  // "editors" (default) | "owners" | "automations"
+  create: str,
+  // "editors" (default) | "owners" | "automations"
+  edit: str,
+  // Optional property name (e.g. "Employee" or "Owner"): non-owners may only
+  // edit/delete rows where this field matches their signed-in username.
+  owner_field: str,
+  // Optional property name (e.g. "Status") whose matching values lock a row.
+  lock_field: str,
+  // Comma-separated values (case-insensitive, e.g. "Submitted, Approved").
+  lock_values: str,
+  // "non_owners" (default) | "all" (even owners must go through automations).
+  lock_scope: str,
+}
+
+pub struct PagePolicy {
+  found: bool,
+  source_page_id: i64,
+  row_enabled: bool,
+  row: CollectionPerms,
+  auto_enabled: bool,
+  auto_run: str,
+  auto_users: str,
+}
+
+fn normalize_col_perm(raw: str) str {
+  s := strings.trim(raw)
+  if s == "owners" || s == "automations" || s == "editors" { return s }
+  return "editors"
+}
+
+fn normalize_lock_scope(raw: str) str {
+  s := strings.trim(raw)
+  if s == "all" { return "all" }
+  return "non_owners"
+}
+
+pub fn parse_collection_perms(config_dcf: str) CollectionPerms in region {
+  raw_mode := strings.trim(config_text(config_dcf, "perm_mode"))
+  create := normalize_col_perm(config_text(config_dcf, "perm_create"))
+  edit := normalize_col_perm(config_text(config_dcf, "perm_edit"))
+  owner_field := strings.trim(config_text(config_dcf, "owner_field"))
+  lock_field := strings.trim(config_text(config_dcf, "lock_field"))
+  lock_values := strings.trim(config_text(config_dcf, "lock_values"))
+  lock_scope := normalize_lock_scope(config_text(config_dcf, "lock_scope"))
+  has_explicit := create != "editors" || edit != "editors" || owner_field.len > 0 || (lock_field.len > 0 && lock_values.len > 0)
+  mode: str = "inherit"
+  if raw_mode == "custom" || (raw_mode != "inherit" && has_explicit) {
+    mode = "custom"
+  }
+  return CollectionPerms{
+    mode: mode,
+    create: create,
+    edit: edit,
+    owner_field: owner_field,
+    lock_field: lock_field,
+    lock_values: lock_values,
+    lock_scope: lock_scope,
+  }
+}
+
+pub fn collection_has_custom_perms(p: *const CollectionPerms) bool {
+  return p.mode == "custom" ||
+    p.create != "editors" ||
+    p.edit != "editors" ||
+    p.owner_field.len > 0 ||
+    (p.lock_field.len > 0 && p.lock_values.len > 0)
+}
+
+pub fn collection_perms_equal(a: *const CollectionPerms, b: *const CollectionPerms) bool {
+  return a.mode == b.mode &&
+    a.create == b.create &&
+    a.edit == b.edit &&
+    a.owner_field == b.owner_field &&
+    a.lock_field == b.lock_field &&
+    a.lock_values == b.lock_values &&
+    a.lock_scope == b.lock_scope
+}
+
+pub fn parse_page_policy_json(raw: str, source_page_id: i64) PagePolicy in region {
+  trimmed := strings.trim(raw)
+  if trimmed.len == 0 { return PagePolicy{} }
+  doc := json.parse_borrowed(trimmed) catch { return PagePolicy{} }
+  if !json.is_object(doc) { return PagePolicy{} }
+
+  row_v := json.object_get(doc, "row")
+  row_enabled := json.get<bool>(row_v, "enabled") catch false
+  row := CollectionPerms{
+    mode: "custom",
+    create: normalize_col_perm(json.get<str>(row_v, "create") catch ""),
+    edit: normalize_col_perm(json.get<str>(row_v, "edit") catch ""),
+    owner_field: strings.trim(json.get<str>(row_v, "ownerField") catch ""),
+    lock_field: strings.trim(json.get<str>(row_v, "lockField") catch ""),
+    lock_values: strings.trim(json.get<str>(row_v, "lockValues") catch ""),
+    lock_scope: normalize_lock_scope(json.get<str>(row_v, "lockScope") catch ""),
+  }
+
+  auto_v := json.object_get(doc, "automation")
+  auto_enabled := json.get<bool>(auto_v, "enabled") catch false
+  auto_run := parse_explicit_run_perm(json.get<str>(auto_v, "run") catch "")
+  if auto_run.len == 0 { auto_run = "editors" }
+  auto_users := parse_run_users(auto_v)
+
+  return PagePolicy{
+    found: true,
+    source_page_id: source_page_id,
+    row_enabled: row_enabled,
+    row: row,
+    auto_enabled: auto_enabled,
+    auto_run: auto_run,
+    auto_users: auto_users,
+  }
+}
+
+// Walks start_page_id -> parent_id (up to 64 hops) to find the nearest page
+// defining a _perm_policy JSON prop.
+pub fn resolve_page_policy(eng: *const Engine, ws_id: i64, start_page_id: i64) PagePolicy in region {
+  cur := start_page_id
+  for _ in 0..64 {
+    if cur <= 0 { break }
+    node := get_node(eng, ws_id, cur) catch { break }
+    props := list_props(eng, node.id) catch []
+    raw := prop_value_text(props, "_perm_policy")
+    if raw.len > 0 {
+      pol := parse_page_policy_json(raw, node.id)
+      if pol.found { return pol }
+    }
+    if !node.parent_id.valid || node.parent_id.value == cur { break }
+    cur = node.parent_id.value
+  }
+  return PagePolicy{}
+}
+
+// Resolves a collection block's effective permissions: explicit block override
+// wins; otherwise inherits the nearest ancestor page's row policy.
+pub fn effective_collection_perms(eng: *const Engine, ws_id: i64, blk: *const ContainerBlock) CollectionPerms in region {
+  local := parse_collection_perms(blk.config_dcf)
+  if local.mode == "custom" { return local }
+  pol := resolve_page_policy(eng, ws_id, blk.container_id)
+  if pol.found && pol.row_enabled {
+    return pol.row
+  }
+  return CollectionPerms{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
+}
+
+// Checks whether a caller may run an automation, respecting explicit overrides
+// and inherited page automation policies. Returns "" when allowed, else an error.
+pub fn check_automation_run_allowed(
+  eng: *const Engine,
+  ws_id: i64,
+  def: *const AutomationDef,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  eff_perm := def.run_perm
+  eff_users := def.run_users
+  if eff_perm.len == 0 {
+    pol := resolve_page_policy(eng, ws_id, def.container_id)
+    if pol.found && pol.auto_enabled {
+      eff_perm = pol.auto_run
+      eff_users = pol.auto_users
+    } else {
+      eff_perm = "editors"
+      eff_users = ""
+    }
+  }
+  if run_perm_allows_caller(eff_perm, eff_users, role, username, is_admin) {
+    return ""
+  }
+  if eff_perm == "owners" { return "Only vault owners can run this automation" }
+  if eff_perm == "users" { return "Only specific authorized users can run this automation" }
+  return "You don't have permission to run this automation"
+}
+
+fn is_owner_or_local(role: str, is_admin: bool) bool {
+  return is_admin || role.len == 0 || role == "owner"
+}
+
+fn find_prop_input(props: []const PropInput, field: str) orm.Null<str> {
+  for p in props {
+    if strings.equal_ascii_fold(p.key, field) {
+      if p.val_text.len > 0 { return orm.some<str>(strings.trim(p.val_text)) }
+      if p.val_dcf.len > 0 { return orm.some<str>(strings.trim(p.val_dcf)) }
+      return orm.some<str>("")
+    }
+  }
+  return orm.none<str>()
+}
+
+fn list_has_key_ci(keys: []const str, field: str) bool {
+  for k in keys {
+    if strings.equal_ascii_fold(k, field) { return true }
+  }
+  return false
+}
+
+pub fn collection_allows_create(
+  p: *const CollectionPerms,
+  props: []const PropInput,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if p.create == "automations" {
+    return "This collection only allows adding items via automations"
+  }
+  if p.create == "owners" && !is_owner_or_local(role, is_admin) {
+    return "Only vault owners (or automations) can add items to this collection"
+  }
+  if p.owner_field.len > 0 && !is_owner_or_local(role, is_admin) {
+    given := find_prop_input(props, p.owner_field)
+    if given.valid && given.value.len > 0 {
+      user := strings.trim(username)
+      if user.len == 0 || !strings.equal_ascii_fold(given.value, user) {
+        return strings.format("You can only add items where {} is your own username", p.owner_field)
+      }
+    }
+  }
+  return ""
+}
+
+fn prop_value_text(props: []const NodeProp, field: str) str {
+  for p in props {
+    if strings.equal_ascii_fold(p.key, field) {
+      if p.val_text.len > 0 { return strings.trim(p.val_text) }
+      if p.val_bool.valid {
+        if p.val_bool.value != 0 { return "true" }
+        return "false"
+      }
+      if p.val_dcf.len > 0 { return strings.trim(p.val_dcf) }
+      return ""
+    }
+  }
+  return ""
+}
+
+pub fn collection_allows_edit(
+  p: *const CollectionPerms,
+  props: []const NodeProp,
+  patch_props: []const PropInput,
+  delete_keys: []const str,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if p.edit == "automations" {
+    return "This collection can only be edited via automations"
+  }
+  if p.edit == "owners" && !is_owner_or_local(role, is_admin) {
+    return "Only vault owners (or automations) can edit items in this collection"
+  }
+  if p.owner_field.len > 0 && !is_owner_or_local(role, is_admin) {
+    user := strings.trim(username)
+    row_owner := prop_value_text(props, p.owner_field)
+    if row_owner.len > 0 {
+      if user.len == 0 || !strings.equal_ascii_fold(row_owner, user) {
+        return strings.format("Only {} (or vault owners) can edit this item", row_owner)
+      }
+    }
+    if list_has_key_ci(delete_keys, p.owner_field) && row_owner.len > 0 {
+      return strings.format("Only vault owners can clear {}", p.owner_field)
+    }
+    patched := find_prop_input(patch_props, p.owner_field)
+    if patched.valid {
+      if patched.value.len == 0 {
+        if row_owner.len > 0 {
+          return strings.format("Only vault owners can clear {}", p.owner_field)
+        }
+      } else if user.len == 0 || !strings.equal_ascii_fold(patched.value, user) {
+        return strings.format("You cannot reassign {} to another user", p.owner_field)
+      }
+    }
+  }
+  if p.lock_field.len > 0 && p.lock_values.len > 0 {
+    val := prop_value_text(props, p.lock_field)
+    if val.len > 0 && csv_contains_ci(p.lock_values, val) {
+      if p.lock_scope == "all" {
+        return strings.format("This item is locked because {} is {} (only automations can edit it)", p.lock_field, val)
+      }
+      if !is_owner_or_local(role, is_admin) {
+        return strings.format("This item is locked because {} is {}", p.lock_field, val)
+      }
+    }
+  }
+  return ""
+}
+
+fn collection_tag_of_inputs(props: []const PropInput) str {
+  for p in props {
+    if p.key == "_collection" { return strings.trim(p.val_text) }
+  }
+  return ""
+}
+
+fn collection_tag_of_props(props: []const NodeProp) str {
+  for p in props {
+    if p.key == "_collection" { return strings.trim(p.val_text) }
+  }
+  return ""
+}
+
+fn block_matches_target(blk: *const ContainerBlock, tag: str, parent_id: orm.Null<i64>) bool in region {
+  if blk.kind != "collection" { return false }
+  btag := strings.trim(config_text(blk.config_dcf, "collection_tag"))
+  if tag.len > 0 {
+    return btag == tag
+  }
+  if btag.len == 0 && parent_id.valid && blk.container_id == parent_id.value {
+    scope := strings.trim(config_text(blk.config_dcf, "scope"))
+    return scope.len == 0 || scope == "local"
+  }
+  return false
+}
+
+// Checks whether a user may directly add a row to collection_block or a
+// collection matching _collection / local parent container.
+pub fn check_create_in_collection(
+  eng: *const Engine,
+  ws_id: i64,
+  collection_block: i64,
+  parent_id: orm.Null<i64>,
+  props: []const PropInput,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if !is_owner_or_local(role, is_admin) && find_prop_input(props, "_perm_policy").valid {
+    return "Only vault owners can configure page permission policies"
+  }
+  if collection_block > 0 {
+    blk := get_block(eng, ws_id, collection_block) catch { break ContainerBlock{} }
+    if blk.id > 0 && blk.kind == "collection" {
+      p := effective_collection_perms(eng, ws_id, &blk)
+      err := collection_allows_create(&p, props, role, username, is_admin)
+      if err.len > 0 { return err }
+    }
+  }
+  tag := collection_tag_of_inputs(props)
+  if tag.len == 0 && !parent_id.valid { return "" }
+  blocks := list_all_blocks(eng, ws_id) catch { return "" }
+  for blk in blocks {
+    if blk.id == collection_block { continue }
+    if !block_matches_target(&blk, tag, parent_id) { continue }
+    p := effective_collection_perms(eng, ws_id, &blk)
+    err := collection_allows_create(&p, props, role, username, is_admin)
+    if err.len > 0 { return err }
+  }
+  return ""
+}
+
+// Returns the configured owner_field for a target collection when a signed-in
+// non-owner creates an item without specifying it, so server creates auto-stamp
+// the creator as owner.
+pub fn default_owner_field_for_create(
+  eng: *const Engine,
+  ws_id: i64,
+  collection_block: i64,
+  parent_id: orm.Null<i64>,
+  props: []const PropInput,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if is_owner_or_local(role, is_admin) || strings.trim(username).len == 0 { return "" }
+  if collection_block > 0 {
+    blk := get_block(eng, ws_id, collection_block) catch { break ContainerBlock{} }
+    if blk.id > 0 && blk.kind == "collection" {
+      p := effective_collection_perms(eng, ws_id, &blk)
+      if p.owner_field.len > 0 {
+        given := find_prop_input(props, p.owner_field)
+        if !given.valid || given.value.len == 0 { return p.owner_field }
+      }
+    }
+  }
+  tag := collection_tag_of_inputs(props)
+  if tag.len == 0 && !parent_id.valid { return "" }
+  blocks := list_all_blocks(eng, ws_id) catch { return "" }
+  for blk in blocks {
+    if blk.id == collection_block { continue }
+    if !block_matches_target(&blk, tag, parent_id) { continue }
+    p := effective_collection_perms(eng, ws_id, &blk)
+    if p.owner_field.len > 0 {
+      given := find_prop_input(props, p.owner_field)
+      if !given.valid || given.value.len == 0 { return p.owner_field }
+    }
+  }
+  return ""
+}
+
+// Checks whether a user may directly edit, move, or delete an existing node.
+pub fn check_edit_node_collections(
+  eng: *const Engine,
+  ws_id: i64,
+  node_id: i64,
+  patch_props: []const PropInput,
+  delete_keys: []const str,
+  moving_parent: bool,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if !is_owner_or_local(role, is_admin) {
+    if find_prop_input(patch_props, "_perm_policy").valid || list_has_key_ci(delete_keys, "_perm_policy") {
+      return "Only vault owners can change page permission policies"
+    }
+  }
+  node := get_node(eng, ws_id, node_id) catch { return "" }
+  props := list_props(eng, node_id) catch []
+  // Prevent non-owners from reparenting a page to escape an active policy scope.
+  if moving_parent && !is_owner_or_local(role, is_admin) {
+    pol := resolve_page_policy(eng, ws_id, node_id)
+    if pol.found && (pol.row_enabled || pol.auto_enabled) {
+      return "Only vault owners can move a page inside a protected policy scope"
+    }
+  }
+  // Template pages are edited by vault editors/owners as templates, not rows.
+  for p in props {
+    if p.key == "_page_template" && (p.val_text == "true" || (p.val_bool.valid && p.val_bool.value != 0)) {
+      return ""
+    }
+  }
+  tag := collection_tag_of_props(props)
+  blocks := list_all_blocks(eng, ws_id) catch { return "" }
+  for blk in blocks {
+    if !block_matches_target(&blk, tag, node.parent_id) { continue }
+    p := effective_collection_perms(eng, ws_id, &blk)
+    err := collection_allows_edit(&p, props, patch_props, delete_keys, role, username, is_admin)
+    if err.len > 0 { return err }
+  }
+  return ""
+}
+
+// Prevents non-owners from modifying permission settings on collections or
+// restricted automations (including escaping an inherited page policy).
+pub fn check_block_permission_change(
+  eng: *const Engine,
+  ws_id: i64,
+  block_id: i64,
+  new_kind: str,
+  new_cfg: str,
+  role: str,
+  is_admin: bool,
+) str in region {
+  if is_owner_or_local(role, is_admin) { return "" }
+  has_old := false
+  old_blk := ContainerBlock{}
+  if block_id > 0 {
+    old_blk = get_block(eng, ws_id, block_id) catch { break ContainerBlock{} }
+    has_old = old_blk.id > 0
+  }
+  if new_kind == "collection" || (has_old && old_blk.kind == "collection") {
+    new_p := parse_collection_perms(new_cfg)
+    if !has_old {
+      if collection_has_custom_perms(&new_p) {
+        return "Only vault owners can configure collection permissions"
+      }
+      return ""
+    }
+    old_p := parse_collection_perms(old_blk.config_dcf)
+    if !collection_perms_equal(&old_p, &new_p) {
+      return "Only vault owners can change collection permissions"
+    }
+    return ""
+  }
+  if new_kind == "automation" || (has_old && old_blk.kind == "automation") {
+    if has_old && old_blk.kind == "automation" {
+      old_def := parse_automation(old_blk) catch { break AutomationDef{} }
+      if old_def.block_id > 0 {
+        if automation_has_custom_perms(&old_def) {
+          return "Only vault owners can edit an automation with custom permissions"
+        }
+        pol := resolve_page_policy(eng, ws_id, old_blk.container_id)
+        if pol.found && pol.auto_enabled && pol.auto_run != "editors" {
+          return "Only vault owners can edit an automation under a restricted page policy"
+        }
+      }
+    }
+    if new_kind == "automation" {
+      probe := ContainerBlock{ id: block_id, kind: "automation", config_dcf: new_cfg }
+      new_def := parse_automation(probe) catch { break AutomationDef{} }
+      if automation_has_custom_perms(&new_def) {
+        return "Only vault owners can set automation permissions"
+      }
+    }
+  }
+  return ""
+}
+
+pub fn check_delete_block_perms(
+  eng: *const Engine,
+  ws_id: i64,
+  block_id: i64,
+  role: str,
+  is_admin: bool,
+) str in region {
+  if is_owner_or_local(role, is_admin) { return "" }
+  blk := get_block(eng, ws_id, block_id) catch { return "" }
+  if blk.kind == "collection" {
+    p := effective_collection_perms(eng, ws_id, &blk)
+    if collection_has_custom_perms(&p) {
+      return "Only vault owners can delete a collection with permission rules"
+    }
+  } else if blk.kind == "automation" {
+    def := parse_automation(blk) catch { break AutomationDef{} }
+    if def.block_id > 0 {
+      if automation_has_custom_perms(&def) {
+        return "Only vault owners can delete an automation with custom permissions"
+      }
+      pol := resolve_page_policy(eng, ws_id, blk.container_id)
+      if pol.found && pol.auto_enabled && pol.auto_run != "editors" {
+        return "Only vault owners can delete an automation under a restricted page policy"
+      }
+    }
+  }
+  return ""
+}

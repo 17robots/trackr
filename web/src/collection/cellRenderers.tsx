@@ -389,7 +389,11 @@ export function createCellRenderers(deps: CollectionActions) {
   }
 
   // Inline-editable property chip for Cards, Board, and List views!
-  function renderCompactPropBadge(node: TrackrNode, col: string): SolidElement {
+  function renderCompactPropBadge(
+    node: TrackrNode,
+    col: string,
+    hideEmpty = false,
+  ): SolidElement {
     if (col === "view") {
       return (
         <span class="compact-prop-badge" title="view">
@@ -428,9 +432,16 @@ export function createCellRenderers(deps: CollectionActions) {
     if (f && isComputedField(f)) {
       const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
       const disp = res?.display || (res?.percent !== undefined ? `${res.percent}%` : "");
+      if (!disp && hideEmpty) return null;
       return (
         <span class="compact-prop-badge" title={`${col}: ${disp || "—"}`}>
-          {disp ? `${col}: ${disp}` : `${col}: —`}
+          {disp ? (
+            <>
+              <span class="compact-prop-key">{col}:</span> {disp}
+            </>
+          ) : (
+            `${col}: —`
+          )}
         </span>
       );
     }
@@ -449,6 +460,7 @@ export function createCellRenderers(deps: CollectionActions) {
     if (relTarget) {
       const str = raw !== undefined && raw !== "" ? String(raw) : "";
       const linked = str ? resolveRelationNode(poolNodes(), str) : null;
+      if (!str && hideEmpty) return null;
       return (
         <span class="compact-prop-badge" title={`${col}: ${linked?.title ?? (str || "—")}`}>
           ↗ {linked?.title ?? (str || `${col}: —`)}
@@ -458,7 +470,7 @@ export function createCellRenderers(deps: CollectionActions) {
     if (f && isMultiSelectField(f)) {
       const vals = parseMultiValue(raw);
       if (vals.length === 0) {
-        return <span class="compact-prop-badge muted-val">{col}: —</span>;
+        return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
       }
       const cMap = colorsForCol(col);
       return (
@@ -476,7 +488,9 @@ export function createCellRenderers(deps: CollectionActions) {
     if (f && isRatingField(f)) {
       const max = ratingMaxOf(f);
       const val = parseRatingValue(raw, max);
-      if (val <= 0) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      if (val <= 0) {
+        return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
+      }
       return (
         <span class="compact-prop-badge rating-badge" title={`${col}: ${val}/${max}`}>
           {"★".repeat(val)}
@@ -486,7 +500,9 @@ export function createCellRenderers(deps: CollectionActions) {
     }
     if (f && isProgressField(f)) {
       const pct = parseProgressValue(raw);
-      if (pct === null) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      if (pct === null) {
+        return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
+      }
       return (
         <span class="compact-prop-badge progress-badge" title={`${col}: ${pct}%`}>
           <span class="progress-track mini">
@@ -498,7 +514,9 @@ export function createCellRenderers(deps: CollectionActions) {
     }
     if (f && isCurrencyField(f)) {
       const formatted = formatCurrencyValue(raw, currencySymbolOf(f));
-      if (!formatted) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      if (!formatted) {
+        return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
+      }
       return (
         <span class="compact-prop-badge currency-cell" title={`${col}: ${formatted}`}>
           <span class="compact-prop-key">{col}:</span> {formatted}
@@ -507,7 +525,9 @@ export function createCellRenderers(deps: CollectionActions) {
     }
     if (f?.widget === "select") {
       const val = raw !== undefined && raw !== "" ? String(raw) : "";
-      if (!val) return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      if (!val) {
+        return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
+      }
       const cMap = colorsForCol(col);
       return (
         <span class={`compact-prop-pill npill-${notionColorForValue(val, cMap)}`} title={`${col}: ${val}`}>
@@ -522,7 +542,7 @@ export function createCellRenderers(deps: CollectionActions) {
           : String(raw)
         : "";
     if (!valStr) {
-      return <span class="compact-prop-badge muted-val">{col}: —</span>;
+      return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
     }
     return (
       <span class="compact-prop-badge" title={`${col}: ${valStr}`}>

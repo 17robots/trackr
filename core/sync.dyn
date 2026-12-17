@@ -4,9 +4,6 @@
 
 use "core/io"
 use "core/parse"
-use "heap/container/array"
-use "heap/container/map"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use dcf "../deps/dcf"
@@ -25,9 +22,9 @@ const MaxNameBytes: usize = 120
 // A title as one safe path segment: no separators, reserved or control
 // characters, no leading dot (so "." and ".." cannot climb out and the file
 // is not hidden from import), no trailing dots or spaces.
-fn sanitize_filename(arena: *mem.Arena, raw: str) str {
+fn sanitize_filename(raw: str) str in region {
   trimmed := strings.trim(raw)
-  b := strings.make_builder(arena, trimmed.len + 4)
+  b := strings.make_builder(trimmed.len + 4)
   for i in 0..trimmed.len {
     c := trimmed[i]
     if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 0x20 || c == 0x7f {
@@ -51,7 +48,7 @@ fn sanitize_filename(arena: *mem.Arena, raw: str) str {
   }
   if out.len == 0 { return "Untitled" }
   if out[0] == '.' {
-    return strings.format(arena, "_{}", out)
+    return strings.format("_{}", out)
   }
   return out
 }
@@ -60,7 +57,7 @@ fn sanitize_filename(arena: *mem.Arena, raw: str) str {
 // siblings (case-insensitively, so case-folding filesystems agree), with
 // the names the export itself uses left free.
 struct ExportNames {
-  index_of: map.Map<i64, usize>,
+  index_of: map[i64]usize,
   segments: []str,
 }
 
@@ -70,34 +67,33 @@ fn name_reserved(parent_id: i64, lower: str) bool {
   return lower == "_container.dcf" || lower == "_page"
 }
 
-fn build_export_names(arena: *mem.Arena, nodes: []const Node) ExportNames {
+fn build_export_names(nodes: []const Node) ExportNames in region {
   names := ExportNames{
-    index_of: map.make_in<i64, usize>(arena),
-    segments: mem.push_array<str>(arena, nodes.len),
+    segments: #alloc([]str, nodes.len),
   }
-  map.reserve(&names.index_of, nodes.len)
-  used := map.make_in<str, bool>(arena)
-  map.reserve(&used, nodes.len)
+  #reserve(&names.index_of, nodes.len)
+  used: map[str]bool
+  #reserve(&used, nodes.len)
   for i in 0..nodes.len {
     n := nodes[i]
-    map.insert(&names.index_of, n.id, i)
+    names.index_of[n.id] = i
     parent: i64 = 0
     if n.parent_id.valid { parent = n.parent_id.value }
-    base := sanitize_filename(arena, n.title)
+    base := sanitize_filename(n.title)
     name := base
     attempt: i64 = 0
     for {
-      lower := strings.ascii_lower(arena, name)
-      key := strings.format(arena, "{}/{}", parent, lower)
-      if !name_reserved(parent, lower) && !map.contains(&used, key) {
-        map.insert(&used, key, true)
+      lower := strings.ascii_lower(name)
+      key := strings.format("{}/{}", parent, lower)
+      if !name_reserved(parent, lower) && !(key in used) {
+        used[key] = true
         break
       }
       attempt += 1
       if attempt == 1 {
-        name = strings.format(arena, "{} ({})", base, n.id)
+        name = strings.format("{} ({})", base, n.id)
       } else {
-        name = strings.format(arena, "{} ({}-{})", base, n.id, attempt)
+        name = strings.format("{} ({}-{})", base, n.id, attempt)
       }
     }
     names.segments[i] = name
@@ -105,14 +101,14 @@ fn build_export_names(arena: *mem.Arena, nodes: []const Node) ExportNames {
   return #take(&names)
 }
 
-fn container_rel_path(arena: *mem.Arena, nodes: []const Node, names: *const ExportNames, container_id: i64) str {
-  parts := array.make_in<str>(arena)
+fn container_rel_path(nodes: []const Node, names: *const ExportNames, container_id: i64) str in region {
+  parts: [..]str
   cur_id := container_id
   guard: i32 = 0
   for cur_id > 0 && guard < 64 {
-    idx := map.get(&names.index_of, cur_id) catch { break }
+    idx := names.index_of[cur_id] catch { break }
     n := nodes[idx]
-    array.push(&parts, names.segments[idx])
+    #push(&parts, names.segments[idx])
     if n.parent_id.valid {
       cur_id = n.parent_id.value
     } else {
@@ -120,13 +116,13 @@ fn container_rel_path(arena: *mem.Arena, nodes: []const Node, names: *const Expo
     }
     guard += 1
   }
-  b := strings.make_builder(arena, 128)
+  b := strings.make_builder(128)
   wrote_any := false
-  i := parts.items.len
+  i := parts.len
   for i > 0 {
     i -= 1
     if wrote_any { strings.push_byte(&b, '/') }
-    strings.push(&b, parts.items[i])
+    strings.push(&b, parts[i])
     wrote_any = true
   }
   return strings.text(&b)
@@ -135,13 +131,13 @@ fn container_rel_path(arena: *mem.Arena, nodes: []const Node, names: *const Expo
 // A frontmatter value that reads back as exactly v: written bare when that
 // is unambiguous, else as a double-quoted string with backslash escapes, so
 // newlines, a `---` line or surrounding spaces cannot break the block.
-fn frontmatter_value(arena: *mem.Arena, v: str, force_quote: bool) str {
+fn frontmatter_value(v: str, force_quote: bool) str in region {
   quote := force_quote || v.len != strings.trim(v).len || strings.starts_with(v, "\"")
   for i in 0..v.len {
     if v[i] < 0x20 || v[i] == 0x7f { quote = true }
   }
   if !quote { return v }
-  b := strings.make_builder(arena, v.len + 8)
+  b := strings.make_builder(v.len + 8)
   strings.push_byte(&b, '"')
   digits := "0123456789abcdef"
   for i in 0..v.len {
@@ -176,12 +172,12 @@ fn hex_value(c: u8) u8 {
 }
 
 // Reverses frontmatter_value for a quoted value; quoted reports whether it was.
-fn frontmatter_unquote(arena: *mem.Arena, v: str, quoted: *bool) str {
+fn frontmatter_unquote(v: str, quoted: *bool) str in region {
   quoted.* = false
   if v.len < 2 || v[0] != '"' || v[v.len - 1] != '"' { return v }
   quoted.* = true
   inner := v[1..v.len - 1]
-  b := strings.make_builder(arena, inner.len)
+  b := strings.make_builder(inner.len)
   i: usize = 0
   for i < inner.len {
     c := inner[i]
@@ -224,7 +220,7 @@ fn looks_typed(text: str) bool {
 
 // A property name that reads back as exactly key and never as one of the
 // note's own fields: written bare when plain, else as a quoted string.
-fn frontmatter_key(arena: *mem.Arena, key: str) str {
+fn frontmatter_key(key: str) str in region {
   quote := key.len == 0 || key.len != strings.trim(key).len
   quote = quote || key == "id" || key == "kind" || key == "title" || key == "models"
   if key.len > 0 && (key[0] == '#' || key[0] == '-' || key[0] == '\'' || key[0] == '[' || key[0] == '{') { quote = true }
@@ -232,17 +228,17 @@ fn frontmatter_key(arena: *mem.Arena, key: str) str {
     c := key[i]
     if c == ':' || c == '"' || c == '\\' || c < 0x20 || c == 0x7f { quote = true }
   }
-  return frontmatter_value(arena, key, quote)
+  return frontmatter_value(key, quote)
 }
 
-fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
-  b := strings.make_builder(arena, 512)
+fn format_node_markdown(eng: *const Engine, n: Node) str in region {
+  b := strings.make_builder(512)
   strings.push(&b, "---\n")
   strings.push_format(&b, "id: {}\n", n.id)
   strings.push_format(&b, "kind: {}\n", n.kind)
-  strings.push_format(&b, "title: {}\n", frontmatter_value(arena, n.title, false))
+  strings.push_format(&b, "title: {}\n", frontmatter_value(n.title, false))
 
-  mnames := list_node_models(arena, eng, n.id) catch []
+  mnames := list_node_models(eng, n.id) catch []
   if mnames.len > 0 {
     strings.push(&b, "models: ")
     for i in 0..mnames.len {
@@ -252,11 +248,11 @@ fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
     strings.push(&b, "\n")
   }
 
-  props := list_props(arena, eng, n.id) catch []
+  props := list_props(eng, n.id) catch []
   for p in props {
     // Strings that would read back as a bool or number stay strings.
     force := p.val_type == "string" && looks_typed(p.val_text)
-    strings.push_format(&b, "{}: {}\n", frontmatter_key(arena, p.key), frontmatter_value(arena, p.val_text, force))
+    strings.push_format(&b, "{}: {}\n", frontmatter_key(p.key), frontmatter_value(p.val_text, force))
   }
 
   strings.push(&b, "---\n")
@@ -270,23 +266,23 @@ fn format_node_markdown(arena: *mem.Arena, eng: *const Engine, n: Node) str {
 }
 
 // Identifies one workspace in one database: its creation time and id.
-fn workspace_origin(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) str {
-  all := list_workspaces(arena, eng) catch []
+fn workspace_origin(eng: *const Engine, workspace_id: i64) str in region {
+  all := list_workspaces(eng) catch []
   for w in all {
-    if w.id == workspace_id { return strings.format(arena, "{}#{}", w.created_at, w.id) }
+    if w.id == workspace_id { return strings.format("{}#{}", w.created_at, w.id) }
   }
   return ""
 }
 
 // The origin a folder's .trackr/sync.dcf (or legacy _sync.dcf) records, or "".
-fn read_sync_origin(arena: *mem.Arena, dir: str) str {
-  path := strings.format(arena, "{}/.trackr/sync.dcf", dir)
+fn read_sync_origin(dir: str) str in region {
+  path := strings.format("{}/.trackr/sync.dcf", dir)
   if !fs.exists(path) {
-    path = strings.format(arena, "{}/_sync.dcf", dir)
+    path = strings.format("{}/_sync.dcf", dir)
     if !fs.exists(path) { return "" }
   }
-  src := fs.read_text_bounded(arena, path, 64 * mem.KiB) catch { return "" }
-  root := dcf.parse_value(arena, src) catch { return "" }
+  src := fs.read_text_bounded(path, 64 * 1024) catch { return "" }
+  root := dcf.parse_value(src) catch { return "" }
   return dcf.text(dcf.get(root, "origin"))
 }
 
@@ -354,16 +350,15 @@ fn split_canvas_body(body: str) CanvasBodyParts {
   return CanvasBodyParts{ prose: trimmed, diagram: "" }
 }
 
-fn join_canvas_body(arena: *mem.Arena, prose: str, diagram: str) str {
+fn join_canvas_body(prose: str, diagram: str) str in region {
   p := strings.trim(prose)
   d := strings.trim(diagram)
   if d.len == 0 { d = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}" }
   if p.len == 0 { return d }
-  return strings.format(arena, "{}\n\n```trackr-canvas\n{}\n```\n", p, d)
+  return strings.format("{}\n\n```trackr-canvas\n{}\n```\n", p, d)
 }
 
 fn format_collection_dcf(
-  arena: *mem.Arena,
   id: i64,
   title: str,
   view_mode: str,
@@ -372,16 +367,16 @@ fn format_collection_dcf(
   collection_tag: str,
   config_dcf: str,
   body_md: str,
-) str {
-  b := strings.make_builder(arena, 256 + config_dcf.len + body_md.len)
+) str in region {
+  b := strings.make_builder(256 + config_dcf.len + body_md.len)
   if id > 0 { strings.push_format(&b, "id = {}\n", id) }
-  strings.push_format(&b, "title = {}\n", dcf_str_lit(arena, title))
-  if view_mode.len > 0 { strings.push_format(&b, "view_mode = {}\n", dcf_str_lit(arena, view_mode)) }
+  strings.push_format(&b, "title = {}\n", dcf_str_lit(title))
+  if view_mode.len > 0 { strings.push_format(&b, "view_mode = {}\n", dcf_str_lit(view_mode)) }
   if host_id > 0 { strings.push_format(&b, "host_id = {}\n", host_id) }
   if block_id > 0 { strings.push_format(&b, "block_id = {}\n", block_id) }
-  if collection_tag.len > 0 { strings.push_format(&b, "collection_tag = {}\n", dcf_str_lit(arena, collection_tag)) }
-  if config_dcf.len > 0 { strings.push_format(&b, "config_dcf = {}\n", dcf_str_lit(arena, config_dcf)) }
-  if strings.trim(body_md).len > 0 { strings.push_format(&b, "body_md = {}\n", dcf_str_lit(arena, body_md)) }
+  if collection_tag.len > 0 { strings.push_format(&b, "collection_tag = {}\n", dcf_str_lit(collection_tag)) }
+  if config_dcf.len > 0 { strings.push_format(&b, "config_dcf = {}\n", dcf_str_lit(config_dcf)) }
+  if strings.trim(body_md).len > 0 { strings.push_format(&b, "body_md = {}\n", dcf_str_lit(body_md)) }
   return strings.text(&b)
 }
 
@@ -433,16 +428,15 @@ fn node_collection_tag_from(props: []const NodeProp, node_id: i64) str {
 // Builds clean relative directory path for a node's parent, including any
 // embedded collection subfolder when the node belongs to one.
 fn node_parent_rel_path(
-  arena: *mem.Arena,
   nodes: []const Node,
   names: *const ExportNames,
   all_props: []const NodeProp,
   emb_cols: []const EmbeddedColFolder,
   n: Node,
-) str {
+) str in region {
   if !n.parent_id.valid { return "" }
   // Walk ancestors so nested pages inside embedded collection items also resolve cleanly.
-  parts := array.make_in<str>(arena)
+  parts: [..]str
   cur := n
   guard: i32 = 0
   for cur.parent_id.valid && guard < 64 {
@@ -450,113 +444,112 @@ fn node_parent_rel_path(
     tag := node_collection_tag_from(all_props, cur.id)
     col_seg := find_embedded_col_folder(emb_cols, pid, tag)
     if col_seg.len > 0 {
-      array.push(&parts, col_seg)
+      #push(&parts, col_seg)
     }
-    pidx := map.get(&names.index_of, pid) catch { break }
+    pidx := names.index_of[pid] catch { break }
     parent_node := nodes[pidx]
-    array.push(&parts, names.segments[pidx])
+    #push(&parts, names.segments[pidx])
     cur = parent_node
     guard += 1
   }
-  b := strings.make_builder(arena, 128)
+  b := strings.make_builder(128)
   wrote := false
-  i := parts.items.len
+  i := parts.len
   for i > 0 {
     i -= 1
     if wrote { strings.push_byte(&b, '/') }
-    strings.push(&b, parts.items[i])
+    strings.push(&b, parts[i])
     wrote = true
   }
   return strings.text(&b)
 }
 
 pub fn export_workspace_dir(
-  arena: *mem.Arena,
   eng: *const Engine,
   workspace_id: i64,
   dir_path: str,
-) SyncReport!io.IoErr {
+) SyncReport!io.IoErr in region {
   try fs.make_directory_all(dir_path)
-  meta_dir := strings.format(arena, "{}/.trackr", dir_path)
-  models_dir := strings.format(arena, "{}/.trackr/models", dir_path)
+  meta_dir := strings.format("{}/.trackr", dir_path)
+  models_dir := strings.format("{}/.trackr/models", dir_path)
   try fs.make_directory_all(models_dir)
 
   report := SyncReport{}
 
   // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
-  bp := try export_blueprint_dcf(arena, eng, workspace_id)
-  try fs.write_text(strings.format(arena, "{}/workspace.dcf", meta_dir), bp)
+  bp := try export_blueprint_dcf(eng, workspace_id)
+  try fs.write_text(strings.format("{}/workspace.dcf", meta_dir), bp)
 
-  sb := strings.make_builder(arena, 96)
-  strings.push_format(&sb, "origin = {}\n", dcf_str_lit(arena, workspace_origin(arena, eng, workspace_id)))
-  try fs.write_text(strings.format(arena, "{}/sync.dcf", meta_dir), strings.text(&sb))
+  sb := strings.make_builder(96)
+  strings.push_format(&sb, "origin = {}\n", dcf_str_lit(workspace_origin(eng, workspace_id)))
+  try fs.write_text(strings.format("{}/sync.dcf", meta_dir), strings.text(&sb))
 
   // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
-  models := try list_models(arena, eng, workspace_id)
+  models := try list_models(eng, workspace_id)
   for m in models {
-    mpath := strings.format(arena, "{}/{}.schema.dcf", models_dir, sanitize_filename(arena, m.name))
+    mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
     try fs.write_text(mpath, m.schema_dcf)
     report.models_synced += 1
   }
 
   // 3. Gather all active nodes, props, and embedded collection blocks.
-  nodes := try query_collection(arena, eng, CollectionQuery{
+  nodes := try query_collection(eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
     limit: NoLimit,
   })
-  all_props := list_workspace_props(arena, eng, workspace_id) catch []
-  all_blocks := list_all_blocks(arena, eng, workspace_id) catch []
-  names := build_export_names(arena, nodes)
+  all_props := list_workspace_props(eng, workspace_id) catch []
+  all_blocks := list_all_blocks(eng, workspace_id) catch []
+  names := build_export_names(nodes)
 
   // Track which nodes own a folder: any page with children, any collection page
   // (even when empty), and any page hosting embedded collection subfolders.
-  has_folder := map.make_in<i64, bool>(arena)
+  has_folder: map[i64]bool
   for n in nodes {
-    if n.parent_id.valid { map.insert(&has_folder, n.parent_id.value, true) }
-    if n.view_mode == "collection" { map.insert(&has_folder, n.id, true) }
+    if n.parent_id.valid { has_folder[n.parent_id.value] = true }
+    if n.view_mode == "collection" { has_folder[n.id] = true }
   }
 
   // Identify embedded collection blocks that deserve their own subfolder under their host page.
   // (A collection page's own primary collection already lives directly in that page's folder.)
-  emb_cols := array.make_borrowing<EmbeddedColFolder>(arena)
-  col_page_primary_seen := map.make_in<i64, bool>(arena)
-  used_col_seg := map.make_in<str, bool>(arena)
+  emb_cols: [..]EmbeddedColFolder
+  col_page_primary_seen: map[i64]bool
+  used_col_seg: map[str]bool
   for i in 0..nodes.len {
     n := nodes[i]
     pid: i64 = 0
     if n.parent_id.valid { pid = n.parent_id.value }
-    k := strings.format(arena, "{}/{}", pid, strings.ascii_lower(arena, names.segments[i]))
-    map.insert(&used_col_seg, k, true)
+    k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
+    used_col_seg[k] = true
   }
   for blk in all_blocks {
     if blk.kind != "collection" || blk.container_id <= 0 { continue }
-    cfg := dcf.parse_value(arena, blk.config_dcf) catch { continue }
+    cfg := dcf.parse_value(blk.config_dcf) catch { continue }
     tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
     if tag.len == 0 { continue }
     // Skip primary collection block of a collection page (its rows live directly inside the page's folder).
-    hidx := map.get(&names.index_of, blk.container_id) catch { continue }
+    hidx := names.index_of[blk.container_id] catch { continue }
     host := nodes[hidx]
-    if host.view_mode == "collection" && !map.contains(&col_page_primary_seen, host.id) {
-      map.insert(&col_page_primary_seen, host.id, true)
+    if host.view_mode == "collection" && !(host.id in col_page_primary_seen) {
+      col_page_primary_seen[host.id] = true
       continue
     }
     raw_title := strings.trim(dcf.text(dcf.get(cfg, "title")))
     if raw_title.len == 0 { raw_title = "Collection" }
-    base := sanitize_filename(arena, raw_title)
+    base := sanitize_filename(raw_title)
     seg := base
     attempt: i64 = 0
     for {
-      k := strings.format(arena, "{}/{}", host.id, strings.ascii_lower(arena, seg))
-      if !map.contains(&used_col_seg, k) {
-        map.insert(&used_col_seg, k, true)
+      k := strings.format("{}/{}", host.id, strings.ascii_lower(seg))
+      if !(k in used_col_seg) {
+        used_col_seg[k] = true
         break
       }
       attempt += 1
-      seg = strings.format(arena, "{} ({})", base, blk.id)
-      if attempt > 1 { seg = strings.format(arena, "{} ({}-{})", base, blk.id, attempt) }
+      seg = strings.format("{} ({})", base, blk.id)
+      if attempt > 1 { seg = strings.format("{} ({}-{})", base, blk.id, attempt) }
     }
-    array.push(&emb_cols, EmbeddedColFolder{
+    #push(&emb_cols, EmbeddedColFolder{
       host_id: host.id,
       block_id: blk.id,
       tag: tag,
@@ -564,7 +557,7 @@ pub fn export_workspace_dir(
       segment: seg,
       config_dcf: blk.config_dcf,
     })
-    map.insert(&has_folder, host.id, true)
+    has_folder[host.id] = true
   }
 
   // 4. Write clean, self-describing files:
@@ -572,111 +565,111 @@ pub fn export_workspace_dir(
   //    - Collection pages       -> <Name>.collection.dcf + <Name>/ folder
   //    - Canvas pages           -> <Name>.canvas (JSON Canvas 1.0; + <Name>.md only if it also has prose/props)
   //    - Embedded collections   -> <Host>/<ColName>.collection.dcf + <Host>/<ColName>/ folder
-  fb := strings.make_builder(arena, 512)
+  fb := strings.make_builder(512)
   strings.push(&fb, "folders = [\n")
 
   for i in 0..nodes.len {
     n := nodes[i]
-    parent_rel := node_parent_rel_path(arena, nodes, &names, all_props, emb_cols.items, n)
+    parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], n)
     target_dir := dir_path
     node_rel := names.segments[i]
     if parent_rel.len > 0 {
-      target_dir = strings.format(arena, "{}/{}", dir_path, parent_rel)
-      node_rel = strings.format(arena, "{}/{}", parent_rel, names.segments[i])
+      target_dir = strings.format("{}/{}", dir_path, parent_rel)
+      node_rel = strings.format("{}/{}", parent_rel, names.segments[i])
       try fs.make_directory_all(target_dir)
     }
 
     if n.view_mode == "collection" {
       col_cfg := find_primary_collection_config(all_blocks, n.id)
-      col_path := strings.format(arena, "{}/{}.collection.dcf", target_dir, names.segments[i])
+      col_path := strings.format("{}/{}.collection.dcf", target_dir, names.segments[i])
       try fs.write_text(
         col_path,
-        format_collection_dcf(arena, n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md),
+        format_collection_dcf(n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md),
       )
       report.nodes_exported += 1
     } else if n.view_mode == "canvas" {
       sp := split_canvas_body(n.body_md)
       diag := sp.diagram
       if diag.len == 0 { diag = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}\n" }
-      cpath := strings.format(arena, "{}/{}.canvas", target_dir, names.segments[i])
+      cpath := strings.format("{}/{}.canvas", target_dir, names.segments[i])
       try fs.write_text(cpath, diag)
       if sp.prose.len > 0 {
         n_prose := n
         n_prose.body_md = sp.prose
-        fname := strings.format(arena, "{}/{}.md", target_dir, names.segments[i])
-        try fs.write_text(fname, format_node_markdown(arena, eng, n_prose))
+        fname := strings.format("{}/{}.md", target_dir, names.segments[i])
+        try fs.write_text(fname, format_node_markdown(eng, n_prose))
       }
       report.nodes_exported += 1
     } else {
-      fname := strings.format(arena, "{}/{}.md", target_dir, names.segments[i])
-      try fs.write_text(fname, format_node_markdown(arena, eng, n))
+      fname := strings.format("{}/{}.md", target_dir, names.segments[i])
+      try fs.write_text(fname, format_node_markdown(eng, n))
       report.nodes_exported += 1
     }
 
-    if map.contains(&has_folder, n.id) {
-      fdir := strings.format(arena, "{}/{}", target_dir, names.segments[i])
+    if (n.id in has_folder) {
+      fdir := strings.format("{}/{}", target_dir, names.segments[i])
       try fs.make_directory_all(fdir)
       strings.push_format(
         &fb,
         "  {{ path = {}, id = {}, title = {}, view_mode = {} }},\n",
-        dcf_str_lit(arena, node_rel),
+        dcf_str_lit(node_rel),
         n.id,
-        dcf_str_lit(arena, n.title),
-        dcf_str_lit(arena, n.view_mode),
+        dcf_str_lit(n.title),
+        dcf_str_lit(n.view_mode),
       )
     }
   }
 
-  for c in emb_cols.items {
-    hidx := map.get(&names.index_of, c.host_id) catch { continue }
+  for c in emb_cols[..] {
+    hidx := names.index_of[c.host_id] catch { continue }
     host := nodes[hidx]
-    h_parent_rel := node_parent_rel_path(arena, nodes, &names, all_props, emb_cols.items, host)
+    h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
     h_rel := names.segments[hidx]
-    if h_parent_rel.len > 0 { h_rel = strings.format(arena, "{}/{}", h_parent_rel, names.segments[hidx]) }
-    col_rel := strings.format(arena, "{}/{}", h_rel, c.segment)
-    col_dir := strings.format(arena, "{}/{}", dir_path, col_rel)
+    if h_parent_rel.len > 0 { h_rel = strings.format("{}/{}", h_parent_rel, names.segments[hidx]) }
+    col_rel := strings.format("{}/{}", h_rel, c.segment)
+    col_dir := strings.format("{}/{}", dir_path, col_rel)
     try fs.make_directory_all(col_dir)
-    col_dcf_path := strings.format(arena, "{}/{}.collection.dcf", dir_path, col_rel)
+    col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, col_rel)
     try fs.write_text(
       col_dcf_path,
-      format_collection_dcf(arena, 0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, ""),
+      format_collection_dcf(0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, ""),
     )
     strings.push_format(
       &fb,
       "  {{ path = {}, host_id = {}, collection_tag = {}, title = {} }},\n",
-      dcf_str_lit(arena, col_rel),
+      dcf_str_lit(col_rel),
       c.host_id,
-      dcf_str_lit(arena, c.tag),
-      dcf_str_lit(arena, c.title),
+      dcf_str_lit(c.tag),
+      dcf_str_lit(c.title),
     )
   }
 
   strings.push(&fb, "]\n")
-  try fs.write_text(strings.format(arena, "{}/folders.dcf", meta_dir), strings.text(&fb))
+  try fs.write_text(strings.format("{}/folders.dcf", meta_dir), strings.text(&fb))
 
   // 5. Mirror uploaded attachments into assets/ (skipping unchanged files by byte size).
-  atts := list_attachments(arena, eng, workspace_id, orm.none<i64>()) catch []
+  atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
   if atts.len > 0 {
-    assets_dir := strings.format(arena, "{}/assets", dir_path)
+    assets_dir := strings.format("{}/assets", dir_path)
     try fs.make_directory_all(assets_dir)
-    used_asset := map.make_in<str, bool>(arena)
+    used_asset: map[str]bool
     for att in atts {
-      src_path := blob_file_path(arena, eng, att.hash) catch { continue }
+      src_path := blob_file_path(eng, att.hash) catch { continue }
       if !fs.exists(src_path) { continue }
-      base_name := sanitize_filename(arena, att.filename)
+      base_name := sanitize_filename(att.filename)
       fname := base_name
-      if map.contains(&used_asset, strings.ascii_lower(arena, fname)) {
-        fname = strings.format(arena, "{}-{}", att.id, base_name)
+      if (strings.ascii_lower(fname) in used_asset) {
+        fname = strings.format("{}-{}", att.id, base_name)
       }
-      map.insert(&used_asset, strings.ascii_lower(arena, fname), true)
-      dest_path := strings.format(arena, "{}/{}", assets_dir, fname)
+      used_asset[strings.ascii_lower(fname)] = true
+      dest_path := strings.format("{}/{}", assets_dir, fname)
       skip_copy := false
       if fs.exists(dest_path) {
         dinfo := fs.metadata(dest_path) catch fs.Metadata{}
         if #cast(i64, dinfo.size) == att.size_bytes { skip_copy = true }
       }
       if !skip_copy {
-        raw := fs.read_all(arena, src_path, 16 * mem.MiB) catch { continue }
+        raw := fs.read_all(src_path, 16 * (1024 * 1024)) catch { continue }
         _ = fs.write_all(dest_path, raw) catch {}
       }
     }
@@ -703,7 +696,6 @@ fn parse_prop_value(key: str, raw_val: str) PropInput {
 // _page.md passes folder_page_id, the page the folder stands for, and
 // updates that page instead.
 fn import_markdown_file(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
@@ -713,12 +705,12 @@ fn import_markdown_file(
   content: str,
   forced_collection_tag: str,
   report: *SyncReport,
-) !io.IoErr {
+) !io.IoErr in region {
   node_id: i64 = 0
   title := fallback_title
   body := content
-  models := array.make_in<str>(arena)
-  props := array.make_borrowing<PropInput>(arena)
+  models: [..]str
+  props: [..]PropInput
 
   if strings.starts_with(content, "---\n") {
     rest := content[4..]
@@ -784,15 +776,15 @@ fn import_markdown_file(
         if !has_colon || colon == 0 { continue }
 
         key_quoted := false
-        k := frontmatter_unquote(arena, strings.trim(line[..colon]), &key_quoted)
+        k := frontmatter_unquote(strings.trim(line[..colon]), &key_quoted)
         quoted := false
-        v := frontmatter_unquote(arena, strings.trim(line[colon + 1..]), &quoted)
+        v := frontmatter_unquote(strings.trim(line[colon + 1..]), &quoted)
 
         if key_quoted {
           if quoted {
-            array.push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+            #push(&props, PropInput{ key: k, val_type: .String, val_text: v })
           } else {
-            array.push(&props, parse_prop_value(k, v))
+            #push(&props, parse_prop_value(k, v))
           }
         } else {
           case k {
@@ -812,16 +804,16 @@ fn import_markdown_file(
                 cm := mp
                 for cm < v.len && v[cm] != ',' { cm += 1 }
                 mname := strings.trim(v[mp..cm])
-                if mname.len > 0 { array.push(&models, mname) }
+                if mname.len > 0 { #push(&models, mname) }
                 mp = cm + 1
               }
             }
             _ => {
               if k.len > 0 {
                 if quoted {
-                  array.push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+                  #push(&props, PropInput{ key: k, val_type: .String, val_text: v })
                 } else {
-                  array.push(&props, parse_prop_value(k, v))
+                  #push(&props, parse_prop_value(k, v))
                 }
               }
             }
@@ -837,7 +829,7 @@ fn import_markdown_file(
   if folder_page_id > 0 {
     node_id = folder_page_id
   } else if node_id > 0 {
-    existing := get_node(arena, eng, workspace_id, node_id) catch { break Node{} }
+    existing := get_node(eng, workspace_id, node_id) catch { break Node{} }
     if existing.id == 0 || (!trust_ids && existing.title != title) {
       node_id = 0
     }
@@ -846,7 +838,7 @@ fn import_markdown_file(
   // differ, match an existing sibling page in the same folder by exact title
   // so repeated pulls update in place instead of creating duplicate pages.
   if node_id == 0 {
-    siblings := query_collection(arena, eng, CollectionQuery{
+    siblings := query_collection(eng, CollectionQuery{
       workspace_id: workspace_id,
       scope: .Local,
       container_id: parent_container_id,
@@ -862,14 +854,14 @@ fn import_markdown_file(
 
   if forced_collection_tag.len > 0 {
     has_col_prop := false
-    for p in props.items {
+    for p in props[..] {
       if p.key == "_collection" {
         has_col_prop = true
         break
       }
     }
     if !has_col_prop {
-      array.push(&props, PropInput{
+      #push(&props, PropInput{
         key: "_collection",
         val_type: .String,
         val_text: forced_collection_tag,
@@ -878,25 +870,25 @@ fn import_markdown_file(
   }
 
   if node_id > 0 {
-    _ = try update_node(arena, eng, UpdateNode{
+    _ = try update_node(eng, UpdateNode{
       workspace_id: workspace_id,
       id: node_id,
       title: orm.some<str>(title),
       body_md: orm.some<str>(body),
       actor: "sync",
     })
-    for p in props.items {
-      _ = set_prop(arena, eng, workspace_id, node_id, p, "sync") catch {}
+    for p in props[..] {
+      _ = set_prop(eng, workspace_id, node_id, p, "sync") catch {}
     }
     report.nodes_updated += 1
   } else {
-    _ = try create_page(arena, eng, NewPage{
+    _ = try create_page(eng, NewPage{
       workspace_id: workspace_id,
       parent_id: parent_container_id,
       title: title,
       body_md: body,
-      models: models.items,
-      props: props.items,
+      models: models[..],
+      props: props[..],
       actor: "sync",
     })
     report.nodes_created += 1
@@ -904,15 +896,14 @@ fn import_markdown_file(
 }
 
 fn ensure_container_by_title(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   parent_id: orm.Null<i64>,
   title: str,
   view: str,
   report: *SyncReport,
-) Node!io.IoErr {
-  siblings := try query_collection(arena, eng, CollectionQuery{
+) Node!io.IoErr in region {
+  siblings := try query_collection(eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Local,
     container_id: parent_id,
@@ -921,7 +912,7 @@ fn ensure_container_by_title(
   for n in siblings {
     if n.title == title { return n }
   }
-  created := try create_page(arena, eng, NewPage{
+  created := try create_page(eng, NewPage{
     workspace_id: workspace_id,
     parent_id: parent_id,
     title: title,
@@ -942,45 +933,45 @@ struct ContainerMeta {
 }
 
 // Reads folder metadata from hidden .trackr/folders.dcf (zero plumbing files inside user folders).
-fn load_folders_meta_map(arena: *mem.Arena, root_dir: str) map.Map<str, ContainerMeta> {
-  out := map.make_borrowing<str, ContainerMeta>(arena)
-  path := strings.format(arena, "{}/.trackr/folders.dcf", root_dir)
+fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
+  out: map[str]ContainerMeta
+  path := strings.format("{}/.trackr/folders.dcf", root_dir)
   if !fs.exists(path) { return #take(&out) }
-  src := fs.read_text_bounded(arena, path, 2 * mem.MiB) catch { return #take(&out) }
-  root := dcf.parse_value(arena, src) catch { return #take(&out) }
+  src := fs.read_text_bounded(path, 2 * (1024 * 1024)) catch { return #take(&out) }
+  root := dcf.parse_value(src) catch { return #take(&out) }
   list := dcf.get(root, "folders")
   count := dcf.length(list)
   for i in 0..count {
     item := dcf.at(list, i)
     p := strings.trim(dcf.text(dcf.get(item, "path")))
     if p.len == 0 { continue }
-    map.insert(&out, p, ContainerMeta{
+    out[p] = ContainerMeta{
       found: true,
       id: dcf.int64(dcf.get(item, "id")),
       host_id: dcf.int64(dcf.get(item, "host_id")),
       title: dcf.text(dcf.get(item, "title")),
       view: dcf.text(dcf.get(item, "view_mode")),
       collection_tag: strings.trim(dcf.text(dcf.get(item, "collection_tag"))),
-    })
+    }
   }
   return #take(&out)
 }
 
 // Looks up metadata for a folder at `rel_path` under `root_dir`, checking
 // .trackr/folders.dcf first and falling back to legacy _container.dcf.
-fn read_folder_meta(arena: *mem.Arena, root_dir: str, rel_path: str) ContainerMeta {
-  m := load_folders_meta_map(arena, root_dir)
-  hit := map.get(&m, rel_path) catch { break ContainerMeta{} }
+fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
+  m := load_folders_meta_map(root_dir)
+  hit := m[rel_path] catch { break ContainerMeta{} }
   if hit.found { return hit }
-  return read_container_meta(arena, strings.format(arena, "{}/{}", root_dir, rel_path))
+  return read_container_meta(strings.format("{}/{}", root_dir, rel_path))
 }
 
 // Legacy fallback: id and title from a folder's _container.dcf, when it has one.
-fn read_container_meta(arena: *mem.Arena, dir: str) ContainerMeta {
-  path := strings.format(arena, "{}/_container.dcf", dir)
+fn read_container_meta(dir: str) ContainerMeta in region {
+  path := strings.format("{}/_container.dcf", dir)
   if !fs.exists(path) { return ContainerMeta{} }
-  src := fs.read_text_bounded(arena, path, 1 * mem.MiB) catch { return ContainerMeta{} }
-  root := dcf.parse_value(arena, src) catch { return ContainerMeta{ found: true } }
+  src := fs.read_text_bounded(path, 1 * (1024 * 1024)) catch { return ContainerMeta{} }
+  root := dcf.parse_value(src) catch { return ContainerMeta{ found: true } }
   return ContainerMeta{
     found: true,
     id: dcf.int64(dcf.get(root, "id")),
@@ -993,7 +984,6 @@ fn read_container_meta(arena: *mem.Arena, dir: str) ContainerMeta {
 // here, else one titled by that metadata (or the folder name).
 // A folder made by hand becomes a text page.
 fn import_container(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
@@ -1001,26 +991,26 @@ fn import_container(
   dir_name: str,
   meta: ContainerMeta,
   report: *SyncReport,
-) Node!io.IoErr {
+) Node!io.IoErr in region {
   if meta.id > 0 {
-    existing := get_node(arena, eng, workspace_id, meta.id) catch { break Node{} }
+    existing := get_node(eng, workspace_id, meta.id) catch { break Node{} }
     same := trust_ids || existing.title == meta.title
     if existing.id > 0 && same { return existing }
   }
   title := dir_name
   if strings.trim(meta.title).len > 0 { title = meta.title }
   view := normalize_view(meta.view)
-  return try ensure_container_by_title(arena, eng, workspace_id, parent_id, title, view, report)
+  return try ensure_container_by_title(eng, workspace_id, parent_id, title, view, report)
 }
 
-fn read_md_or_empty(arena: *mem.Arena, path: str) str {
+fn read_md_or_empty(path: str) str in region {
   if !fs.exists(path) { return "" }
-  return fs.read_text_bounded(arena, path, 4 * mem.MiB) catch { return "" }
+  return fs.read_text_bounded(path, 4 * (1024 * 1024)) catch { return "" }
 }
 
 // Legacy fallback: a folder's _page.md (its page's properties and body), or "".
-fn read_folder_page(arena: *mem.Arena, dir: str) str {
-  return read_md_or_empty(arena, strings.format(arena, "{}/_page.md", dir))
+fn read_folder_page(dir: str) str in region {
+  return read_md_or_empty(strings.format("{}/_page.md", dir))
 }
 
 struct CollectionFileMeta {
@@ -1035,10 +1025,10 @@ struct CollectionFileMeta {
   body_md: str,
 }
 
-fn read_collection_dcf_file(arena: *mem.Arena, path: str) CollectionFileMeta {
+fn read_collection_dcf_file(path: str) CollectionFileMeta in region {
   if !fs.exists(path) { return CollectionFileMeta{} }
-  src := fs.read_text_bounded(arena, path, 2 * mem.MiB) catch { return CollectionFileMeta{} }
-  root := dcf.parse_value(arena, src) catch { return CollectionFileMeta{ found: true } }
+  src := fs.read_text_bounded(path, 2 * (1024 * 1024)) catch { return CollectionFileMeta{} }
+  root := dcf.parse_value(src) catch { return CollectionFileMeta{ found: true } }
   return CollectionFileMeta{
     found: true,
     id: dcf.int64(dcf.get(root, "id")),
@@ -1053,15 +1043,14 @@ fn read_collection_dcf_file(arena: *mem.Arena, path: str) CollectionFileMeta {
 }
 
 fn ensure_collection_block_config(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   container_id: i64,
   collection_tag: str,
   config_dcf: str,
-) {
+) in region {
   if config_dcf.len == 0 || container_id <= 0 { return }
-  existing := list_blocks(arena, eng, workspace_id, container_id) catch []
+  existing := list_blocks(eng, workspace_id, container_id) catch []
   target_id: i64 = 0
   for b in existing {
     if b.kind != "collection" { continue }
@@ -1069,13 +1058,13 @@ fn ensure_collection_block_config(
       target_id = b.id
       break
     }
-    cfg := dcf.parse_value(arena, b.config_dcf) catch { continue }
+    cfg := dcf.parse_value(b.config_dcf) catch { continue }
     if strings.trim(dcf.text(dcf.get(cfg, "collection_tag"))) == collection_tag {
       target_id = b.id
       break
     }
   }
-  _ = upsert_block(arena, eng, UpsertBlock{
+  _ = upsert_block(eng, UpsertBlock{
     id: target_id,
     workspace_id: workspace_id,
     container_id: container_id,
@@ -1085,7 +1074,6 @@ fn ensure_collection_block_config(
 }
 
 fn import_canvas_file(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
@@ -1095,12 +1083,12 @@ fn import_canvas_file(
   sibling_md_raw: str,
   forced_collection_tag: str,
   report: *SyncReport,
-) !io.IoErr {
+) !io.IoErr in region {
   // Parse optional sibling .md frontmatter + prose if present.
   title := stem
   prose: str = ""
   node_id: i64 = 0
-  props := array.make_borrowing<PropInput>(arena)
+  props: [..]PropInput
   if sibling_md_raw.len > 0 {
     prose = sibling_md_raw
     if strings.starts_with(sibling_md_raw, "---\n") {
@@ -1143,9 +1131,9 @@ fn import_canvas_file(
           }
           if !has_colon || colon == 0 { continue }
           kq := false
-          k := frontmatter_unquote(arena, strings.trim(line[..colon]), &kq)
+          k := frontmatter_unquote(strings.trim(line[..colon]), &kq)
           vq := false
-          v := frontmatter_unquote(arena, strings.trim(line[colon + 1..]), &vq)
+          v := frontmatter_unquote(strings.trim(line[colon + 1..]), &vq)
           if !kq && k == "id" {
             node_id = parse.value<i64>(v) catch 0
           } else if !kq && k == "title" && v.len > 0 {
@@ -1153,25 +1141,25 @@ fn import_canvas_file(
           } else if !kq && (k == "kind" || k == "models") {
             // handled separately
           } else if k.len > 0 {
-            array.push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+            #push(&props, PropInput{ key: k, val_type: .String, val_text: v })
           }
         }
       }
     }
   }
   if forced_collection_tag.len > 0 {
-    array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
+    #push(&props, PropInput{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
   }
 
-  full_body := join_canvas_body(arena, prose, canvas_json)
+  full_body := join_canvas_body(prose, canvas_json)
   if node_id > 0 {
-    existing := get_node(arena, eng, workspace_id, node_id) catch { break Node{} }
+    existing := get_node(eng, workspace_id, node_id) catch { break Node{} }
     if existing.id == 0 || (!trust_ids && existing.title != title) {
       node_id = 0
     }
   }
   if node_id == 0 {
-    siblings := query_collection(arena, eng, CollectionQuery{
+    siblings := query_collection(eng, CollectionQuery{
       workspace_id: workspace_id,
       scope: .Local,
       container_id: parent_container_id,
@@ -1186,9 +1174,9 @@ fn import_canvas_file(
   }
 
   if node_id > 0 {
-    cur := get_node(arena, eng, workspace_id, node_id) catch { break Node{} }
+    cur := get_node(eng, workspace_id, node_id) catch { break Node{} }
     if cur.title != title || cur.body_md != full_body || cur.view_mode != "canvas" {
-      _ = try update_node(arena, eng, UpdateNode{
+      _ = try update_node(eng, UpdateNode{
         workspace_id: workspace_id,
         id: node_id,
         title: orm.some<str>(title),
@@ -1198,17 +1186,17 @@ fn import_canvas_file(
       })
       report.nodes_updated += 1
     }
-    for p in props.items {
-      _ = set_prop(arena, eng, workspace_id, node_id, p, "sync") catch {}
+    for p in props[..] {
+      _ = set_prop(eng, workspace_id, node_id, p, "sync") catch {}
     }
   } else {
-    _ = try create_page(arena, eng, NewPage{
+    _ = try create_page(eng, NewPage{
       workspace_id: workspace_id,
       parent_id: parent_container_id,
       title: title,
       view: "canvas",
       body_md: full_body,
-      props: props.items,
+      props: props[..],
       actor: "sync",
     })
     report.nodes_created += 1
@@ -1216,41 +1204,40 @@ fn import_canvas_file(
 }
 
 fn walk_import_dir(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
   dir_path: str,
   rel_prefix: str,
-  folders_meta: *const map.Map<str, ContainerMeta>,
+  folders_meta: *const map[str]ContainerMeta,
   parent_container_id: orm.Null<i64>,
   forced_collection_tag: str,
   is_root: bool,
   report: *SyncReport,
-) !io.IoErr {
-  entries := try fs.list(arena, dir_path)
-  handled_md := map.make_in<str, bool>(arena)
-  handled_col := map.make_in<str, bool>(arena)
+) !io.IoErr in region {
+  entries := try fs.list(dir_path)
+  handled_md: map[str]bool
+  handled_col: map[str]bool
 
   // Pass 1: directories (page folders, .collection.dcf collection pages, embedded collections, and hand-made folders).
   for entry in entries {
     name := entry.name
     if name.len == 0 || name[0] == '.' { continue }
-    full := strings.format(arena, "{}/{}", dir_path, name)
+    full := strings.format("{}/{}", dir_path, name)
     info := fs.metadata(full) catch { continue }
     if !fs.is_directory(info) { continue }
 
     rel := name
-    if rel_prefix.len > 0 { rel = strings.format(arena, "{}/{}", rel_prefix, name) }
-    col_dcf_path := strings.format(arena, "{}/{}.collection.dcf", dir_path, name)
-    col_meta := read_collection_dcf_file(arena, col_dcf_path)
+    if rel_prefix.len > 0 { rel = strings.format("{}/{}", rel_prefix, name) }
+    col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, name)
+    col_meta := read_collection_dcf_file(col_dcf_path)
     if col_meta.found {
-      map.insert(&handled_col, strings.ascii_lower(arena, name), true)
+      handled_col[strings.ascii_lower(name)] = true
     }
 
-    meta := map.get(folders_meta, rel) catch { break ContainerMeta{} }
+    meta := folders_meta[rel] catch { break ContainerMeta{} }
     if !meta.found {
-      meta = read_container_meta(arena, full)
+      meta = read_container_meta(full)
     }
     if col_meta.found {
       meta = ContainerMeta{
@@ -1263,7 +1250,7 @@ fn walk_import_dir(
       }
     }
 
-    sibling_md_path := strings.format(arena, "{}/{}.md", dir_path, name)
+    sibling_md_path := strings.format("{}/{}.md", dir_path, name)
     has_sibling_md := fs.exists(sibling_md_path)
 
     // Skip root assets/ (mirrored attachments) and legacy root models/ (if not a real user page).
@@ -1279,7 +1266,6 @@ fn walk_import_dir(
     if meta.collection_tag.len > 0 {
       if col_meta.found && col_meta.config_dcf.len > 0 && parent_container_id.valid {
         ensure_collection_block_config(
-          arena,
           eng,
           workspace_id,
           parent_container_id.value,
@@ -1288,7 +1274,6 @@ fn walk_import_dir(
         )
       }
       try walk_import_dir(
-        arena,
         eng,
         workspace_id,
         trust_ids,
@@ -1303,10 +1288,10 @@ fn walk_import_dir(
       continue
     }
 
-    cont := try import_container(arena, eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
+    cont := try import_container(eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
     if col_meta.found {
       if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
-        _ = try update_node(arena, eng, UpdateNode{
+        _ = try update_node(eng, UpdateNode{
           workspace_id: workspace_id,
           id: cont.id,
           body_md: orm.some<str>(col_meta.body_md),
@@ -1315,15 +1300,14 @@ fn walk_import_dir(
         report.nodes_updated += 1
       }
       if col_meta.config_dcf.len > 0 {
-        ensure_collection_block_config(arena, eng, workspace_id, cont.id, "", col_meta.config_dcf)
+        ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
       }
     }
     if has_sibling_md {
-      map.insert(&handled_md, strings.ascii_lower(arena, name), true)
-      page_raw := read_md_or_empty(arena, sibling_md_path)
+      handled_md[strings.ascii_lower(name)] = true
+      page_raw := read_md_or_empty(sibling_md_path)
       if page_raw.len > 0 {
         try import_markdown_file(
-          arena,
           eng,
           workspace_id,
           trust_ids,
@@ -1336,10 +1320,9 @@ fn walk_import_dir(
         )
       }
     } else {
-      legacy_raw := read_folder_page(arena, full)
+      legacy_raw := read_folder_page(full)
       if legacy_raw.len > 0 {
         try import_markdown_file(
-          arena,
           eng,
           workspace_id,
           trust_ids,
@@ -1353,7 +1336,6 @@ fn walk_import_dir(
       }
     }
     try walk_import_dir(
-      arena,
       eng,
       workspace_id,
       trust_ids,
@@ -1374,16 +1356,15 @@ fn walk_import_dir(
     if name.len == 0 || name[0] == '.' { continue }
     if !strings.ends_with(name, ".collection.dcf") { continue }
     stem := name[..name.len - 15]
-    if map.contains(&handled_col, strings.ascii_lower(arena, stem)) { continue }
-    full := strings.format(arena, "{}/{}", dir_path, name)
+    if (strings.ascii_lower(stem) in handled_col) { continue }
+    full := strings.format("{}/{}", dir_path, name)
     info := fs.metadata(full) catch { continue }
     if fs.is_directory(info) { continue }
-    col_meta := read_collection_dcf_file(arena, full)
+    col_meta := read_collection_dcf_file(full)
     if !col_meta.found { continue }
     if col_meta.collection_tag.len > 0 {
       if col_meta.config_dcf.len > 0 && parent_container_id.valid {
         ensure_collection_block_config(
-          arena,
           eng,
           workspace_id,
           parent_container_id.value,
@@ -1400,9 +1381,9 @@ fn walk_import_dir(
       view: col_meta.view,
     }
     if meta.view.len == 0 { meta.view = "collection" }
-    cont := try import_container(arena, eng, workspace_id, trust_ids, parent_container_id, stem, meta, report)
+    cont := try import_container(eng, workspace_id, trust_ids, parent_container_id, stem, meta, report)
     if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
-      _ = try update_node(arena, eng, UpdateNode{
+      _ = try update_node(eng, UpdateNode{
         workspace_id: workspace_id,
         id: cont.id,
         body_md: orm.some<str>(col_meta.body_md),
@@ -1411,7 +1392,7 @@ fn walk_import_dir(
       report.nodes_updated += 1
     }
     if col_meta.config_dcf.len > 0 {
-      ensure_collection_block_config(arena, eng, workspace_id, cont.id, "", col_meta.config_dcf)
+      ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
     }
   }
 
@@ -1421,18 +1402,17 @@ fn walk_import_dir(
     if name.len == 0 || name[0] == '.' { continue }
     if !strings.ends_with(name, ".canvas") { continue }
     stem := name[..name.len - 7]
-    full := strings.format(arena, "{}/{}", dir_path, name)
+    full := strings.format("{}/{}", dir_path, name)
     info := fs.metadata(full) catch { continue }
     if fs.is_directory(info) { continue }
-    canvas_raw := fs.read_text_bounded(arena, full, 4 * mem.MiB) catch { continue }
-    sibling_md_path := strings.format(arena, "{}/{}.md", dir_path, stem)
+    canvas_raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
+    sibling_md_path := strings.format("{}/{}.md", dir_path, stem)
     sibling_md_raw := ""
     if fs.exists(sibling_md_path) {
-      map.insert(&handled_md, strings.ascii_lower(arena, stem), true)
-      sibling_md_raw = read_md_or_empty(arena, sibling_md_path)
+      handled_md[strings.ascii_lower(stem)] = true
+      sibling_md_raw = read_md_or_empty(sibling_md_path)
     }
     try import_canvas_file(
-      arena,
       eng,
       workspace_id,
       trust_ids,
@@ -1452,13 +1432,12 @@ fn walk_import_dir(
     if !strings.ends_with(name, ".md") { continue }
     if !is_root && name == "_page.md" { continue }
     stem := name[..name.len - 3]
-    if map.contains(&handled_md, strings.ascii_lower(arena, stem)) { continue }
-    full := strings.format(arena, "{}/{}", dir_path, name)
+    if (strings.ascii_lower(stem) in handled_md) { continue }
+    full := strings.format("{}/{}", dir_path, name)
     info := fs.metadata(full) catch { continue }
     if fs.is_directory(info) { continue }
-    raw := fs.read_text_bounded(arena, full, 4 * mem.MiB) catch { continue }
+    raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
     try import_markdown_file(
-      arena,
       eng,
       workspace_id,
       trust_ids,
@@ -1472,15 +1451,15 @@ fn walk_import_dir(
   }
 }
 
-fn import_models_from_dir(arena: *mem.Arena, eng: *Engine, workspace_id: i64, models_dir: str, report: *SyncReport) {
+fn import_models_from_dir(eng: *Engine, workspace_id: i64, models_dir: str, report: *SyncReport) in region {
   if !fs.exists(models_dir) { return }
-  mentries := fs.list(arena, models_dir) catch []
+  mentries := fs.list(models_dir) catch []
   for e in mentries {
     if strings.ends_with(e.name, ".schema.dcf") {
       mname := e.name[..e.name.len - 11]
-      mpath := strings.format(arena, "{}/{}", models_dir, e.name)
-      src := fs.read_text_bounded(arena, mpath, 1 * mem.MiB) catch { continue }
-      _ = upsert_model(arena, eng, CreateModel{
+      mpath := strings.format("{}/{}", models_dir, e.name)
+      src := fs.read_text_bounded(mpath, 1 * (1024 * 1024)) catch { continue }
+      _ = upsert_model(eng, CreateModel{
         workspace_id: workspace_id,
         name: mname,
         schema_dcf: src,
@@ -1491,28 +1470,26 @@ fn import_models_from_dir(arena: *mem.Arena, eng: *Engine, workspace_id: i64, mo
 }
 
 pub fn import_workspace_dir(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   dir_path: str,
-) SyncReport!io.IoErr {
+) SyncReport!io.IoErr in region {
   report := SyncReport{}
 
   // 1. Import model schemas from .trackr/models/ (fallback to legacy models/).
-  dot_models := strings.format(arena, "{}/.trackr/models", dir_path)
+  dot_models := strings.format("{}/.trackr/models", dir_path)
   if fs.exists(dot_models) {
-    import_models_from_dir(arena, eng, workspace_id, dot_models, &report)
+    import_models_from_dir(eng, workspace_id, dot_models, &report)
   } else {
-    import_models_from_dir(arena, eng, workspace_id, strings.format(arena, "{}/models", dir_path), &report)
+    import_models_from_dir(eng, workspace_id, strings.format("{}/models", dir_path), &report)
   }
 
   // 2. Recursively import folders, embedded collections & Markdown files.
-  origin := workspace_origin(arena, eng, workspace_id)
-  marker := read_sync_origin(arena, dir_path)
+  origin := workspace_origin(eng, workspace_id)
+  marker := read_sync_origin(dir_path)
   trust_ids := origin.len > 0 && origin == marker
-  folders_meta := load_folders_meta_map(arena, dir_path)
+  folders_meta := load_folders_meta_map(dir_path)
   try walk_import_dir(
-    arena,
     eng,
     workspace_id,
     trust_ids,
@@ -1553,19 +1530,19 @@ fn fnv1a_i64(h_in: u64, v: i64) u64 {
   return mix_u64(h_in, #cast(u64, v) ^ 0xbf58476d1ce4e5b9)
 }
 
-fn walk_dir_fingerprint(arena: *mem.Arena, dir_path: str, prefix: str, depth: i32) u64 {
+fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 in region {
   if depth > 32 || !fs.exists(dir_path) { return 0 }
-  entries := fs.list(arena, dir_path) catch { return 0 }
+  entries := fs.list(dir_path) catch { return 0 }
   acc: u64 = 0
   for entry in entries {
     name := entry.name
     if name.len == 0 || name[0] == '.' { continue }
-    full := strings.format(arena, "{}/{}", dir_path, name)
+    full := strings.format("{}/{}", dir_path, name)
     rel := name
-    if prefix.len > 0 { rel = strings.format(arena, "{}/{}", prefix, name) }
+    if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
     info := fs.metadata(full) catch { continue }
     if fs.is_directory(info) {
-      acc ^= walk_dir_fingerprint(arena, full, rel, depth + 1)
+      acc ^= walk_dir_fingerprint(full, rel, depth + 1)
     } else if strings.ends_with(name, ".md") || strings.ends_with(name, ".dcf") || strings.ends_with(name, ".canvas") {
       // Order-independent hash of relative path + file size + modification timestamp.
       fh: u64 = 14695981039346656037
@@ -1580,33 +1557,32 @@ fn walk_dir_fingerprint(arena: *mem.Arena, dir_path: str, prefix: str, depth: i3
 }
 
 // Fast metadata-only fingerprint of every .md / .dcf file in a synced folder.
-pub fn sync_dir_fingerprint(arena: *mem.Arena, dir_path: str) u64 {
-  return walk_dir_fingerprint(arena, dir_path, "", 0)
+pub fn sync_dir_fingerprint(dir_path: str) u64 in region {
+  return walk_dir_fingerprint(dir_path, "", 0)
 }
 
 // Runs one bidirectional watch cycle:
 // - If SQLite advanced since `last_seq`, exports Trackr -> folder and refreshes both cursors.
 // - Else if the folder fingerprint changed since `last_fp`, imports folder -> Trackr and refreshes both cursors.
 pub fn sync_watch_step(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   dir_path: str,
   last_seq: *i64,
   last_fp: *u64,
-) WatchStepResult!io.IoErr {
-  cur_seq := try latest_event_seq(arena, eng, workspace_id)
+) WatchStepResult!io.IoErr in region {
+  cur_seq := try latest_event_seq(eng, workspace_id)
   if cur_seq > last_seq.* {
-    rep := try export_workspace_dir(arena, eng, workspace_id, dir_path)
+    rep := try export_workspace_dir(eng, workspace_id, dir_path)
     last_seq.* = cur_seq
-    last_fp.* = sync_dir_fingerprint(arena, dir_path)
+    last_fp.* = sync_dir_fingerprint(dir_path)
     return WatchStepResult{ action: .Exported, report: rep }
   }
-  cur_fp := sync_dir_fingerprint(arena, dir_path)
+  cur_fp := sync_dir_fingerprint(dir_path)
   if cur_fp != last_fp.* {
-    rep := try import_workspace_dir(arena, eng, workspace_id, dir_path)
-    last_seq.* = latest_event_seq(arena, eng, workspace_id) catch cur_seq
-    last_fp.* = sync_dir_fingerprint(arena, dir_path)
+    rep := try import_workspace_dir(eng, workspace_id, dir_path)
+    last_seq.* = latest_event_seq(eng, workspace_id) catch cur_seq
+    last_fp.* = sync_dir_fingerprint(dir_path)
     return WatchStepResult{ action: .Imported, report: rep }
   }
   return WatchStepResult{ action: .Noop }
@@ -1617,18 +1593,17 @@ pub fn sync_watch_step(
 //   imports it first so existing edits aren't overwritten, then exports to align both sides.
 // - Otherwise exports the workspace into the folder right away.
 pub fn sync_mirror_init(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   dir_path: str,
   last_seq: *i64,
   last_fp: *u64,
-) !io.IoErr {
+) !io.IoErr in region {
   try fs.make_directory_all(dir_path)
-  if sync_dir_fingerprint(arena, dir_path) != 0 {
-    _ = try import_workspace_dir(arena, eng, workspace_id, dir_path)
+  if sync_dir_fingerprint(dir_path) != 0 {
+    _ = try import_workspace_dir(eng, workspace_id, dir_path)
   }
-  _ = try export_workspace_dir(arena, eng, workspace_id, dir_path)
-  last_seq.* = latest_event_seq(arena, eng, workspace_id) catch 0
-  last_fp.* = sync_dir_fingerprint(arena, dir_path)
+  _ = try export_workspace_dir(eng, workspace_id, dir_path)
+  last_seq.* = latest_event_seq(eng, workspace_id) catch 0
+  last_fp.* = sync_dir_fingerprint(dir_path)
 }

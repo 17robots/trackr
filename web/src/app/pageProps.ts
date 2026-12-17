@@ -17,6 +17,7 @@ import {
   type Workspace,
 } from "../api";
 import type { AutomationsPageProps } from "../AutomationsView";
+import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
 import type { PageSettingsTab, PageSettingsViewProps } from "../PageSettingsView";
 import type { BlockHandlers } from "../canvas/blockSurface";
@@ -85,6 +86,8 @@ export interface PagePropsDeps {
   handleAddDocMetric: NonNullable<NodePageViewProps["onAddDocMetric"]>;
   handleAddDocQuery: NonNullable<NodePageViewProps["onAddDocQuery"]>;
   handleRunButtonBlock: (blk: PageBlock) => void;
+  automations: Accessor<Automation[]>;
+  triggerAutomationById: (id: number, itemId?: number) => void;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   setEditBlockModal: Setter<PageBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
@@ -160,7 +163,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations, triggerAutomationById, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -318,6 +321,10 @@ export function createPageProps(deps: PagePropsDeps) {
       get openStudioFor() { return studioRequest(); },
       onStudioOpened: () => setStudioRequest(null),
       automationProps: automationPageProps(() => page().id),
+      onSavePagePolicy: async (encodedJson: string) => {
+        await handleQuickPropChange(page(), "_perm_policy", encodedJson);
+      },
+      onEditBlock: (blk: PageBlock) => setEditBlockModal(blk),
     } satisfies Partial<PageSettingsViewProps>;
   }
 
@@ -411,6 +418,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onDropNodesOnPage: ((ids, cid) => void handleDropNodesOnPage(ids, cid)) satisfies BlockHandlers["onDropNodesOnPage"],
       onDropNodesToCollectionBlock: (ids: number[], blk: PageBlock) => void handleDropNodesToCollectionBlock(ids, blk),
       onRunButtonBlock: handleRunButtonBlock,
+      get automations() { return automations(); },
+      onRunRowAutomation: (autoId: number, nodeId: number) => triggerAutomationById(autoId, nodeId),
     } satisfies BlockHandlers;
   }
 

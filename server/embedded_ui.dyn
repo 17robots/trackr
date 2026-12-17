@@ -10,7 +10,6 @@
 
 use "core/io"
 use "heap/compress/gzip"
-use "heap/mem"
 use "heap/strings"
 use "std/net/http"
 use "std/sync"
@@ -82,16 +81,16 @@ fn find_embedded_ui(path: str) []const u8 {
   return []
 }
 
-fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *mem.Arena, path: str, immutable: bool) bool !io.IoErr {
+fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, path: str, immutable: bool) bool !io.IoErr in region {
   mime := static_mime_for_path(path)
   cache: str = "no-cache"
   if immutable { cache = "public, max-age=31536000, immutable" }
   head := req.raw[..req.header_length]
-  etag := strings.format(arena, "W/\"{}-{}\"", Version, ui_entry_count)
+  etag := strings.format("W/\"{}-{}\"", Version, ui_entry_count)
   inm := strings.trim(http.header(head, "If-None-Match") catch "")
   if inm.len > 0 && inm == etag {
     // Confirm the asset exists before returning 304.
-    exists := find_embedded_ui(path).len > 0 || find_embedded_ui(strings.format(arena, "{}.gz", path)).len > 0
+    exists := find_embedded_ui(path).len > 0 || find_embedded_ui(strings.format("{}.gz", path)).len > 0
     if exists {
       headers: [3]http.Header = [
         http.Header{ name: "Cache-Control", value: cache },
@@ -110,7 +109,7 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *
   accept_enc := http.header(head, "Accept-Encoding") catch ""
   wants_gzip := strings.contains(accept_enc, "gzip")
   if wants_gzip {
-    gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
+    gz := find_embedded_ui(strings.format("{}.gz", path))
     if gz.len > 0 {
       headers: [5]http.Header = [
         http.Header{ name: "Cache-Control", value: cache },
@@ -130,9 +129,9 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, arena: *
 
   data := find_embedded_ui(path)
   if data.len == 0 {
-    gz := find_embedded_ui(strings.format(arena, "{}.gz", path))
+    gz := find_embedded_ui(strings.format("{}.gz", path))
     if gz.len > 0 {
-      inflated := gzip.decompress(arena, gz) catch { return false }
+      inflated := gzip.decompress(gz) catch { return false }
       data = inflated.value
     }
   }

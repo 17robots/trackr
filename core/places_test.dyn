@@ -4,24 +4,23 @@
 // is when it comes back) and must give `want`.
 
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/testing"
 
 fn test_place_vectors_put_a_block_back_where_it_stood() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  doc := json.parse_borrowed_bytes(arena, #load("testdata/place_vectors.json")) catch &json.Nil
-  testing.expect(json.is_array(doc) && json.count(doc) >= 10, "the vectors load")
-  for i in 0..json.count(doc) {
-    v := json.at(doc, i)
-    name := json.get<str>(v, "name") catch ""
-    before := json.get<str>(v, "before") catch ""
-    id := json.get<i64>(v, "remove") catch 0
-    after := remove_block_from_body(arena, before, id)
-    testing.expect(after != before, strings.format(arena, "{}: the place goes", name))
-    got := place_block_back(arena, before, after, json.get<str>(v, "now") catch "", id)
-    want := json.get<str>(v, "want") catch ""
-    testing.expect(got == want, strings.format(arena, "{}: gives\n{}", name, got))
+  region {
+    doc := json.parse_borrowed_bytes(#load("testdata/place_vectors.json")) catch &json.Nil
+    testing.expect(json.is_array(doc) && json.count(doc) >= 10, "the vectors load")
+    for i in 0..json.count(doc) {
+      v := json.at(doc, i)
+      name := json.get<str>(v, "name") catch ""
+      before := json.get<str>(v, "before") catch ""
+      id := json.get<i64>(v, "remove") catch 0
+      after := remove_block_from_body(before, id)
+      testing.expect(after != before, strings.format("{}: the place goes", name))
+      got := place_block_back(before, after, json.get<str>(v, "now") catch "", id)
+      want := json.get<str>(v, "want") catch ""
+      testing.expect(got == want, strings.format("{}: gives\n{}", name, got))
+    }
   }
 }

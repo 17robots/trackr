@@ -1,18 +1,17 @@
 // Database bootstrap and versioned migrations via dyn-orm.
 
 use "core/io"
-use "heap/mem"
 use orm "../deps/dyn_orm/orm"
 
-pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   if db.dialect == .Sqlite {
-    _ = try orm.exec_sql(arena, db, "PRAGMA foreign_keys = ON")
-    _ = try orm.exec_sql(arena, db, "PRAGMA journal_mode = WAL")
-    _ = try orm.exec_sql(arena, db, "PRAGMA synchronous = NORMAL")
-    _ = try orm.exec_sql(arena, db, "PRAGMA busy_timeout = 5000")
-    _ = try orm.exec_sql(arena, db, "PRAGMA cache_size = -2000")
-    _ = try orm.exec_sql(arena, db, "PRAGMA temp_store = MEMORY")
-    _ = orm.exec_sql(arena, db, "PRAGMA mmap_size = 0") catch 0
+    _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
+    _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
+    _ = try orm.exec_sql(db, "PRAGMA synchronous = NORMAL")
+    _ = try orm.exec_sql(db, "PRAGMA busy_timeout = 5000")
+    _ = try orm.exec_sql(db, "PRAGMA cache_size = -2000")
+    _ = try orm.exec_sql(db, "PRAGMA temp_store = MEMORY")
+    _ = orm.exec_sql(db, "PRAGMA mmap_size = 0") catch 0
   }
   migrations: [12]orm.Migration = [
     .{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },
@@ -28,74 +27,67 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     .{ version: 11, name: "prop_times", sql: #load("migrations/011_prop_times.sql") },
     .{ version: 12, name: "one_shape", sql: #load("migrations/012_one_shape.sql") },
   ]
-  _ = try orm.migrate(arena, db, migrations[..])
+  _ = try orm.migrate(db, migrations[..])
 
   // Content-addressed file/image attachment metadata (idempotent for existing vaults).
   _ = try orm.exec_sql(
-    arena,
     db,
     "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, hash TEXT NOT NULL, filename TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_attachments_node ON attachments(workspace_id, node_id)") catch 0
-  _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(hash)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_node ON attachments(workspace_id, node_id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(hash)") catch 0
 
   // Lexically scoped Models: add nullable `scope_node_id` to `models` and replace the old
   // workspace-only UNIQUE(workspace_id, name) constraint with partial unique indexes so two
   // separate pages can each define their own same-named model without colliding.
   if db.dialect == .Sqlite {
     has_scope_col := true
-    _ = orm.exec_sql(arena, db, "SELECT scope_node_id FROM models LIMIT 1") catch {
+    _ = orm.exec_sql(db, "SELECT scope_node_id FROM models LIMIT 1") catch {
       has_scope_col = false
       break 0
     }
     if !has_scope_col {
-      _ = try orm.exec_sql(arena, db, "PRAGMA foreign_keys = OFF")
+      _ = try orm.exec_sql(db, "PRAGMA foreign_keys = OFF")
       _ = try orm.exec_sql(
-        arena,
         db,
         "CREATE TABLE IF NOT EXISTS models_v2 (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, scope_node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE, name TEXT NOT NULL, schema_dcf TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL)",
       )
       _ = try orm.exec_sql(
-        arena,
         db,
         "INSERT INTO models_v2 (id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at) SELECT id, workspace_id, NULL, name, schema_dcf, version, updated_at FROM models",
       )
-      _ = try orm.exec_sql(arena, db, "DROP TABLE models")
-      _ = try orm.exec_sql(arena, db, "ALTER TABLE models_v2 RENAME TO models")
-      _ = try orm.exec_sql(arena, db, "PRAGMA foreign_keys = ON")
+      _ = try orm.exec_sql(db, "DROP TABLE models")
+      _ = try orm.exec_sql(db, "ALTER TABLE models_v2 RENAME TO models")
+      _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     }
     _ = orm.exec_sql(
-      arena,
       db,
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_global_name ON models(workspace_id, name) WHERE scope_node_id IS NULL",
     ) catch 0
     _ = orm.exec_sql(
-      arena,
       db,
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_scoped_name ON models(workspace_id, scope_node_id, name) WHERE scope_node_id IS NOT NULL",
     ) catch 0
     _ = orm.exec_sql(
-      arena,
       db,
       "CREATE INDEX IF NOT EXISTS idx_models_scope_node ON models(workspace_id, scope_node_id)",
     ) catch 0
   }
 
   // Automations: secrets, run history, event cursor and schedule state.
-  try ensure_automation_tables(arena, db)
+  try ensure_automation_tables(db)
 
   // Remote access tokens, and syncing with other computers (replica.dyn).
-  try ensure_access_tables(arena, db)
+  try ensure_access_tables(db)
 
   // Public read-only page share links (shares.dyn).
-  try ensure_share_tables(arena, db)
+  try ensure_share_tables(db)
 
   // Optional FTS5 full-text index on nodes(title, body_md) with automatic sync triggers.
   // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
   if db.dialect == .Sqlite {
     fts_had_triggers := true
     _ = orm.one_sql<IdRow>(
-      arena,
       db,
       "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au' LIMIT 1",
     ) catch {
@@ -104,7 +96,6 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     }
     fts_ok := true
     _ = orm.exec_sql(
-      arena,
       db,
       "CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(title, body_md, content='nodes', content_rowid='id')",
     ) catch {
@@ -113,27 +104,24 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
     }
     if fts_ok {
       _ = orm.exec_sql(
-        arena,
         db,
         "CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
       ) catch 0
       _ = orm.exec_sql(
-        arena,
         db,
         "CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); END",
       ) catch 0
       _ = orm.exec_sql(
-        arena,
         db,
         "CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
       ) catch 0
       if !fts_had_triggers {
-        _ = orm.exec_sql(arena, db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
+        _ = orm.exec_sql(db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
       }
     }
     // Covering / ordering indexes eliminating TEMP B-TREE sorts on bootstrap, node lists, and blocks.
-    _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch 0
-    _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch 0
   }
 
   // Change-log triggers read the current columns, so they go in last. Before
@@ -142,27 +130,27 @@ pub fn run_migrations(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
   // already-current vaults skip 54+ unbatched DDL trigger writes on every open.
   if db.dialect == .Sqlite {
     const VaultSchemaStamp: i64 = 1808
-    uv_rows := orm.query_sql<IdRow>(arena, db, "PRAGMA user_version") catch []
+    uv_rows := orm.query_sql<IdRow>(db, "PRAGMA user_version") catch []
     cur_uv: i64 = 0
     if uv_rows.len > 0 { cur_uv = uv_rows[0].id }
     if cur_uv < VaultSchemaStamp {
-      tx := try orm.begin(arena, db)
-      defer orm.rollback_if_open(arena, &tx)
-      try add_column_if_missing(arena, db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
-      try add_column_if_missing(arena, db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
-      try add_column_if_missing(arena, db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
-      _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch 0
-      _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch 0
-      _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch 0
-      _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node ON events_log(workspace_id, event_type, node_id)") catch 0
-      _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch 0
-      try ensure_relay_sync_table(arena, db)
-      try ensure_sync_tables(arena, db)
-      try ensure_prop_time_triggers(arena, db)
-      _ = orm.exec_sql(arena, db, "PRAGMA user_version = 1808") catch 0
-      try orm.commit(arena, &tx)
+      tx := try orm.begin(db)
+      defer orm.rollback_if_open(&tx)
+      try add_column_if_missing(db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
+      try add_column_if_missing(db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
+      try add_column_if_missing(db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
+      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch 0
+      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch 0
+      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch 0
+      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node ON events_log(workspace_id, event_type, node_id)") catch 0
+      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch 0
+      try ensure_relay_sync_table(db)
+      try ensure_sync_tables(db)
+      try ensure_prop_time_triggers(db)
+      _ = orm.exec_sql(db, "PRAGMA user_version = 1808") catch 0
+      try orm.commit(&tx)
     } else {
-      _ = orm.exec_sql(arena, db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch 0
+      _ = orm.exec_sql(db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch 0
     }
   }
 }

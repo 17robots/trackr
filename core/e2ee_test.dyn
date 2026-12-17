@@ -1,111 +1,110 @@
 use "heap/strings"
 use "heap/encoding/base64"
 use "heap/encoding/hex"
-use "heap/mem"
 use "std/testing"
 
 pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  region {
 
-  salt := generate_salt_hex(arena) catch {
-    testing.expect(false, "generate_salt_hex failed")
-    return
-  }
-  testing.expect(salt.len == 32, "16-byte salt encodes to 32 hex chars")
+    salt := generate_salt_hex() catch {
+      testing.expect(false, "generate_salt_hex failed")
+      return
+    }
+    testing.expect(salt.len == 32, "16-byte salt encodes to 32 hex chars")
 
-  keys := derive_vault_keys_with_iters(arena, "correct horse battery staple", salt, 1000) catch {
-    testing.expect(false, "derive_vault_keys failed")
-    return
-  }
-  same := derive_vault_keys_with_iters(arena, "correct horse battery staple", salt, 1000) catch {
-    testing.expect(false, "derive_vault_keys repeat failed")
-    return
-  }
-  wrong := derive_vault_keys_with_iters(arena, "wrong passphrase", salt, 1000) catch {
-    testing.expect(false, "derive_vault_keys wrong failed")
-    return
-  }
+    keys := derive_vault_keys_with_iters("correct horse battery staple", salt, 1000) catch {
+      testing.expect(false, "derive_vault_keys failed")
+      return
+    }
+    same := derive_vault_keys_with_iters("correct horse battery staple", salt, 1000) catch {
+      testing.expect(false, "derive_vault_keys repeat failed")
+      return
+    }
+    wrong := derive_vault_keys_with_iters("wrong passphrase", salt, 1000) catch {
+      testing.expect(false, "derive_vault_keys wrong failed")
+      return
+    }
 
-  testing.expect(verify_key_check(&same, keys.key_check_hex), "same passphrase matches key check")
-  testing.expect(!verify_key_check(&wrong, keys.key_check_hex), "wrong passphrase fails key check")
+    testing.expect(verify_key_check(&same, keys.key_check_hex), "same passphrase matches key check")
+    testing.expect(!verify_key_check(&wrong, keys.key_check_hex), "wrong passphrase fails key check")
 
-  // Rehydrating from cached master_key_hex yields identical subkeys.
-  rehydrated := vault_keys_from_master_hex(arena, master_key_hex(arena, &keys), salt) catch {
-    testing.expect(false, "vault_keys_from_master_hex failed")
-    return
-  }
-  testing.expect(verify_key_check(&rehydrated, keys.key_check_hex), "rehydrated master key matches check")
+    // Rehydrating from cached master_key_hex yields identical subkeys.
+    rehydrated := vault_keys_from_master_hex(master_key_hex(&keys), salt) catch {
+      testing.expect(false, "vault_keys_from_master_hex failed")
+      return
+    }
+    testing.expect(verify_key_check(&rehydrated, keys.key_check_hex), "rehydrated master key matches check")
 
-  // Delta envelope round-trip + ciphertext confidentiality + randomized nonces.
-  secret_msg := "{\"changes\":[{\"tbl\":\"nodes\",\"body_md\":\"Top secret journal entry\"}]}"
-  env1 := seal_envelope_b64(arena, &keys, "vault-abc", 1, secret_msg) catch {
-    testing.expect(false, "seal_envelope_b64 1 failed")
-    return
-  }
-  env2 := seal_envelope_b64(arena, &keys, "vault-abc", 1, secret_msg) catch {
-    testing.expect(false, "seal_envelope_b64 2 failed")
-    return
-  }
-  testing.expect(!strings.contains(env1, "Top secret"), "ciphertext hides plaintext")
-  testing.expect(env1 != env2, "random nonce produces unique ciphertexts")
+    // Delta envelope round-trip + ciphertext confidentiality + randomized nonces.
+    secret_msg := "{\"changes\":[{\"tbl\":\"nodes\",\"body_md\":\"Top secret journal entry\"}]}"
+    env1 := seal_envelope_b64(&keys, "vault-abc", 1, secret_msg) catch {
+      testing.expect(false, "seal_envelope_b64 1 failed")
+      return
+    }
+    env2 := seal_envelope_b64(&keys, "vault-abc", 1, secret_msg) catch {
+      testing.expect(false, "seal_envelope_b64 2 failed")
+      return
+    }
+    testing.expect(!strings.contains(env1, "Top secret"), "ciphertext hides plaintext")
+    testing.expect(env1 != env2, "random nonce produces unique ciphertexts")
 
-  opened := open_envelope_b64(arena, &rehydrated, "vault-abc", 1, env1) catch {
-    testing.expect(false, "open_envelope_b64 failed")
-    return
-  }
-  testing.expect(opened == secret_msg, "decrypted delta matches original")
+    opened := open_envelope_b64(&rehydrated, "vault-abc", 1, env1) catch {
+      testing.expect(false, "open_envelope_b64 failed")
+      return
+    }
+    testing.expect(opened == secret_msg, "decrypted delta matches original")
 
-  // Wrong key, wrong vault_uid, or wrong device_id (AAD tampering) MUST fail authentication!
-  wrong_key_ok := true
-  _ = open_envelope_b64(arena, &wrong, "vault-abc", 1, env1) catch {
-    wrong_key_ok = false
-    break ""
-  }
-  testing.expect(!wrong_key_ok, "wrong key rejects envelope")
+    // Wrong key, wrong vault_uid, or wrong device_id (AAD tampering) MUST fail authentication!
+    wrong_key_ok := true
+    _ = open_envelope_b64(&wrong, "vault-abc", 1, env1) catch {
+      wrong_key_ok = false
+      break ""
+    }
+    testing.expect(!wrong_key_ok, "wrong key rejects envelope")
 
-  wrong_vault_ok := true
-  _ = open_envelope_b64(arena, &keys, "vault-other", 1, env1) catch {
-    wrong_vault_ok = false
-    break ""
-  }
-  testing.expect(!wrong_vault_ok, "wrong vault_uid AAD rejects envelope")
+    wrong_vault_ok := true
+    _ = open_envelope_b64(&keys, "vault-other", 1, env1) catch {
+      wrong_vault_ok = false
+      break ""
+    }
+    testing.expect(!wrong_vault_ok, "wrong vault_uid AAD rejects envelope")
 
-  wrong_dev_ok := true
-  _ = open_envelope_b64(arena, &keys, "vault-abc", 2, env1) catch {
-    wrong_dev_ok = false
-    break ""
-  }
-  testing.expect(!wrong_dev_ok, "wrong device_id AAD rejects envelope")
+    wrong_dev_ok := true
+    _ = open_envelope_b64(&keys, "vault-abc", 2, env1) catch {
+      wrong_dev_ok = false
+      break ""
+    }
+    testing.expect(!wrong_dev_ok, "wrong device_id AAD rejects envelope")
 
-  // Blob sealing + blind blob ID isolation.
-  plain_hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  b1 := blind_blob_id(arena, &keys, plain_hash)
-  b2 := blind_blob_id(arena, &wrong, plain_hash)
-  testing.expect(b1.len == 64, "blind blob ID is 64 hex chars")
-  testing.expect(b1 != plain_hash, "blind blob ID hides raw sha256")
-  testing.expect(b1 != b2, "different vault keys produce different blind blob IDs")
+    // Blob sealing + blind blob ID isolation.
+    plain_hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    b1 := blind_blob_id(&keys, plain_hash)
+    b2 := blind_blob_id(&wrong, plain_hash)
+    testing.expect(b1.len == 64, "blind blob ID is 64 hex chars")
+    testing.expect(b1 != plain_hash, "blind blob ID hides raw sha256")
+    testing.expect(b1 != b2, "different vault keys produce different blind blob IDs")
 
-  enc_blob := seal_blob(arena, &keys, "vault-abc", plain_hash, "PNG_BINARY_BYTES") catch {
-    testing.expect(false, "seal_blob failed")
-    return
-  }
-  dec_blob := open_blob(arena, &rehydrated, "vault-abc", plain_hash, enc_blob) catch {
-    testing.expect(false, "open_blob failed")
-    return
-  }
-  testing.expect(#cast(str, dec_blob) == "PNG_BINARY_BYTES", "decrypted blob matches original")
+    enc_blob := seal_blob(&keys, "vault-abc", plain_hash, "PNG_BINARY_BYTES") catch {
+      testing.expect(false, "seal_blob failed")
+      return
+    }
+    dec_blob := open_blob(&rehydrated, "vault-abc", plain_hash, enc_blob) catch {
+      testing.expect(false, "open_blob failed")
+      return
+    }
+    testing.expect(#cast(str, dec_blob) == "PNG_BINARY_BYTES", "decrypted blob matches original")
 
-  // Cross-language interop vector: MUST match web/src/app/relayCrypto.ts (WebCrypto) byte-for-byte!
-  vk := derive_vault_keys_with_iters(arena, "trackr-vector-pass", "000102030405060708090a0b0c0d0e0f", 1000) catch {
-    testing.expect(false, "derive vector keys failed")
-    return
+    // Cross-language interop vector: MUST match web/src/app/relayCrypto.ts (WebCrypto) byte-for-byte!
+    vk := derive_vault_keys_with_iters("trackr-vector-pass", "000102030405060708090a0b0c0d0e0f", 1000) catch {
+      testing.expect(false, "derive vector keys failed")
+      return
+    }
+    testing.expect(vk.key_check_hex == "2e07e0c9b5840cd7b01b5ac8529e33b3", "key_check matches WebCrypto")
+    vbid := blind_blob_id(&vk, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+    testing.expect(vbid == "d7abb5d66aaf897177b94bfc02926e40ec65cfba3afd879440a74fd842dcb158", "blind_blob_id matches WebCrypto")
+    vnonce := hex.decode("101112131415161718191a1b") catch []
+    venv_raw := seal_bytes_with_nonce(vk.delta_key[..], delta_aad("v1", 1), vnonce, "hello from dyn") catch []
+    venv_b64 := base64.encode_str(venv_raw)
+    testing.expect(venv_b64 == "ARAREhMUFRYXGBkaG0kuf/UK02TDGC+edEljGkQEzp5W/eynuuZy60h5nw==", "AES-256-GCM envelope matches WebCrypto byte-for-byte")
   }
-  testing.expect(vk.key_check_hex == "2e07e0c9b5840cd7b01b5ac8529e33b3", "key_check matches WebCrypto")
-  vbid := blind_blob_id(arena, &vk, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
-  testing.expect(vbid == "d7abb5d66aaf897177b94bfc02926e40ec65cfba3afd879440a74fd842dcb158", "blind_blob_id matches WebCrypto")
-  vnonce := hex.decode(arena, "101112131415161718191a1b") catch []
-  venv_raw := seal_bytes_with_nonce(arena, vk.delta_key[..], delta_aad(arena, "v1", 1), vnonce, "hello from dyn") catch []
-  venv_b64 := base64.encode_str(arena, venv_raw)
-  testing.expect(venv_b64 == "ARAREhMUFRYXGBkaG0kuf/UK02TDGC+edEljGkQEzp5W/eynuuZy60h5nw==", "AES-256-GCM envelope matches WebCrypto byte-for-byte")
 }

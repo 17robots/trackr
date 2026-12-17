@@ -29,10 +29,8 @@
 
 use "core/io"
 use "core/parse"
-use "heap/container/array"
 use json "heap/encoding/json"
 use "heap/encoding/hex"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 use "std/fs"
@@ -48,7 +46,11 @@ use vaultname "../core/vaultname"
 const SessionCookie: str = "trackr_session"
 
 // Set by serve_vaults; nil on a single-vault server.
-accounts: *core.Accounts
+struct AccountsHolder {
+  acc: *core.Accounts,
+  mem: region,
+}
+accounts_holder: AccountsHolder
 accounts_lock: sync.Mutex
 // Whether the server listens beyond this computer.
 exposed: bool
@@ -58,62 +60,62 @@ pub allow_signup_flag: bool
 pub enforce_plans_flag: bool
 pub sso_only_flag: bool
 
-fn sso_only_effective(arena: *mem.Arena) bool {
-  env_sso := strings.trim(process.environment_or(arena, "TRACKR_SSO_ONLY", ""))
+fn sso_only_effective() bool in region {
+  env_sso := strings.trim(process.environment_or("TRACKR_SSO_ONLY", ""))
   if sso_only_flag || env_sso == "1" || env_sso == "true" { return true }
-  if accounts == nil { return false }
-  return core.sso_only_enabled(arena, accounts)
+  if accounts_holder.acc == nil { return false }
+  return core.sso_only_enabled(accounts_holder.acc)
 }
 setup_code_buf: [16]u8
 setup_code_len: usize
 
-fn enforce_plans_effective(arena: *mem.Arena) bool {
+fn enforce_plans_effective() bool in region {
   if enforce_plans_flag { return true }
-  if accounts == nil { return false }
+  if accounts_holder.acc == nil { return false }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  return core.enforce_plans_enabled(arena, accounts)
+  return core.enforce_plans_enabled(accounts_holder.acc)
 }
 
-fn open_signup_effective(arena: *mem.Arena) bool {
+fn open_signup_effective() bool in region {
   if allow_signup_flag { return true }
-  if accounts == nil { return false }
+  if accounts_holder.acc == nil { return false }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  return core.open_signup_enabled(arena, accounts)
+  return core.open_signup_enabled(accounts_holder.acc)
 }
 
-fn registration_mode(arena: *mem.Arena) str {
-  if !accounts_active(arena) { return "closed" }
-  if open_signup_effective(arena) { return "open" }
+fn registration_mode() str in region {
+  if !accounts_active() { return "closed" }
+  if open_signup_effective() { return "open" }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  if core.has_active_invites(arena, accounts) { return "invite" }
+  if core.has_active_invites(accounts_holder.acc) { return "invite" }
   return "closed"
 }
 
-fn accounts_active(arena: *mem.Arena) bool {
-  if accounts == nil { return false }
+fn accounts_active() bool in region {
+  if accounts_holder.acc == nil { return false }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  return core.user_count(arena, accounts) > 0
+  return core.user_count(accounts_holder.acc) > 0
 }
 
 // The signed-in account behind this request, or a User with id 0.
-fn request_user(arena: *mem.Arena, req: *const http.Request) core.User {
-  if accounts == nil { return core.User{} }
+fn request_user(req: *const http.Request) core.User in region {
+  if accounts_holder.acc == nil { return core.User{} }
   t := bearer_token(req)
   if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len == 0 { return core.User{} }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  return core.token_user(arena, accounts, t) catch core.User{}
+  return core.token_user(accounts_holder.acc, t) catch core.User{}
 }
 
-fn make_setup_code(arena: *mem.Arena) str {
+fn make_setup_code() str in region {
   raw: [5]u8
   random.fill(raw[..]) catch {}
-  code := hex.encode_str(arena, raw[..])
+  code := hex.encode_str(raw[..])
   setup_code_len = code.len
   for i in 0..code.len {
     setup_code_buf[i] = code[i]
@@ -127,68 +129,70 @@ fn make_setup_code(arena: *mem.Arena) str {
 // Called only for /v/NAME/api/... requests. Sets vault_account and
 // vault_access to the account behind the request and its role there.
 fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) bool !io.IoErr {
-  vault_account = 0
-  vault_access = ""
+  reset_vault_caller()
   if req.method == "OPTIONS" { return true }
   // Webhooks carry their own secret.
   if is_hook_path(sub) { return true }
-  arena := evented.arena(res)
-  name := slot.name
-  // The vault's own access tokens (trackr token new) and synced devices.
-  bearer := bearer_token(req)
-  if bearer.len > 0 {
-    owner := request_owner(arena, &slot.app, req)
-    if owner.len > 0 { return try check_device_account(res, req, slot, owner, sub) }
-  }
-  if accounts == nil {
-    if !exposed { return true }
-    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
-    return false
-  }
-  tok := bearer
-  if tok.len == 0 && !foreign_origin { tok = http.cookie(req, SessionCookie) catch "" }
-  user := core.User{}
-  role: str = ""
-  active := false
-  {
-    // Single accounts_lock acquisition for user + role + active check.
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
-    if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
-      user = core.token_user(arena, accounts, tok) catch core.User{}
+  region {
+    name := #clone(slot.name)
+    // The vault's own access tokens (trackr token new) and synced devices.
+    bearer := bearer_token(req)
+    if bearer.len > 0 {
+      owner := request_owner(&slot.app, req)
+      if owner.len > 0 { return try check_device_account(res, req, slot, owner, sub) }
     }
-    if user.id != 0 {
-      active = true
-      role = core.vault_role(arena, accounts, name, user.id)
-    } else {
-      active = core.user_count(arena, accounts) > 0
+    if accounts_holder.acc == nil {
+      if !exposed { return true }
+      try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+      return false
     }
+    tok := bearer
+    if tok.len == 0 && !foreign_origin { tok = http.cookie(req, SessionCookie) catch "" }
+    user := core.User{}
+    role: str = ""
+    active := false
+    {
+      // Single accounts_lock acquisition for user + role + active check.
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
+        user = core.token_user(accounts_holder.acc, tok) catch core.User{}
+      }
+      if user.id != 0 {
+        active = true
+        role = core.vault_role(accounts_holder.acc, name, user.id)
+      } else {
+        active = core.user_count(accounts_holder.acc) > 0
+      }
+    }
+    if !active {
+      if !exposed { return true }
+      try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
+      return false
+    }
+    if strings.starts_with(bearer, core.TokenPrefix) {
+      try send_json(res, 401, "{\"error\":\"this device or token is not known here (it may have been removed)\"}")
+      return false
+    }
+    if user.id == 0 {
+      try send_json(res, 401, "{\"error\":\"sign in to use this vault\",\"login\":\"account\"}")
+      return false
+    }
+    vault_account = user.id
+    vault_access = static_role(role)
+    vault_is_admin = user.is_admin != 0
+    set_vault_username(user.username)
+    if user.is_admin != 0 { return true }
+    if role.len == 0 {
+      try send_json(res, 403, "{\"error\":\"you are not a member of this vault\"}")
+      return false
+    }
+    if !core.role_allows(role, req.method, sub) {
+      try send_json(res, 403, "{\"error\":\"viewers can read this vault but not change it\",\"view_only\":true}")
+      return false
+    }
+    return true
   }
-  if !active {
-    if !exposed { return true }
-    try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
-    return false
-  }
-  if strings.starts_with(bearer, core.TokenPrefix) {
-    try send_json(res, 401, "{\"error\":\"this device or token is not known here (it may have been removed)\"}")
-    return false
-  }
-  if user.id == 0 {
-    try send_json(res, 401, "{\"error\":\"sign in to use this vault\",\"login\":\"account\"}")
-    return false
-  }
-  vault_account = user.id
-  vault_access = static_role(role)
-  if user.is_admin != 0 { return true }
-  if role.len == 0 {
-    try send_json(res, 403, "{\"error\":\"you are not a member of this vault\"}")
-    return false
-  }
-  if !core.role_allows(role, req.method, sub) {
-    try send_json(res, 403, "{\"error\":\"viewers can read this vault but not change it\",\"view_only\":true}")
-    return false
-  }
-  return true
 }
 
 // A role as a string that outlives the request's arena.
@@ -204,37 +208,41 @@ fn static_role(role: str) str {
 // disabled accounts are turned away; a viewer's copy only receives.
 fn check_device_account(res: *http.Response, req: *const http.Request, slot: *VaultSlot, owner: str, sub: str) bool !io.IoErr {
   device := owner_device(owner)
-  if device == 0 || accounts == nil { return true }
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  account: i64 = 0
-  {
-    sync.lock(&slot.app.lock)
-    defer sync.unlock(&slot.app.lock)
-    account = core.device_account(arena, slot.app.engine, device)
+  if device == 0 || accounts_holder.acc == nil { return true }
+  region {
+    account: i64 = 0
+    {
+      sync.lock(&slot.app.lock)
+      defer sync.unlock(&slot.app.lock)
+      account = core.device_account(slot.app.engine, device)
+    }
+    if account == 0 { return true }
+    check: core.CopyCheck
+    dev_user := core.User{}
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      check = core.check_copy_account(accounts_holder.acc, slot.name, account, req.method, sub)
+      dev_user = core.user_by_id(accounts_holder.acc, account) catch core.User{}
+    }
+    if check.problem.len > 0 {
+      try send_json(res, 403, encode_error(check.problem))
+      return false
+    }
+    vault_account = account
+    vault_access = static_role(check.role)
+    vault_is_admin = dev_user.is_admin != 0
+    set_vault_username(dev_user.username)
+    return true
   }
-  if account == 0 { return true }
-  check: core.CopyCheck
-  {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
-    check = core.check_copy_account(arena, accounts, slot.name, account, req.method, sub)
-  }
-  if check.problem.len > 0 {
-    try send_json(res, 403, encode_error(arena, check.problem))
-    return false
-  }
-  vault_account = account
-  vault_access = static_role(check.role)
-  return true
 }
 
 // Whether user may see vault name in lists.
-fn can_see_vault(arena: *mem.Arena, user: core.User, name: str) bool {
+fn can_see_vault(user: core.User, name: str) bool in region {
   if user.is_admin != 0 { return true }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  return core.vault_role(arena, accounts, name, user.id).len > 0
+  return core.vault_role(accounts_holder.acc, name, user.id).len > 0
 }
 
 // --- Encoding ---
@@ -251,24 +259,24 @@ fn write_user(w: *json.Writer, u: core.User) {
   json.object_end(w)
 }
 
-fn encode_user(arena: *mem.Arena, u: core.User) str {
-  w := json.writer(mem.push_bytes(arena, 512 + 6 * (u.username.len + u.created_at.len)))
+fn encode_user(u: core.User) str in region {
+  w := json.writer(#alloc([]u8, 512 + 6 * (u.username.len + u.created_at.len)))
   write_user(&w, u)
   return json.finish(&w) catch EncodeFailed
 }
 
 // --- Handlers ---
 
-fn body_json(arena: *mem.Arena, req: *const http.Request) *const json.Value {
-  return json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
+fn body_json(req: *const http.Request) *const json.Value in region {
+  return json.parse_borrowed_bytes(req.body) catch &json.Nil
 }
 
 fn body_bool(v: *const json.Value, key: str) bool {
   return json.get<bool>(v, key) catch false
 }
 
-fn send_session(res: *http.Response, arena: *mem.Arena, user: core.User, token: str) !io.IoErr {
-  w := json.writer(mem.push_bytes(arena, 1024 + 6 * (user.username.len + token.len)))
+fn send_session(res: *http.Response, user: core.User, token: str) !io.IoErr in region {
+  w := json.writer(#alloc([]u8, 1024 + 6 * (user.username.len + token.len)))
   json.object_begin(&w)
   json.field(&w, "token", token)
   json.key(&w, "user")
@@ -284,12 +292,12 @@ fn send_session(res: *http.Response, arena: *mem.Arena, user: core.User, token: 
   })
 }
 
-fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
-  body := body_json(arena, req)
+fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  body := body_json(req)
   code := strings.trim(json.get<str>(body, "code") catch "")
   username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
-  if accounts_active(arena) {
+  if accounts_active() {
     try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
     return
   }
@@ -314,7 +322,7 @@ fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
     if vault_host.slots[i].removed { continue }
-    names[count] = vault_host.slots[i].name
+    names[count] = #clone(vault_host.slots[i].name)
     count += 1
   }
   sync.unlock(&vault_host.lock)
@@ -323,32 +331,32 @@ fn handle_setup(res: *http.Response, req: *const http.Request, arena: *mem.Arena
   {
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
-    if core.user_count(arena, accounts) > 0 {
+    if core.user_count(accounts_holder.acc) > 0 {
       try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
       return
     }
-    user = core.create_user(arena, accounts, username, pw, true, true) catch {
+    user = core.create_user(accounts_holder.acc, username, pw, true, true) catch {
       try send_json(res, 500, "{\"error\":\"could not create the account\"}")
       return
     }
     for i in 0..count {
-      core.set_member(arena, accounts, names[i], user.id, "owner") catch {}
+      core.set_member(accounts_holder.acc, names[i], user.id, "owner") catch {}
     }
-    token = core.start_session(arena, accounts, user.id) catch ""
+    token = core.start_session(accounts_holder.acc, user.id) catch ""
   }
   setup_code_len = 0
   console.println("trackr: {} is now this server's admin", user.username)
-  try send_session(res, arena, user, token)
+  try send_session(res, user, token)
 }
 
-fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
-  body := body_json(arena, req)
+fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  body := body_json(req)
   username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
   pw_hash: str = ""
   {
     sync.lock(&accounts_lock)
-    pw_hash = core.user_password_hash(arena, accounts, username) catch ""
+    pw_hash = core.user_password_hash(accounts_holder.acc, username) catch ""
     sync.unlock(&accounts_lock)
   }
   // Run Argon2id verification outside accounts_lock so concurrent requests aren't stalled.
@@ -359,19 +367,19 @@ fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *m
   if pw_ok {
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
-    u := core.user_by_name(arena, accounts, username) catch core.User{}
+    u := core.user_by_name(accounts_holder.acc, username) catch core.User{}
     if u.id != 0 && u.disabled == 0 {
       user = u
-      if user.is_admin == 0 && sso_only_effective(arena) {
-        provs := core.list_enabled_auth_providers(arena, accounts) catch []
+      if user.is_admin == 0 && sso_only_effective() {
+        provs := core.list_enabled_auth_providers(accounts_holder.acc) catch []
         if provs.len > 0 {
           sso_blocked = true
         }
       }
       if !sso_blocked {
-        token = core.start_session(arena, accounts, user.id) catch ""
+        token = core.start_session(accounts_holder.acc, user.id) catch ""
         if token.len > 0 {
-          core.record_audit(arena, accounts, user.id, user.username, "auth.login", user.username, "password login", request_client_ip(req))
+          core.record_audit(accounts_holder.acc, user.id, user.username, "auth.login", user.username, "password login", request_client_ip(req))
         }
       }
     }
@@ -386,21 +394,21 @@ fn handle_account_login(res: *http.Response, req: *const http.Request, arena: *m
     try send_json(res, 401, "{\"error\":\"wrong username or password\"}")
     return
   }
-  try send_session(res, arena, user, token)
+  try send_session(res, user, token)
 }
 
-fn create_personal_vault_for_user(arena: *mem.Arena, username: str) *VaultSlot {
-  base := vaultname.from_title(arena, username)
+fn create_personal_vault_for_user(username: str) *VaultSlot in region {
+  base := vaultname.from_title(username)
   if !vaultname.valid(base) { base = "personal" }
   sync.lock(&vault_host.lock)
-  taken := array.make_in<str>(arena)
-  for n in vault_names_locked(arena) {
-    array.push(&taken, n)
+  taken: [..]str
+  for n in vault_names_locked() {
+    #push(&taken, n)
   }
-  name := core.free_vault_name(arena, taken.items, base)
-  for fs.exists(strings.format(arena, "{}/{}.trackr", vault_host.dir, name)) {
-    array.push(&taken, name)
-    name = core.free_vault_name(arena, taken.items, base)
+  name := core.free_vault_name(taken[..], base)
+  for fs.exists(strings.format("{}/{}.trackr", vault_host.dir, name)) {
+    #push(&taken, name)
+    name = core.free_vault_name(taken[..], base)
   }
   slot := open_vault_locked(name, name, "Personal") catch {
     sync.unlock(&vault_host.lock)
@@ -410,12 +418,12 @@ fn create_personal_vault_for_user(arena: *mem.Arena, username: str) *VaultSlot {
   return slot
 }
 
-fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
-  if !accounts_active(arena) {
+fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  if !accounts_active() {
     try send_json(res, 409, "{\"error\":\"this server needs its first admin first; use the setup code\"}")
     return
   }
-  body := body_json(arena, req)
+  body := body_json(req)
   username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
   code := strings.trim(json.get<str>(body, "invite") catch "")
@@ -439,29 +447,29 @@ fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Ar
     sync.lock(&accounts_lock)
     defer sync.unlock(&accounts_lock)
     if code.len > 0 {
-      found := core.find_active_invite(arena, accounts, code) catch core.Invite{}
+      found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
       if found.code.len == 0 {
         bad_invite = true
       } else {
         inv = found
         used_invite = true
       }
-    } else if !allow_signup_flag && !core.open_signup_enabled(arena, accounts) {
+    } else if !allow_signup_flag && !core.open_signup_enabled(accounts_holder.acc) {
       closed = true
     }
     if !bad_invite && !closed {
       can_create := true
       if used_invite { can_create = inv.can_create_vaults != 0 }
-      created := core.create_user(arena, accounts, username, pw, false, can_create) catch err {
+      created := core.create_user(accounts_holder.acc, username, pw, false, can_create) catch err {
         if err == .AlreadyExists { taken = true }
         break core.User{}
       }
       if created.id != 0 {
         if used_invite {
-          _ = core.consume_invite(arena, accounts, inv.code) catch core.Invite{}
+          _ = core.consume_invite(accounts_holder.acc, inv.code) catch core.Invite{}
         }
         user = created
-        token = core.start_session(arena, accounts, user.id) catch ""
+        token = core.start_session(accounts_holder.acc, user.id) catch ""
       }
     }
   }
@@ -490,7 +498,7 @@ fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Ar
       role := inv.role
       if !core.valid_role(role) { role = "editor" }
       sync.lock(&accounts_lock)
-      core.set_member(arena, accounts, inv.vault, user.id, role) catch {}
+      core.set_member(accounts_holder.acc, inv.vault, user.id, role) catch {}
       sync.unlock(&accounts_lock)
       assigned_vault = true
       landing_vault = inv.vault
@@ -498,40 +506,40 @@ fn handle_register(res: *http.Response, req: *const http.Request, arena: *mem.Ar
   }
   if used_invite {
     sync.lock(&accounts_lock)
-    org_slug := core.invite_org_slug(arena, accounts, inv.code)
+    org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
     if org_slug.len > 0 {
-      org := core.get_org_by_slug(arena, accounts, org_slug) catch { break core.Org{} }
+      org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
       if org.id > 0 {
-        core.set_org_member(arena, accounts, org.id, user.id, "member") catch {}
-        org_vs := core.list_org_vaults(arena, accounts, org.id)
+        core.set_org_member(accounts_holder.acc, org.id, user.id, "member") catch {}
+        org_vs := core.list_org_vaults(accounts_holder.acc, org.id)
         if !assigned_vault && org_vs.len > 0 {
           assigned_vault = true
           landing_vault = org_vs[0]
         }
       }
     }
-    core.record_audit(arena, accounts, user.id, user.username, "auth.register", user.username, inv.code, request_client_ip(req))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, inv.code, request_client_ip(req))
     sync.unlock(&accounts_lock)
   } else {
     sync.lock(&accounts_lock)
-    core.record_audit(arena, accounts, user.id, user.username, "auth.register", user.username, "open signup", request_client_ip(req))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, "open signup", request_client_ip(req))
     sync.unlock(&accounts_lock)
   }
   if !assigned_vault {
-    slot := create_personal_vault_for_user(arena, user.username)
+    slot := create_personal_vault_for_user(user.username)
     if slot != nil {
       sync.lock(&accounts_lock)
-      core.set_member(arena, accounts, slot.name, user.id, "owner") catch {}
+      core.set_member(accounts_holder.acc, slot.name, user.id, "owner") catch {}
       sync.unlock(&accounts_lock)
-      landing_vault = slot.name
+      landing_vault = #clone(slot.name)
     }
   }
   console.println("trackr: registered account {}", user.username)
-  w := json.writer(mem.push_bytes(arena, 1024 + 6 * (user.username.len + token.len + landing_vault.len)))
+  w := json.writer(#alloc([]u8, 1024 + 6 * (user.username.len + token.len + landing_vault.len)))
   json.object_begin(&w)
   json.field(&w, "token", token)
   if landing_vault.len > 0 {
-    json.field(&w, "vault_path", strings.format(arena, "/v/{}/", landing_vault))
+    json.field(&w, "vault_path", strings.format("/v/{}/", landing_vault))
   }
   json.key(&w, "user")
   write_user(&w, user)
@@ -558,17 +566,17 @@ fn write_invite(w: *json.Writer, inv: core.Invite) {
   json.object_end(w)
 }
 
-fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, rest: str) !io.IoErr {
+fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User, rest: str) !io.IoErr in region {
   if user.is_admin == 0 {
     try send_json(res, 403, "{\"error\":\"only admins manage invites\"}")
     return
   }
   if rest.len == 0 {
     if req.method == "POST" {
-      body := body_json(arena, req)
+      body := body_json(req)
       vault := strings.trim(json.get<str>(body, "vault") catch "")
       role := strings.trim(json.get<str>(body, "role") catch "editor")
-      org_slug := strings.ascii_lower(arena, strings.trim(json.get<str>(body, "org_slug") catch ""))
+      org_slug := strings.ascii_lower(strings.trim(json.get<str>(body, "org_slug") catch ""))
       invite_email := strings.trim(json.get<str>(body, "email") catch "")
       can_create := body_bool(body, "can_create_vaults")
       max_uses := json.get<i64>(body, "max_uses") catch 1
@@ -577,29 +585,28 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
         return
       }
       sync.lock(&accounts_lock)
-      inv := core.create_invite(arena, accounts, user.id, vault, role, can_create, max_uses) catch {
+      inv := core.create_invite(accounts_holder.acc, user.id, vault, role, can_create, max_uses) catch {
         sync.unlock(&accounts_lock)
         try send_json(res, 400, "{\"error\":\"role must be owner, editor, or viewer\"}")
         return
       }
       if org_slug.len > 0 {
-        core.set_invite_org(arena, accounts, inv.code, org_slug) catch {}
+        core.set_invite_org(accounts_holder.acc, inv.code, org_slug) catch {}
       }
-      core.record_audit(arena, accounts, user.id, user.username, "invite.created", inv.code, vault, request_client_ip(req))
+      core.record_audit(accounts_holder.acc, user.id, user.username, "invite.created", inv.code, vault, request_client_ip(req))
       sync.unlock(&accounts_lock)
-      invite_url := strings.format(arena, "{}/?invite={}", request_public_origin(arena, req), inv.code)
+      invite_url := strings.format("{}/?invite={}", request_public_origin(req), inv.code)
       emailed := false
-      if invite_email.len > 0 && email_delivery_enabled(arena) {
+      if invite_email.len > 0 && email_delivery_enabled() {
         html := strings.format(
-          arena,
           "<p>You've been invited to join Trackr by <strong>{}</strong>.</p><p><a href=\"{}\">Accept invite &amp; create account</a></p><p>Or use invite code: <code>{}</code></p>",
           user.username,
           invite_url,
           inv.code,
         )
-        emailed = send_resend_email(arena, invite_email, "You're invited to Trackr", html)
+        emailed = send_resend_email(invite_email, "You're invited to Trackr", html)
       }
-      w := json.writer(mem.push_bytes(arena, 1024 + 6 * (inv.code.len + inv.vault.len + inv.role.len + invite_url.len)))
+      w := json.writer(#alloc([]u8, 1024 + 6 * (inv.code.len + inv.vault.len + inv.role.len + invite_url.len)))
       json.object_begin(&w)
       json.field(&w, "code", inv.code)
       json.field(&w, "vault", inv.vault)
@@ -617,10 +624,10 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
     }
     if req.method == "GET" {
       sync.lock(&accounts_lock)
-      allow_db := core.open_signup_enabled(arena, accounts)
-      invites := core.list_invites(arena, accounts) catch []
+      allow_db := core.open_signup_enabled(accounts_holder.acc)
+      invites := core.list_invites(accounts_holder.acc) catch []
       sync.unlock(&accounts_lock)
-      w := json.writer(mem.push_bytes(arena, 512 + invites.len * 512))
+      w := json.writer(#alloc([]u8, 512 + invites.len * 512))
       json.object_begin(&w)
       json.field(&w, "allow_signup", allow_signup_flag || allow_db)
       json.field(&w, "allow_signup_forced", allow_signup_flag)
@@ -640,7 +647,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
   // rest is "/CODE"
   if rest.len > 1 && req.method == "DELETE" {
     sync.lock(&accounts_lock)
-    core.revoke_invite(arena, accounts, rest[1..]) catch {}
+    core.revoke_invite(accounts_holder.acc, rest[1..]) catch {}
     sync.unlock(&accounts_lock)
     try send_json(res, 200, "{\"ok\":true}")
     return
@@ -648,7 +655,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, arena: *mem.Are
   try send_json(res, 405, "{\"error\":\"method not allowed\"}")
 }
 
-fn handle_server_settings(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User) !io.IoErr {
+fn handle_server_settings(res: *http.Response, req: *const http.Request, user: core.User) !io.IoErr in region {
   if user.is_admin == 0 {
     try send_json(res, 403, "{\"error\":\"only admins change server settings\"}")
     return
@@ -657,38 +664,38 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, arena: 
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  body := body_json(arena, req)
+  body := body_json(req)
   has_allow := json.is_bool(json.object_get(body, "allow_signup"))
   has_enforce := json.is_bool(json.object_get(body, "enforce_plans"))
   has_sso := json.is_bool(json.object_get(body, "sso_only"))
   sync.lock(&accounts_lock)
   if has_allow {
-    core.set_open_signup(arena, accounts, body_bool(body, "allow_signup")) catch {
+    core.set_open_signup(accounts_holder.acc, body_bool(body, "allow_signup")) catch {
       sync.unlock(&accounts_lock)
       try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
       return
     }
   }
   if has_enforce {
-    core.set_enforce_plans(arena, accounts, body_bool(body, "enforce_plans")) catch {
+    core.set_enforce_plans(accounts_holder.acc, body_bool(body, "enforce_plans")) catch {
       sync.unlock(&accounts_lock)
       try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
       return
     }
   }
   if has_sso {
-    core.set_sso_only(arena, accounts, body_bool(body, "sso_only")) catch {
+    core.set_sso_only(accounts_holder.acc, body_bool(body, "sso_only")) catch {
       sync.unlock(&accounts_lock)
       try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
       return
     }
   }
-  core.record_audit(arena, accounts, user.id, user.username, "settings.changed", "server", "updated server settings", request_client_ip(req))
-  allow_now := allow_signup_flag || core.open_signup_enabled(arena, accounts)
-  enforce_now := enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)
-  sso_now := sso_only_effective(arena)
+  core.record_audit(accounts_holder.acc, user.id, user.username, "settings.changed", "server", "updated server settings", request_client_ip(req))
+  allow_now := allow_signup_flag || core.open_signup_enabled(accounts_holder.acc)
+  enforce_now := enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)
+  sso_now := sso_only_effective()
   sync.unlock(&accounts_lock)
-  w := json.writer(mem.push_bytes(arena, 384))
+  w := json.writer(#alloc([]u8, 384))
   json.object_begin(&w)
   json.field(&w, "allow_signup", allow_now)
   json.field(&w, "allow_signup_forced", allow_signup_flag)
@@ -727,27 +734,27 @@ fn write_account_plan(w: *json.Writer, p: core.AccountPlan) {
   json.object_end(w)
 }
 
-fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
-  stripe_sec := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
-  stripe_key := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_SECRET_KEY", ""))
-  s3_cfg := core.load_backup_s3_config(arena)
+fn handle_plans(res: *http.Response, user: core.User) !io.IoErr in region {
+  stripe_sec := strings.trim(process.environment_or("TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+  stripe_key := strings.trim(process.environment_or("TRACKR_STRIPE_SECRET_KEY", ""))
+  s3_cfg := core.load_backup_s3_config()
   s3_on := core.relay_s3_enabled(&s3_cfg)
-  email_on := email_delivery_enabled(arena)
-  lic := core.load_enterprise_license(arena)
-  storage_used := user_storage_used_bytes(arena, user.id)
+  email_on := email_delivery_enabled()
+  lic := core.load_enterprise_license()
+  storage_used := user_storage_used_bytes(user.id)
 
   sync.lock(&accounts_lock)
-  my_plan := core.get_account_plan(arena, accounts, user.id)
-  my_vaults := core.user_owned_vault_count(arena, accounts, user.id)
-  enforced := enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)
-  sso_now := sso_only_effective(arena)
+  my_plan := core.get_account_plan(accounts_holder.acc, user.id)
+  my_vaults := core.user_owned_vault_count(accounts_holder.acc, user.id)
+  enforced := enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)
+  sso_now := sso_only_effective()
   all_plans: []core.AccountPlan
   if user.is_admin != 0 {
-    all_plans = core.list_account_plans(arena, accounts) catch []
+    all_plans = core.list_account_plans(accounts_holder.acc) catch []
   }
   sync.unlock(&accounts_lock)
 
-  w := json.writer(mem.push_bytes(arena, 8192 + all_plans.len * 384))
+  w := json.writer(#alloc([]u8, 8192 + all_plans.len * 384))
   json.object_begin(&w)
   json.field(&w, "enforce_plans", enforced)
   json.field(&w, "enforce_plans_forced", enforce_plans_flag)
@@ -790,8 +797,8 @@ fn handle_plans(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoE
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
-  stripe_sec := strings.trim(process.environment_or(arena, "TRACKR_STRIPE_WEBHOOK_SECRET", ""))
+fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  stripe_sec := strings.trim(process.environment_or("TRACKR_STRIPE_WEBHOOK_SECRET", ""))
   if stripe_sec.len == 0 {
     try send_json(res, 503, "{\"error\":\"stripe webhook secret is not configured\"}")
     return
@@ -799,21 +806,21 @@ fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request, ar
   sig := http.header(req.raw[..req.header_length], "Stripe-Signature") catch ""
   now := time.realtime_now().seconds
   body_str := http.request_body_str(req)
-  if !core.verify_stripe_signature(arena, stripe_sec, sig, body_str, now) {
+  if !core.verify_stripe_signature(stripe_sec, sig, body_str, now) {
     try send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
     return
   }
   sync.lock(&accounts_lock)
-  outcome := core.apply_cloud_stripe_webhook(arena, accounts, body_str) catch {
+  outcome := core.apply_cloud_stripe_webhook(accounts_holder.acc, body_str) catch {
     sync.unlock(&accounts_lock)
     try send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
     return
   }
   if outcome.updated {
-    core.record_audit(arena, accounts, 0, "stripe", "plan.stripe_webhook", outcome.email, strings.format(arena, "{} -> {}", outcome.event_type, outcome.plan), request_client_ip(req))
+    core.record_audit(accounts_holder.acc, 0, "stripe", "plan.stripe_webhook", outcome.email, strings.format("{} -> {}", outcome.event_type, outcome.plan), request_client_ip(req))
   }
   sync.unlock(&accounts_lock)
-  w := json.writer(mem.push_bytes(arena, 512))
+  w := json.writer(#alloc([]u8, 512))
   json.object_begin(&w)
   json.field(&w, "received", true)
   json.field(&w, "event_type", outcome.event_type)
@@ -824,12 +831,12 @@ fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request, ar
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn handle_account_logout(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_account_logout(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   t := bearer_token(req)
   if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len > 0 {
     sync.lock(&accounts_lock)
-    core.end_session(arena, accounts, t)
+    core.end_session(accounts_holder.acc, t)
     sync.unlock(&accounts_lock)
   }
   try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Lax })
@@ -839,7 +846,7 @@ fn handle_account_logout(res: *http.Response, req: *const http.Request, arena: *
 // #trackr-token=... turns that session token into its own cookie, so its
 // images and downloads are signed in too. Same origin only, and only a
 // session token (an API key never becomes a browser session).
-fn handle_adopt_session(res: *http.Response, req: *const http.Request, arena: *mem.Arena) !io.IoErr {
+fn handle_adopt_session(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   if !same_origin(req) {
     try send_json(res, 403, "{\"error\":\"a session is adopted on the server's own page\"}")
     return
@@ -848,7 +855,7 @@ fn handle_adopt_session(res: *http.Response, req: *const http.Request, arena: *m
   user := core.User{}
   if strings.starts_with(t, core.SessionPrefix) {
     sync.lock(&accounts_lock)
-    user = core.token_user(arena, accounts, t) catch core.User{}
+    user = core.token_user(accounts_holder.acc, t) catch core.User{}
     sync.unlock(&accounts_lock)
   }
   if user.id == 0 {
@@ -856,7 +863,7 @@ fn handle_adopt_session(res: *http.Response, req: *const http.Request, arena: *m
     try send_json(res, 401, "{\"error\":\"that session has ended; sign in again\",\"login\":\"account\"}")
     return
   }
-  try send_session(res, arena, user, t)
+  try send_session(res, user, t)
 }
 
 // Whether req's Origin is this server itself (or it has none: not a browser).
@@ -869,14 +876,14 @@ fn same_origin(req: *const http.Request) bool {
   return host.len > 0 && ascii_equal_ci(authority, host)
 }
 
-fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr {
+fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
   sync.lock(&vault_host.lock)
   size: usize = 1024 + 6 * user.username.len
   for i in 0..vault_host.count {
     size += 128 + 12 * (vault_host.slots[i].name.len + vault_host.slots[i].title.len)
   }
   sync.unlock(&vault_host.lock)
-  w := json.writer(mem.push_bytes(arena, size))
+  w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
   json.key(&w, "user")
   write_user(&w, user)
@@ -884,10 +891,10 @@ fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr 
   json.array_begin(&w)
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
-    slot := vault_host.slots[i]
+    slot := &vault_host.slots[i]
     if slot.removed { continue }
     sync.lock(&accounts_lock)
-    role := core.vault_role(arena, accounts, slot.name, user.id)
+    role := core.vault_role(accounts_holder.acc, slot.name, user.id)
     sync.unlock(&accounts_lock)
     if role.len == 0 && user.is_admin == 0 { continue }
     json.object_begin(&w)
@@ -902,40 +909,40 @@ fn handle_me(res: *http.Response, arena: *mem.Arena, user: core.User) !io.IoErr 
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn handle_change_password(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User) !io.IoErr {
-  body := body_json(arena, req)
+fn handle_change_password(res: *http.Response, req: *const http.Request, user: core.User) !io.IoErr in region {
+  body := body_json(req)
   current := json.get<str>(body, "current") catch ""
   next := json.get<str>(body, "password") catch ""
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  ok := core.check_password(arena, accounts, user.username, current) catch core.User{}
+  ok := core.check_password(accounts_holder.acc, user.username, current) catch core.User{}
   if ok.id == 0 {
     try send_json(res, 403, "{\"error\":\"the current password is wrong\"}")
     return
   }
-  core.set_password(arena, accounts, user.id, next) catch {
+  core.set_password(accounts_holder.acc, user.id, next) catch {
     try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
     return
   }
   try send_json(res, 200, "{\"ok\":true,\"signed_out\":true}")
 }
 
-fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, rest: str) !io.IoErr {
+fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.User, rest: str) !io.IoErr in region {
   cur_tok := bearer_token(req)
   if cur_tok.len == 0 && !foreign_origin { cur_tok = http.cookie(req, SessionCookie) catch "" }
-  cur_hash := core.session_hash(arena, cur_tok)
+  cur_hash := core.session_hash(cur_tok)
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
   if req.method == "DELETE" {
     if rest.len > 1 && rest[0] == '/' {
-      core.revoke_session_prefix(arena, accounts, user.id, rest[1..]) catch {
+      core.revoke_session_prefix(accounts_holder.acc, user.id, rest[1..]) catch {
         try send_json(res, 404, "{\"error\":\"session not found\"}")
         return
       }
       try send_json(res, 200, "{\"ok\":true}")
       return
     }
-    core.revoke_other_sessions(arena, accounts, user.id, cur_tok) catch {}
+    core.revoke_other_sessions(accounts_holder.acc, user.id, cur_tok) catch {}
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -943,8 +950,8 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Ar
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  list := core.list_sessions(arena, accounts, user.id) catch []
-  w := json.writer(mem.push_bytes(arena, 256 + list.len * 256))
+  list := core.list_sessions(accounts_holder.acc, user.id) catch []
+  w := json.writer(#alloc([]u8, 256 + list.len * 256))
   json.object_begin(&w)
   json.key(&w, "sessions")
   json.array_begin(&w)
@@ -962,7 +969,7 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, arena: *mem.Ar
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User) !io.IoErr {
+fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !io.IoErr in region {
   if user.mcp_allowed == 0 {
     try send_json(res, 403, "{\"error\":\"this account may not use API keys; an admin can allow it\"}")
     return
@@ -970,24 +977,24 @@ fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
   if req.method == "POST" {
-    name := strings.trim(json.get<str>(body_json(arena, req), "name") catch "")
-    key := core.create_api_key(arena, accounts, user.id, name) catch {
+    name := strings.trim(json.get<str>(body_json(req), "name") catch "")
+    key := core.create_api_key(accounts_holder.acc, user.id, name) catch {
       try send_json(res, 400, "{\"error\":\"give the key a name (up to 48 characters)\"}")
       return
     }
-    try send_json(res, 201, strings.format(arena, "{{\"name\":{},\"key\":\"{}\"}}", json.write_string(arena, name), key))
-    core.record_audit(arena, accounts, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
+    try send_json(res, 201, strings.format("{{\"name\":{},\"key\":\"{}\"}}", json.write_string(name), key))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
     return
   }
   if req.method == "DELETE" {
-    name := strings.trim(json.get<str>(body_json(arena, req), "name") catch "")
-    core.revoke_api_key(arena, accounts, user.id, name) catch {}
-    core.record_audit(arena, accounts, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
+    name := strings.trim(json.get<str>(body_json(req), "name") catch "")
+    core.revoke_api_key(accounts_holder.acc, user.id, name) catch {}
+    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
-  keys := core.list_api_keys(arena, accounts, user.id) catch []
-  w := json.writer(mem.push_bytes(arena, 256 + keys.len * 512))
+  keys := core.list_api_keys(accounts_holder.acc, user.id) catch []
+  w := json.writer(#alloc([]u8, 256 + keys.len * 512))
   json.object_begin(&w)
   json.key(&w, "keys")
   json.array_begin(&w)
@@ -1002,7 +1009,7 @@ fn handle_keys(res: *http.Response, req: *const http.Request, arena: *mem.Arena,
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, rest: str) !io.IoErr {
+fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, rest: str) !io.IoErr in region {
   if user.is_admin == 0 {
     try send_json(res, 403, "{\"error\":\"only admins manage accounts\"}")
     return
@@ -1011,10 +1018,9 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
   defer sync.unlock(&accounts_lock)
   if rest.len == 0 {
     if req.method == "POST" {
-      body := body_json(arena, req)
+      body := body_json(req)
       created := core.create_user(
-        arena,
-        accounts,
+        accounts_holder.acc,
         strings.trim(json.get<str>(body, "username") catch ""),
         json.get<str>(body, "password") catch "",
         body_bool(body, "is_admin"),
@@ -1028,15 +1034,15 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
         return
       }
       if body_bool(body, "mcp_allowed") {
-        core.set_user_flags(arena, accounts, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
-        created = core.user_by_id(arena, accounts, created.id) catch created
+        core.set_user_flags(accounts_holder.acc, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
+        created = core.user_by_id(accounts_holder.acc, created.id) catch created
       }
-      core.record_audit(arena, accounts, user.id, user.username, "user.created", created.username, "admin created user", request_client_ip(req))
-      try send_json(res, 201, encode_user(arena, created))
+      core.record_audit(accounts_holder.acc, user.id, user.username, "user.created", created.username, "admin created user", request_client_ip(req))
+      try send_json(res, 201, encode_user(created))
       return
     }
-    users := core.list_users(arena, accounts) catch []
-    w := json.writer(mem.push_bytes(arena, 256 + users.len * 1024))
+    users := core.list_users(accounts_holder.acc) catch []
+    w := json.writer(#alloc([]u8, 256 + users.len * 1024))
     json.object_begin(&w)
     json.key(&w, "users")
     json.array_begin(&w)
@@ -1053,13 +1059,13 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
   end: usize = 0
   for end < seg.len && seg[end] != '/' { end += 1 }
   id := parse.value<i64>(seg[..end]) catch 0
-  target := core.user_by_id(arena, accounts, id) catch {
+  target := core.user_by_id(accounts_holder.acc, id) catch {
     try send_json(res, 404, "{\"error\":\"no such account\"}")
     return
   }
   tail := seg[end..]
   if tail == "/plan" && req.method == "PATCH" {
-    body := body_json(arena, req)
+    body := body_json(req)
     plan_id := strings.trim(json.get<str>(body, "plan") catch "free")
     seats := json.get<i64>(body, "seats") catch 1
     quota_ov := json.get<i64>(body, "quota_bytes") catch 0
@@ -1067,8 +1073,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
     members_ov := json.get<i64>(body, "max_members") catch -1
     b_email := strings.trim(json.get<str>(body, "billing_email") catch "")
     updated := core.set_account_plan(
-      arena,
-      accounts,
+      accounts_holder.acc,
       target.id,
       plan_id,
       seats,
@@ -1082,82 +1087,81 @@ fn handle_users(res: *http.Response, req: *const http.Request, arena: *mem.Arena
       try send_json(res, 400, "{\"error\":\"plan must be free, pro, team, or enterprise\"}")
       return
     }
-    w := json.writer(mem.push_bytes(arena, 512))
+    w := json.writer(#alloc([]u8, 512))
     write_account_plan(&w, updated)
-    core.record_audit(arena, accounts, user.id, user.username, "user.plan_updated", target.username, strings.format(arena, "{} ({} seats)", updated.plan, updated.seats), request_client_ip(req))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "user.plan_updated", target.username, strings.format("{} ({} seats)", updated.plan, updated.seats), request_client_ip(req))
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
   if tail == "/reset-link" && req.method == "POST" {
     sync.unlock(&accounts_lock)
-    try handle_admin_user_reset_link(res, req, arena, user, target.id)
+    try handle_admin_user_reset_link(res, req, user, target.id)
     sync.lock(&accounts_lock)
     return
   }
   if tail == "/password" && req.method == "POST" {
-    core.set_password(arena, accounts, target.id, json.get<str>(body_json(arena, req), "password") catch "") catch {
+    core.set_password(accounts_holder.acc, target.id, json.get<str>(body_json(req), "password") catch "") catch {
       try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
       return
     }
-    core.record_audit(arena, accounts, user.id, user.username, "user.password_changed", target.username, "admin reset password", request_client_ip(req))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "user.password_changed", target.username, "admin reset password", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
   if tail.len == 0 && req.method == "PATCH" {
-    body := body_json(arena, req)
+    body := body_json(req)
     admin := json.get<bool>(body, "is_admin") catch target.is_admin != 0
     create := json.get<bool>(body, "can_create_vaults") catch target.can_create_vaults != 0
     mcp := json.get<bool>(body, "mcp_allowed") catch target.mcp_allowed != 0
     disabled := json.get<bool>(body, "disabled") catch target.disabled != 0
-    core.set_user_flags(arena, accounts, target.id, admin, create, mcp, disabled) catch {
+    core.set_user_flags(accounts_holder.acc, target.id, admin, create, mcp, disabled) catch {
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
     }
-    core.record_audit(arena, accounts, user.id, user.username, "user.updated", target.username, "updated account flags", request_client_ip(req))
-    try send_json(res, 200, encode_user(arena, core.user_by_id(arena, accounts, target.id) catch target))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "user.updated", target.username, "updated account flags", request_client_ip(req))
+    try send_json(res, 200, encode_user(core.user_by_id(accounts_holder.acc, target.id) catch target))
     return
   }
   if tail.len == 0 && req.method == "DELETE" {
-    core.delete_user(arena, accounts, target.id) catch {
+    core.delete_user(accounts_holder.acc, target.id) catch {
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
     }
-    core.record_audit(arena, accounts, user.id, user.username, "user.deleted", target.username, "admin deleted user", request_client_ip(req))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "user.deleted", target.username, "admin deleted user", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
   try send_json(res, 405, "{\"error\":\"method not allowed\"}")
 }
 
-fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Arena, user: core.User, vault: str, rest: str) !io.IoErr {
+fn handle_members(res: *http.Response, req: *const http.Request, user: core.User, vault: str, rest: str) !io.IoErr in region {
   if find_vault(vault) == nil {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
   sync.lock(&accounts_lock)
   defer sync.unlock(&accounts_lock)
-  is_owner := core.vault_role(arena, accounts, vault, user.id) == "owner"
+  is_owner := core.vault_role(accounts_holder.acc, vault, user.id) == "owner"
   if user.is_admin == 0 && !is_owner {
     try send_json(res, 403, "{\"error\":\"only the vault's owners and admins manage its members\"}")
     return
   }
   if rest.len == 0 && req.method == "PUT" {
-    body := body_json(arena, req)
-    who := core.user_by_name(arena, accounts, strings.trim(json.get<str>(body, "username") catch "")) catch {
+    body := body_json(req)
+    who := core.user_by_name(accounts_holder.acc, strings.trim(json.get<str>(body, "username") catch "")) catch {
       try send_json(res, 404, "{\"error\":\"no account with that username\"}")
       return
     }
     role := json.get<str>(body, "role") catch "editor"
-    existing_role := core.vault_role(arena, accounts, vault, who.id)
-    if existing_role.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(arena, accounts)) {
-      vplan := core.vault_owner_plan(arena, accounts, vault)
-      cur_members := core.vault_member_count(arena, accounts, vault)
+    existing_role := core.vault_role(accounts_holder.acc, vault, who.id)
+    if existing_role.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) {
+      vplan := core.vault_owner_plan(accounts_holder.acc, vault)
+      cur_members := core.vault_member_count(accounts_holder.acc, vault)
       if vplan.max_members > 0 && cur_members >= vplan.max_members {
         try send_json(
           res,
           402,
           strings.format(
-            arena,
             "{{\"error\":\"Vault member limit reached ({}/{}) on {} plan. Upgrade to Team or Enterprise for more seats.\",\"code\":\"plan_member_limit\",\"plan\":\"{}\",\"limit\":{},\"current\":{}}}",
             cur_members,
             vplan.max_members,
@@ -1170,29 +1174,29 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
         return
       }
     }
-    if existing_role == "owner" && role != "owner" && core.owner_count(arena, accounts, vault) <= 1 {
+    if existing_role == "owner" && role != "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
       try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
       return
     }
-    core.set_member(arena, accounts, vault, who.id, role) catch {
+    core.set_member(accounts_holder.acc, vault, who.id, role) catch {
       try send_json(res, 400, "{\"error\":\"role is owner, editor or viewer\"}")
       return
     }
-    core.record_audit(arena, accounts, user.id, user.username, "vault.member_set", vault, strings.format(arena, "{} -> {}", who.username, role), request_client_ip(req))
+    core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_set", vault, strings.format("{} -> {}", who.username, role), request_client_ip(req))
   } else if rest.len > 1 && req.method == "DELETE" {
     id := parse.value<i64>(rest[1..]) catch 0
-    if core.vault_role(arena, accounts, vault, id) == "owner" && core.owner_count(arena, accounts, vault) <= 1 {
+    if core.vault_role(accounts_holder.acc, vault, id) == "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
       try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
       return
     }
-    core.remove_member(arena, accounts, vault, id) catch {}
-    core.record_audit(arena, accounts, user.id, user.username, "vault.member_removed", vault, strings.format(arena, "user_id={}", id), request_client_ip(req))
+    core.remove_member(accounts_holder.acc, vault, id) catch {}
+    core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", id), request_client_ip(req))
   } else if req.method != "GET" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  members := core.list_members(arena, accounts, vault) catch []
-  w := json.writer(mem.push_bytes(arena, 256 + members.len * 512))
+  members := core.list_members(accounts_holder.acc, vault) catch []
+  w := json.writer(#alloc([]u8, 256 + members.len * 512))
   json.object_begin(&w)
   json.key(&w, "members")
   json.array_begin(&w)
@@ -1209,39 +1213,39 @@ fn handle_members(res: *http.Response, req: *const http.Request, arena: *mem.Are
 }
 
 // Answers the root account routes; false when path is none of them.
-fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Arena) bool !io.IoErr {
+fn account_routes(res: *http.Response, req: *const http.Request) bool !io.IoErr in region {
   path := req.path
-  if accounts == nil { return false }
+  if accounts_holder.acc == nil { return false }
   if path == "/api/v1/setup" && req.method == "POST" {
-    try handle_setup(res, req, arena)
+    try handle_setup(res, req)
     return true
   }
   if path == "/api/v1/auth/login" && req.method == "POST" {
-    try handle_account_login(res, req, arena)
+    try handle_account_login(res, req)
     return true
   }
   if path == "/api/v1/auth/register" && req.method == "POST" {
-    try handle_register(res, req, arena)
+    try handle_register(res, req)
     return true
   }
   if path == "/api/v1/auth/logout" && req.method == "POST" {
-    try handle_account_logout(res, req, arena)
+    try handle_account_logout(res, req)
     return true
   }
   if path == "/api/v1/auth/session" && req.method == "POST" {
-    try handle_adopt_session(res, req, arena)
+    try handle_adopt_session(res, req)
     return true
   }
   if path == "/api/v1/auth/providers" && req.method == "GET" {
-    try handle_public_auth_providers(res, arena)
+    try handle_public_auth_providers(res)
     return true
   }
   if path == "/api/v1/auth/forgot-password" && req.method == "POST" {
-    try handle_forgot_password(res, req, arena)
+    try handle_forgot_password(res, req)
     return true
   }
   if path == "/api/v1/auth/reset-password" && req.method == "POST" {
-    try handle_reset_password(res, req, arena)
+    try handle_reset_password(res, req)
     return true
   }
   if strings.starts_with(path, "/api/v1/auth/oauth/") && req.method == "GET" {
@@ -1251,17 +1255,17 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
       prov_id := oauth_rest[..slash]
       action := oauth_rest[slash..]
       if action == "/start" {
-        try handle_oauth_start(res, req, arena, prov_id)
+        try handle_oauth_start(res, req, prov_id)
         return true
       }
       if action == "/callback" {
-        try handle_oauth_callback(res, req, arena, prov_id)
+        try handle_oauth_callback(res, req, prov_id)
         return true
       }
     }
   }
   if path == "/api/v1/webhooks/stripe" && req.method == "POST" {
-    try handle_cloud_stripe_webhook(res, req, arena)
+    try handle_cloud_stripe_webhook(res, req)
     return true
   }
   signed_in := strings.starts_with(path, "/api/v1/auth/") || strings.starts_with(path, "/api/v1/users") ||
@@ -1274,73 +1278,73 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
     path == "/api/v1/audit" || strings.starts_with(path, "/api/v1/audit/") ||
     (strings.starts_with(path, "/api/v1/vaults/") && strings.contains(path, "/members"))
   if !signed_in { return false }
-  user := request_user(arena, req)
+  user := request_user(req)
   if user.id == 0 {
     try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
     return true
   }
   if path == "/api/v1/auth/me" {
-    try handle_me(res, arena, user)
+    try handle_me(res, user)
     return true
   }
   if path == "/api/v1/auth/password" && req.method == "POST" {
-    try handle_change_password(res, req, arena, user)
+    try handle_change_password(res, req, user)
     return true
   }
   if path == "/api/v1/auth/email" && req.method == "PATCH" {
-    try handle_update_account_email(res, req, arena, user)
+    try handle_update_account_email(res, req, user)
     return true
   }
   if path == "/api/v1/auth/keys" {
-    try handle_keys(res, req, arena, user)
+    try handle_keys(res, req, user)
     return true
   }
   if path == "/api/v1/auth/sessions" || strings.starts_with(path, "/api/v1/auth/sessions/") {
-    try handle_sessions(res, req, arena, user, path[21..])
+    try handle_sessions(res, req, user, path[21..])
     return true
   }
   if path == "/api/v1/auth/identities" || strings.starts_with(path, "/api/v1/auth/identities/") {
-    try handle_user_identities(res, req, arena, user, path[23..])
+    try handle_user_identities(res, req, user, path[23..])
     return true
   }
   if path == "/api/v1/server/auth-providers" || strings.starts_with(path, "/api/v1/server/auth-providers/") {
-    try handle_admin_auth_providers(res, req, arena, user, path[29..])
+    try handle_admin_auth_providers(res, req, user, path[29..])
     return true
   }
   if path == "/api/v1/users" || strings.starts_with(path, "/api/v1/users/") {
-    try handle_users(res, req, arena, user, path[13..])
+    try handle_users(res, req, user, path[13..])
     return true
   }
   if path == "/api/v1/invites" || strings.starts_with(path, "/api/v1/invites/") {
-    try handle_invites(res, req, arena, user, path[15..])
+    try handle_invites(res, req, user, path[15..])
     return true
   }
   if path == "/api/v1/server/settings" {
-    try handle_server_settings(res, req, arena, user)
+    try handle_server_settings(res, req, user)
     return true
   }
   if path == "/api/v1/plans" && req.method == "GET" {
-    try handle_plans(res, arena, user)
+    try handle_plans(res, user)
     return true
   }
   if path == "/api/v1/billing/checkout" && req.method == "POST" {
-    try handle_billing_checkout(res, req, arena, user)
+    try handle_billing_checkout(res, req, user)
     return true
   }
   if path == "/api/v1/billing/portal" && req.method == "POST" {
-    try handle_billing_portal(res, req, arena, user)
+    try handle_billing_portal(res, req, user)
     return true
   }
   if path == "/api/v1/orgs" || strings.starts_with(path, "/api/v1/orgs/") {
-    try handle_orgs(res, req, arena, user, path[12..])
+    try handle_orgs(res, req, user, path[12..])
     return true
   }
   if path == "/api/v1/audit" || strings.starts_with(path, "/api/v1/audit/") {
-    try handle_audit(res, req, arena, user, path[13..])
+    try handle_audit(res, req, user, path[13..])
     return true
   }
   if path == "/api/v1/server/backup-offbox" && req.method == "POST" {
-    try handle_offbox_backup_all(res, arena, user)
+    try handle_offbox_backup_all(res, user)
     return true
   }
   // /api/v1/vaults/NAME/members[/ID]
@@ -1349,7 +1353,7 @@ fn account_routes(res: *http.Response, req: *const http.Request, arena: *mem.Are
   for end < rest.len && rest[end] != '/' { end += 1 }
   tail := rest[end..]
   if strings.starts_with(tail, "/members") {
-    try handle_members(res, req, arena, user, rest[..end], tail[8..])
+    try handle_members(res, req, user, rest[..end], tail[8..])
     return true
   }
   return false

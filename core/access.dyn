@@ -8,7 +8,6 @@
 use "core/crypto/sha256"
 use "core/io"
 use "heap/encoding/hex"
-use "heap/mem"
 use "heap/strings"
 use random "std/crypto/random"
 use orm "../deps/dyn_orm/orm"
@@ -20,25 +19,24 @@ pub struct AccessToken {
   created_at: str,
 }
 
-pub fn ensure_access_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+pub fn ensure_access_tables(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
-    arena,
     db,
     "CREATE TABLE IF NOT EXISTS access_tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)",
   )
 }
 
 // The hex SHA-256 of a token, as stored.
-pub fn token_hash(arena: *mem.Arena, token: str) str {
+pub fn token_hash(token: str) str in region {
   digest: [32]u8
-  return hex.encode_str(arena, sha256.sum(digest[..], token))
+  return hex.encode_str(sha256.sum(digest[..], token))
 }
 
 // A fresh random token: "trk_" and 64 hex digits.
-pub fn random_token(arena: *mem.Arena) str!io.IoErr {
+pub fn random_token() str!io.IoErr in region {
   raw: [32]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return strings.format(arena, "{}{}", TokenPrefix, hex.encode_str(arena, raw[..]))
+  return strings.format("{}{}", TokenPrefix, hex.encode_str(raw[..]))
 }
 
 pub fn valid_token_name(name: str) bool {
@@ -52,45 +50,44 @@ pub fn valid_token_name(name: str) bool {
 
 // Makes a new access token called name (replacing one of that name) and
 // returns it. It is not stored, so the caller must show it now.
-pub fn create_access_token(arena: *mem.Arena, eng: *Engine, name: str) str!io.IoErr {
+pub fn create_access_token(eng: *Engine, name: str) str!io.IoErr in region {
   if !valid_token_name(name) { fail .InvalidInput }
-  token := try random_token(arena)
+  token := try random_token()
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO access_tokens (name, hash, created_at) VALUES ({}, {}, {}) ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at",
     name,
-    token_hash(arena, token),
-    now_iso(arena),
+    token_hash(token),
+    now_iso(),
   )
   return token
 }
 
-pub fn list_access_tokens(arena: *mem.Arena, eng: *const Engine) []AccessToken!io.IoErr {
-  return try orm.query_sql<AccessToken>(arena, &eng.db, "SELECT name, created_at FROM access_tokens ORDER BY name")
+pub fn list_access_tokens(eng: *const Engine) []AccessToken!io.IoErr in region {
+  return try orm.query_sql<AccessToken>(&eng.db, "SELECT name, created_at FROM access_tokens ORDER BY name")
 }
 
 // Removes the token called name; NotFound when there is none.
-pub fn revoke_access_token(arena: *mem.Arena, eng: *Engine, name: str) !io.IoErr {
-  rows := try orm.query_sql<NameRow>(arena, &eng.db, "SELECT name FROM access_tokens WHERE name = {}", name)
+pub fn revoke_access_token(eng: *Engine, name: str) !io.IoErr in region {
+  rows := try orm.query_sql<NameRow>(&eng.db, "SELECT name FROM access_tokens WHERE name = {}", name)
   if rows.len == 0 { fail .NotFound }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM access_tokens WHERE name = {}", name)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM access_tokens WHERE name = {}", name)
 }
 
-pub fn has_access_tokens(arena: *mem.Arena, eng: *const Engine) bool {
-  rows := orm.query_sql<NameRow>(arena, &eng.db, "SELECT name FROM access_tokens LIMIT 1") catch []
+pub fn has_access_tokens(eng: *const Engine) bool in region {
+  rows := orm.query_sql<NameRow>(&eng.db, "SELECT name FROM access_tokens LIMIT 1") catch []
   return rows.len > 0
 }
 
 // Who a token belongs to: "token:<name>" for an access token, "device:<n>"
 // for a synced device, or "" when it is no valid token.
-pub fn token_owner(arena: *mem.Arena, eng: *const Engine, token: str) str {
+pub fn token_owner(eng: *const Engine, token: str) str in region {
   t := strings.trim(token)
   if !strings.starts_with(t, TokenPrefix) || t.len > 128 { return "" }
-  hash := token_hash(arena, t)
-  names := orm.query_sql<NameRow>(arena, &eng.db, "SELECT name FROM access_tokens WHERE hash = {}", hash) catch []
-  if names.len > 0 { return strings.format(arena, "token:{}", names[0].name) }
-  devices := orm.query_sql<IdRow>(arena, &eng.db, "SELECT device AS id FROM sync_devices WHERE token_hash = {} AND revoked = 0", hash) catch []
-  if devices.len > 0 { return strings.format(arena, "device:{}", devices[0].id) }
+  hash := token_hash(t)
+  names := orm.query_sql<NameRow>(&eng.db, "SELECT name FROM access_tokens WHERE hash = {}", hash) catch []
+  if names.len > 0 { return strings.format("token:{}", names[0].name) }
+  devices := orm.query_sql<IdRow>(&eng.db, "SELECT device AS id FROM sync_devices WHERE token_hash = {} AND revoked = 0", hash) catch []
+  if devices.len > 0 { return strings.format("device:{}", devices[0].id) }
   return ""
 }

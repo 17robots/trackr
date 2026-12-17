@@ -4,399 +4,396 @@
 // restore, and the collection rows every client shares.
 
 use "core/io"
-use "heap/container/map"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/testing"
 use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
 
-fn shape_vault(arena: *mem.Arena) *Engine {
-  return open_memory(arena) catch {
+fn shape_vault() *Engine in region {
+  return open_memory() catch {
     testing.expect(false, "open_memory failed")
     return nil
   }
 }
 
-fn ask_sweeps(arena: *mem.Arena, eng: *Engine) {
+fn ask_sweeps(eng: *Engine) in region {
   for name in ShapeSweeps {
-    _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ({})", name) catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ({})", name) catch 0
   }
 }
 
-fn added(arena: *mem.Arena, eng: *Engine, ws: i64, page: i64, kind: str, cfg: str, place: BlockPlace) AddedBlock {
-  return add_block(arena, eng, NewBlock{ workspace_id: ws, page: page, kind: kind, config_dcf: cfg, place: place }, "test") catch {
+fn added(eng: *Engine, ws: i64, page: i64, kind: str, cfg: str, place: BlockPlace) AddedBlock in region {
+  return add_block(eng, NewBlock{ workspace_id: ws, page: page, kind: kind, config_dcf: cfg, place: place }, "test") catch {
     testing.expect(false, "add_block failed")
     return AddedBlock{}
   }
 }
 
-fn embed(arena: *mem.Arena, id: i64) str {
-  return strings.format(arena, ":::trackr-embed {}:::", id)
+fn embed(id: i64) str in region {
+  return strings.format(":::trackr-embed {}:::", id)
 }
 
 fn test_add_block_puts_the_block_in_its_page_body() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "Intro\n\nOutro\n\n" }) catch { break Node{} }
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "Intro\n\nOutro\n\n" }) catch { break Node{} }
 
-  // At the end: after the text, blank lines trimmed.
-  a := added(arena, eng, ws.id, page.id, "collection", "title = A", BlockPlace{})
-  want := strings.format(arena, "Intro\n\nOutro\n\n{}\n", embed(arena, a.block.id))
-  testing.expect(a.page.body_md == want, strings.format(arena, "at the end:\n{}", a.page.body_md))
+    // At the end: after the text, blank lines trimmed.
+    a := added(eng, ws.id, page.id, "collection", "title = A", BlockPlace{})
+    want := strings.format("Intro\n\nOutro\n\n{}\n", embed(a.block.id))
+    testing.expect(a.page.body_md == want, strings.format("at the end:\n{}", a.page.body_md))
 
-  // At the cursor in the middle of a line: the line splits around its row.
-  b := added(arena, eng, ws.id, page.id, "button", "label = Go", BlockPlace{ at_offset: true, offset: 3 })
-  want = strings.format(arena, "Int\n\n{}\n\nro\n\nOutro\n\n{}\n", embed(arena, b.block.id), embed(arena, a.block.id))
-  testing.expect(b.page.body_md == want, strings.format(arena, "at the cursor:\n{}", b.page.body_md))
+    // At the cursor in the middle of a line: the line splits around its row.
+    b := added(eng, ws.id, page.id, "button", "label = Go", BlockPlace{ at_offset: true, offset: 3 })
+    want = strings.format("Int\n\n{}\n\nro\n\nOutro\n\n{}\n", embed(b.block.id), embed(a.block.id))
+    testing.expect(b.page.body_md == want, strings.format("at the cursor:\n{}", b.page.body_md))
 
-  // Right after the row holding another block.
-  c := added(arena, eng, ws.id, page.id, "page", "title = C\nnode_id = 1", BlockPlace{ after_block: b.block.id })
-  want = strings.format(arena, "Int\n\n{}\n\n{}\n\nro\n\nOutro\n\n{}\n", embed(arena, b.block.id), embed(arena, c.block.id), embed(arena, a.block.id))
-  testing.expect(c.page.body_md == want, strings.format(arena, "after a row:\n{}", c.page.body_md))
+    // Right after the row holding another block.
+    c := added(eng, ws.id, page.id, "page", "title = C\nnode_id = 1", BlockPlace{ after_block: b.block.id })
+    want = strings.format("Int\n\n{}\n\n{}\n\nro\n\nOutro\n\n{}\n", embed(b.block.id), embed(c.block.id), embed(a.block.id))
+    testing.expect(c.page.body_md == want, strings.format("after a row:\n{}", c.page.body_md))
 
-  // An offset inside a row with text goes after that row.
-  row_body := strings.format(arena, ":::trackr-row 6:{} 6:text\n\nside\n\n:::\n\nTail", a.block.id)
-  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(row_body) }) catch { break Node{} }
-  inside := #cast(i64, strings.format(arena, ":::trackr-row 6:{} 6:text", a.block.id).len + 3)
-  d := added(arena, eng, ws.id, page.id, "button", "label = D", BlockPlace{ at_offset: true, offset: inside })
-  want = strings.format(arena, "{}\n\n{}\n\nTail", row_body[..row_body.len - 6], embed(arena, d.block.id))
-  testing.expect(d.page.body_md == want, strings.format(arena, "never inside a row:\n{}", d.page.body_md))
+    // An offset inside a row with text goes after that row.
+    row_body := strings.format(":::trackr-row 6:{} 6:text\n\nside\n\n:::\n\nTail", a.block.id)
+    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(row_body) }) catch { break Node{} }
+    inside := #cast(i64, strings.format(":::trackr-row 6:{} 6:text", a.block.id).len + 3)
+    d := added(eng, ws.id, page.id, "button", "label = D", BlockPlace{ at_offset: true, offset: inside })
+    want = strings.format("{}\n\n{}\n\nTail", row_body[..row_body.len - 6], embed(d.block.id))
+    testing.expect(d.page.body_md == want, strings.format("never inside a row:\n{}", d.page.body_md))
 
-  // A block no row shows, and a page with no rows, leave the text alone.
-  auto := added(arena, eng, ws.id, page.id, "automation", "title = Auto", BlockPlace{})
-  testing.expect(auto.block.id > 0 && auto.page.body_md == d.page.body_md, "an automation is not placed")
-  canvas := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
-  on_canvas := added(arena, eng, ws.id, canvas.id, "page", "title = X", BlockPlace{})
-  testing.expect(on_canvas.block.id > 0 && on_canvas.page.body_md == "{}", "a canvas body is not touched")
+    // A block no row shows, and a page with no rows, leave the text alone.
+    auto := added(eng, ws.id, page.id, "automation", "title = Auto", BlockPlace{})
+    testing.expect(auto.block.id > 0 && auto.page.body_md == d.page.body_md, "an automation is not placed")
+    canvas := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
+    on_canvas := added(eng, ws.id, canvas.id, "page", "title = X", BlockPlace{})
+    testing.expect(on_canvas.block.id > 0 && on_canvas.page.body_md == "{}", "a canvas body is not touched")
 
-  // Kinds that have one shape now are refused.
-  _ = add_block(arena, eng, NewBlock{ workspace_id: ws.id, page: page.id, kind: "section" }, "test") catch {
-    testing.expect(last_error(eng).len > 0, "a section can't be added")
-    break AddedBlock{}
+    // Kinds that have one shape now are refused.
+    _ = add_block(eng, NewBlock{ workspace_id: ws.id, page: page.id, kind: "section" }, "test") catch {
+      testing.expect(last_error(eng).len > 0, "a section can't be added")
+      break AddedBlock{}
+    }
+    _ = add_block(eng, NewBlock{ workspace_id: ws.id, page: page.id, kind: "hoist" }, "test") catch { break AddedBlock{} }
+    hoists := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('hoist', 'section')") catch []
+    testing.expect(hoists.len == 0, "neither is made")
   }
-  _ = add_block(arena, eng, NewBlock{ workspace_id: ws.id, page: page.id, kind: "hoist" }, "test") catch { break AddedBlock{} }
-  hoists := orm.query_sql<IdRow>(arena, &eng.db, "SELECT id FROM container_blocks WHERE kind IN ('hoist', 'section')") catch []
-  testing.expect(hoists.len == 0, "neither is made")
 }
 
 fn test_hoists_and_tile_displays_take_one_shape() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-  hoist := grid_block(arena, eng, ws.id, page.id, "hoist", "title = Rolled", 0, 0, 12, 4)
-  global := grid_block(arena, eng, ws.id, page.id, "hoist", "title = Everything\nscope = global", 0, 4, 12, 4)
-  card := grid_block(arena, eng, ws.id, page.id, "page", "title = A\nnode_id = 1\ninline = true", 0, 0, 12, 2)
-  link := grid_block(arena, eng, ws.id, page.id, "page", "title = B\nnode_id = 2\ndisplay = compact\ninline = false", 0, 0, 12, 2)
-  old_card := grid_block(arena, eng, ws.id, page.id, "page", "title = C\nnode_id = 3\ndisplay = inline", 0, 0, 12, 2)
-  own_page := grid_block(arena, eng, ws.id, page.id, "page", "title = D\nnode_id = 4\ndisplay = page", 0, 0, 12, 2)
-  blended := grid_block(arena, eng, ws.id, page.id, "page", "title = E\nnode_id = 5\ndisplay = seamless", 0, 0, 12, 2)
-  plain := grid_block(arena, eng, ws.id, page.id, "page", "title = F\nnode_id = 6", 0, 0, 12, 2)
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    hoist := grid_block(eng, ws.id, page.id, "hoist", "title = Rolled", 0, 0, 12, 4)
+    global := grid_block(eng, ws.id, page.id, "hoist", "title = Everything\nscope = global", 0, 4, 12, 4)
+    card := grid_block(eng, ws.id, page.id, "page", "title = A\nnode_id = 1\ninline = true", 0, 0, 12, 2)
+    link := grid_block(eng, ws.id, page.id, "page", "title = B\nnode_id = 2\ndisplay = compact\ninline = false", 0, 0, 12, 2)
+    old_card := grid_block(eng, ws.id, page.id, "page", "title = C\nnode_id = 3\ndisplay = inline", 0, 0, 12, 2)
+    own_page := grid_block(eng, ws.id, page.id, "page", "title = D\nnode_id = 4\ndisplay = page", 0, 0, 12, 2)
+    blended := grid_block(eng, ws.id, page.id, "page", "title = E\nnode_id = 5\ndisplay = seamless", 0, 0, 12, 2)
+    plain := grid_block(eng, ws.id, page.id, "page", "title = F\nnode_id = 6", 0, 0, 12, 2)
 
-  ask_sweeps(arena, eng)
-  run_shape_sweeps(arena, eng) catch { testing.expect(false, "the sweeps failed") }
+    ask_sweeps(eng)
+    run_shape_sweeps(eng) catch { testing.expect(false, "the sweeps failed") }
 
-  h := get_block(arena, eng, ws.id, hoist) catch { break ContainerBlock{} }
-  testing.expect(h.kind == "collection" && config_text(arena, h.config_dcf, "scope") == "subtree", "a hoist is a collection of its page's subtree")
-  g := get_block(arena, eng, ws.id, global) catch { break ContainerBlock{} }
-  testing.expect(g.kind == "collection" && config_text(arena, g.config_dcf, "scope") == "global", "a hoist that named a scope keeps it")
+    h := get_block(eng, ws.id, hoist) catch { break ContainerBlock{} }
+    testing.expect(h.kind == "collection" && config_text(h.config_dcf, "scope") == "subtree", "a hoist is a collection of its page's subtree")
+    g := get_block(eng, ws.id, global) catch { break ContainerBlock{} }
+    testing.expect(g.kind == "collection" && config_text(g.config_dcf, "scope") == "global", "a hoist that named a scope keeps it")
 
-  wants: [6]str = ["card", "", "card", "", "seamless", ""]
-  ids: [6]i64 = [card, link, old_card, own_page, blended, plain]
-  for i in 0..6 {
-    b := get_block(arena, eng, ws.id, ids[i]) catch { break ContainerBlock{} }
-    testing.expect(tile_display_of(arena, b.config_dcf) == wants[i], strings.format(arena, "tile {} reads as {}", i, wants[i]))
-    testing.expect(!has_config_key(arena, b.config_dcf, "inline"), "no inline key is left")
-    shown := strings.trim(config_raw(b.config_dcf, "display"))
-    testing.expect(shown == wants[i], strings.format(arena, "tile {} writes display = {}", i, wants[i]))
+    wants: [6]str = ["card", "", "card", "", "seamless", ""]
+    ids: [6]i64 = [card, link, old_card, own_page, blended, plain]
+    for i in 0..6 {
+      b := get_block(eng, ws.id, ids[i]) catch { break ContainerBlock{} }
+      testing.expect(tile_display_of(b.config_dcf) == wants[i], strings.format("tile {} reads as {}", i, wants[i]))
+      testing.expect(!has_config_key(b.config_dcf, "inline"), "no inline key is left")
+      shown := strings.trim(config_raw(b.config_dcf, "display"))
+      testing.expect(shown == wants[i], strings.format("tile {} writes display = {}", i, wants[i]))
+    }
+    p := get_block(eng, ws.id, plain) catch { break ContainerBlock{} }
+    testing.expect(p.config_dcf == "title = F\nnode_id = 6", "a tile already in its one shape is left as it was")
+
+    // Twice in a row changes nothing more.
+    before := orm.query_sql<ShapeBlockRow>(&eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks ORDER BY id") catch []
+    ask_sweeps(eng)
+    run_shape_sweeps(eng) catch { testing.expect(false, "the second sweeps failed") }
+    after := orm.query_sql<ShapeBlockRow>(&eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks ORDER BY id") catch []
+    same := before.len == after.len
+    for i in 0..before.len {
+      if same && before[i].config_dcf != after[i].config_dcf { same = false }
+    }
+    testing.expect(same, "the sweeps are safe to run again")
   }
-  p := get_block(arena, eng, ws.id, plain) catch { break ContainerBlock{} }
-  testing.expect(p.config_dcf == "title = F\nnode_id = 6", "a tile already in its one shape is left as it was")
-
-  // Twice in a row changes nothing more.
-  before := orm.query_sql<ShapeBlockRow>(arena, &eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks ORDER BY id") catch []
-  ask_sweeps(arena, eng)
-  run_shape_sweeps(arena, eng) catch { testing.expect(false, "the second sweeps failed") }
-  after := orm.query_sql<ShapeBlockRow>(arena, &eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks ORDER BY id") catch []
-  same := before.len == after.len
-  for i in 0..before.len {
-    if same && before[i].config_dcf != after[i].config_dcf { same = false }
-  }
-  testing.expect(same, "the sweeps are safe to run again")
 }
 
 fn test_sections_fold_into_headings_and_rows() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Trip" }) catch { break Node{} }
-  board := grid_block(arena, eng, ws.id, page.id, "collection", "title = Board", 0, 0, 6, 4)
-  plan := grid_block(arena, eng, ws.id, page.id, "section", "title = Plan\nbody = \"Pack the zephyrine tent\\nand maps\"\ncollapsed = true", 0, 4, 12, 4)
-  second := grid_block(arena, eng, ws.id, page.id, "button", strings.format(arena, "label = Two\nsection_id = {}", plan), 0, 2, 12, 1)
-  first := grid_block(arena, eng, ws.id, page.id, "page", strings.format(arena, "title = One\nnode_id = 1\nsection_id = {}", plan), 0, 1, 12, 2)
-  side := grid_block(arena, eng, ws.id, page.id, "section", "title = Side\nbody = \"\"", 6, 0, 6, 4)
-  inner := grid_block(arena, eng, ws.id, page.id, "button", strings.format(arena, "label = In\nsection_id = {}", side), 0, 0, 12, 1)
-  // A child's marker left in the body from before it went into its section.
-  body := strings.format(arena, "Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n\nEnd", board, side, plan, second)
-  _ = orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch 0
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Trip" }) catch { break Node{} }
+    board := grid_block(eng, ws.id, page.id, "collection", "title = Board", 0, 0, 6, 4)
+    plan := grid_block(eng, ws.id, page.id, "section", "title = Plan\nbody = \"Pack the zephyrine tent\\nand maps\"\ncollapsed = true", 0, 4, 12, 4)
+    second := grid_block(eng, ws.id, page.id, "button", strings.format("label = Two\nsection_id = {}", plan), 0, 2, 12, 1)
+    first := grid_block(eng, ws.id, page.id, "page", strings.format("title = One\nnode_id = 1\nsection_id = {}", plan), 0, 1, 12, 2)
+    side := grid_block(eng, ws.id, page.id, "section", "title = Side\nbody = \"\"", 6, 0, 6, 4)
+    inner := grid_block(eng, ws.id, page.id, "button", strings.format("label = In\nsection_id = {}", side), 0, 0, 12, 1)
+    // A child's marker left in the body from before it went into its section.
+    body := strings.format("Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n\nEnd", board, side, plan, second)
+    _ = orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch 0
 
-  // A canvas page's section keeps its blocks; its notes become a page.
-  canvas := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
-  drawn := grid_block(arena, eng, ws.id, canvas.id, "section", "title = Ideas\nbody = \"loose notes\"", 0, 0, 12, 4)
-  drawn_kid := grid_block(arena, eng, ws.id, canvas.id, "button", strings.format(arena, "label = K\nsection_id = {}", drawn), 0, 0, 12, 1)
+    // A canvas page's section keeps its blocks; its notes become a page.
+    canvas := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
+    drawn := grid_block(eng, ws.id, canvas.id, "section", "title = Ideas\nbody = \"loose notes\"", 0, 0, 12, 4)
+    drawn_kid := grid_block(eng, ws.id, canvas.id, "button", strings.format("label = K\nsection_id = {}", drawn), 0, 0, 12, 1)
 
-  ask_sweeps(arena, eng)
-  run_shape_sweeps(arena, eng) catch { testing.expect(false, "the sweeps failed") }
+    ask_sweeps(eng)
+    run_shape_sweeps(eng) catch { testing.expect(false, "the sweeps failed") }
 
-  got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  want := strings.format(
-    arena,
-    "Intro\n\n:::trackr-row 6:{} 6:text,{}\n\n## Side\n\n:::\n\n## Plan\n\nPack the zephyrine tent\nand maps\n\n{}\n\n{}\n\nEnd",
-    board,
-    inner,
-    embed(arena, first),
-    embed(arena, second),
-  )
-  testing.expect(got.body_md == want, strings.format(arena, "the sections are headings, notes and rows where they stood:\n{}", got.body_md))
-  left := orm.query_sql<IdRow>(arena, &eng.db, "SELECT id FROM container_blocks WHERE kind = 'section'") catch []
-  testing.expect(left.len == 0, "no section is left")
-  kept: [4]i64 = [first, second, inner, drawn_kid]
-  for id in kept {
-    b := get_block(arena, eng, ws.id, id) catch { break ContainerBlock{} }
-    testing.expect(b.id == id && config_int(b.config_dcf, "section_id") == 0, "the blocks stay, without section_id")
+    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    want := strings.format(
+      "Intro\n\n:::trackr-row 6:{} 6:text,{}\n\n## Side\n\n:::\n\n## Plan\n\nPack the zephyrine tent\nand maps\n\n{}\n\n{}\n\nEnd",
+      board,
+      inner,
+      embed(first),
+      embed(second),
+    )
+    testing.expect(got.body_md == want, strings.format("the sections are headings, notes and rows where they stood:\n{}", got.body_md))
+    left := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind = 'section'") catch []
+    testing.expect(left.len == 0, "no section is left")
+    kept: [4]i64 = [first, second, inner, drawn_kid]
+    for id in kept {
+      b := get_block(eng, ws.id, id) catch { break ContainerBlock{} }
+      testing.expect(b.id == id && config_int(b.config_dcf, "section_id") == 0, "the blocks stay, without section_id")
+    }
+
+    // The notes are page text now: search finds them.
+    hits := search_nodes(eng, ws.id, "zephyrine", 10) catch []
+    found := false
+    for hit in hits {
+      if hit.id == page.id { found = true }
+    }
+    testing.expect(found, "search finds a section's notes")
+
+    kids := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(canvas.id), limit: 10 }) catch []
+    testing.expect(kids.len == 1 && kids[0].title == "Ideas" && kids[0].body_md == "loose notes", "a canvas section's notes go to a page under it")
+    drawn_after := get_node(eng, ws.id, canvas.id) catch { break Node{} }
+    testing.expect(drawn_after.body_md == "{}", "a canvas body is not touched")
+
+    // Twice in a row changes nothing more.
+    ask_sweeps(eng)
+    run_shape_sweeps(eng) catch { testing.expect(false, "the second sweeps failed") }
+    again := get_node(eng, ws.id, page.id) catch { break Node{} }
+    testing.expect(again.body_md == want, "the fold runs once")
   }
-
-  // The notes are page text now: search finds them.
-  hits := search_nodes(arena, eng, ws.id, "zephyrine", 10) catch []
-  found := false
-  for hit in hits {
-    if hit.id == page.id { found = true }
-  }
-  testing.expect(found, "search finds a section's notes")
-
-  kids := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(canvas.id), limit: 10 }) catch []
-  testing.expect(kids.len == 1 && kids[0].title == "Ideas" && kids[0].body_md == "loose notes", "a canvas section's notes go to a page under it")
-  drawn_after := get_node(arena, eng, ws.id, canvas.id) catch { break Node{} }
-  testing.expect(drawn_after.body_md == "{}", "a canvas body is not touched")
-
-  // Twice in a row changes nothing more.
-  ask_sweeps(arena, eng)
-  run_shape_sweeps(arena, eng) catch { testing.expect(false, "the second sweeps failed") }
-  again := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  testing.expect(again.body_md == want, "the fold runs once")
 }
 
 fn test_a_section_in_trash_folds_when_it_comes_back() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Notes", body_md: "Top\n\nEnd" }) catch { break Node{} }
-  section := grid_block(arena, eng, ws.id, page.id, "section", "title = Later\nbody = \"someday\"", 0, 0, 12, 4)
-  kid := grid_block(arena, eng, ws.id, page.id, "button", strings.format(arena, "label = Go\nsection_id = {}", section), 0, 0, 12, 1)
-  // As a delete before sections folded left it: both in one step, the
-  // section's row taken out of the text.
-  before := strings.format(arena, "Top\n\n{}\n\nEnd", embed(arena, section))
-  stamp := "2026-12-01T10:00:00.000Z"
-  _ = orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET trashed = {}, trash_before = {}, trash_after = 'Top\n\nEnd' WHERE id = {}", stamp, before, section) catch 0
-  _ = orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET trashed = {} WHERE id = {}", stamp, kid) catch 0
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Notes", body_md: "Top\n\nEnd" }) catch { break Node{} }
+    section := grid_block(eng, ws.id, page.id, "section", "title = Later\nbody = \"someday\"", 0, 0, 12, 4)
+    kid := grid_block(eng, ws.id, page.id, "button", strings.format("label = Go\nsection_id = {}", section), 0, 0, 12, 1)
+    // As a delete before sections folded left it: both in one step, the
+    // section's row taken out of the text.
+    before := strings.format("Top\n\n{}\n\nEnd", embed(section))
+    stamp := "2026-12-01T10:00:00.000Z"
+    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET trashed = {}, trash_before = {}, trash_after = 'Top\n\nEnd' WHERE id = {}", stamp, before, section) catch 0
+    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET trashed = {} WHERE id = {}", stamp, kid) catch 0
 
-  listed := list_trashed_blocks(arena, eng, ws.id) catch []
-  testing.expect(listed.len == 1 && listed[0].id == section, "Trash lists the section, its block comes with it")
+    listed := list_trashed_blocks(eng, ws.id) catch []
+    testing.expect(listed.len == 1 && listed[0].id == section, "Trash lists the section, its block comes with it")
 
-  back := restore_block(arena, eng, ws.id, section, "test") catch {
-    testing.expect(false, "restore_block failed")
-    return
+    back := restore_block(eng, ws.id, section, "test") catch {
+      testing.expect(false, "restore_block failed")
+      return
+    }
+    testing.expect(back.blocks.len == 2 && back.hosts.len == 1, "the section and its block come back, and the page's text changed")
+    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    want := strings.format("Top\n\n## Later\n\nsomeday\n\n{}\n\nEnd", embed(kid))
+    testing.expect(got.body_md == want, strings.format("it comes back as a heading and rows:\n{}", got.body_md))
+    gone := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind = 'section'") catch []
+    testing.expect(gone.len == 0, "no section is left")
   }
-  testing.expect(back.blocks.len == 2 && back.hosts.len == 1, "the section and its block come back, and the page's text changed")
-  got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  want := strings.format(arena, "Top\n\n## Later\n\nsomeday\n\n{}\n\nEnd", embed(arena, kid))
-  testing.expect(got.body_md == want, strings.format(arena, "it comes back as a heading and rows:\n{}", got.body_md))
-  gone := orm.query_sql<IdRow>(arena, &eng.db, "SELECT id FROM container_blocks WHERE kind = 'section'") catch []
-  testing.expect(gone.len == 0, "no section is left")
 }
 
 fn test_every_collection_page_owns_a_collection_block() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  _ = upsert_model(arena, eng, CreateModel{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch { break Model{} }
-  // As MCP, the CLI and automations made them before: no block.
-  bare := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Reading", view_mode: "collection" }) catch { break Node{} }
-  tasks: [1]str = ["task"]
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Book", parent_id: orm.some<i64>(bare.id), models: tasks[..] }) catch { break Node{} }
-  mixed := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Mixed", view_mode: "collection" }) catch { break Node{} }
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Task", parent_id: orm.some<i64>(mixed.id), models: tasks[..] }) catch { break Node{} }
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Note", parent_id: orm.some<i64>(mixed.id) }) catch { break Node{} }
-  // A block another page links to, shown as a page, that can't become one.
-  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-  stuck := grid_block(arena, eng, ws.id, host.id, "collection", "title = Wide\nscope = subtree\ndisplay = page\ninline = true", 0, 0, 12, 4)
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    _ = upsert_model(eng, CreateModel{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch { break Model{} }
+    // As MCP, the CLI and automations made them before: no block.
+    bare := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Reading", view_mode: "collection" }) catch { break Node{} }
+    tasks: [1]str = ["task"]
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Book", parent_id: orm.some<i64>(bare.id), models: tasks[..] }) catch { break Node{} }
+    mixed := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Mixed", view_mode: "collection" }) catch { break Node{} }
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Task", parent_id: orm.some<i64>(mixed.id), models: tasks[..] }) catch { break Node{} }
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Note", parent_id: orm.some<i64>(mixed.id) }) catch { break Node{} }
+    // A block another page links to, shown as a page, that can't become one.
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    stuck := grid_block(eng, ws.id, host.id, "collection", "title = Wide\nscope = subtree\ndisplay = page\ninline = true", 0, 0, 12, 4)
 
-  ask_sweeps(arena, eng)
-  run_shape_sweeps(arena, eng) catch { testing.expect(false, "the sweeps failed") }
+    ask_sweeps(eng)
+    run_shape_sweeps(eng) catch { testing.expect(false, "the sweeps failed") }
 
-  made: [2]i64 = [bare.id, mixed.id]
-  for p in made {
-    blocks := list_blocks(arena, eng, ws.id, p) catch []
-    testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "a collection page gets its table")
+    made: [2]i64 = [bare.id, mixed.id]
+    for p in made {
+      blocks := list_blocks(eng, ws.id, p) catch []
+      testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "a collection page gets its table")
+    }
+    rb := list_blocks(eng, ws.id, bare.id) catch []
+    if rb.len == 1 {
+      testing.expect(config_text(rb[0].config_dcf, "models") == "task" && config_text(rb[0].config_dcf, "scope") == "local", "rows that share a model give the table that model")
+      rows := collection_rows(eng, ws.id, rb[0].id) catch []
+      testing.expect(rows.len == 1 && rows[0].title == "Book", "it lists the page's rows")
+    }
+    mb := list_blocks(eng, ws.id, mixed.id) catch []
+    if mb.len == 1 {
+      testing.expect(config_text(mb[0].config_dcf, "models").len == 0, "rows that differ give no model")
+      rows := collection_rows(eng, ws.id, mb[0].id) catch []
+      testing.expect(rows.len == 2, "every row is listed")
+    }
+    s := get_block(eng, ws.id, stuck) catch { break ContainerBlock{} }
+    testing.expect(s.container_id == host.id && !has_config_key(s.config_dcf, "display") && !has_config_key(s.config_dcf, "inline"), "a block that can't be its own page stays a block")
   }
-  rb := list_blocks(arena, eng, ws.id, bare.id) catch []
-  if rb.len == 1 {
-    testing.expect(config_text(arena, rb[0].config_dcf, "models") == "task" && config_text(arena, rb[0].config_dcf, "scope") == "local", "rows that share a model give the table that model")
-    rows := collection_rows(arena, eng, ws.id, rb[0].id) catch []
-    testing.expect(rows.len == 1 && rows[0].title == "Book", "it lists the page's rows")
-  }
-  mb := list_blocks(arena, eng, ws.id, mixed.id) catch []
-  if mb.len == 1 {
-    testing.expect(config_text(arena, mb[0].config_dcf, "models").len == 0, "rows that differ give no model")
-    rows := collection_rows(arena, eng, ws.id, mb[0].id) catch []
-    testing.expect(rows.len == 2, "every row is listed")
-  }
-  s := get_block(arena, eng, ws.id, stuck) catch { break ContainerBlock{} }
-  testing.expect(s.container_id == host.id && !has_config_key(arena, s.config_dcf, "display") && !has_config_key(arena, s.config_dcf, "inline"), "a block that can't be its own page stays a block")
 }
 
 fn test_after_a_push_older_shapes_are_rewritten_but_rows_are_left() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host", body_md: "Text" }) catch { break Node{} }
-  // What an older computer could send: a hoist, an inline tile, and a
-  // block whose row comes in its next push.
-  hoist := grid_block(arena, eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
-  tile := grid_block(arena, eng, ws.id, page.id, "page", "title = T\nnode_id = 1\ninline = true", 0, 0, 12, 2)
-  reshape_after_push(arena, eng) catch { testing.expect(false, "reshape failed") }
-  h := get_block(arena, eng, ws.id, hoist) catch { break ContainerBlock{} }
-  t := get_block(arena, eng, ws.id, tile) catch { break ContainerBlock{} }
-  testing.expect(h.kind == "collection" && tile_display_of(arena, t.config_dcf) == "card" && !has_config_key(arena, t.config_dcf, "inline"), "the shapes are rewritten")
-  got := get_node(arena, eng, ws.id, page.id) catch { break Node{} }
-  testing.expect(got.body_md == "Text", "the blocks' rows are left to the computer that made them")
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host", body_md: "Text" }) catch { break Node{} }
+    // What an older computer could send: a hoist, an inline tile, and a
+    // block whose row comes in its next push.
+    hoist := grid_block(eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
+    tile := grid_block(eng, ws.id, page.id, "page", "title = T\nnode_id = 1\ninline = true", 0, 0, 12, 2)
+    reshape_after_push(eng) catch { testing.expect(false, "reshape failed") }
+    h := get_block(eng, ws.id, hoist) catch { break ContainerBlock{} }
+    t := get_block(eng, ws.id, tile) catch { break ContainerBlock{} }
+    testing.expect(h.kind == "collection" && tile_display_of(t.config_dcf) == "card" && !has_config_key(t.config_dcf, "inline"), "the shapes are rewritten")
+    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    testing.expect(got.body_md == "Text", "the blocks' rows are left to the computer that made them")
+  }
 }
 
 fn test_an_older_vault_file_opens_in_one_shape_twice() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  path := "/tmp/trackr_one_shape_test.trackr"
-  _ = fs.remove(path) catch {}
-  _ = fs.remove(strings.format(arena, "{}-wal", path)) catch {}
-  _ = fs.remove(strings.format(arena, "{}-shm", path)) catch {}
-  defer {
+  region {
+    path := "/tmp/trackr_one_shape_test.trackr"
     _ = fs.remove(path) catch {}
-    _ = fs.remove(strings.format(arena, "{}-wal", path)) catch {}
-    _ = fs.remove(strings.format(arena, "{}-shm", path)) catch {}
-  }
-  ws_id: i64 = 0
-  page_id: i64 = 0
-  {
-    eng := open_sqlite(arena, path) catch {
-      testing.expect(false, "open failed")
-      return
+    _ = fs.remove(strings.format("{}-wal", path)) catch {}
+    _ = fs.remove(strings.format("{}-shm", path)) catch {}
+    defer {
+      _ = fs.remove(path) catch {}
+      _ = fs.remove(strings.format("{}-wal", path)) catch {}
+      _ = fs.remove(strings.format("{}-shm", path)) catch {}
     }
-    ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-    ws_id = ws.id
-    page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "Hello" }) catch { break Node{} }
-    page_id = page.id
-    sec := grid_block(arena, eng, ws.id, page.id, "section", "title = S\nbody = notes", 0, 1, 12, 4)
-    _ = grid_block(arena, eng, ws.id, page.id, "button", strings.format(arena, "label = B\nsection_id = {}", sec), 0, 0, 12, 1)
-    _ = grid_block(arena, eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
-    _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Coll", view_mode: "collection" }) catch { break Node{} }
-    ask_sweeps(arena, eng)
-    close_engine(eng)
-  }
-  bodies: [2]str = ["", ""]
-  for round in 0..2 {
-    eng := open_sqlite(arena, path) catch {
-      testing.expect(false, "reopen failed")
-      return
+    ws_id: i64 = 0
+    page_id: i64 = 0
+    {
+      eng := open_sqlite(path) catch {
+        testing.expect(false, "open failed")
+        return
+      }
+      ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+      ws_id = ws.id
+      page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "Hello" }) catch { break Node{} }
+      page_id = page.id
+      sec := grid_block(eng, ws.id, page.id, "section", "title = S\nbody = notes", 0, 1, 12, 4)
+      _ = grid_block(eng, ws.id, page.id, "button", strings.format("label = B\nsection_id = {}", sec), 0, 0, 12, 1)
+      _ = grid_block(eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
+      _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Coll", view_mode: "collection" }) catch { break Node{} }
+      ask_sweeps(eng)
+      close_engine(eng)
     }
-    got := get_node(arena, eng, ws_id, page_id) catch { break Node{} }
-    bodies[round] = got.body_md
-    old := orm.query_sql<IdRow>(arena, &eng.db, "SELECT id FROM container_blocks WHERE kind IN ('section', 'hoist')") catch []
-    testing.expect(old.len == 0, "no older kind is left")
-    bare := orm.query_sql<IdRow>(arena, &eng.db, "SELECT n.id AS id FROM nodes n WHERE n.view_mode = 'collection' AND NOT EXISTS (SELECT 1 FROM container_blocks b WHERE b.container_id = n.id AND b.kind = 'collection')") catch []
-    testing.expect(bare.len == 0, "every collection page has its block")
-    pending := orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps") catch []
-    testing.expect(pending.len == 0, "no sweep is left pending")
-    close_engine(eng)
+    bodies: [2]str = ["", ""]
+    for round in 0..2 {
+      eng := open_sqlite(path) catch {
+        testing.expect(false, "reopen failed")
+        return
+      }
+      got := get_node(eng, ws_id, page_id) catch { break Node{} }
+      bodies[round] = got.body_md
+      old := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('section', 'hoist')") catch []
+      testing.expect(old.len == 0, "no older kind is left")
+      bare := orm.query_sql<IdRow>(&eng.db, "SELECT n.id AS id FROM nodes n WHERE n.view_mode = 'collection' AND NOT EXISTS (SELECT 1 FROM container_blocks b WHERE b.container_id = n.id AND b.kind = 'collection')") catch []
+      testing.expect(bare.len == 0, "every collection page has its block")
+      pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps") catch []
+      testing.expect(pending.len == 0, "no sweep is left pending")
+      close_engine(eng)
+    }
+    testing.expect(strings.contains(bodies[0], "## S\n\nnotes") && strings.contains(bodies[0], ":::trackr-embed "), strings.format("the section is a heading and rows:\n{}", bodies[0]))
+    testing.expect(bodies[0] == bodies[1], "the second open changes nothing")
   }
-  testing.expect(strings.contains(bodies[0], "## S\n\nnotes") && strings.contains(bodies[0], ":::trackr-embed "), strings.format(arena, "the section is a heading and rows:\n{}", bodies[0]))
-  testing.expect(bodies[0] == bodies[1], "the second open changes nothing")
 }
 
 // The web client's resolveCollectionNodes runs the same vectors.
 fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  doc := json.parse_borrowed_bytes(arena, #load("testdata/collection_vectors.json")) catch &json.Nil
-  nodes := json.object_get(doc, "nodes")
-  blocks := json.object_get(doc, "blocks")
-  cases := json.object_get(doc, "cases")
-  testing.expect(json.count(cases) >= 8, "the vectors load")
-  g := Graph{ nodes: mem.push_array<GraphNode>(arena, json.count(nodes)), index: map.make_in<i64, usize>(arena), blocks: mem.push_array<ContainerBlock>(arena, json.count(blocks)) }
-  for i in 0..json.count(nodes) {
-    n := json.at(nodes, i)
-    id := json.get<i64>(n, "id") catch 0
-    parent := json.get<i64>(n, "parent_id") catch 0
-    node := Node{ id: id, title: json.get<str>(n, "title") catch "", view_mode: json.get<str>(n, "view_mode") catch "" }
-    if parent > 0 { node.parent_id = orm.some<i64>(parent) }
-    gn := GraphNode{ node: node }
-    ms := json.object_get(n, "models")
-    model_names := mem.push_array<str>(arena, json.count(ms))
-    for k in 0..json.count(ms) { model_names[k] = json.as<str>(json.at(ms, k)) catch "" }
-    gn.models = model_names
-    props := json.object_get(n, "props")
-    gn.tag = strings.trim(json.get<str>(props, "_collection") catch "")
-    gn.trashed = (json.get<str>(props, "_trashed") catch "") == "true"
-    gn.template = (json.get<str>(props, "_page_template") catch "") == "true"
-    g.nodes[i] = gn
-    map.insert(&g.index, id, i)
-  }
-  for i in 0..json.count(blocks) {
-    b := json.at(blocks, i)
-    g.blocks[i] = ContainerBlock{ id: json.get<i64>(b, "id") catch 0, container_id: json.get<i64>(b, "container_id") catch 0, kind: json.get<str>(b, "kind") catch "", config_dcf: json.get<str>(b, "config_dcf") catch "" }
-  }
-  for i in 0..g.blocks.len {
-    if g.blocks[i].kind != "page" { continue }
-    at := map.get_or(&g.index, config_int(g.blocks[i].config_dcf, "node_id"), g.nodes.len)
-    if at < g.nodes.len { g.nodes[at].tiled = true }
-  }
-  for i in 0..json.count(cases) {
-    c := json.at(cases, i)
-    name := json.get<str>(c, "name") catch ""
-    members := collection_members(arena, &g, json.get<i64>(c, "block") catch 0)
-    want := json.object_get(c, "rows")
-    got := strings.make_builder(arena, 64)
-    for gn in g.nodes {
-      if !map.contains(&members, gn.node.id) { continue }
-      if strings.text(&got).len > 0 { strings.push_byte(&got, ',') }
-      strings.push_format(&got, "{}", gn.node.id)
+  region {
+    doc := json.parse_borrowed_bytes(#load("testdata/collection_vectors.json")) catch &json.Nil
+    nodes := json.object_get(doc, "nodes")
+    blocks := json.object_get(doc, "blocks")
+    cases := json.object_get(doc, "cases")
+    testing.expect(json.count(cases) >= 8, "the vectors load")
+    g := Graph{ nodes: #alloc([]GraphNode, json.count(nodes)), blocks: #alloc([]ContainerBlock, json.count(blocks)) }
+    for i in 0..json.count(nodes) {
+      n := json.at(nodes, i)
+      id := json.get<i64>(n, "id") catch 0
+      parent := json.get<i64>(n, "parent_id") catch 0
+      node := Node{ id: id, title: json.get<str>(n, "title") catch "", view_mode: json.get<str>(n, "view_mode") catch "" }
+      if parent > 0 { node.parent_id = orm.some<i64>(parent) }
+      gn := GraphNode{ node: node }
+      ms := json.object_get(n, "models")
+      model_names := #alloc([]str, json.count(ms))
+      for k in 0..json.count(ms) { model_names[k] = json.as<str>(json.at(ms, k)) catch "" }
+      gn.models = model_names
+      props := json.object_get(n, "props")
+      gn.tag = strings.trim(json.get<str>(props, "_collection") catch "")
+      gn.trashed = (json.get<str>(props, "_trashed") catch "") == "true"
+      gn.template = (json.get<str>(props, "_page_template") catch "") == "true"
+      g.nodes[i] = gn
+      g.index[id] = i
     }
-    wanted := strings.make_builder(arena, 64)
-    for k in 0..json.count(want) {
-      if k > 0 { strings.push_byte(&wanted, ',') }
-      strings.push_format(&wanted, "{}", json.as<i64>(json.at(want, k)) catch 0)
+    for i in 0..json.count(blocks) {
+      b := json.at(blocks, i)
+      g.blocks[i] = ContainerBlock{ id: json.get<i64>(b, "id") catch 0, container_id: json.get<i64>(b, "container_id") catch 0, kind: json.get<str>(b, "kind") catch "", config_dcf: json.get<str>(b, "config_dcf") catch "" }
     }
-    testing.expect(strings.text(&got) == strings.text(&wanted), strings.format(arena, "{}: lists {} (want {})", name, strings.text(&got), strings.text(&wanted)))
+    for i in 0..g.blocks.len {
+      if g.blocks[i].kind != "page" { continue }
+      at := (g.index[config_int(g.blocks[i].config_dcf, "node_id")] catch g.nodes.len)
+      if at < g.nodes.len { g.nodes[at].tiled = true }
+    }
+    for i in 0..json.count(cases) {
+      c := json.at(cases, i)
+      name := json.get<str>(c, "name") catch ""
+      members := collection_members(&g, json.get<i64>(c, "block") catch 0)
+      want := json.object_get(c, "rows")
+      got := strings.make_builder(64)
+      for gn in g.nodes {
+        if !(gn.node.id in members) { continue }
+        if strings.text(&got).len > 0 { strings.push_byte(&got, ',') }
+        strings.push_format(&got, "{}", gn.node.id)
+      }
+      wanted := strings.make_builder(64)
+      for k in 0..json.count(want) {
+        if k > 0 { strings.push_byte(&wanted, ',') }
+        strings.push_format(&wanted, "{}", json.as<i64>(json.at(want, k)) catch 0)
+      }
+      testing.expect(strings.text(&got) == strings.text(&wanted), strings.format("{}: lists {} (want {})", name, strings.text(&got), strings.text(&wanted)))
+    }
   }
 }
 
@@ -405,238 +402,238 @@ fn at_of(body: str, part: str) usize {
 }
 
 fn test_a_page_switched_to_collection_gets_its_table_once() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Reading", body_md: "Some text" }) catch { break Node{} }
-  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") }) catch { break Node{} }
-  blocks := list_blocks(arena, eng, ws.id, page.id) catch []
-  testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "the switch makes the page's table")
-  if blocks.len == 1 {
-    testing.expect(config_text(arena, blocks[0].config_dcf, "scope") == "local", "it lists the page's own rows")
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Reading", body_md: "Some text" }) catch { break Node{} }
+    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") }) catch { break Node{} }
+    blocks := list_blocks(eng, ws.id, page.id) catch []
+    testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "the switch makes the page's table")
+    if blocks.len == 1 {
+      testing.expect(config_text(blocks[0].config_dcf, "scope") == "local", "it lists the page's own rows")
+    }
+    // Back to text and to collection again (patch_node, as the server's PATCH does): still one table.
+    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("text") }) catch { break Node{} }
+    _ = patch_node(eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") } }) catch { break Node{} }
+    again := list_blocks(eng, ws.id, page.id) catch []
+    testing.expect(again.len == 1, "a page that has its table gets no second one")
+    // A rename alone never makes one.
+    other := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Plain" }) catch { break Node{} }
+    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: other.id, title: orm.some<str>("Plainer") }) catch { break Node{} }
+    none := list_blocks(eng, ws.id, other.id) catch []
+    testing.expect(none.len == 0, "a text page gets no table")
   }
-  // Back to text and to collection again (patch_node, as the server's PATCH does): still one table.
-  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("text") }) catch { break Node{} }
-  _ = patch_node(arena, eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") } }) catch { break Node{} }
-  again := list_blocks(arena, eng, ws.id, page.id) catch []
-  testing.expect(again.len == 1, "a page that has its table gets no second one")
-  // A rename alone never makes one.
-  other := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Plain" }) catch { break Node{} }
-  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws.id, id: other.id, title: orm.some<str>("Plainer") }) catch { break Node{} }
-  none := list_blocks(arena, eng, ws.id, other.id) catch []
-  testing.expect(none.len == 0, "a text page gets no table")
 }
 
 fn test_a_block_moved_to_another_page_moves_its_row() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  a := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "A", body_md: "A text" }) catch { break Node{} }
-  b := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "B", body_md: "B text" }) catch { break Node{} }
-  c := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "C", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
-  blk := added(arena, eng, ws.id, a.id, "button", "label = Go", BlockPlace{})
-  marker := embed(arena, blk.block.id)
-  testing.expect(has_text(blk.page.body_md, marker), "the block starts in A's text")
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    a := create_node(eng, CreateNode{ workspace_id: ws.id, title: "A", body_md: "A text" }) catch { break Node{} }
+    b := create_node(eng, CreateNode{ workspace_id: ws.id, title: "B", body_md: "B text" }) catch { break Node{} }
+    c := create_node(eng, CreateNode{ workspace_id: ws.id, title: "C", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
+    blk := added(eng, ws.id, a.id, "button", "label = Go", BlockPlace{})
+    marker := embed(blk.block.id)
+    testing.expect(has_text(blk.page.body_md, marker), "the block starts in A's text")
 
-  _ = upsert_block(arena, eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Go" }, "test") catch { break ContainerBlock{} }
-  a2 := get_node(arena, eng, ws.id, a.id) catch { break Node{} }
-  b2 := get_node(arena, eng, ws.id, b.id) catch { break Node{} }
-  testing.expect(strings.trim(a2.body_md) == "A text", strings.format(arena, "its row leaves A:\n{}", a2.body_md))
-  testing.expect(b2.body_md == strings.format(arena, "B text\n\n{}\n", marker), strings.format(arena, "it goes on at the end of B:\n{}", b2.body_md))
+    _ = upsert_block(eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Go" }, "test") catch { break ContainerBlock{} }
+    a2 := get_node(eng, ws.id, a.id) catch { break Node{} }
+    b2 := get_node(eng, ws.id, b.id) catch { break Node{} }
+    testing.expect(strings.trim(a2.body_md) == "A text", strings.format("its row leaves A:\n{}", a2.body_md))
+    testing.expect(b2.body_md == strings.format("B text\n\n{}\n", marker), strings.format("it goes on at the end of B:\n{}", b2.body_md))
 
-  // Saved again on B (its settings): its place stays.
-  _ = upsert_block(arena, eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Again" }, "test") catch { break ContainerBlock{} }
-  b3 := get_node(arena, eng, ws.id, b.id) catch { break Node{} }
-  testing.expect(b3.body_md == b2.body_md, "a save in place leaves the text")
+    // Saved again on B (its settings): its place stays.
+    _ = upsert_block(eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Again" }, "test") catch { break ContainerBlock{} }
+    b3 := get_node(eng, ws.id, b.id) catch { break Node{} }
+    testing.expect(b3.body_md == b2.body_md, "a save in place leaves the text")
 
-  // Onto a canvas: B loses the row, the canvas body is left alone.
-  _ = upsert_block(arena, eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: c.id, kind: "button", config_dcf: "label = Go" }, "test") catch { break ContainerBlock{} }
-  b4 := get_node(arena, eng, ws.id, b.id) catch { break Node{} }
-  c2 := get_node(arena, eng, ws.id, c.id) catch { break Node{} }
-  testing.expect(!has_text(b4.body_md, marker) && c2.body_md == "{}", "a canvas takes the block without text")
+    // Onto a canvas: B loses the row, the canvas body is left alone.
+    _ = upsert_block(eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: c.id, kind: "button", config_dcf: "label = Go" }, "test") catch { break ContainerBlock{} }
+    b4 := get_node(eng, ws.id, b.id) catch { break Node{} }
+    c2 := get_node(eng, ws.id, c.id) catch { break Node{} }
+    testing.expect(!has_text(b4.body_md, marker) && c2.body_md == "{}", "a canvas takes the block without text")
+  }
 }
 
 fn test_splice_text_puts_text_on_lines_of_its_own() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  testing.expect(splice_text(arena, "Hello\nWorld", 6, "T") == "Hello\nT\nWorld", "at a line start")
-  testing.expect(splice_text(arena, "Hello\nWorld", 2, "T") == "He\nT\nllo\nWorld", "inside a line, which splits")
-  testing.expect(splice_text(arena, "Hello", 5, "T") == "Hello\nT", "at the end")
-  testing.expect(splice_text(arena, "Hello", 0, "") == "Hello", "no text, no change")
+  region {
+    testing.expect(splice_text("Hello\nWorld", 6, "T") == "Hello\nT\nWorld", "at a line start")
+    testing.expect(splice_text("Hello\nWorld", 2, "T") == "He\nT\nllo\nWorld", "inside a line, which splits")
+    testing.expect(splice_text("Hello", 5, "T") == "Hello\nT", "at the end")
+    testing.expect(splice_text("Hello", 0, "") == "Hello", "no text, no change")
+  }
 }
 
 fn test_insert_template_puts_its_text_and_block_copies_at_the_offset() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  tpl := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Kit", body_md: "Kit intro" }) catch { break Node{} }
-  placed := added(arena, eng, ws.id, tpl.id, "button", "label = Placed", BlockPlace{})
-  // A block its text never placed (an older template).
-  loose := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: tpl.id, kind: "button", config_dcf: "label = Loose" }, "test") catch { break ContainerBlock{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Day", body_md: "Hello\nWorld" }) catch { break Node{} }
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    tpl := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Kit", body_md: "Kit intro" }) catch { break Node{} }
+    placed := added(eng, ws.id, tpl.id, "button", "label = Placed", BlockPlace{})
+    // A block its text never placed (an older template).
+    loose := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: tpl.id, kind: "button", config_dcf: "label = Loose" }, "test") catch { break ContainerBlock{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Day", body_md: "Hello\nWorld" }) catch { break Node{} }
 
-  made := insert_template(arena, eng, ws.id, page.id, tpl.id, 6, "test") catch {
-    testing.expect(false, strings.format(arena, "insert_template failed: {}", last_error(eng)))
-    break MadePage{}
-  }
-  blocks := list_blocks(arena, eng, ws.id, page.id) catch []
-  testing.expect(blocks.len == 2 && made.blocks.len == 2, "both blocks are copied onto the page")
-  body := made.node.body_md
-  testing.expect(strings.starts_with(body, "Hello\nKit intro\n") && strings.ends_with(body, "\nWorld"), strings.format(arena, "the text goes in at the offset:\n{}", body))
-  testing.expect(!has_text(body, embed(arena, placed.block.id)) && !has_text(body, embed(arena, loose.id)), "no marker names the template's own blocks")
-  for b in blocks {
-    m := embed(arena, b.id)
-    testing.expect(has_text(body, m) && at_of(body, m) < at_of(body, "World"), strings.format(arena, "each copy is placed before the text after it: {}", b.config_dcf))
-  }
-  tpl_after := get_node(arena, eng, ws.id, tpl.id) catch { break Node{} }
-  testing.expect(tpl_after.body_md == placed.page.body_md, "the template is left as it was")
+    made := insert_template(eng, ws.id, page.id, tpl.id, 6, "test") catch {
+      testing.expect(false, strings.format("insert_template failed: {}", last_error(eng)))
+      break MadePage{}
+    }
+    blocks := list_blocks(eng, ws.id, page.id) catch []
+    testing.expect(blocks.len == 2 && made.blocks.len == 2, "both blocks are copied onto the page")
+    body := made.node.body_md
+    testing.expect(strings.starts_with(body, "Hello\nKit intro\n") && strings.ends_with(body, "\nWorld"), strings.format("the text goes in at the offset:\n{}", body))
+    testing.expect(!has_text(body, embed(placed.block.id)) && !has_text(body, embed(loose.id)), "no marker names the template's own blocks")
+    for b in blocks {
+      m := embed(b.id)
+      testing.expect(has_text(body, m) && at_of(body, m) < at_of(body, "World"), strings.format("each copy is placed before the text after it: {}", b.config_dcf))
+    }
+    tpl_after := get_node(eng, ws.id, tpl.id) catch { break Node{} }
+    testing.expect(tpl_after.body_md == placed.page.body_md, "the template is left as it was")
 
-  // A page made from it with edited text: the copies the text lost go at its end.
-  made_page := create_page(arena, eng, NewPage{ workspace_id: ws.id, title: "Day two", body_md: "Edited text", template: tpl.id, actor: "test" }) catch { break MadePage{} }
-  copies := list_blocks(arena, eng, ws.id, made_page.node.id) catch []
-  testing.expect(copies.len == 2 && strings.starts_with(made_page.node.body_md, "Edited text"), "the made page has its copies and its text")
-  for b in copies {
-    testing.expect(has_text(made_page.node.body_md, embed(arena, b.id)), strings.format(arena, "each copy is placed in the made page: {}", made_page.node.body_md))
-  }
+    // A page made from it with edited text: the copies the text lost go at its end.
+    made_page := create_page(eng, NewPage{ workspace_id: ws.id, title: "Day two", body_md: "Edited text", template: tpl.id, actor: "test" }) catch { break MadePage{} }
+    copies := list_blocks(eng, ws.id, made_page.node.id) catch []
+    testing.expect(copies.len == 2 && strings.starts_with(made_page.node.body_md, "Edited text"), "the made page has its copies and its text")
+    for b in copies {
+      testing.expect(has_text(made_page.node.body_md, embed(b.id)), strings.format("each copy is placed in the made page: {}", made_page.node.body_md))
+    }
 
-  _ = insert_template(arena, eng, ws.id, page.id, page.id, 0, "test") catch {
-    testing.expect(last_error(eng).len > 0, "a page can't take itself")
-    break MadePage{}
+    _ = insert_template(eng, ws.id, page.id, page.id, 0, "test") catch {
+      testing.expect(last_error(eng).len > 0, "a page can't take itself")
+      break MadePage{}
+    }
   }
 }
 
 fn test_a_page_moved_onto_a_page_as_a_tile_lands_at_the_place() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host", body_md: "One\nTwo" }) catch { break Node{} }
-  x := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "X" }) catch { break Node{} }
-  y := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Y" }) catch { break Node{} }
-  ids: [2]i64 = [x.id, y.id]
-  moved := move_pages(arena, eng, ws.id, ids[..], MoveTarget{ page: host.id, tile: true, place: BlockPlace{ at_offset: true, offset: 4 } }, "test") catch {
-    testing.expect(false, strings.format(arena, "move_pages failed: {}", last_error(eng)))
-    break MoveResult{}
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host", body_md: "One\nTwo" }) catch { break Node{} }
+    x := create_node(eng, CreateNode{ workspace_id: ws.id, title: "X" }) catch { break Node{} }
+    y := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Y" }) catch { break Node{} }
+    ids: [2]i64 = [x.id, y.id]
+    moved := move_pages(eng, ws.id, ids[..], MoveTarget{ page: host.id, tile: true, place: BlockPlace{ at_offset: true, offset: 4 } }, "test") catch {
+      testing.expect(false, strings.format("move_pages failed: {}", last_error(eng)))
+      break MoveResult{}
+    }
+    testing.expect(moved.made.len == 2, "a tile for each page")
+    if moved.made.len != 2 { return }
+    got := get_node(eng, ws.id, host.id) catch { break Node{} }
+    first := embed(moved.made[0].id)
+    second := embed(moved.made[1].id)
+    body := got.body_md
+    testing.expect(at_of(body, "One") < at_of(body, first) && at_of(body, first) < at_of(body, second) && at_of(body, second) < at_of(body, "Two"), strings.format("the tiles land at the drop, in order:\n{}", body))
   }
-  testing.expect(moved.made.len == 2, "a tile for each page")
-  if moved.made.len != 2 { return }
-  got := get_node(arena, eng, ws.id, host.id) catch { break Node{} }
-  first := embed(arena, moved.made[0].id)
-  second := embed(arena, moved.made[1].id)
-  body := got.body_md
-  testing.expect(at_of(body, "One") < at_of(body, first) && at_of(body, first) < at_of(body, second) && at_of(body, second) < at_of(body, "Two"), strings.format(arena, "the tiles land at the drop, in order:\n{}", body))
 }
 
 fn test_a_row_put_in_between_lines_never_doubles_a_blank_line() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  body := "Intro\n\nTail"
-  at := placed_at(arena, body, 5)
-  testing.expect(at == "Intro\n\n:::trackr-embed 7:::\n\nTail", strings.format(arena, "at a line end above a blank line:\n{}", at))
-  start := placed_at(arena, body, 7)
-  testing.expect(start == "Intro\n\n:::trackr-embed 7:::\n\nTail", strings.format(arena, "at a line start below a blank line:\n{}", start))
-  blank := placed_at(arena, body, 6)
-  testing.expect(blank == "Intro\n\n:::trackr-embed 7:::\n\nTail", strings.format(arena, "on the blank line:\n{}", blank))
-  tight := placed_at(arena, "One\nTwo", 3)
-  testing.expect(tight == "One\n\n:::trackr-embed 7:::\n\nTwo", strings.format(arena, "between two lines:\n{}", tight))
-  first := placed_at(arena, body, 0)
-  testing.expect(first == ":::trackr-embed 7:::\n\nIntro\n\nTail", strings.format(arena, "at the top:\n{}", first))
+  region {
+    body := "Intro\n\nTail"
+    at := placed_at(body, 5)
+    testing.expect(at == "Intro\n\n:::trackr-embed 7:::\n\nTail", strings.format("at a line end above a blank line:\n{}", at))
+    start := placed_at(body, 7)
+    testing.expect(start == "Intro\n\n:::trackr-embed 7:::\n\nTail", strings.format("at a line start below a blank line:\n{}", start))
+    blank := placed_at(body, 6)
+    testing.expect(blank == "Intro\n\n:::trackr-embed 7:::\n\nTail", strings.format("on the blank line:\n{}", blank))
+    tight := placed_at("One\nTwo", 3)
+    testing.expect(tight == "One\n\n:::trackr-embed 7:::\n\nTwo", strings.format("between two lines:\n{}", tight))
+    first := placed_at(body, 0)
+    testing.expect(first == ":::trackr-embed 7:::\n\nIntro\n\nTail", strings.format("at the top:\n{}", first))
+  }
 }
 
-fn placed_at(arena: *mem.Arena, body: str, offset: i64) str {
-  return place_new_block(arena, body, 7, BlockPlace{ at_offset: true, offset: offset })
+fn placed_at(body: str, offset: i64) str in region {
+  return place_new_block(body, 7, BlockPlace{ at_offset: true, offset: offset })
 }
 
 fn test_search_excludes_trashed_and_template_pages() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
 
-  live := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Live", body_md: "quasartoken body" }) catch { break Node{} }
-  trashed_props: [1]PropInput = [PropInput{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" }]
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch { break Node{} }
-  tpl_props: [1]PropInput = [PropInput{ key: "_page_template", val_type: .String, val_text: "true", val_dcf: "true" }]
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch { break Node{} }
-  row_tpl_props: [1]PropInput = [PropInput{ key: "_template_collection", val_type: .String, val_text: "99", val_dcf: "99" }]
-  _ = create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Quasar Row Template", body_md: "quasartoken body", props: row_tpl_props[..] }) catch { break Node{} }
+    live := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Live", body_md: "quasartoken body" }) catch { break Node{} }
+    trashed_props: [1]PropInput = [PropInput{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" }]
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch { break Node{} }
+    tpl_props: [1]PropInput = [PropInput{ key: "_page_template", val_type: .String, val_text: "true", val_dcf: "true" }]
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch { break Node{} }
+    row_tpl_props: [1]PropInput = [PropInput{ key: "_template_collection", val_type: .String, val_text: "99", val_dcf: "99" }]
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Row Template", body_md: "quasartoken body", props: row_tpl_props[..] }) catch { break Node{} }
 
-  hits := search_nodes(arena, eng, ws.id, "quasartoken", 10) catch []
-  testing.expect(hits.len == 1 && hits[0].id == live.id, strings.format(arena, "search returns only the live page, got {}", hits.len))
+    hits := search_nodes(eng, ws.id, "quasartoken", 10) catch []
+    testing.expect(hits.len == 1 && hits[0].id == live.id, strings.format("search returns only the live page, got {}", hits.len))
+  }
 }
 
 // The web client's resolveModelsForScope runs the same vectors.
 fn test_model_scope_vectors_match_the_web_client() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := shape_vault(arena)
-  if eng == nil { return }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
+  region {
+    eng := shape_vault()
+    if eng == nil { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
 
-  doc := json.parse_borrowed_bytes(arena, #load("testdata/model_scope_vectors.json")) catch &json.Nil
-  nodes_j := json.object_get(doc, "nodes")
-  models_j := json.object_get(doc, "models")
-  cases_j := json.object_get(doc, "cases")
-  testing.expect(json.count(cases_j) >= 8, "model scope vectors load")
+    doc := json.parse_borrowed_bytes(#load("testdata/model_scope_vectors.json")) catch &json.Nil
+    nodes_j := json.object_get(doc, "nodes")
+    models_j := json.object_get(doc, "models")
+    cases_j := json.object_get(doc, "cases")
+    testing.expect(json.count(cases_j) >= 8, "model scope vectors load")
 
-  node_ids := map.make_in<i64, i64>(arena)
-  for i in 0..json.count(nodes_j) {
-    nj := json.at(nodes_j, i)
-    vid := json.get<i64>(nj, "id") catch 0
-    vpid := json.get<i64>(nj, "parent_id") catch 0
-    parent := orm.none<i64>()
-    if vpid > 0 { parent = orm.some<i64>(map.get_or(&node_ids, vpid, 0)) }
-    created := create_node(arena, eng, CreateNode{
-      workspace_id: ws.id,
-      parent_id: parent,
-      title: json.get<str>(nj, "title") catch "",
-    }) catch { break Node{} }
-    map.insert(&node_ids, vid, created.id)
-  }
-
-  model_key_by_id := map.make_in<i64, str>(arena)
-  for i in 0..json.count(models_j) {
-    mj := json.at(models_j, i)
-    key := json.get<str>(mj, "key") catch ""
-    vscope := json.get<i64>(mj, "scope_node_id") catch 0
-    scope := orm.none<i64>()
-    if vscope > 0 { scope = orm.some<i64>(map.get_or(&node_ids, vscope, 0)) }
-    m := upsert_model(arena, eng, CreateModel{
-      workspace_id: ws.id,
-      scope_node_id: scope,
-      name: json.get<str>(mj, "name") catch "",
-      schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
-    }) catch { break Model{} }
-    map.insert(&model_key_by_id, m.id, key)
-  }
-
-  for i in 0..json.count(cases_j) {
-    cj := json.at(cases_j, i)
-    cname := json.get<str>(cj, "name") catch ""
-    vscope := json.get<i64>(cj, "scope_node_id") catch 0
-    scope := orm.none<i64>()
-    if vscope > 0 { scope = orm.some<i64>(map.get_or(&node_ids, vscope, 0)) }
-    mname := json.get<str>(cj, "model") catch ""
-    want := json.get<str>(cj, "want") catch ""
-    got := resolve_model_for_scope(arena, eng, ws.id, scope, mname) catch {
-      testing.expect(false, strings.format(arena, "{}: resolve failed", cname))
-      continue
+    node_ids: map[i64]i64
+    for i in 0..json.count(nodes_j) {
+      nj := json.at(nodes_j, i)
+      vid := json.get<i64>(nj, "id") catch 0
+      vpid := json.get<i64>(nj, "parent_id") catch 0
+      parent := orm.none<i64>()
+      if vpid > 0 { parent = orm.some<i64>((node_ids[vpid] catch 0)) }
+      created := create_node(eng, CreateNode{
+        workspace_id: ws.id,
+        parent_id: parent,
+        title: json.get<str>(nj, "title") catch "",
+      }) catch { break Node{} }
+      node_ids[vid] = created.id
     }
-    got_key := map.get_or(&model_key_by_id, got.id, "")
-    testing.expect(got_key == want, strings.format(arena, "{}: got {} want {}", cname, got_key, want))
+
+    model_key_by_id: map[i64]str
+    for i in 0..json.count(models_j) {
+      mj := json.at(models_j, i)
+      key := json.get<str>(mj, "key") catch ""
+      vscope := json.get<i64>(mj, "scope_node_id") catch 0
+      scope := orm.none<i64>()
+      if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
+      m := upsert_model(eng, CreateModel{
+        workspace_id: ws.id,
+        scope_node_id: scope,
+        name: json.get<str>(mj, "name") catch "",
+        schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
+      }) catch { break Model{} }
+      model_key_by_id[m.id] = key
+    }
+
+    for i in 0..json.count(cases_j) {
+      cj := json.at(cases_j, i)
+      cname := json.get<str>(cj, "name") catch ""
+      vscope := json.get<i64>(cj, "scope_node_id") catch 0
+      scope := orm.none<i64>()
+      if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
+      mname := json.get<str>(cj, "model") catch ""
+      want := json.get<str>(cj, "want") catch ""
+      got := resolve_model_for_scope(eng, ws.id, scope, mname) catch {
+        testing.expect(false, strings.format("{}: resolve failed", cname))
+        continue
+      }
+      got_key := (model_key_by_id[got.id] catch "")
+      testing.expect(got_key == want, strings.format("{}: got {} want {}", cname, got_key, want))
+    }
   }
 }

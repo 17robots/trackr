@@ -327,7 +327,7 @@ export function CalendarView(props: CalendarViewProps) {
     const map = nodesByDate().map;
     for (const d of periodDays()) {
       for (const n of map.get(d.iso) ?? []) {
-        const t = extractNodeTime(n);
+        const t = extractNodeTime(n, props.dateField);
         if (t.startMin !== null) {
           const h = Math.floor(t.startMin / 60);
           if (h < minH) minH = h;
@@ -399,24 +399,24 @@ export function CalendarView(props: CalendarViewProps) {
     const daysInMonth = new Date(y, m + 1, 0).getDate();
     const prevMonthDays = new Date(y, m, 0).getDate();
 
-    const list: { iso: string; day: number; inMonth: boolean }[] = [];
+    const list: { iso: string; day: number; month: number; inMonth: boolean }[] = [];
 
     const py = m === 0 ? y - 1 : y;
     const pm = m === 0 ? 11 : m - 1;
     for (let i = firstDow - 1; i >= 0; i--) {
       const d = prevMonthDays - i;
-      list.push({ iso: toIsoDate(py, pm, d), day: d, inMonth: false });
+      list.push({ iso: toIsoDate(py, pm, d), day: d, month: pm, inMonth: false });
     }
 
     for (let d = 1; d <= daysInMonth; d++) {
-      list.push({ iso: toIsoDate(y, m, d), day: d, inMonth: true });
+      list.push({ iso: toIsoDate(y, m, d), day: d, month: m, inMonth: true });
     }
 
     const ny = m === 11 ? y + 1 : y;
     const nm = m === 11 ? 0 : m + 1;
     let nextDay = 1;
     while (list.length % 7 !== 0) {
-      list.push({ iso: toIsoDate(ny, nm, nextDay), day: nextDay, inMonth: false });
+      list.push({ iso: toIsoDate(ny, nm, nextDay), day: nextDay, month: nm, inMonth: false });
       nextDay += 1;
     }
 
@@ -938,6 +938,11 @@ export function CalendarView(props: CalendarViewProps) {
     return notionColorForValue(n.models[0] ?? "item");
   }
 
+  function customIconForNode(n: TrackrNode): string {
+    const own = n.props.icon;
+    return typeof own === "string" && own.trim() ? own.trim() : "";
+  }
+
   async function submitDayAdd(ev: SubmitEvent, iso: string) {
     ev.preventDefault();
     const t = addDraft().trim();
@@ -1120,7 +1125,9 @@ export function CalendarView(props: CalendarViewProps) {
                 <For each={days()}>
                   {(d) => {
                     const allDayItems = () =>
-                      (nodesByDate().map.get(d.iso) ?? []).filter((n) => extractNodeTime(n).startMin === null);
+                      (nodesByDate().map.get(d.iso) ?? []).filter(
+                        (n) => extractNodeTime(n, props.dateField).startMin === null,
+                      );
                     const allDayKey = () => `${d.iso}:allday`;
                     return (
                       <div
@@ -1155,14 +1162,16 @@ export function CalendarView(props: CalendarViewProps) {
                         <For each={allDayItems()}>
                           {(n) => {
                             const col = () => colorForNode(n);
+                            const icon = () => customIconForNode(n);
                             return (
                               <button
                                 type="button"
                                 class={
                                   isEventDraggingKey(n.id)
-                                    ? `calendar-event npill-${col()} dragging`
-                                    : `calendar-event npill-${col()}`
+                                    ? "calendar-event dragging"
+                                    : "calendar-event"
                                 }
+                                style={{ "--cal-accent": `var(--n-${col()}-dot)` }}
                                 draggable={canReschedule() ? "true" : "false"}
                                 onDragStart={(e) => {
                                   if (!canReschedule()) return;
@@ -1176,12 +1185,29 @@ export function CalendarView(props: CalendarViewProps) {
                                   setDraggingId(null);
                                   setDragOverSlot(null);
                                 }}
-                                onClick={() => openCalendarNode(n)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openCalendarNode(n, e.metaKey || e.ctrlKey);
+                                }}
                               >
                                 <div class="calendar-event-head">
-                                  <span class={`status-mini-dot ndot-${col()}`} />
-                                  <span class="calendar-event-title">{n.title}</span>
+                                  <Show when={icon()}>
+                                    <span class="calendar-event-icon">{icon()}</span>
+                                  </Show>
+                                  <span class="calendar-event-title">{n.title || "Untitled"}</span>
                                 </div>
+                                <Show
+                                  when={
+                                    props.renderPropBadge &&
+                                    (props.visibleCols?.length ?? 0) > 0
+                                  }
+                                >
+                                  <div class="calendar-event-props">
+                                    <For each={props.visibleCols ?? []}>
+                                      {(propCol) => props.renderPropBadge!(n, propCol)}
+                                    </For>
+                                  </div>
+                                </Show>
                               </button>
                             );
                           }}
@@ -1205,7 +1231,7 @@ export function CalendarView(props: CalendarViewProps) {
                         {(d) => {
                           const slotItems = () =>
                             (nodesByDate().map.get(d.iso) ?? []).filter((n) => {
-                              const t = extractNodeTime(n);
+                              const t = extractNodeTime(n, props.dateField);
                               return t.startMin !== null && Math.floor(t.startMin / 60) === hour;
                             });
                           const isNowHour = () =>
@@ -1257,15 +1283,17 @@ export function CalendarView(props: CalendarViewProps) {
                               <For each={slotItems()}>
                                 {(n) => {
                                   const col = () => colorForNode(n);
-                                  const t = () => extractNodeTime(n);
+                                  const icon = () => customIconForNode(n);
+                                  const t = () => extractNodeTime(n, props.dateField);
                                   return (
                                     <button
                                       type="button"
                                       class={
                                         isEventDraggingKey(n.id)
-                                          ? `calendar-event calendar-tg-event npill-${col()} dragging`
-                                          : `calendar-event calendar-tg-event npill-${col()}`
+                                          ? "calendar-event calendar-tg-event dragging"
+                                          : "calendar-event calendar-tg-event"
                                       }
+                                      style={{ "--cal-accent": `var(--n-${col()}-dot)` }}
                                       draggable={canReschedule() ? "true" : "false"}
                                       onDragStart={(e) => {
                                         if (!canReschedule()) return;
@@ -1285,10 +1313,26 @@ export function CalendarView(props: CalendarViewProps) {
                                       }}
                                     >
                                       <div class="calendar-event-head">
-                                        <span class={`status-mini-dot ndot-${col()}`} />
-                                        <span class="calendar-tg-time">{t().label}</span>
-                                        <span class="calendar-event-title">{n.title}</span>
+                                        <Show when={icon()}>
+                                          <span class="calendar-event-icon">{icon()}</span>
+                                        </Show>
+                                        <span class="calendar-event-title">{n.title || "Untitled"}</span>
                                       </div>
+                                      <Show when={t().label}>
+                                        <div class="calendar-tg-time">{t().label}</div>
+                                      </Show>
+                                      <Show
+                                        when={
+                                          props.renderPropBadge &&
+                                          (props.visibleCols?.length ?? 0) > 0
+                                        }
+                                      >
+                                        <div class="calendar-event-props">
+                                          <For each={props.visibleCols ?? []}>
+                                            {(propCol) => props.renderPropBadge!(n, propCol)}
+                                          </For>
+                                        </div>
+                                      </Show>
                                     </button>
                                   );
                                 }}
@@ -1362,10 +1406,10 @@ export function CalendarView(props: CalendarViewProps) {
                 }}
               >
                 <div class="calendar-cell-head">
-                  <span class={isToday() ? "calendar-day-num today" : "calendar-day-num"}>
-                    {cell.day}
-                  </span>
-                  <Show when={(props.onQuickCreate && props.dateField !== "updated_at") || props.onAddNew}>
+                  <Show
+                    when={(props.onQuickCreate && props.dateField !== "updated_at") || props.onAddNew}
+                    fallback={<span class="calendar-day-add-spacer" />}
+                  >
                     <button
                       type="button"
                       class="calendar-day-add"
@@ -1384,6 +1428,12 @@ export function CalendarView(props: CalendarViewProps) {
                       +
                     </button>
                   </Show>
+                  <span class={isToday() ? "calendar-day-num today" : "calendar-day-num"}>
+                    <Show when={cell.day === 1}>
+                      <span class="calendar-month-prefix">{SHORT_MONTHS[cell.month]} </span>
+                    </Show>
+                    {cell.day}
+                  </span>
                 </div>
 
                 <Show when={items().length > 0}>
@@ -1398,6 +1448,8 @@ export function CalendarView(props: CalendarViewProps) {
                   <For each={items()}>
                     {(n) => {
                       const col = () => colorForNode(n);
+                      const icon = () => customIconForNode(n);
+                      const timeInfo = () => extractNodeTime(n, props.dateField);
                       const isEvFocused = () => isEventFocusedKey(`${cell.iso}:${n.id}`);
                       const spanPos = () => nodesByDate().spanMeta.get(`${n.id}:${cell.iso}`);
                       const isRecOcc = () => nodesByDate().recurringKeys.has(`${n.id}:${cell.iso}`);
@@ -1405,7 +1457,8 @@ export function CalendarView(props: CalendarViewProps) {
                         <button
                           type="button"
                           data-cal-event-id={n.id}
-                          class={`calendar-event npill-${col()}${isEventDraggingKey(n.id) ? " dragging" : ""}${isEvFocused() ? " event-focused" : ""}${spanPos() ? ` span-${spanPos()}` : ""}${isRecOcc() ? " recurring-occ" : ""}`}
+                          class={`calendar-event${isEventDraggingKey(n.id) ? " dragging" : ""}${isEvFocused() ? " event-focused" : ""}${spanPos() ? ` span-${spanPos()}` : ""}${isRecOcc() ? " recurring-occ" : ""}`}
+                          style={{ "--cal-accent": `var(--n-${col()}-dot)` }}
                           draggable={canReschedule() && !isRecOcc() ? "true" : "false"}
                           onDragStart={(e) => {
                             setDraggingId(n.id);
@@ -1428,15 +1481,20 @@ export function CalendarView(props: CalendarViewProps) {
                             e.stopPropagation();
                             openCalendarNode(n, true);
                           }}
-                          title={`${n.title} · click or ↵ to open`}
+                          title={`${n.title || "Untitled"}${timeInfo().label ? ` · ${timeInfo().label}` : ""} · click or ↵ to open`}
                         >
                           <div class="calendar-event-head">
-                            <span class={`status-mini-dot ndot-${col()}`} />
+                            <Show when={icon()}>
+                              <span class="calendar-event-icon">{icon()}</span>
+                            </Show>
                             <Show when={isRecOcc()}>
                               <span class="calendar-rec-glyph" title="Recurring occurrence">↻</span>
                             </Show>
-                            <span class="calendar-event-title">{n.title}</span>
+                            <span class="calendar-event-title">{n.title || "Untitled"}</span>
                           </div>
+                          <Show when={timeInfo().label}>
+                            <div class="calendar-event-time">{timeInfo().label}</div>
+                          </Show>
                           <Show
                             when={
                               props.renderPropBadge &&

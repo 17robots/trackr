@@ -4,7 +4,6 @@
 use "core/io"
 use "core/parse"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/net/http"
@@ -39,16 +38,16 @@ fn run_size(run: *const core.AutomationRun) usize {
   return run.automation_name.len * 2 + run.summary.len * 2 + run.steps_json.len + 512
 }
 
-fn encode_run(arena: *mem.Arena, run: *const core.AutomationRun) str {
-  w := json.writer(mem.push_bytes(arena, run_size(run)))
+fn encode_run(run: *const core.AutomationRun) str in region {
+  w := json.writer(#alloc([]u8, run_size(run)))
   write_run(&w, run)
   return json.finish(&w) catch "{}"
 }
 
-fn encode_runs(arena: *mem.Arena, runs: []const core.AutomationRun) str {
+fn encode_runs(runs: []const core.AutomationRun) str in region {
   size: usize = 64
   for r in runs { size += run_size(&r) }
-  w := json.writer(mem.push_bytes(arena, size))
+  w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
   json.key(&w, "runs")
   json.array_begin(&w)
@@ -60,21 +59,21 @@ fn encode_runs(arena: *mem.Arena, runs: []const core.AutomationRun) str {
 
 // --- Running from HTTP ---
 
-fn load_automation(app: *ServerApp, arena: *mem.Arena, ws_id: i64, id: i64) core.AutomationDef!io.IoErr {
+fn load_automation(app: *ServerApp, ws_id: i64, id: i64) core.AutomationDef!io.IoErr in region {
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  blk := try core.get_block(arena, app.engine, ws_id, id)
-  return try core.parse_automation(arena, blk)
+  blk := try core.get_block(app.engine, ws_id, id)
+  return try core.parse_automation(blk)
 }
 
 // The first required input left empty, or "".
-fn missing_input(arena: *mem.Arena, def: *const core.AutomationDef, inputs: *const json.Value) str {
+fn missing_input(def: *const core.AutomationDef, inputs: *const json.Value) str in region {
   if !json.is_array(def.inputs) { return "" }
   for i in 0..json.count(def.inputs) {
     spec := json.at(def.inputs, i)
     if !(json.get<bool>(spec, "required") catch false) { continue }
     id := json.get<str>(spec, "id") catch ""
-    if strings.trim(core.json_value_text(arena, json.object_get(inputs, id))).len == 0 {
+    if strings.trim(core.json_value_text(json.object_get(inputs, id))).len == 0 {
       label := json.get<str>(spec, "label") catch id
       if label.len == 0 { return id }
       return label
@@ -83,53 +82,54 @@ fn missing_input(arena: *mem.Arena, def: *const core.AutomationDef, inputs: *con
   return ""
 }
 
-fn respond_run(res: *http.Response, arena: *mem.Arena, app: *ServerApp, ws_id: i64, def: core.AutomationDef, trigger: str, item_id: i64, inputs: *const json.Value) !io.IoErr {
+fn respond_run(res: *http.Response, app: *ServerApp, ws_id: i64, def: core.AutomationDef, trigger: str, item_id: i64, inputs: *const json.Value, caller_user: str) !io.IoErr in region {
   if !def.enabled {
-    try send_json(res, 409, encode_error(arena, "this automation is paused"))
+    try send_json(res, 409, encode_error("this automation is paused"))
     return
   }
-  missing := missing_input(arena, &def, inputs)
+  missing := missing_input(&def, inputs)
   if missing.len > 0 {
-    try send_json(res, 400, encode_error(arena, strings.format(arena, "\"{}\" is required", missing)))
+    try send_json(res, 400, encode_error(strings.format("\"{}\" is required", missing)))
     return
   }
   holds := false
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
-    clock := core.system_clock(arena)
-    holds = core.only_if_holds(arena, app.engine, ws_id, &def, item_id, &clock)
+    clock := core.system_clock()
+    holds = core.only_if_holds_for_user(app.engine, ws_id, &def, item_id, &clock, caller_user)
   }
   if !holds {
-    try send_json(res, 409, encode_error(arena, "its \"Only if\" filters don't hold, so it didn't run"))
+    try send_json(res, 409, encode_error("its \"Only if\" filters don't hold, so it didn't run"))
     return
   }
-  run := core.run_automation(arena, app.engine, &app.lock, core.RunRequest{
+  run := core.run_automation( app.engine, &app.lock, core.RunRequest{
     workspace_id: ws_id,
     def: def,
     trigger_kind: trigger,
     item_id: item_id,
     inputs: inputs,
+    triggered_by: caller_user,
   })
-  try send_json(res, 200, encode_run(arena, &run))
+  try send_json(res, 200, encode_run(&run))
 }
 
 // The token a caller sent: X-Trackr-Token header, ?token= query, or a "token" body field.
-fn sent_token(arena: *mem.Arena, req: *const http.Request, body: *const json.Value) str {
+fn sent_token(req: *const http.Request, body: *const json.Value) str in region {
   sent := strings.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
   if sent.len == 0 {
-    qbuf := mem.push_bytes(arena, 256)
+    qbuf := #alloc([]u8, 256)
     sent = http.query_or(req, "token", qbuf, "") catch ""
   }
   if sent.len == 0 { sent = json.get<str>(body, "token") catch "" }
   return sent
 }
 
-fn token_ok(arena: *mem.Arena, app: *ServerApp, req: *const http.Request, body: *const json.Value, ws_id: i64, def: *const core.AutomationDef) bool {
-  sent := sent_token(arena, req, body)
+fn token_ok(app: *ServerApp, req: *const http.Request, body: *const json.Value, ws_id: i64, def: *const core.AutomationDef) bool in region {
+  sent := sent_token(req, body)
   sync.lock(&app.lock)
   defer sync.unlock(&app.lock)
-  return core.trigger_token_ok(arena, app.engine, ws_id, def, sent)
+  return core.trigger_token_ok(app.engine, ws_id, def, sent)
 }
 
 // POST /workspaces/:ws/automations/:id/run  {"inputs": {...}, "item_id": 12, "token": "..."}
@@ -142,83 +142,95 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid automation id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    def := load_automation(app, ws_id, id) catch {
+      try send_json(res, 404, encode_error("automation not found (or not yet upgraded)"))
+      return
+    }
+    caller_user := current_vault_username()
+    run_perm_err: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      run_perm_err = core.check_automation_run_allowed(app.engine, ws_id, &def, vault_access, caller_user, vault_is_admin)
+    }
+    if run_perm_err.len > 0 {
+      try send_json(res, 403, encode_error(run_perm_err))
+      return
+    }
+    if !token_ok(app, req, body, ws_id, &def) {
+      try send_json(res, 401, encode_error("missing or wrong token"))
+      return
+    }
+    item_id := json.get<i64>(body, "item_id") catch 0
+    trigger := "manual"
+    if def.trigger_kind == "form" { trigger = "form" }
+    try respond_run(res, app, ws_id, def, trigger, item_id, json.object_get(body, "inputs"), caller_user)
   }
-  id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid automation id"))
-    return
-  }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
-  def := load_automation(app, arena, ws_id, id) catch {
-    try send_json(res, 404, encode_error(arena, "automation not found (or not yet upgraded)"))
-    return
-  }
-  if !token_ok(arena, app, req, body, ws_id, &def) {
-    try send_json(res, 401, encode_error(arena, "missing or wrong token"))
-    return
-  }
-  item_id := json.get<i64>(body, "item_id") catch 0
-  trigger := "manual"
-  if def.trigger_kind == "form" { trigger = "form" }
-  try respond_run(res, arena, app, ws_id, def, trigger, item_id, json.object_get(body, "inputs"))
 }
 
 // POST /workspaces/:ws/reports/:id/render  {"params": {...}, "filename": "..."}
 // Renders a saved report (including headless-Chrome PDFs) and streams the file back directly.
 fn handle_render_report(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  report_id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid report id"))
-    return
-  }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
-  params := json.object_get(body, "params")
-  if !json.is_object(params) { params = &json.Nil }
-  filename := strings.trim(json.get<str>(body, "filename") catch "")
-  out := core.render_saved_report(arena, app.engine, &app.lock, ws_id, report_id, params, filename)
-  if !out.ok {
-    status: u16 = 500
-    if out.error == "report not found" { status = 404 }
-    try send_json(res, status, encode_error(arena, out.error))
-    return
-  }
-  if out.content.len == 0 {
-    try send_json(res, 500, encode_error(arena, "the report rendered an empty file"))
-    return
-  }
-  clean_name := core.sanitize_blob_filename(arena, out.filename)
-  disp := strings.format(arena, "attachment; filename=\"{}\"", clean_name)
-  count_str := strings.format(arena, "{}", out.item_count)
-  headers: [12]http.Header
-  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-  headers[1] = http.Header{ name: "Content-Disposition", value: disp }
-  headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
-  headers[3] = http.Header{ name: "X-Trackr-Filename", value: clean_name }
-  headers[4] = http.Header{ name: "X-Trackr-Item-Count", value: count_str }
-  headers[5] = http.Header{ name: "Access-Control-Expose-Headers", value: "Content-Disposition, X-Trackr-Filename, X-Trackr-Item-Count, X-Trackr-Note" }
-  n: usize = 6
-  if out.note.len > 0 {
-    clean_note := strings.make_builder(arena, out.note.len)
-    for ch in out.note {
-      if ch != '\r' && ch != '\n' { strings.push_byte(&clean_note, ch) }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
     }
-    headers[n] = http.Header{ name: "X-Trackr-Note", value: strings.text(&clean_note) }
-    n += 1
+    report_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid report id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    params := json.object_get(body, "params")
+    if !json.is_object(params) { params = &json.Nil }
+    filename := strings.trim(json.get<str>(body, "filename") catch "")
+    out := core.render_saved_report(app.engine, &app.lock, ws_id, report_id, params, filename)
+    if !out.ok {
+      status: u16 = 500
+      if out.error == "report not found" { status = 404 }
+      try send_json(res, status, encode_error(out.error))
+      return
+    }
+    if out.content.len == 0 {
+      try send_json(res, 500, encode_error("the report rendered an empty file"))
+      return
+    }
+    clean_name := core.sanitize_blob_filename(out.filename)
+    disp := strings.format("attachment; filename=\"{}\"", clean_name)
+    count_str := strings.format("{}", out.item_count)
+    headers: [12]http.Header
+    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+    headers[1] = http.Header{ name: "Content-Disposition", value: disp }
+    headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
+    headers[3] = http.Header{ name: "X-Trackr-Filename", value: clean_name }
+    headers[4] = http.Header{ name: "X-Trackr-Item-Count", value: count_str }
+    headers[5] = http.Header{ name: "Access-Control-Expose-Headers", value: "Content-Disposition, X-Trackr-Filename, X-Trackr-Item-Count, X-Trackr-Note" }
+    n: usize = 6
+    if out.note.len > 0 {
+      clean_note := strings.make_builder(out.note.len)
+      for ch in out.note {
+        if ch != '\r' && ch != '\n' { strings.push_byte(&clean_note, ch) }
+      }
+      headers[n] = http.Header{ name: "X-Trackr-Note", value: strings.text(&clean_note) }
+      n += 1
+    }
+    n = add_cors_headers(headers[..], n)
+    try http.respond(res, out.content, http.ResponseOptions{
+      status: 200,
+      content_type: out.mime,
+      headers: headers[..n],
+    })
   }
-  n = add_cors_headers(headers[..], n)
-  try http.respond(res, out.content, http.ResponseOptions{
-    status: 200,
-    content_type: out.mime,
-    headers: headers[..n],
-  })
 }
 
 // POST /workspaces/:ws/hooks/:id  — for outside callers. Only automations with
@@ -231,31 +243,32 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid hook id"))
+      return
+    }
+    def := load_automation(app, ws_id, id) catch {
+      try send_json(res, 404, encode_error("automation not found"))
+      return
+    }
+    if def.trigger_kind != "webhook" && def.trigger_kind != "form" {
+      try send_json(res, 404, encode_error("this automation does not accept webhooks"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    if !token_ok(app, req, body, ws_id, &def) {
+      try send_json(res, 401, encode_error("missing or wrong token"))
+      return
+    }
+    inputs := json.object_get(body, "inputs")
+    if !json.is_object(inputs) { inputs = body }
+    try respond_run(res, app, ws_id, def, def.trigger_kind, 0, inputs, "")
   }
-  id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid hook id"))
-    return
-  }
-  def := load_automation(app, arena, ws_id, id) catch {
-    try send_json(res, 404, encode_error(arena, "automation not found"))
-    return
-  }
-  if def.trigger_kind != "webhook" && def.trigger_kind != "form" {
-    try send_json(res, 404, encode_error(arena, "this automation does not accept webhooks"))
-    return
-  }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
-  if !token_ok(arena, app, req, body, ws_id, &def) {
-    try send_json(res, 401, encode_error(arena, "missing or wrong token"))
-    return
-  }
-  inputs := json.object_get(body, "inputs")
-  if !json.is_object(inputs) { inputs = body }
-  try respond_run(res, arena, app, ws_id, def, def.trigger_kind, 0, inputs)
 }
 
 // GET /workspaces/:ws/automation-runs?automation=ID&since=RUN_ID&limit=N
@@ -266,24 +279,25 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    abuf := #alloc([]u8, 32)
+    automation := parse.value<i64>(http.query_or(req, "automation", abuf, "0") catch "0") catch 0
+    sbuf := #alloc([]u8, 32)
+    since := parse.value<i64>(http.query_or(req, "since", sbuf, "-1") catch "-1") catch -1
+    lbuf := #alloc([]u8, 32)
+    limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    runs := core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
+      try send_json(res, 500, encode_error("failed to list runs"))
+      return
+    }
+    try send_json(res, 200, encode_runs(runs))
   }
-  abuf := mem.push_bytes(arena, 32)
-  automation := parse.value<i64>(http.query_or(req, "automation", abuf, "0") catch "0") catch 0
-  sbuf := mem.push_bytes(arena, 32)
-  since := parse.value<i64>(http.query_or(req, "since", sbuf, "-1") catch "-1") catch -1
-  lbuf := mem.push_bytes(arena, 32)
-  limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  runs := core.list_automation_runs(arena, app.engine, ws_id, automation, since, limit) catch {
-    try send_json(res, 500, encode_error(arena, "failed to list runs"))
-    return
-  }
-  try send_json(res, 200, encode_runs(arena, runs))
 }
 
 // --- Secrets ---
@@ -294,30 +308,31 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  infos := core.list_secrets(arena, app.engine, ws_id) catch {
-    try send_json(res, 500, encode_error(arena, "failed to list secrets"))
-    return
-  }
-  w := json.writer(mem.push_bytes(arena, 256 + infos.len * 160))
-  json.object_begin(&w)
-  json.key(&w, "secrets")
-  json.array_begin(&w)
-  for s in infos {
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    infos := core.list_secrets(app.engine, ws_id) catch {
+      try send_json(res, 500, encode_error("failed to list secrets"))
+      return
+    }
+    w := json.writer(#alloc([]u8, 256 + infos.len * 160))
     json.object_begin(&w)
-    json.field(&w, "name", s.name)
-    json.field(&w, "updated_at", s.updated_at)
+    json.key(&w, "secrets")
+    json.array_begin(&w)
+    for s in infos {
+      json.object_begin(&w)
+      json.field(&w, "name", s.name)
+      json.field(&w, "updated_at", s.updated_at)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
     json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch "{\"secrets\":[]}")
   }
-  json.array_end(&w)
-  json.object_end(&w)
-  try send_json(res, 200, json.finish(&w) catch "{\"secrets\":[]}")
 }
 
 // PUT /workspaces/:ws/secrets/:name  {"value": "..."}
@@ -327,29 +342,30 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    if !core.valid_secret_name(name) {
+      try send_json(res, 400, encode_error("secret names use letters, digits, _ - and ."))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    value := json.get<str>(body, "value") catch ""
+    if value.len == 0 || value.len > 8192 {
+      try send_json(res, 400, encode_error("value is required"))
+      return
+    }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    core.set_secret(app.engine, ws_id, name, value) catch {
+      try send_json(res, 500, encode_error("failed to save secret"))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
   }
-  name := http.param(req, "name") catch ""
-  if !core.valid_secret_name(name) {
-    try send_json(res, 400, encode_error(arena, "secret names use letters, digits, _ - and ."))
-    return
-  }
-  body := json.parse_borrowed_bytes(arena, req.body) catch &json.Nil
-  value := json.get<str>(body, "value") catch ""
-  if value.len == 0 || value.len > 8192 {
-    try send_json(res, 400, encode_error(arena, "value is required"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  core.set_secret(arena, app.engine, ws_id, name, value) catch {
-    try send_json(res, 500, encode_error(arena, "failed to save secret"))
-    return
-  }
-  try send_json(res, 200, "{\"ok\":true}")
 }
 
 fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -358,19 +374,20 @@ fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *Ser
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    core.delete_secret(app.engine, ws_id, name) catch {
+      try send_json(res, 500, encode_error("failed to delete secret"))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
   }
-  name := http.param(req, "name") catch ""
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  core.delete_secret(arena, app.engine, ws_id, name) catch {
-    try send_json(res, 500, encode_error(arena, "failed to delete secret"))
-    return
-  }
-  try send_json(res, 200, "{\"ok\":true}")
 }
 
 // --- Preview ---
@@ -387,42 +404,43 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     try proxy_to_home(res, req, app)
     return
   }
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  body := json.parse_borrowed_bytes(arena, req.body) catch {
-    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
-    return
-  }
-  limit := json.get<i64>(body, "limit") catch 50
-  if limit < 1 { limit = 1 }
-  if limit > core.TargetLimitMax { limit = core.TargetLimitMax }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  clock := core.system_clock(arena)
-  got := core.preview_matches(arena, app.engine, ws_id, body, &clock, limit) catch {
-    try send_json(res, 500, encode_error(arena, "failed to preview"))
-    return
-  }
-  size: usize = 128
-  for it in got.items { size += it.title.len * 6 + 64 }
-  w := json.writer(mem.push_bytes(arena, size))
-  json.object_begin(&w)
-  json.key(&w, "items")
-  json.array_begin(&w)
-  for it in got.items {
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    limit := json.get<i64>(body, "limit") catch 50
+    if limit < 1 { limit = 1 }
+    if limit > core.TargetLimitMax { limit = core.TargetLimitMax }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    clock := core.system_clock()
+    got := core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
+      try send_json(res, 500, encode_error("failed to preview"))
+      return
+    }
+    size: usize = 128
+    for it in got.items { size += it.title.len * 6 + 64 }
+    w := json.writer(#alloc([]u8, size))
     json.object_begin(&w)
-    json.field(&w, "id", it.id)
-    json.field(&w, "title", it.title)
+    json.key(&w, "items")
+    json.array_begin(&w)
+    for it in got.items {
+      json.object_begin(&w)
+      json.field(&w, "id", it.id)
+      json.field(&w, "title", it.title)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.field(&w, "total", got.total)
+    json.field(&w, "templated", got.templated)
     json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch "{\"items\":[],\"total\":0,\"templated\":0}")
   }
-  json.array_end(&w)
-  json.field(&w, "total", got.total)
-  json.field(&w, "templated", got.templated)
-  json.object_end(&w)
-  try send_json(res, 200, json.finish(&w) catch "{\"items\":[],\"total\":0,\"templated\":0}")
 }
 
 // --- Background worker ---
@@ -430,8 +448,8 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
 // How often (seconds) the worker checks items_match automations on its own,
 // for matches time makes (an event a month old, Done for a day). Changes
 // check them at once. TRACKR_AUTOMATION_TICK sets it (tests use 1).
-fn match_tick_seconds(arena: *mem.Arena) i64 {
-  raw := process.environment_or(arena, "TRACKR_AUTOMATION_TICK", "")
+fn match_tick_seconds() i64 in region {
+  raw := process.environment_or("TRACKR_AUTOMATION_TICK", "")
   n := parse.value<i64>(strings.trim(raw)) catch 60
   if n < 1 { return 60 }
   return n
@@ -446,30 +464,30 @@ struct MirrorSlot {
   git_last_commit: i64,
 }
 
-fn mirror_git_auto_enabled(arena: *mem.Arena, settings_dcf: str) bool {
+fn mirror_git_auto_enabled(settings_dcf: str) bool in region {
   if settings_dcf.len == 0 { return false }
-  root := dcf.parse_value(arena, settings_dcf) catch { return false }
+  root := dcf.parse_value(settings_dcf) catch { return false }
   raw := strings.trim(dcf.text(dcf.get(root, "mirror_git_auto")))
   return raw == "true" || raw == "1"
 }
 
-fn maybe_git_commit_mirror(arena: *mem.Arena, dir: str, slot: *MirrorSlot, now: i64) {
+fn maybe_git_commit_mirror(dir: str, slot: *MirrorSlot, now: i64) in region {
   if now - slot.git_last_commit < 20 { return }
-  git_dir := strings.format(arena, "{}/.git", dir)
+  git_dir := strings.format("{}/.git", dir)
   if !fs.exists(git_dir) { return }
-  git_bin := process.find_executable(arena, "git") catch { return }
+  git_bin := process.find_executable("git") catch { return }
   stage_argv: [4]str = ["-C", dir, "add", "-A"]
-  _ = process.capture(arena, git_bin, stage_argv[..], process.Options{}, process.CaptureOptions{
+  _ = process.capture( git_bin, stage_argv[..], process.Options{}, process.CaptureOptions{
     timeout: 5 * time.Second,
-    output_limit: 8 * mem.KiB,
-    error_limit: 8 * mem.KiB,
+    output_limit: 8 * 1024,
+    error_limit: 8 * 1024,
   }) catch { return }
   slot.git_last_commit = now
   commit_argv: [5]str = ["-C", dir, "commit", "-m", "Trackr sync"]
-  _ = process.capture(arena, git_bin, commit_argv[..], process.Options{}, process.CaptureOptions{
+  _ = process.capture( git_bin, commit_argv[..], process.Options{}, process.CaptureOptions{
     timeout: 5 * time.Second,
-    output_limit: 8 * mem.KiB,
-    error_limit: 8 * mem.KiB,
+    output_limit: 8 * 1024,
+    error_limit: 8 * 1024,
   }) catch { return }
 }
 
@@ -483,19 +501,19 @@ fn hash_mirror_path(s: str) u64 {
   return h
 }
 
-fn resolve_mirror_dir(arena: *mem.Arena, settings_dcf: str) str {
+fn resolve_mirror_dir(settings_dcf: str) str in region {
   if settings_dcf.len == 0 { return "" }
-  root := dcf.parse_value(arena, settings_dcf) catch { return "" }
+  root := dcf.parse_value(settings_dcf) catch { return "" }
   raw := strings.trim(dcf.text(dcf.get(root, "mirror_dir")))
   if raw.len == 0 { return "" }
   // Reject relative parent traversals and root-only paths.
   if strings.contains(raw, "..") { return "" }
-  home := strings.trim(process.environment_or(arena, "HOME", ""))
+  home := strings.trim(process.environment_or("HOME", ""))
   resolved := raw
   if raw == "~" { return "" }
   if strings.starts_with(raw, "~/") {
     if home.len == 0 { return "" }
-    resolved = strings.format(arena, "{}{}", home, raw[1..])
+    resolved = strings.format("{}{}", home, raw[1..])
   }
   // Trim trailing slashes.
   for resolved.len > 1 && resolved[resolved.len - 1] == '/' {
@@ -507,13 +525,12 @@ fn resolve_mirror_dir(arena: *mem.Arena, settings_dcf: str) str {
 }
 
 fn step_workspace_mirror(
-  arena: *mem.Arena,
   app: *ServerApp,
   ws: *const core.Workspace,
   mirrors: []MirrorSlot,
   now: i64,
-) {
-  dir := resolve_mirror_dir(arena, ws.settings_dcf)
+) in region {
+  dir := resolve_mirror_dir(ws.settings_dcf)
   slot_idx: i64 = -1
   free_idx: i64 = -1
   for i in 0..mirrors.len {
@@ -540,31 +557,30 @@ fn step_workspace_mirror(
   prev_fp := slot.last_fp
   sync.lock(&app.lock)
   if slot.dir_hash != dh {
-    core.sync_mirror_init(arena, app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
+    core.sync_mirror_init(app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
       sync.unlock(&app.lock)
       return
     }
     slot.dir_hash = dh
   } else {
-    _ = core.sync_watch_step(arena, app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
+    _ = core.sync_watch_step(app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
       sync.unlock(&app.lock)
       return
     }
   }
   sync.unlock(&app.lock)
-  if (slot.last_seq != prev_seq || slot.last_fp != prev_fp) && mirror_git_auto_enabled(arena, ws.settings_dcf) {
-    maybe_git_commit_mirror(arena, dir, slot, now)
+  if (slot.last_seq != prev_seq || slot.last_fp != prev_fp) && mirror_git_auto_enabled(ws.settings_dcf) {
+    maybe_git_commit_mirror(dir, slot, now)
   }
 }
 
 fn step_app_automations(
-  arena: *mem.Arena,
   app: *ServerApp,
   mirrors: []MirrorSlot,
   ticks: i64,
   match_every: i64,
   now: i64,
-) bool {
+) bool in region {
   events_dirty := false
   need_mirror := false
   need_sched := ticks % 30 == 0
@@ -587,11 +603,11 @@ fn step_app_automations(
     app.auto_busy = true
     if events_dirty || need_mirror || need_sched || need_match {
       if events_dirty { core.clear_events_dirty(app.engine) }
-      workspaces = core.list_workspaces(arena, app.engine) catch []
+      workspaces = core.list_workspaces(app.engine) catch []
       if !app.mirror_checked {
         found_mirror := false
         for i in 0..workspaces.len {
-          if resolve_mirror_dir(arena, workspaces[i].settings_dcf).len > 0 {
+          if resolve_mirror_dir(workspaces[i].settings_dcf).len > 0 {
             found_mirror = true
             break
           }
@@ -606,21 +622,21 @@ fn step_app_automations(
   for i in 0..workspaces.len {
     ws := &workspaces[i]
     if events_dirty {
-      _ = core.dispatch_events(arena, app.engine, &app.lock, ws.id)
+      _ = core.dispatch_events(app.engine, &app.lock, ws.id)
     }
     if need_mirror && app.has_mirror && ticks % 2 == 0 {
-      step_workspace_mirror(arena, app, ws, mirrors, now)
+      step_workspace_mirror(app, ws, mirrors, now)
     }
     if need_sched {
-      _ = core.dispatch_schedules(arena, app.engine, &app.lock, ws.id, now)
+      _ = core.dispatch_schedules(app.engine, &app.lock, ws.id, now)
     }
     if need_match {
-      clock := core.system_clock(arena)
-      _ = core.dispatch_matches(arena, app.engine, &app.lock, ws.id, &clock)
+      clock := core.system_clock()
+      _ = core.dispatch_matches(app.engine, &app.lock, ws.id, &clock)
     }
   }
   if need_relay {
-    _ = run_relay_sync_round(arena, app)
+    _ = run_relay_sync_round(app)
   }
   sync.lock(&app.lock)
   app.auto_busy = false
@@ -636,17 +652,23 @@ fn step_app_automations(
 // Reuses one scratch arena with arena_reset across ticks to avoid per-second mmap churn.
 fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
-  tick_arena := mem.arena_alloc(0)
-  defer mem.arena_release(tick_arena)
-  match_every := match_tick_seconds(tick_arena)
+  tick_reg: region
+  match_every: i64 = 0
+  in tick_reg {
+    match_every = match_tick_seconds()
+  }
   mirrors: [32]MirrorSlot
   for {
-    mem.arena_reset(tick_arena)
+    #clear(&tick_reg)
     now := time.realtime_now().seconds
     if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
       ensure_daily_backup_today(app)
     }
-    if !step_app_automations(tick_arena, app, mirrors[..], ticks, match_every, now) {
+    ok := false
+    in tick_reg {
+      ok = step_app_automations(app, mirrors[..], ticks, match_every, now)
+    }
+    if !ok {
       return
     }
     ticks += 1
@@ -669,6 +691,6 @@ pub fn stop_automation_worker(app: *ServerApp) bool {
   return !busy
 }
 
-pub fn start_automation_worker(arena: *mem.Arena, app: *ServerApp) !io.IoErr {
-  _ = try thread.spawn<ServerApp>(arena, automation_worker, app, thread.SpawnOptions{ stack_size: 1 * mem.MiB })
+pub fn start_automation_worker(app: *ServerApp) !io.IoErr in region {
+  _ = try thread.spawn<ServerApp>(automation_worker, app, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
 }

@@ -39,6 +39,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
     existingChoicesListForCol,
     currentOptionsForCol,
     mutateSelectOptions,
+    rowActionsForItem,
   } = p.ctx;
 
   const wrapMobile = (onClose: () => void, content: JSX.Element): JSX.Element => {
@@ -226,6 +227,8 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               onDuplicateNode={props.onDuplicateNode}
               onMoveNode={props.onMoveNode}
               onDeleteNode={props.onDeleteNode}
+              rowActions={rowActionsForItem(rm().node)}
+              onRunRowAction={props.onRunRowAction}
             />,
           )
         }

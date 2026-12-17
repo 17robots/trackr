@@ -12,6 +12,8 @@ import { checklistStatsOf } from "../PageBody";
 import { createKeySelector } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { readDraggedNodeIds } from "../dragTransfer";
+import type { Automation } from "../automations/model";
+import { rowActionNeedsIcon } from "./rowActions";
 
 export interface BoardViewProps {
   colNames: string[];
@@ -46,6 +48,8 @@ export interface BoardViewProps {
   renderEditableTitle: (node: TrackrNode) => SolidElement;
   renderEditablePropChip: (node: TrackrNode, col: string, showLabel: boolean) => SolidElement;
   highlightClassFor?: (id: number) => string;
+  rowActionsForNode?: (node: TrackrNode) => Automation[];
+  onRunRowAction?: (automation: Automation, node: TrackrNode) => void;
 }
 
 export function BoardView(props: BoardViewProps) {
@@ -311,6 +315,28 @@ export function BoardView(props: BoardViewProps) {
                         </div>
                       );
                     })()}
+                    <Show when={props.onRunRowAction && (props.rowActionsForNode?.(n).length ?? 0) > 0}>
+                      <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
+                        <For each={props.rowActionsForNode?.(n) ?? []}>
+                          {(a) => (
+                            <button
+                              type="button"
+                              class="row-action-btn"
+                              title={a.description || `Run “${a.name}” on ${n.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onRunRowAction?.(a, n);
+                              }}
+                            >
+                              <Show when={rowActionNeedsIcon(a.name)}>
+                                <span class="row-action-glyph">▶</span>
+                              </Show>
+                              <span>{a.name}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
                   </div>
                 )}
               </For>

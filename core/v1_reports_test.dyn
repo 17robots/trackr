@@ -3,36 +3,35 @@
 // properties, cards, documents, "is set" and "equals" filters), drop their
 // v1 fields, and the sweep runs once.
 
-use "heap/mem"
 use "heap/strings"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
 
-fn v1r_page(arena: *mem.Arena, eng: *Engine, ws: i64, parent: i64, title: str, view_mode: str) i64 {
-  id := next_id(arena, eng, "nodes") catch 0
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, 'page', {}, '', {}, '2026-01-01')", id, ws, parent, title, view_mode) catch 0
+fn v1r_page(eng: *Engine, ws: i64, parent: i64, title: str, view_mode: str) i64 in region {
+  id := next_id(eng, "nodes") catch 0
+  _ = orm.exec_sql(&eng.db, "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, 'page', {}, '', {}, '2026-01-01')", id, ws, parent, title, view_mode) catch 0
   return id
 }
 
-fn v1r_prop(arena: *mem.Arena, eng: *Engine, ws: i64, node: i64, key: str, value: str) {
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_dcf) VALUES ({}, {}, {}, 'string', {}, '')", node, ws, key, value) catch 0
+fn v1r_prop(eng: *Engine, ws: i64, node: i64, key: str, value: str) in region {
+  _ = orm.exec_sql(&eng.db, "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_dcf) VALUES ({}, {}, {}, 'string', {}, '')", node, ws, key, value) catch 0
 }
 
-fn v1r_report(arena: *mem.Arena, eng: *Engine, ws: i64, page: i64, title: str, doc: str) i64 {
-  id := next_id(arena, eng, "container_blocks") catch 0
-  cfg := strings.format(arena, "title = {}\nreport_json = {}", dcf_str_lit(arena, title), dcf_str_lit(arena, strings.replace(arena, doc, "'", "\"")))
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'report', {}, 0, 0, 0, 0)", id, ws, page, cfg) catch 0
+fn v1r_report(eng: *Engine, ws: i64, page: i64, title: str, doc: str) i64 in region {
+  id := next_id(eng, "container_blocks") catch 0
+  cfg := strings.format("title = {}\nreport_json = {}", dcf_str_lit(title), dcf_str_lit(strings.replace(doc, "'", "\"")))
+  _ = orm.exec_sql(&eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'report', {}, 0, 0, 0, 0)", id, ws, page, cfg) catch 0
   return id
 }
 
-fn v1r_config(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64) str {
-  blk := get_block(arena, eng, ws, id) catch { return "" }
+fn v1r_config(eng: *Engine, ws: i64, id: i64) str in region {
+  blk := get_block(eng, ws, id) catch { return "" }
   return blk.config_dcf
 }
 
-fn v1r_expect(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64, want: str, what: str) {
-  got := config_text(arena, v1r_config(arena, eng, ws, id), "report_json")
-  w := strings.replace(arena, want, "'", "\"")
+fn v1r_expect(eng: *Engine, ws: i64, id: i64, want: str, what: str) in region {
+  got := config_text(v1r_config(eng, ws, id), "report_json")
+  w := strings.replace(want, "'", "\"")
   testing.expect(got == w, what)
   if got != w {
     testing.expect(false, got)
@@ -45,108 +44,108 @@ const V1rHeader: str = "{'id':'b_header','kind':'header','title':'{{report}}','s
 const V1rTitleColumn: str = "{'id':'col_title','label':'Name','mode':'field','field':'title','format':'text','align':'left','summary':'none'}"
 const V1rNotes: str = "{'id':'b_notes','kind':'items','heading':'Notes','sourceId':'src_items','fields':'','showBody':true,'layout':'sections'}"
 
-fn v1r_column(arena: *mem.Arena, i: usize, key: str) str {
-  return strings.format(arena, ",{{'id':'col_{}','label':'{}','mode':'field','field':'{}','format':'text','align':'left','summary':'none'}}", i, key, key)
+fn v1r_column(i: usize, key: str) str in region {
+  return strings.format(",{{'id':'col_{}','label':'{}','mode':'field','field':'{}','format':'text','align':'left','summary':'none'}}", i, key, key)
 }
 
-fn v1r_style(arena: *mem.Arena, page_size: str, footer: str) str {
-  return strings.format(arena, "{}'{}'{}'footerText':'{}'}}", V1rStyleHead, page_size, V1rStyleTail, footer)
+fn v1r_style(page_size: str, footer: str) str in region {
+  return strings.format("{}'{}'{}'footerText':'{}'}}", V1rStyleHead, page_size, V1rStyleTail, footer)
 }
 
 fn test_v1_reports_become_studio_documents() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    hub_node := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Hub" }) catch { break Node{} }
+    hub := hub_node.id
+
+    // A row of "tasks": array-index keys list first, in number order; internal
+    // keys are left out.
+    alpha := v1r_page(eng, ws.id, hub, "Alpha", "")
+    v1r_prop(eng, ws.id, alpha, "_collection", "tasks")
+    v1r_prop(eng, ws.id, alpha, "status", "done")
+    v1r_prop(eng, ws.id, alpha, "owner", "Ana")
+    v1r_prop(eng, ws.id, alpha, "10", "x")
+    v1r_prop(eng, ws.id, alpha, "9", "y")
+    v1r_prop(eng, ws.id, alpha, "icon", "*")
+    v1r_prop(eng, ws.id, alpha, "_rank", "1")
+    // A row of another collection.
+    beta := v1r_page(eng, ws.id, hub, "Beta", "text")
+    v1r_prop(eng, ws.id, beta, "_collection", "notes")
+    v1r_prop(eng, ws.id, beta, "status", "open")
+    v1r_prop(eng, ws.id, beta, "priority", "high")
+    // A child that is a collection itself shows its own rows, not in the hub's.
+    nested := v1r_page(eng, ws.id, hub, "Nested", "collection")
+    v1r_prop(eng, ws.id, nested, "hidden", "1")
+    // A plain child page, and a grandchild that is not the hub's.
+    plain := v1r_page(eng, ws.id, hub, "Plain", "")
+    v1r_prop(eng, ws.id, plain, "extra", "e")
+    deep := v1r_page(eng, ws.id, alpha, "Deep", "")
+    v1r_prop(eng, ws.id, deep, "deep", "d")
+
+    tagged := v1r_report(eng, ws.id, hub, "Old", "{'name':'Tasks','kind':'csv','layout':'table','sourceCollectionTag':' tasks ','filterField':'status','filterEquals':' DONE ','headerText':'  Hello  ','footerText':'','pageSize':'a4','includeProps':''}")
+    untagged := v1r_report(eng, ws.id, hub, "Everything", "{'kind':'markdown','filterField':'status','includeBody':false,'footerText':' Mine '}")
+    chosen := v1r_report(eng, ws.id, hub, "Old", "{'name':'Chosen','kind':'pdf','layout':'weird','includeProps':' owner , ,status','pageSize':'legal'}")
+    cards := v1r_report(eng, ws.id, hub, "Old", "{'name':'Cards','kind':'html','layout':'cards','sourceCollectionTag':'notes'}")
+    document := v1r_report(eng, ws.id, hub, "", "{'kind':'json','layout':'document','includeProps':'owner','includeBody':false,'filterEquals':'x'}")
+    v2_doc := "{'name':'New','kind':'pdf','docSpec':{'version':2,'params':[],'sources':[],'blocks':[]},'layout':'cards'}"
+    studio := v1r_report(eng, ws.id, hub, "New", v2_doc)
+    hook := v1r_report(eng, ws.id, hub, "Ping", "{'name':'Ping','kind':'slack','layout':'table'}")
+    studio_cfg := v1r_config(eng, ws.id, studio)
+    hook_cfg := v1r_config(eng, ws.id, hook)
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_reports')") catch 0
+
+    upgrade_v1_reports(eng) catch { testing.expect(false, "the sweep failed") }
+
+    cols := strings.format("{}{}{}{}{}", V1rTitleColumn, v1r_column(0, "9"), v1r_column(1, "10"), v1r_column(2, "owner"), v1r_column(3, "status"))
+    want := strings.format("{{'name':'Tasks','kind':'csv','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items','collectionTag':'tasks','filterField':'status','filterValue':'DONE'}}],{},'blocks':[{},{{'id':'b_intro','kind':'text','markdown':'Hello'}},{{'id':'b_table','kind':'table','sourceId':'src_items','striped':true,'columns':[{}],'emptyText':'No entries matched this report.'}},{}]}}}}", v1r_style("a4", "Generated from {{page}} · {{today}}"), V1rHeader, cols, V1rNotes)
+    v1r_expect(eng, ws.id, tagged, want, "a tagged table lists its rows' props and keeps the equals filter")
+
+    cols = strings.format("{}{}{}{}{}{}{}", V1rTitleColumn, v1r_column(0, "9"), v1r_column(1, "10"), v1r_column(2, "owner"), v1r_column(3, "status"), v1r_column(4, "priority"), v1r_column(5, "extra"))
+    want = strings.format("{{'name':'Everything','kind':'markdown','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items','filterScript':'filled(prop(\\'status\\'))'}}],{},'blocks':[{},{{'id':'b_table','kind':'table','sourceId':'src_items','striped':true,'columns':[{}],'emptyText':'No entries matched this report.'}}]}}}}", v1r_style("letter", "Mine"), V1rHeader, cols)
+    v1r_expect(eng, ws.id, untagged, want, "an untagged table lists every listed child's props, its name from the title, and is-set filter")
+
+    cols = strings.format("{}{}{}", V1rTitleColumn, v1r_column(0, "owner"), v1r_column(1, "status"))
+    want = strings.format("{{'name':'Chosen','kind':'pdf','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items'}}],{},'blocks':[{},{{'id':'b_table','kind':'table','sourceId':'src_items','striped':true,'columns':[{}],'emptyText':'No entries matched this report.'}},{}]}}}}", v1r_style("letter", "Generated from {{page}} · {{today}}"), V1rHeader, cols, V1rNotes)
+    v1r_expect(eng, ws.id, chosen, want, "a table with chosen props lists only those")
+
+    want = strings.format("{{'name':'Cards','kind':'html','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items','collectionTag':'notes'}}],{},'blocks':[{},{{'id':'b_items','kind':'items','sourceId':'src_items','fields':'*','showBody':true,'layout':'cards','emptyText':'No entries matched this report.'}}]}}}}", v1r_style("letter", "Generated from {{page}} · {{today}}"), V1rHeader)
+    v1r_expect(eng, ws.id, cards, want, "cards show every prop and the bodies")
+
+    want = strings.format("{{'name':'Untitled report','kind':'json','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items'}}],{},'blocks':[{},{{'id':'b_items','kind':'items','sourceId':'src_items','fields':'owner','showBody':false,'layout':'sections','emptyText':'No entries matched this report.'}}]}}}}", v1r_style("letter", "Generated from {{page}} · {{today}}"), V1rHeader)
+    v1r_expect(eng, ws.id, document, want, "a document lists its chosen props in sections")
+
+    testing.expect(v1r_config(eng, ws.id, studio) == studio_cfg, "a report with a Studio document is left alone")
+    testing.expect(v1r_config(eng, ws.id, hook) == hook_cfg, "a report of no document kind is left alone")
+    pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'") catch []
+    testing.expect(pending.len == 0, "the sweep is done")
+
+    // The sweep runs once: a v1 report made later stays, and asking again
+    // changes nothing already converted.
+    converted := v1r_config(eng, ws.id, tagged)
+    late_doc := "{'name':'Late','kind':'pdf'}"
+    late := v1r_report(eng, ws.id, hub, "Late", late_doc)
+    late_cfg := v1r_config(eng, ws.id, late)
+    upgrade_v1_reports(eng) catch { testing.expect(false, "the second sweep failed") }
+    testing.expect(v1r_config(eng, ws.id, late) == late_cfg, "the sweep runs once")
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_reports')") catch 0
+    upgrade_v1_reports(eng) catch { testing.expect(false, "the third sweep failed") }
+    testing.expect(v1r_config(eng, ws.id, tagged) == converted, "a converted report converts no further")
   }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  hub_node := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Hub" }) catch { break Node{} }
-  hub := hub_node.id
-
-  // A row of "tasks": array-index keys list first, in number order; internal
-  // keys are left out.
-  alpha := v1r_page(arena, eng, ws.id, hub, "Alpha", "")
-  v1r_prop(arena, eng, ws.id, alpha, "_collection", "tasks")
-  v1r_prop(arena, eng, ws.id, alpha, "status", "done")
-  v1r_prop(arena, eng, ws.id, alpha, "owner", "Ana")
-  v1r_prop(arena, eng, ws.id, alpha, "10", "x")
-  v1r_prop(arena, eng, ws.id, alpha, "9", "y")
-  v1r_prop(arena, eng, ws.id, alpha, "icon", "*")
-  v1r_prop(arena, eng, ws.id, alpha, "_rank", "1")
-  // A row of another collection.
-  beta := v1r_page(arena, eng, ws.id, hub, "Beta", "text")
-  v1r_prop(arena, eng, ws.id, beta, "_collection", "notes")
-  v1r_prop(arena, eng, ws.id, beta, "status", "open")
-  v1r_prop(arena, eng, ws.id, beta, "priority", "high")
-  // A child that is a collection itself shows its own rows, not in the hub's.
-  nested := v1r_page(arena, eng, ws.id, hub, "Nested", "collection")
-  v1r_prop(arena, eng, ws.id, nested, "hidden", "1")
-  // A plain child page, and a grandchild that is not the hub's.
-  plain := v1r_page(arena, eng, ws.id, hub, "Plain", "")
-  v1r_prop(arena, eng, ws.id, plain, "extra", "e")
-  deep := v1r_page(arena, eng, ws.id, alpha, "Deep", "")
-  v1r_prop(arena, eng, ws.id, deep, "deep", "d")
-
-  tagged := v1r_report(arena, eng, ws.id, hub, "Old", "{'name':'Tasks','kind':'csv','layout':'table','sourceCollectionTag':' tasks ','filterField':'status','filterEquals':' DONE ','headerText':'  Hello  ','footerText':'','pageSize':'a4','includeProps':''}")
-  untagged := v1r_report(arena, eng, ws.id, hub, "Everything", "{'kind':'markdown','filterField':'status','includeBody':false,'footerText':' Mine '}")
-  chosen := v1r_report(arena, eng, ws.id, hub, "Old", "{'name':'Chosen','kind':'pdf','layout':'weird','includeProps':' owner , ,status','pageSize':'legal'}")
-  cards := v1r_report(arena, eng, ws.id, hub, "Old", "{'name':'Cards','kind':'html','layout':'cards','sourceCollectionTag':'notes'}")
-  document := v1r_report(arena, eng, ws.id, hub, "", "{'kind':'json','layout':'document','includeProps':'owner','includeBody':false,'filterEquals':'x'}")
-  v2_doc := "{'name':'New','kind':'pdf','docSpec':{'version':2,'params':[],'sources':[],'blocks':[]},'layout':'cards'}"
-  studio := v1r_report(arena, eng, ws.id, hub, "New", v2_doc)
-  hook := v1r_report(arena, eng, ws.id, hub, "Ping", "{'name':'Ping','kind':'slack','layout':'table'}")
-  studio_cfg := v1r_config(arena, eng, ws.id, studio)
-  hook_cfg := v1r_config(arena, eng, ws.id, hook)
-  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_reports')") catch 0
-
-  upgrade_v1_reports(arena, eng) catch { testing.expect(false, "the sweep failed") }
-
-  cols := strings.format(arena, "{}{}{}{}{}", V1rTitleColumn, v1r_column(arena, 0, "9"), v1r_column(arena, 1, "10"), v1r_column(arena, 2, "owner"), v1r_column(arena, 3, "status"))
-  want := strings.format(arena, "{{'name':'Tasks','kind':'csv','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items','collectionTag':'tasks','filterField':'status','filterValue':'DONE'}}],{},'blocks':[{},{{'id':'b_intro','kind':'text','markdown':'Hello'}},{{'id':'b_table','kind':'table','sourceId':'src_items','striped':true,'columns':[{}],'emptyText':'No entries matched this report.'}},{}]}}}}", v1r_style(arena, "a4", "Generated from {{page}} · {{today}}"), V1rHeader, cols, V1rNotes)
-  v1r_expect(arena, eng, ws.id, tagged, want, "a tagged table lists its rows' props and keeps the equals filter")
-
-  cols = strings.format(arena, "{}{}{}{}{}{}{}", V1rTitleColumn, v1r_column(arena, 0, "9"), v1r_column(arena, 1, "10"), v1r_column(arena, 2, "owner"), v1r_column(arena, 3, "status"), v1r_column(arena, 4, "priority"), v1r_column(arena, 5, "extra"))
-  want = strings.format(arena, "{{'name':'Everything','kind':'markdown','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items','filterScript':'filled(prop(\\'status\\'))'}}],{},'blocks':[{},{{'id':'b_table','kind':'table','sourceId':'src_items','striped':true,'columns':[{}],'emptyText':'No entries matched this report.'}}]}}}}", v1r_style(arena, "letter", "Mine"), V1rHeader, cols)
-  v1r_expect(arena, eng, ws.id, untagged, want, "an untagged table lists every listed child's props, its name from the title, and is-set filter")
-
-  cols = strings.format(arena, "{}{}{}", V1rTitleColumn, v1r_column(arena, 0, "owner"), v1r_column(arena, 1, "status"))
-  want = strings.format(arena, "{{'name':'Chosen','kind':'pdf','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items'}}],{},'blocks':[{},{{'id':'b_table','kind':'table','sourceId':'src_items','striped':true,'columns':[{}],'emptyText':'No entries matched this report.'}},{}]}}}}", v1r_style(arena, "letter", "Generated from {{page}} · {{today}}"), V1rHeader, cols, V1rNotes)
-  v1r_expect(arena, eng, ws.id, chosen, want, "a table with chosen props lists only those")
-
-  want = strings.format(arena, "{{'name':'Cards','kind':'html','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items','collectionTag':'notes'}}],{},'blocks':[{},{{'id':'b_items','kind':'items','sourceId':'src_items','fields':'*','showBody':true,'layout':'cards','emptyText':'No entries matched this report.'}}]}}}}", v1r_style(arena, "letter", "Generated from {{page}} · {{today}}"), V1rHeader)
-  v1r_expect(arena, eng, ws.id, cards, want, "cards show every prop and the bodies")
-
-  want = strings.format(arena, "{{'name':'Untitled report','kind':'json','docSpec':{{'version':2,'params':[],'sources':[{{'id':'src_items','name':'items'}}],{},'blocks':[{},{{'id':'b_items','kind':'items','sourceId':'src_items','fields':'owner','showBody':false,'layout':'sections','emptyText':'No entries matched this report.'}}]}}}}", v1r_style(arena, "letter", "Generated from {{page}} · {{today}}"), V1rHeader)
-  v1r_expect(arena, eng, ws.id, document, want, "a document lists its chosen props in sections")
-
-  testing.expect(v1r_config(arena, eng, ws.id, studio) == studio_cfg, "a report with a Studio document is left alone")
-  testing.expect(v1r_config(arena, eng, ws.id, hook) == hook_cfg, "a report of no document kind is left alone")
-  pending := orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'") catch []
-  testing.expect(pending.len == 0, "the sweep is done")
-
-  // The sweep runs once: a v1 report made later stays, and asking again
-  // changes nothing already converted.
-  converted := v1r_config(arena, eng, ws.id, tagged)
-  late_doc := "{'name':'Late','kind':'pdf'}"
-  late := v1r_report(arena, eng, ws.id, hub, "Late", late_doc)
-  late_cfg := v1r_config(arena, eng, ws.id, late)
-  upgrade_v1_reports(arena, eng) catch { testing.expect(false, "the second sweep failed") }
-  testing.expect(v1r_config(arena, eng, ws.id, late) == late_cfg, "the sweep runs once")
-  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_reports')") catch 0
-  upgrade_v1_reports(arena, eng) catch { testing.expect(false, "the third sweep failed") }
-  testing.expect(v1r_config(arena, eng, ws.id, tagged) == converted, "a converted report converts no further")
 }
 
 fn test_a_new_vault_runs_the_v1_report_sweep_at_open() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'") catch []
+    testing.expect(pending.len == 0, "migration 10 asks for the sweep and opening runs it")
   }
-  defer close_engine(eng)
-  pending := orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'") catch []
-  testing.expect(pending.len == 0, "migration 10 asks for the sweep and opening runs it")
 }

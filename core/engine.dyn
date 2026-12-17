@@ -5,14 +5,11 @@
 use "core/bytes"
 use "core/io"
 use "core/slice"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use "std/time"
 use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
-use sq "vendor/sqlite"
 
 pub struct Engine {
   db: orm.Db,
@@ -69,24 +66,24 @@ struct NameRow {
   name: str,
 }
 
-fn now_iso(arena: *mem.Arena) str {
+fn now_iso() str in region {
   dt := time.date_time(time.realtime_now(), 0)
-  return #cast(str, time.format_iso8601(arena, &dt))
+  return #cast(str, time.format_iso8601(&dt))
 }
 
-pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
-  db := try sqlitedb.open(arena, path)
-  run_migrations(arena, &db) catch err {
+pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
+  db := try sqlitedb.open(path)
+  run_migrations(&db) catch err {
     orm.close(&db)
     fail err
   }
-  eng := mem.push<Engine>(arena)
-  eng.* = Engine{ db: db, device: load_device(arena, &db), dirty_events: true }
+  eng := #alloc(Engine)
+  eng.* = Engine{ db: db, device: load_device(&db), dirty_events: true }
   bdir: str = "/tmp/trackr_memory_blobs"
   bkdir: str = ""
   if path.len > 0 && path != ":memory:" {
-    bdir = strings.format(arena, "{}.blobs", path)
-    bkdir = strings.format(arena, "{}.backups", path)
+    bdir = strings.format("{}.blobs", path)
+    bkdir = strings.format("{}.backups", path)
   }
   eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
   eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
@@ -98,19 +95,19 @@ pub fn open_sqlite(arena: *mem.Arena, path: str) *Engine!io.IoErr {
   // template pages, version-1 automations version 2, and input, integration
   // and webhook output blocks automations; then the document reports left
   // are made Studio documents, last.
-  try fold_block_templates(arena, eng)
-  try rename_builtin_columns(arena, eng)
-  try run_shape_sweeps(arena, eng)
-  try split_columns_blocks(arena, eng)
-  try fold_row_presets(arena, eng)
-  try upgrade_v1_automations(arena, eng)
-  try upgrade_legacy_blocks(arena, eng)
-  try upgrade_v1_reports(arena, eng)
+  try fold_block_templates(eng)
+  try rename_builtin_columns(eng)
+  try run_shape_sweeps(eng)
+  try split_columns_blocks(eng)
+  try fold_row_presets(eng)
+  try upgrade_v1_automations(eng)
+  try upgrade_legacy_blocks(eng)
+  try upgrade_v1_reports(eng)
   return eng
 }
 
-pub fn open_memory(arena: *mem.Arena) *Engine!io.IoErr {
-  return try open_sqlite(arena, ":memory:")
+pub fn open_memory() *Engine!io.IoErr in region {
+  return try open_sqlite(":memory:")
 }
 
 pub fn close_engine(eng: *Engine) {
@@ -118,33 +115,30 @@ pub fn close_engine(eng: *Engine) {
 }
 
 // Releases idle SQLite page-cache buffers back to the OS and updates query planner stats.
-pub fn shrink_memory(arena: *mem.Arena, eng: *const Engine) {
+pub fn shrink_memory(eng: *const Engine) in region {
   if eng.db.dialect != .Sqlite { return }
-  _ = orm.exec_sql(arena, &eng.db, "PRAGMA optimize") catch 0
-  _ = orm.exec_sql(arena, &eng.db, "PRAGMA shrink_memory") catch 0
+  _ = orm.exec_sql(&eng.db, "PRAGMA optimize") catch 0
+  _ = orm.exec_sql(&eng.db, "PRAGMA shrink_memory") catch 0
 }
 
 // --- Workspaces ---
 
-pub fn ensure_workspace(arena: *mem.Arena, eng: *Engine, slug: str, name: str) Workspace!io.IoErr {
+pub fn ensure_workspace(eng: *Engine, slug: str, name: str) Workspace!io.IoErr in region {
   existing := orm.one_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE slug = {}",
     slug,
   ) catch {
-    now := now_iso(arena)
+    now := now_iso()
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO workspaces (id, slug, name, settings_dcf, created_at) VALUES ({}, {}, {}, '', {})",
-      try next_id(arena, eng, "workspaces"),
+      try next_id(eng, "workspaces"),
       slug,
       name,
       now,
     )
     return try orm.one_sql<Workspace>(
-      arena,
       &eng.db,
       "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE slug = {}",
       slug,
@@ -153,16 +147,15 @@ pub fn ensure_workspace(arena: *mem.Arena, eng: *Engine, slug: str, name: str) W
   return existing
 }
 
-pub fn list_workspaces(arena: *mem.Arena, eng: *const Engine) []Workspace!io.IoErr {
+pub fn list_workspaces(eng: *const Engine) []Workspace!io.IoErr in region {
   return try orm.query_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces ORDER BY id ASC",
   )
 }
 
-fn slugify_workspace(arena: *mem.Arena, raw: str) str {
-  buf := mem.push_bytes(arena, raw.len + 16)
+fn slugify_workspace(raw: str) str in region {
+  buf := #alloc([]u8, raw.len + 16)
   n: usize = 0
   last_dash := true
   for i in 0..raw.len {
@@ -190,7 +183,7 @@ fn slugify_workspace(arena: *mem.Arena, raw: str) str {
   return #cast(str, buf[0..n])
 }
 
-pub fn create_workspace(arena: *mem.Arena, eng: *Engine, name_in: str, slug_in: str) Workspace!io.IoErr {
+pub fn create_workspace(eng: *Engine, name_in: str, slug_in: str) Workspace!io.IoErr in region {
   clear_last_error(eng)
   name := strings.trim(name_in)
   if name.len == 0 {
@@ -201,51 +194,47 @@ pub fn create_workspace(arena: *mem.Arena, eng: *Engine, name_in: str, slug_in: 
   if slug_src.len == 0 {
     slug_src = name
   }
-  base_slug := slugify_workspace(arena, slug_src)
+  base_slug := slugify_workspace(slug_src)
   slug := base_slug
   suffix: i64 = 2
   for true {
     _ = orm.one_sql<Workspace>(
-      arena,
       &eng.db,
       "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE slug = {}",
       slug,
     ) catch {
       break
     }
-    slug = strings.format(arena, "{}-{}", base_slug, suffix)
+    slug = strings.format("{}-{}", base_slug, suffix)
     suffix += 1
   }
 
-  now := now_iso(arena)
+  now := now_iso()
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO workspaces (id, slug, name, settings_dcf, created_at) VALUES ({}, {}, {}, '', {})",
-    try next_id(arena, eng, "workspaces"),
+    try next_id(eng, "workspaces"),
     slug,
     name,
     now,
   )
   ws := try orm.one_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE slug = {}",
     slug,
   )
   // Seed a blank Home page so the new workspace is immediately ready
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, 'page', 'Home', '', 'text', {})",
-    try next_id(arena, eng, "nodes"),
+    try next_id(eng, "nodes"),
     ws.id,
     now,
   )
   return ws
 }
 
-pub fn rename_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name_in: str) Workspace!io.IoErr {
+pub fn rename_workspace(eng: *Engine, workspace_id: i64, name_in: str) Workspace!io.IoErr in region {
   clear_last_error(eng)
   name := strings.trim(name_in)
   if name.len == 0 {
@@ -253,7 +242,6 @@ pub fn rename_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name
     fail .InvalidInput
   }
   _ = orm.one_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE id = {}",
     workspace_id,
@@ -262,14 +250,12 @@ pub fn rename_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name
     fail .NotFound
   }
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "UPDATE workspaces SET name = {} WHERE id = {}",
     name,
     workspace_id,
   )
   return try orm.one_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE id = {}",
     workspace_id,
@@ -277,14 +263,12 @@ pub fn rename_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name
 }
 
 pub fn update_workspace_settings(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   settings_dcf: str,
-) Workspace!io.IoErr {
+) Workspace!io.IoErr in region {
   clear_last_error(eng)
   _ = orm.one_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE id = {}",
     workspace_id,
@@ -293,23 +277,21 @@ pub fn update_workspace_settings(
     fail .NotFound
   }
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "UPDATE workspaces SET settings_dcf = {} WHERE id = {}",
     settings_dcf,
     workspace_id,
   )
   return try orm.one_sql<Workspace>(
-    arena,
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE id = {}",
     workspace_id,
   )
 }
 
-pub fn delete_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64) !io.IoErr {
+pub fn delete_workspace(eng: *Engine, workspace_id: i64) !io.IoErr in region {
   clear_last_error(eng)
-  all := try list_workspaces(arena, eng)
+  all := try list_workspaces(eng)
   found := false
   for w in all {
     if w.id == workspace_id {
@@ -325,40 +307,37 @@ pub fn delete_workspace(arena: *mem.Arena, eng: *Engine, workspace_id: i64) !io.
     set_last_error(eng, "cannot delete the only workspace on this server")
     fail .InvalidInput
   }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM events_log WHERE workspace_id = {}", workspace_id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE workspace_id = {}", workspace_id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_props WHERE workspace_id = {}", workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM events_log WHERE workspace_id = {}", workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE workspace_id = {}", workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_props WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "DELETE FROM node_models WHERE node_id IN (SELECT id FROM nodes WHERE workspace_id = {})",
     workspace_id,
   )
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM nodes WHERE workspace_id = {}", workspace_id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM models WHERE workspace_id = {}", workspace_id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM workspaces WHERE id = {}", workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM nodes WHERE workspace_id = {}", workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE workspace_id = {}", workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM workspaces WHERE id = {}", workspace_id)
 }
 
 // --- Events ---
 
 fn emit_event(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   event_type: str,
   node_id: orm.Null<i64>,
   actor: str,
   payload_json: str,
-) !io.IoErr {
+) !io.IoErr in region {
   who := actor
   if who.len == 0 { who = "local" }
   payload := payload_json
   if payload.len == 0 { payload = "{}" }
   eng.dirty_events = true
-  now := now_iso(arena)
+  now := now_iso()
   if node_id.valid {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, {}, {}, {}, {})",
       workspace_id,
@@ -370,7 +349,6 @@ fn emit_event(
     )
   } else {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
       workspace_id,
@@ -382,11 +360,10 @@ fn emit_event(
   }
 }
 
-pub fn list_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, since_seq: i64, limit: i64) []EventRecord!io.IoErr {
+pub fn list_events(eng: *const Engine, workspace_id: i64, since_seq: i64, limit: i64) []EventRecord!io.IoErr in region {
   cap := limit
   if cap <= 0 { cap = 100 }
   return try orm.query_sql<EventRecord>(
-    arena,
     &eng.db,
     "SELECT seq, workspace_id, event_type, node_id, actor, payload_json, created_at FROM events_log WHERE workspace_id = {} AND seq > {} ORDER BY seq ASC LIMIT {}",
     workspace_id,
@@ -395,11 +372,10 @@ pub fn list_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, sin
   )
 }
 
-pub fn list_recent_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, limit: i64) []EventRecord!io.IoErr {
+pub fn list_recent_events(eng: *const Engine, workspace_id: i64, limit: i64) []EventRecord!io.IoErr in region {
   cap := limit
   if cap <= 0 { cap = 100 }
   return try orm.query_sql<EventRecord>(
-    arena,
     &eng.db,
     "SELECT seq, workspace_id, event_type, node_id, actor, payload_json, created_at FROM events_log WHERE workspace_id = {} ORDER BY seq DESC LIMIT {}",
     workspace_id,
@@ -407,9 +383,8 @@ pub fn list_recent_events(arena: *mem.Arena, eng: *const Engine, workspace_id: i
   )
 }
 
-pub fn latest_event_seq(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) i64!io.IoErr {
+pub fn latest_event_seq(eng: *const Engine, workspace_id: i64) i64!io.IoErr in region {
   rows := try orm.query_sql<IdRow>(
-    arena,
     &eng.db,
     "SELECT COALESCE(MAX(seq), 0) AS id FROM events_log WHERE workspace_id = {}",
     workspace_id,
@@ -428,27 +403,26 @@ pub fn normalize_view(view: str) str {
   return ""
 }
 
-pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoErr {
+pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   clear_last_error(eng)
   if strings.trim(in.title).len == 0 {
     set_last_error(eng, "title is required")
     fail .InvalidInput
   }
-  now := now_iso(arena)
-  validated := try validate_props_for_scope(arena, eng, in.workspace_id, in.parent_id, in.models, in.props)
+  now := now_iso()
+  validated := try validate_props_for_scope(eng, in.workspace_id, in.parent_id, in.models, in.props)
 
   view_mode := normalize_view(in.view_mode)
   kind_text := PageKind
 
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
 
   if in.parent_id.valid {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-      try next_id(arena, eng, "nodes"),
+      try next_id(eng, "nodes"),
       in.workspace_id,
       in.parent_id.value,
       kind_text,
@@ -459,10 +433,9 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoEr
     )
   } else {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
-      try next_id(arena, eng, "nodes"),
+      try next_id(eng, "nodes"),
       in.workspace_id,
       kind_text,
       in.title,
@@ -472,13 +445,12 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoEr
     )
   }
 
-  id_row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
+  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
   node_id := id_row.id
 
   for model_name in in.models {
-    m := try resolve_model_for_scope(arena, eng, in.workspace_id, in.parent_id, model_name)
+    m := try resolve_model_for_scope(eng, in.workspace_id, in.parent_id, model_name)
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
       node_id,
@@ -487,27 +459,26 @@ pub fn create_node(arena: *mem.Arena, eng: *Engine, in: CreateNode) Node!io.IoEr
   }
 
   for p in validated {
-    try upsert_prop_in_tx(arena, eng, in.workspace_id, node_id, p)
+    try upsert_prop_in_tx(eng, in.workspace_id, node_id, p)
   }
 
-  try emit_event(arena, eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
-  try orm.commit(arena, &tx)
+  try emit_event(eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
+  try orm.commit(&tx)
 
-  return try get_node(arena, eng, in.workspace_id, node_id)
+  return try get_node(eng, in.workspace_id, node_id)
 }
 
 // Whether a page is a saved template (_page_template = "true"; a row
 // template also names its collection in _template_collection).
-pub fn is_template_page(arena: *mem.Arena, eng: *const Engine, node_id: i64) bool {
-  return current_prop_text(arena, eng, node_id, "_page_template") == "true"
+pub fn is_template_page(eng: *const Engine, node_id: i64) bool in region {
+  return current_prop_text(eng, node_id, "_page_template") == "true"
 }
 
 // SQL that holds when the row `n` has at least one child page.
 const HasChildrenSql: str = "EXISTS (SELECT 1 FROM nodes hc WHERE hc.parent_id = n.id)"
 
-pub fn get_node(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) Node!io.IoErr {
+pub fn get_node(eng: *const Engine, workspace_id: i64, id: i64) Node!io.IoErr in region {
   return try orm.one_sql<Node>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} AND id = {}",
     workspace_id,
@@ -515,9 +486,9 @@ pub fn get_node(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i6
   )
 }
 
-pub fn update_node(arena: *mem.Arena, eng: *Engine, in: UpdateNode) Node!io.IoErr {
+pub fn update_node(eng: *Engine, in: UpdateNode) Node!io.IoErr in region {
   clear_last_error(eng)
-  existing := try get_node(arena, eng, in.workspace_id, in.id)
+  existing := try get_node(eng, in.workspace_id, in.id)
   title := existing.title
   if in.title.valid { title = in.title.value }
   body_md := existing.body_md
@@ -525,23 +496,23 @@ pub fn update_node(arena: *mem.Arena, eng: *Engine, in: UpdateNode) Node!io.IoEr
   view_mode := existing.view_mode
   if in.view_mode.valid { view_mode = normalize_view(in.view_mode.value) }
 
-  next_parent := try next_parent_for(arena, eng, in, existing)
-  now := now_iso(arena)
+  next_parent := try next_parent_for(eng, in, existing)
+  now := now_iso()
 
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
 
-  try write_node_row(arena, eng, in, next_parent, title, body_md, view_mode, now)
-  try emit_event(arena, eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
-  try orm.commit(arena, &tx)
+  try write_node_row(eng, in, next_parent, title, body_md, view_mode, now)
+  try emit_event(eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
+  try orm.commit(&tx)
 
-  node := try get_node(arena, eng, in.workspace_id, in.id)
-  if in.view_mode.valid { try give_collection_table(arena, eng, in.workspace_id, node, in.actor) }
+  node := try get_node(eng, in.workspace_id, in.id)
+  if in.view_mode.valid { try give_collection_table(eng, in.workspace_id, node, in.actor) }
   return node
 }
 
 // The parent a node ends up under after `in`, checking that a move is legal.
-fn next_parent_for(arena: *mem.Arena, eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!io.IoErr {
+fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!io.IoErr in region {
   if !in.set_parent { return existing.parent_id }
   if !in.parent_id.valid { return orm.none<i64>() }
   pid := in.parent_id.value
@@ -552,7 +523,7 @@ fn next_parent_for(arena: *mem.Arena, eng: *Engine, in: UpdateNode, existing: No
   cur_id := pid
   hops: i64 = 0
   for hops < 128 {
-    anc := get_node(arena, eng, in.workspace_id, cur_id) catch {
+    anc := get_node(eng, in.workspace_id, cur_id) catch {
       set_last_error(eng, "target parent not found")
       fail .InvalidInput
     }
@@ -568,7 +539,6 @@ fn next_parent_for(arena: *mem.Arena, eng: *Engine, in: UpdateNode, existing: No
 }
 
 fn write_node_row(
-  arena: *mem.Arena,
   eng: *Engine,
   in: UpdateNode,
   next_parent: orm.Null<i64>,
@@ -576,10 +546,9 @@ fn write_node_row(
   body_md: str,
   view_mode: str,
   now: str,
-) !io.IoErr {
+) !io.IoErr in region {
   if next_parent.valid {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "UPDATE nodes SET parent_id = {}, title = {}, body_md = {}, view_mode = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
       next_parent.value,
@@ -592,7 +561,6 @@ fn write_node_row(
     )
   } else {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "UPDATE nodes SET parent_id = NULL, title = {}, body_md = {}, view_mode = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
       title,
@@ -608,12 +576,12 @@ fn write_node_row(
 // Applies one PATCH (node fields, models, props set and props removed) in a
 // single transaction: it all lands or none of it does. Node fields that do
 // not change leave the row, its updated_at and node.updated alone.
-pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr {
+pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
   clear_last_error(eng)
   upd := in.update
   ws_id := upd.workspace_id
   node_id := upd.id
-  existing := try get_node(arena, eng, ws_id, node_id)
+  existing := try get_node(eng, ws_id, node_id)
 
   title := existing.title
   if upd.title.valid { title = upd.title.value }
@@ -621,22 +589,22 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   if upd.body_md.valid { body_md = upd.body_md.value }
   view_mode := existing.view_mode
   if upd.view_mode.valid { view_mode = normalize_view(upd.view_mode.value) }
-  next_parent := try next_parent_for(arena, eng, upd, existing)
+  next_parent := try next_parent_for(eng, upd, existing)
   same_parent := next_parent.valid == existing.parent_id.valid &&
     (!next_parent.valid || next_parent.value == existing.parent_id.value)
   node_changed := !same_parent || title != existing.title ||
     body_md != existing.body_md || view_mode != existing.view_mode
 
   scope := orm.some<i64>(node_id)
-  model_names: []const str = try list_node_models(arena, eng, node_id)
-  model_ids := array.make_in<i64>(arena)
+  model_names: []const str = try list_node_models(eng, node_id)
+  model_ids: [..]i64
   if in.set_models {
     for name in in.models {
-      m := resolve_model_for_scope(arena, eng, ws_id, scope, name) catch {
-        set_last_error(eng, strings.format(arena, "unknown model \"{}\"", name))
+      m := resolve_model_for_scope(eng, ws_id, scope, name) catch {
+        set_last_error(eng, strings.format("unknown model \"{}\"", name))
         fail .InvalidInput
       }
-      array.push(&model_ids, m.id)
+      #push(&model_ids, m.id)
     }
     model_names = in.models
   }
@@ -644,16 +612,16 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
   // Validate the props the node ends up with against its (new) models.
   writes := in.props
   if in.props.len > 0 && model_names.len > 0 {
-    existing_props := try list_props(arena, eng, node_id)
-    combined := array.make_borrowing<PropInput>(arena)
+    existing_props := try list_props(eng, node_id)
+    combined: [..]PropInput
     for ep in existing_props {
       if contains_key(in.delete_keys, ep.key) || prop_inputs_have(in.props, ep.key) { continue }
-      array.push(&combined, stored_prop_to_input(ep))
+      #push(&combined, stored_prop_to_input(ep))
     }
     for p in in.props {
-      array.push(&combined, p)
+      #push(&combined, p)
     }
-    writes = try validate_props_for_scope(arena, eng, ws_id, scope, model_names, combined.items)
+    writes = try validate_props_for_scope(eng, ws_id, scope, model_names, combined[..])
   }
   for p in in.props {
     if strings.trim(p.key).len == 0 {
@@ -662,38 +630,36 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
     }
   }
 
-  befores := mem.push_array<str>(arena, in.props.len)
+  befores := #alloc([]str, in.props.len)
   for i in 0..in.props.len {
-    befores[i] = current_prop_text(arena, eng, node_id, in.props[i].key)
+    befores[i] = current_prop_text(eng, node_id, in.props[i].key)
   }
-  deletes := array.make_in<str>(arena)
-  delete_befores := array.make_in<str>(arena)
+  deletes: [..]str
+  delete_befores: [..]str
   for k in in.delete_keys {
     if strings.trim(k).len == 0 { continue }
     row := orm.one_sql<PropTextRow>(
-      arena,
       &eng.db,
       "SELECT val_text FROM node_props WHERE node_id = {} AND key = {}",
       node_id,
       k,
     ) catch { continue }
-    array.push(&deletes, k)
-    array.push(&delete_befores, row.val_text)
+    #push(&deletes, k)
+    #push(&delete_befores, row.val_text)
   }
 
-  now := now_iso(arena)
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  now := now_iso()
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
 
   if node_changed {
-    try write_node_row(arena, eng, upd, next_parent, title, body_md, view_mode, now)
-    try emit_event(arena, eng, ws_id, "node.updated", scope, upd.actor, "{}")
+    try write_node_row(eng, upd, next_parent, title, body_md, view_mode, now)
+    try emit_event(eng, ws_id, "node.updated", scope, upd.actor, "{}")
   }
   if in.set_models {
-    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
-    for mid in model_ids.items {
+    _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
+    for mid in model_ids[..] {
       _ = try orm.exec_sql(
-        arena,
         &eng.db,
         "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
         node_id,
@@ -701,30 +667,29 @@ pub fn patch_node(arena: *mem.Arena, eng: *Engine, in: PatchNode) Node!io.IoErr 
       )
     }
   }
-  for i in 0..deletes.items.len {
-    k := deletes.items[i]
+  for i in 0..deletes.len {
+    k := deletes[i]
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "DELETE FROM node_props WHERE workspace_id = {} AND node_id = {} AND key = {}",
       ws_id,
       node_id,
       k,
     )
-    try emit_event(arena, eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(arena, k, delete_befores.items[i], ""))
+    try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, delete_befores[i], ""))
   }
   for wp in writes {
-    try upsert_prop_in_tx(arena, eng, ws_id, node_id, wp)
+    try upsert_prop_in_tx(eng, ws_id, node_id, wp)
   }
   for i in 0..in.props.len {
     k := in.props[i].key
-    after := current_prop_text(arena, eng, node_id, k)
-    try emit_event(arena, eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(arena, k, befores[i], after))
+    after := current_prop_text(eng, node_id, k)
+    try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, befores[i], after))
   }
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
 
-  node := try get_node(arena, eng, ws_id, node_id)
-  if upd.view_mode.valid { try give_collection_table(arena, eng, ws_id, node, upd.actor) }
+  node := try get_node(eng, ws_id, node_id)
+  if upd.view_mode.valid { try give_collection_table(eng, ws_id, node, upd.actor) }
   return node
 }
 
@@ -745,7 +710,7 @@ fn prop_inputs_have(props: []const PropInput, key: str) bool {
 
 // --- Properties (Model-typed + Ad-hoc Custom Fields) ---
 
-fn upsert_prop_in_tx(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput) !io.IoErr {
+fn upsert_prop_in_tx(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput) !io.IoErr in region {
   if strings.trim(p.key).len == 0 { fail .InvalidInput }
   t_str := prop_type_str(p.val_type)
   dcf_val := p.val_dcf
@@ -759,7 +724,6 @@ fn upsert_prop_in_tx(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id
   }
 
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf) VALUES ({}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(node_id, key) DO UPDATE SET val_type = excluded.val_type, val_text = excluded.val_text, val_num = excluded.val_num, val_bool = excluded.val_bool, val_dcf = excluded.val_dcf",
     node_id,
@@ -778,9 +742,8 @@ struct PropTextRow {
 }
 
 // The stored text of one property, or "" when the node does not have it.
-fn current_prop_text(arena: *mem.Arena, eng: *const Engine, node_id: i64, key: str) str {
+fn current_prop_text(eng: *const Engine, node_id: i64, key: str) str in region {
   row := orm.one_sql<PropTextRow>(
-    arena,
     &eng.db,
     "SELECT val_text FROM node_props WHERE node_id = {} AND key = {}",
     node_id,
@@ -791,8 +754,8 @@ fn current_prop_text(arena: *mem.Arena, eng: *const Engine, node_id: i64, key: s
 
 // prop.updated payload: which key changed and its text before and after.
 // Automations match prop_changed triggers on it.
-fn prop_event_payload(arena: *mem.Arena, key: str, from: str, to: str) str {
-  w := json.writer(mem.push_bytes(arena, key.len + from.len + to.len + 256))
+fn prop_event_payload(key: str, from: str, to: str) str in region {
+  w := json.writer(#alloc([]u8, key.len + from.len + to.len + 256))
   json.object_begin(&w)
   json.field(&w, "key", key)
   json.field(&w, "from", from)
@@ -801,63 +764,62 @@ fn prop_event_payload(arena: *mem.Arena, key: str, from: str, to: str) str {
   return json.finish(&w) catch "{}"
 }
 
-pub fn set_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, actor: str) !io.IoErr {
+pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, actor: str) !io.IoErr in region {
   clear_last_error(eng)
-  _ = try get_node(arena, eng, workspace_id, node_id)
-  before := current_prop_text(arena, eng, node_id, p.key)
+  _ = try get_node(eng, workspace_id, node_id)
+  before := current_prop_text(eng, node_id, p.key)
 
   // Merge with existing props and re-validate against attached Models if any.
-  mnames := try list_node_models(arena, eng, node_id)
+  mnames := try list_node_models(eng, node_id)
   if mnames.len > 0 {
-    existing := try list_props(arena, eng, node_id)
-    combined := array.make_borrowing<PropInput>(arena)
+    existing := try list_props(eng, node_id)
+    combined: [..]PropInput
     replaced := false
     for ep in existing {
       if ep.key == p.key {
-        array.push(&combined, p)
+        #push(&combined, p)
         replaced = true
       } else {
-        array.push(&combined, stored_prop_to_input(ep))
+        #push(&combined, stored_prop_to_input(ep))
       }
     }
-    if !replaced { array.push(&combined, p) }
-    validated := try validate_props_for_scope(arena, eng, workspace_id, orm.some<i64>(node_id), mnames, combined.items)
-    tx := try orm.begin(arena, &eng.db)
-    defer orm.rollback_if_open(arena, &tx)
+    if !replaced { #push(&combined, p) }
+    validated := try validate_props_for_scope(eng, workspace_id, orm.some<i64>(node_id), mnames, combined[..])
+    tx := try orm.begin(&eng.db)
+    defer orm.rollback_if_open(&tx)
     for vp in validated {
-      try upsert_prop_in_tx(arena, eng, workspace_id, node_id, vp)
+      try upsert_prop_in_tx(eng, workspace_id, node_id, vp)
     }
-    after := current_prop_text(arena, eng, node_id, p.key)
-    try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, p.key, before, after))
-    try orm.commit(arena, &tx)
+    after := current_prop_text(eng, node_id, p.key)
+    try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, after))
+    try orm.commit(&tx)
     return
   }
 
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
-  try upsert_prop_in_tx(arena, eng, workspace_id, node_id, p)
-  after := current_prop_text(arena, eng, node_id, p.key)
-  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, p.key, before, after))
-  try orm.commit(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  try upsert_prop_in_tx(eng, workspace_id, node_id, p)
+  after := current_prop_text(eng, node_id, p.key)
+  try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, after))
+  try orm.commit(&tx)
 }
 
-pub fn delete_prop(arena: *mem.Arena, eng: *Engine, workspace_id: i64, node_id: i64, key: str, actor: str) !io.IoErr {
+pub fn delete_prop(eng: *Engine, workspace_id: i64, node_id: i64, key: str, actor: str) !io.IoErr in region {
   clear_last_error(eng)
   if strings.trim(key).len == 0 { return }
-  _ = try get_node(arena, eng, workspace_id, node_id)
-  before := current_prop_text(arena, eng, node_id, key)
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  _ = try get_node(eng, workspace_id, node_id)
+  before := current_prop_text(eng, node_id, key)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "DELETE FROM node_props WHERE workspace_id = {} AND node_id = {} AND key = {}",
     workspace_id,
     node_id,
     key,
   )
-  try emit_event(arena, eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(arena, key, before, ""))
-  try orm.commit(arena, &tx)
+  try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(key, before, ""))
+  try orm.commit(&tx)
 }
 
 fn stored_prop_to_input(p: NodeProp) PropInput {
@@ -884,152 +846,56 @@ fn stored_prop_to_input(p: NodeProp) PropInput {
   }
 }
 
-pub fn list_props(arena: *mem.Arena, eng: *const Engine, node_id: i64) []NodeProp!io.IoErr {
+pub fn list_props(eng: *const Engine, node_id: i64) []NodeProp!io.IoErr in region {
   return try orm.query_sql<NodeProp>(
-    arena,
     &eng.db,
     "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id = {} ORDER BY key ASC",
     node_id,
   )
 }
 
-// --- Direct zero-reflection SQLite scanners for hot bulk read paths ---
-
-fn sq_col_i64(stmt: *sq.Statement, idx: usize) i64!io.IoErr {
-  col := try sq.column(stmt, idx)
-  case col.kind {
-    .Integer => { return col.integer }
-    .Float => { return #cast(i64, col.real) }
-    _ => { return 0 }
+fn sqlite_scan<T>(eng: *const Engine, sql_text: str, params: []const orm.Value) []T!io.IoErr in region {
+  rs := try orm.query_compiled(&eng.db, orm.Compiled{ sql: sql_text, params: params })
+  out := #alloc([]T, rs.rows.len)
+  for i in 0..rs.rows.len {
+    out[i] = try orm.scan_row<T>(rs.rows[i])
   }
+  return out
 }
 
-fn sq_col_null_i64(stmt: *sq.Statement, idx: usize) orm.Null<i64>!io.IoErr {
-  col := try sq.column(stmt, idx)
-  case col.kind {
-    .Null => { return orm.none<i64>() }
-    .Integer => { return orm.some<i64>(col.integer) }
-    .Float => { return orm.some<i64>(#cast(i64, col.real)) }
-    _ => { return orm.none<i64>() }
-  }
+fn sqlite_scan_nodes(eng: *const Engine, sql_text: str, params: []const orm.Value) []Node!io.IoErr in region {
+  return try sqlite_scan<Node>(eng, sql_text, params)
 }
 
-fn sq_col_null_f64(stmt: *sq.Statement, idx: usize) orm.Null<f64>!io.IoErr {
-  col := try sq.column(stmt, idx)
-  case col.kind {
-    .Null => { return orm.none<f64>() }
-    .Float => { return orm.some<f64>(col.real) }
-    .Integer => { return orm.some<f64>(#cast(f64, col.integer)) }
-    _ => { return orm.none<f64>() }
-  }
+fn sqlite_scan_props(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeProp!io.IoErr in region {
+  return try sqlite_scan<NodeProp>(eng, sql_text, params)
 }
 
-fn sqlite_scan_nodes(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []Node!io.IoErr {
-  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
-  if acq.empty { return [] }
-  defer sqlitedb.release_stmt(&eng.db, &acq)
-  try sqlitedb.bind_params(&acq.stmt, params)
-  out := array.make_borrowing<Node>(arena)
-  for {
-    st := try sq.step(&acq.stmt)
-    if st == .Done { break }
-    if st != .Row { fail .InvalidInput }
-    array.push(&out, Node{
-      id: try sq_col_i64(&acq.stmt, 0),
-      workspace_id: try sq_col_i64(&acq.stmt, 1),
-      parent_id: try sq_col_null_i64(&acq.stmt, 2),
-      kind: sq.text_str(arena, &acq.stmt, 3),
-      title: sq.text_str(arena, &acq.stmt, 4),
-      body_md: sq.text_str(arena, &acq.stmt, 5),
-      view_mode: sq.text_str(arena, &acq.stmt, 6),
-      updated_at: sq.text_str(arena, &acq.stmt, 7),
-    })
-  }
-  return out.items
+fn sqlite_scan_node_models(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeModelRow!io.IoErr in region {
+  return try sqlite_scan<NodeModelRow>(eng, sql_text, params)
 }
 
-fn sqlite_scan_props(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeProp!io.IoErr {
-  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
-  if acq.empty { return [] }
-  defer sqlitedb.release_stmt(&eng.db, &acq)
-  try sqlitedb.bind_params(&acq.stmt, params)
-  out := array.make_borrowing<NodeProp>(arena)
-  for {
-    st := try sq.step(&acq.stmt)
-    if st == .Done { break }
-    if st != .Row { fail .InvalidInput }
-    array.push(&out, NodeProp{
-      node_id: try sq_col_i64(&acq.stmt, 0),
-      workspace_id: try sq_col_i64(&acq.stmt, 1),
-      key: sq.text_str(arena, &acq.stmt, 2),
-      val_type: sq.text_str(arena, &acq.stmt, 3),
-      val_text: sq.text_str(arena, &acq.stmt, 4),
-      val_num: try sq_col_null_f64(&acq.stmt, 5),
-      val_bool: try sq_col_null_i64(&acq.stmt, 6),
-      val_dcf: sq.text_str(arena, &acq.stmt, 7),
-    })
-  }
-  return out.items
+fn sqlite_scan_blocks(eng: *const Engine, sql_text: str, params: []const orm.Value) []ContainerBlock!io.IoErr in region {
+  return try sqlite_scan<ContainerBlock>(eng, sql_text, params)
 }
 
-fn sqlite_scan_node_models(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeModelRow!io.IoErr {
-  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
-  if acq.empty { return [] }
-  defer sqlitedb.release_stmt(&eng.db, &acq)
-  try sqlitedb.bind_params(&acq.stmt, params)
-  out := array.make_borrowing<NodeModelRow>(arena)
-  for {
-    st := try sq.step(&acq.stmt)
-    if st == .Done { break }
-    if st != .Row { fail .InvalidInput }
-    array.push(&out, NodeModelRow{
-      node_id: try sq_col_i64(&acq.stmt, 0),
-      name: sq.text_str(arena, &acq.stmt, 1),
-    })
-  }
-  return out.items
-}
-
-fn sqlite_scan_blocks(arena: *mem.Arena, eng: *const Engine, sql_text: str, params: []const orm.Value) []ContainerBlock!io.IoErr {
-  acq := try sqlitedb.acquire_stmt(&eng.db, sql_text)
-  if acq.empty { return [] }
-  defer sqlitedb.release_stmt(&eng.db, &acq)
-  try sqlitedb.bind_params(&acq.stmt, params)
-  out := array.make_borrowing<ContainerBlock>(arena)
-  for {
-    st := try sq.step(&acq.stmt)
-    if st == .Done { break }
-    if st != .Row { fail .InvalidInput }
-    array.push(&out, ContainerBlock{
-      id: try sq_col_i64(&acq.stmt, 0),
-      workspace_id: try sq_col_i64(&acq.stmt, 1),
-      container_id: try sq_col_i64(&acq.stmt, 2),
-      kind: sq.text_str(arena, &acq.stmt, 3),
-      config_dcf: sq.text_str(arena, &acq.stmt, 4),
-    })
-  }
-  return out.items
-}
-
-pub fn list_automation_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr {
+pub fn list_automation_blocks(eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
     params: [1]orm.Value = [.Int(workspace_id)]
     return try sqlite_scan_blocks(
-      arena,
       eng,
       "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND kind = 'automation' AND trashed = '' ORDER BY id",
       params[..],
     )
   }
   return try orm.query_sql<ContainerBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'automation' AND trashed = '' ORDER BY id",
     workspace_id,
   )
 }
 
-fn append_node_id_list(b: *strings.Builder, nodes: []const Node) {
+fn append_node_id_list(b: *strings.Builder, nodes: []const Node) in region {
   for i in 0..nodes.len {
     if i > 0 { strings.push_byte(b, ',') }
     v := nodes[i].id
@@ -1056,126 +922,118 @@ fn append_node_id_list(b: *strings.Builder, nodes: []const Node) {
   }
 }
 
-pub fn list_workspace_props(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr {
+pub fn list_workspace_props(eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
     params: [1]orm.Value = [orm.val(workspace_id)]
     return try sqlite_scan_props(
-      arena,
       eng,
       "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE workspace_id = ? ORDER BY node_id ASC, key ASC",
       params[..],
     )
   }
   return try orm.query_sql<NodeProp>(
-    arena,
     &eng.db,
     "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE workspace_id = {} ORDER BY node_id ASC, key ASC",
     workspace_id,
   )
 }
 
-pub fn list_props_for_nodes(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeProp!io.IoErr {
+pub fn list_props_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeProp!io.IoErr in region {
   if nodes.len == 0 { return [] }
-  if nodes.len > 250 { return try list_workspace_props(arena, eng, workspace_id) }
-  b := strings.make_builder(arena, 128 + nodes.len * 8)
+  if nodes.len > 250 { return try list_workspace_props(eng, workspace_id) }
+  b := strings.make_builder(128 + nodes.len * 8)
   strings.push(&b, "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id IN (")
   append_node_id_list(&b, nodes)
   strings.push(&b, ") ORDER BY node_id ASC, key ASC")
   if eng.db.dialect == .Sqlite {
     empty_params: [0]orm.Value
-    return try sqlite_scan_props(arena, eng, strings.text(&b), empty_params[..])
+    return try sqlite_scan_props(eng, strings.text(&b), empty_params[..])
   }
-  return try orm.query_expr<NodeProp>(arena, &eng.db, orm.Expr{ sql: strings.text(&b) })
+  return try orm.query_expr<NodeProp>(&eng.db, orm.Expr{ sql: strings.text(&b) })
 }
 
-pub fn list_node_models(arena: *mem.Arena, eng: *const Engine, node_id: i64) []str!io.IoErr {
+pub fn list_node_models(eng: *const Engine, node_id: i64) []str!io.IoErr in region {
   rows := try orm.query_sql<NameRow>(
-    arena,
     &eng.db,
     "SELECT m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id WHERE nm.node_id = {} ORDER BY m.name ASC",
     node_id,
   )
-  out := mem.push_array<str>(arena, rows.len)
+  out := #alloc([]str, rows.len)
   for i in 0..rows.len {
     out[i] = rows[i].name
   }
   return out
 }
 
-pub fn list_workspace_node_models(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []NodeModelRow!io.IoErr {
+pub fn list_workspace_node_models(eng: *const Engine, workspace_id: i64) []NodeModelRow!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
     params: [1]orm.Value = [orm.val(workspace_id)]
     return try sqlite_scan_node_models(
-      arena,
       eng,
       "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id INNER JOIN nodes n ON n.id = nm.node_id WHERE n.workspace_id = ? ORDER BY nm.node_id ASC, m.name ASC",
       params[..],
     )
   }
   return try orm.query_sql<NodeModelRow>(
-    arena,
     &eng.db,
     "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id INNER JOIN nodes n ON n.id = nm.node_id WHERE n.workspace_id = {} ORDER BY nm.node_id ASC, m.name ASC",
     workspace_id,
   )
 }
 
-pub fn list_node_models_for_nodes(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeModelRow!io.IoErr {
+pub fn list_node_models_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeModelRow!io.IoErr in region {
   if nodes.len == 0 { return [] }
-  if nodes.len > 250 { return try list_workspace_node_models(arena, eng, workspace_id) }
-  b := strings.make_builder(arena, 160 + nodes.len * 8)
+  if nodes.len > 250 { return try list_workspace_node_models(eng, workspace_id) }
+  b := strings.make_builder(160 + nodes.len * 8)
   strings.push(&b, "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id WHERE nm.node_id IN (")
   append_node_id_list(&b, nodes)
   strings.push(&b, ") ORDER BY nm.node_id ASC, m.name ASC")
   if eng.db.dialect == .Sqlite {
     empty_params: [0]orm.Value
-    return try sqlite_scan_node_models(arena, eng, strings.text(&b), empty_params[..])
+    return try sqlite_scan_node_models(eng, strings.text(&b), empty_params[..])
   }
-  return try orm.query_expr<NodeModelRow>(arena, &eng.db, orm.Expr{ sql: strings.text(&b) })
+  return try orm.query_expr<NodeModelRow>(&eng.db, orm.Expr{ sql: strings.text(&b) })
 }
 
 // Deletes pages for good (only Trash does: trash.dyn purge_trash and
 // empty_trash), with the tiles showing them or a page under them.
 fn batch_delete_nodes(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   node_ids: []const i64,
   actor: str,
-) i64!io.IoErr {
+) i64!io.IoErr in region {
   if node_ids.len == 0 { return 0 }
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
-  try drop_tiles_before_delete(arena, eng, workspace_id, node_ids, actor)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  try drop_tiles_before_delete(eng, workspace_id, node_ids, actor)
 
   deleted: i64 = 0
   for nid in node_ids {
     if nid <= 0 { continue }
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "DELETE FROM container_blocks WHERE workspace_id = {} AND container_id = {}",
       workspace_id,
       nid,
     )
-    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_props WHERE node_id = {}", nid)
-    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_models WHERE node_id = {}", nid)
+    _ = try orm.exec_sql(&eng.db, "DELETE FROM node_props WHERE node_id = {}", nid)
+    _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", nid)
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "DELETE FROM nodes WHERE workspace_id = {} AND id = {}",
       workspace_id,
       nid,
     )
-    try emit_event(arena, eng, workspace_id, "node.deleted", orm.some<i64>(nid), actor, "{}")
+    try emit_event(eng, workspace_id, "node.deleted", orm.some<i64>(nid), actor, "{}")
     deleted += 1
   }
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
   return deleted
 }
 
-fn make_fts_query(arena: *mem.Arena, raw: str) str {
-  b := strings.make_builder(arena, raw.len + 16)
+fn make_fts_query(raw: str) str in region {
+  b := strings.make_builder(raw.len + 16)
   in_tok := false
   for i in 0..raw.len {
     c := raw[i]
@@ -1197,8 +1055,8 @@ fn make_fts_query(arena: *mem.Arena, raw: str) str {
 }
 
 // `%text%` for `LIKE ... ESCAPE '\'`, matching %, _ and \ in text literally.
-fn like_contains_pattern(arena: *mem.Arena, text: str) str {
-  b := strings.make_builder(arena, text.len + 8)
+fn like_contains_pattern(text: str) str in region {
+  b := strings.make_builder(text.len + 8)
   strings.push_byte(&b, '%')
   for i in 0..text.len {
     c := text[i]
@@ -1212,18 +1070,17 @@ fn like_contains_pattern(arena: *mem.Arena, text: str) str {
 }
 
 pub fn search_nodes(
-  arena: *mem.Arena,
   eng: *const Engine,
   workspace_id: i64,
   query_in: str,
   limit_in: i64,
-) []Node!io.IoErr {
+) []Node!io.IoErr in region {
   trimmed := strings.trim(query_in)
   if trimmed.len == 0 { return [] }
   limit := limit_in
   if limit <= 0 || limit > 200 { limit = 50 }
-  pattern := like_contains_pattern(arena, trimmed)
-  fts_q := make_fts_query(arena, trimmed)
+  pattern := like_contains_pattern(trimmed)
+  fts_q := make_fts_query(trimmed)
   if fts_q.len > 0 {
     if eng.db.dialect == .Sqlite {
       fts_params: [6]orm.Value = [
@@ -1235,7 +1092,6 @@ pub fn search_nodes(
         orm.val(limit),
       ]
       fts_rows := sqlite_scan_nodes(
-        arena,
         eng,
         "WITH fts_hits AS (SELECT rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts WHERE nodes_fts MATCH ?), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT np.node_id AS id, 0.0 AS rank FROM node_props np WHERE np.workspace_id = ? AND np.val_text LIKE ? ESCAPE '\\' AND np.node_id NOT IN (SELECT id FROM fts_hits)) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
         fts_params[..],
@@ -1243,7 +1099,6 @@ pub fn search_nodes(
       if fts_rows.len > 0 { return fts_rows }
     } else {
       fts_rows := orm.query_sql<Node>(
-        arena,
         &eng.db,
         "WITH fts_hits AS (SELECT rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts WHERE nodes_fts MATCH {}), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT np.node_id AS id, 0.0 AS rank FROM node_props np WHERE np.workspace_id = {} AND np.val_text LIKE {} ESCAPE '\\' AND np.node_id NOT IN (SELECT id FROM fts_hits)) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT {}",
         fts_q,
@@ -1266,14 +1121,12 @@ pub fn search_nodes(
       orm.val(limit),
     ]
     return try sqlite_scan_nodes(
-      arena,
       eng,
       "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE ? ESCAPE '\\' OR n.body_md LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE ? ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT ?",
       fb_params[..],
     )
   }
   return try orm.query_sql<Node>(
-    arena,
     &eng.db,
     "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE {} ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
     workspace_id,
@@ -1286,36 +1139,34 @@ pub fn search_nodes(
 }
 
 pub fn set_node_models(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   node_id: i64,
   model_names: []const str,
-) !io.IoErr {
-  node := try get_node(arena, eng, workspace_id, node_id)
+) !io.IoErr in region {
+  node := try get_node(eng, workspace_id, node_id)
   scope_start := orm.some<i64>(node.id)
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
 
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
   for name in model_names {
-    m := try resolve_model_for_scope(arena, eng, workspace_id, scope_start, name)
+    m := try resolve_model_for_scope(eng, workspace_id, scope_start, name)
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
       node_id,
       m.id,
     )
   }
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
 }
 
 // --- Unified Collection Query (Local, Global/Bases, Collection of Containers) ---
 
-pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuery) []Node!io.IoErr {
-  b := strings.make_builder(arena, 256)
-  params := array.make_borrowing<orm.Value>(arena)
+pub fn query_collection(eng: *const Engine, q: CollectionQuery) []Node!io.IoErr in region {
+  b := strings.make_builder(256)
+  params: [..]orm.Value
 
   if q.model.valid || q.prop_key.valid {
     strings.push(&b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n")
@@ -1331,19 +1182,19 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
   }
 
   strings.push(&b, " WHERE n.workspace_id = {}")
-  array.push(&params, orm.val(q.workspace_id))
+  #push(&params, orm.val(q.workspace_id))
 
   if q.scope == .Local {
     if q.container_id.valid {
       strings.push(&b, " AND n.parent_id = {}")
-      array.push(&params, orm.val(q.container_id.value))
+      #push(&params, orm.val(q.container_id.value))
     } else {
       strings.push(&b, " AND n.parent_id IS NULL")
     }
   }
   if q.scope == .Subtree && q.container_id.valid {
     strings.push(&b, " AND n.id IN (WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE parent_id = {} UNION SELECT c.id FROM nodes c JOIN sub ON c.parent_id = sub.id) SELECT id FROM sub)")
-    array.push(&params, orm.val(q.container_id.value))
+    #push(&params, orm.val(q.container_id.value))
   }
   if q.live_only {
     strings.push(&b, " AND NOT ")
@@ -1362,28 +1213,28 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
 
   if q.model.valid {
     strings.push(&b, " AND m.name = {}")
-    array.push(&params, orm.val(q.model.value))
+    #push(&params, orm.val(q.model.value))
   }
 
   if q.prop_key.valid {
     strings.push(&b, " AND np.key = {}")
-    array.push(&params, orm.val(q.prop_key.value))
+    #push(&params, orm.val(q.prop_key.value))
     if q.prop_eq.valid {
       strings.push(&b, " AND np.val_text = {}")
-      array.push(&params, orm.val(q.prop_eq.value))
+      #push(&params, orm.val(q.prop_eq.value))
     }
   }
 
   limit := q.limit
   if limit == 0 { limit = 200 }
   strings.push(&b, " ORDER BY n.id ASC LIMIT {} OFFSET {}")
-  array.push(&params, orm.val(limit))
-  array.push(&params, orm.val(q.offset))
+  #push(&params, orm.val(limit))
+  #push(&params, orm.val(q.offset))
 
   if eng.db.dialect == .Sqlite {
     // Convert `{}` placeholders to SQLite `?` in one pass for direct zero-reflection scanning.
     raw_sql := strings.text(&b)
-    qbuf := strings.make_builder(arena, raw_sql.len)
+    qbuf := strings.make_builder(raw_sql.len)
     i: usize = 0
     for i < raw_sql.len {
       if i + 1 < raw_sql.len && raw_sql[i] == '{' && raw_sql[i + 1] == '}' {
@@ -1394,11 +1245,11 @@ pub fn query_collection(arena: *mem.Arena, eng: *const Engine, q: CollectionQuer
         i += 1
       }
     }
-    return try sqlite_scan_nodes(arena, eng, strings.text(&qbuf), params.items)
+    return try sqlite_scan_nodes(eng, strings.text(&qbuf), params[..])
   }
-  return try orm.query_expr<Node>(arena, &eng.db, orm.Expr{
+  return try orm.query_expr<Node>(&eng.db, orm.Expr{
     sql: strings.text(&b),
-    params: params.items,
+    params: params[..],
   })
 }
 
@@ -1415,19 +1266,18 @@ fn is_retired_block_kind(kind: str) bool {
   return false
 }
 
-pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io.IoErr {
-  _ = try get_node(arena, eng, in.workspace_id, in.container_id)
+pub fn upsert_block(eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io.IoErr in region {
+  _ = try get_node(eng, in.workspace_id, in.container_id)
   if strings.trim(in.kind).len == 0 { fail .InvalidInput }
   if is_retired_block_kind(in.kind) { fail .InvalidInput }
 
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
 
   block_id := in.id
   if block_id > 0 {
-    was := try get_block(arena, eng, in.workspace_id, block_id)
+    was := try get_block(eng, in.workspace_id, block_id)
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "UPDATE container_blocks SET container_id = {}, kind = {}, config_dcf = {} WHERE workspace_id = {} AND id = {}",
       in.container_id,
@@ -1437,28 +1287,26 @@ pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str
       block_id,
     )
     if was.container_id != in.container_id {
-      try move_block_place(arena, eng, in.workspace_id, block_id, in.kind, was.container_id, in.container_id, actor)
+      try move_block_place(eng, in.workspace_id, block_id, in.kind, was.container_id, in.container_id, actor)
     }
   } else {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 12, 4)",
-      try next_id(arena, eng, "container_blocks"),
+      try next_id(eng, "container_blocks"),
       in.workspace_id,
       in.container_id,
       in.kind,
       in.config_dcf,
     )
-    row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
+    row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
     block_id = row.id
   }
 
-  try emit_event(arena, eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, "{}")
-  try orm.commit(arena, &tx)
+  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, "{}")
+  try orm.commit(&tx)
 
   return try orm.one_sql<ContainerBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE id = {}",
     block_id,
@@ -1469,25 +1317,24 @@ pub fn upsert_block(arena: *mem.Arena, eng: *Engine, in: UpsertBlock, actor: str
 // old page's text, and the new page's text gets a row at its end unless it
 // names the block already (an undo put it back there first). Runs in the
 // caller's transaction.
-fn move_block_place(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64, kind: str, from: i64, to: i64, actor: str) !io.IoErr {
-  old_host := get_node(arena, eng, workspace_id, from) catch { break Node{} }
+fn move_block_place(eng: *Engine, workspace_id: i64, id: i64, kind: str, from: i64, to: i64, actor: str) !io.IoErr in region {
+  old_host := get_node(eng, workspace_id, from) catch { break Node{} }
   if old_host.id > 0 {
-    body := remove_block_from_body(arena, old_host.body_md, id)
+    body := remove_block_from_body(old_host.body_md, id)
     if body != old_host.body_md {
-      _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), from)
-      try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(from), actor, "{}")
+      _ = try orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(), from)
+      try emit_event(eng, workspace_id, "node.updated", orm.some<i64>(from), actor, "{}")
     }
   }
-  new_host := try get_node(arena, eng, workspace_id, to)
-  if !is_row_block_kind(kind) || !is_text_view(new_host.view_mode) || names_block(arena, new_host.body_md, id) { return }
-  body := place_new_block(arena, new_host.body_md, id, BlockPlace{})
-  _ = try orm.exec_sql(arena, &eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(arena), to)
-  try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(to), actor, "{}")
+  new_host := try get_node(eng, workspace_id, to)
+  if !is_row_block_kind(kind) || !is_text_view(new_host.view_mode) || names_block(new_host.body_md, id) { return }
+  body := place_new_block(new_host.body_md, id, BlockPlace{})
+  _ = try orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(), to)
+  try emit_event(eng, workspace_id, "node.updated", orm.some<i64>(to), actor, "{}")
 }
 
-pub fn list_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, container_id: i64) []ContainerBlock!io.IoErr {
+pub fn list_blocks(eng: *const Engine, workspace_id: i64, container_id: i64) []ContainerBlock!io.IoErr in region {
   return try orm.query_sql<ContainerBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' ORDER BY id ASC",
     workspace_id,
@@ -1495,27 +1342,24 @@ pub fn list_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, con
   )
 }
 
-pub fn list_all_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr {
+pub fn list_all_blocks(eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
     params: [1]orm.Value = [orm.val(workspace_id)]
     return try sqlite_scan_blocks(
-      arena,
       eng,
       "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND trashed = '' ORDER BY container_id ASC, id ASC",
       params[..],
     )
   }
   return try orm.query_sql<ContainerBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND trashed = '' ORDER BY container_id ASC, id ASC",
     workspace_id,
   )
 }
 
-pub fn get_block(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, block_id: i64) ContainerBlock!io.IoErr {
+pub fn get_block(eng: *const Engine, workspace_id: i64, block_id: i64) ContainerBlock!io.IoErr in region {
   return try orm.one_sql<ContainerBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND id = {} AND trashed = ''",
     workspace_id,

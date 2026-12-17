@@ -3,9 +3,7 @@
 
 use "core/io"
 use "core/parse"
-use "heap/container/array"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/net/http"
 use "std/net/http/evented"
@@ -14,25 +12,26 @@ use core "../core"
 use dcf "../deps/dcf"
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := evented.arena(res)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  seq: i64 = 0
-  {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    seq = core.latest_event_seq(arena, app.engine, ws_id) catch {
-      try send_json(res, 500, encode_error(arena, "failed to read event head"))
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
+    seq: i64 = 0
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      seq = core.latest_event_seq(app.engine, ws_id) catch {
+        try send_json(res, 500, encode_error("failed to read event head"))
+        return
+      }
+    }
+    w := json.writer(#alloc([]u8, 64))
+    json.object_begin(&w)
+    json.field(&w, "seq", seq)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
   }
-  w := json.writer(mem.push_bytes(arena, 64))
-  json.object_begin(&w)
-  json.field(&w, "seq", seq)
-  json.object_end(&w)
-  try send_json(res, 200, finish_or_fail(&w))
 }
 
 fn has_i64(items: []const i64, target: i64) bool {
@@ -53,90 +52,90 @@ fn is_delta_node_event(ev_type: str) bool {
 // `mode: "delta"` with only the <= 16 modified/deleted nodes for normal edits,
 // or `mode: "full"` when blocks, workspace settings, or bulk imports changed.
 fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  sbuf := mem.push_bytes(arena, 64)
-  sstr := http.query_or(req, "since", sbuf, "0") catch "0"
-  since_seq := parse.value<i64>(sstr) catch 0
-  if since_seq < 0 { since_seq = 0 }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    sbuf := #alloc([]u8, 64)
+    sstr := http.query_or(req, "since", sbuf, "0") catch "0"
+    since_seq := parse.value<i64>(sstr) catch 0
+    if since_seq < 0 { since_seq = 0 }
 
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  latest := core.latest_event_seq(arena, app.engine, ws_id) catch {
-    try send_json(res, 500, encode_error(arena, "failed to read event head"))
-    return
-  }
-  if latest <= since_seq {
-    w := json.writer(mem.push_bytes(arena, 96))
-    json.object_begin(&w)
-    json.field(&w, "seq", latest)
-    json.field(&w, "mode", "noop")
-    json.object_end(&w)
-    try send_json(res, 200, finish_or_fail(&w))
-    return
-  }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    latest := core.latest_event_seq(app.engine, ws_id) catch {
+      try send_json(res, 500, encode_error("failed to read event head"))
+      return
+    }
+    if latest <= since_seq {
+      w := json.writer(#alloc([]u8, 96))
+      json.object_begin(&w)
+      json.field(&w, "seq", latest)
+      json.field(&w, "mode", "noop")
+      json.object_end(&w)
+      try send_json(res, 200, finish_or_fail(&w))
+      return
+    }
 
-  events := core.list_events(arena, app.engine, ws_id, since_seq, 17) catch {
-    try send_json(res, 500, encode_error(arena, "failed to read events"))
-    return
-  }
-  full_needed := events.len == 0 || events.len > 16
-  changed_ids := array.make_in<i64>(arena)
-  deleted_ids := array.make_in<i64>(arena)
+    events := core.list_events(app.engine, ws_id, since_seq, 17) catch {
+      try send_json(res, 500, encode_error("failed to read events"))
+      return
+    }
+    full_needed := events.len == 0 || events.len > 16
+    changed_ids: [..]i64
+    deleted_ids: [..]i64
 
-  if !full_needed {
-    for ev in events {
-      if !is_delta_node_event(ev.event_type) || !ev.node_id.valid || ev.node_id.value <= 0 {
-        full_needed = true
-        break
-      }
-      nid := ev.node_id.value
-      if ev.event_type == "node.deleted" {
-        if !has_i64(deleted_ids.items, nid) { array.push(&deleted_ids, nid) }
-      } else {
-        if !has_i64(changed_ids.items, nid) { array.push(&changed_ids, nid) }
+    if !full_needed {
+      for ev in events {
+        if !is_delta_node_event(ev.event_type) || !ev.node_id.valid || ev.node_id.value <= 0 {
+          full_needed = true
+          break
+        }
+        nid := ev.node_id.value
+        if ev.event_type == "node.deleted" {
+          if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+        } else {
+          if !has_i64(changed_ids[..], nid) { #push(&changed_ids, nid) }
+        }
       }
     }
-  }
 
-  if full_needed {
-    w := json.writer(mem.push_bytes(arena, 96))
-    json.object_begin(&w)
-    json.field(&w, "seq", latest)
-    json.field(&w, "mode", "full")
-    json.object_end(&w)
-    try send_json(res, 200, finish_or_fail(&w))
-    return
-  }
-
-  // Build JSON payload containing only changed nodes + deleted node IDs
-  node_jsons := array.make_in<str>(arena)
-  for nid in changed_ids.items {
-    if has_i64(deleted_ids.items, nid) { continue }
-    n := core.get_node(arena, app.engine, ws_id, nid) catch {
-      if !has_i64(deleted_ids.items, nid) { array.push(&deleted_ids, nid) }
-      continue
+    if full_needed {
+      w := json.writer(#alloc([]u8, 96))
+      json.object_begin(&w)
+      json.field(&w, "seq", latest)
+      json.field(&w, "mode", "full")
+      json.object_end(&w)
+      try send_json(res, 200, finish_or_fail(&w))
+      return
     }
-    array.push(&node_jsons, encode_node(arena, app.engine, n))
-  }
 
-  out := strings.make_builder(arena, 256 + node_jsons.items.len * 512)
-  strings.push_format(&out, "{{\"seq\":{},\"mode\":\"delta\",\"nodes\":[", latest)
-  for i in 0..node_jsons.items.len {
-    if i > 0 { strings.push_byte(&out, ',') }
-    strings.push(&out, node_jsons.items[i])
+    // Build JSON payload containing only changed nodes + deleted node IDs
+    node_jsons: [..]str
+    for nid in changed_ids[..] {
+      if has_i64(deleted_ids[..], nid) { continue }
+      n := core.get_node(app.engine, ws_id, nid) catch {
+        if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+        continue
+      }
+      #push(&node_jsons, encode_node(app.engine, n))
+    }
+
+    out := strings.make_builder(256 + node_jsons.len * 512)
+    strings.push_format(&out, "{{\"seq\":{},\"mode\":\"delta\",\"nodes\":[", latest)
+    for i in 0..node_jsons.len {
+      if i > 0 { strings.push_byte(&out, ',') }
+      strings.push(&out, node_jsons[i])
+    }
+    strings.push(&out, "],\"deleted_ids\":[")
+    for i in 0..deleted_ids.len {
+      if i > 0 { strings.push_byte(&out, ',') }
+      strings.push_format(&out, "{}", deleted_ids[i])
+    }
+    strings.push(&out, "]}")
+    try send_json(res, 200, strings.text(&out))
   }
-  strings.push(&out, "],\"deleted_ids\":[")
-  for i in 0..deleted_ids.items.len {
-    if i > 0 { strings.push_byte(&out, ',') }
-    strings.push_format(&out, "{}", deleted_ids.items[i])
-  }
-  strings.push(&out, "]}")
-  try send_json(res, 200, strings.text(&out))
 }
 
 // --- Server-side iCal (.ics) feed ---
@@ -154,7 +153,7 @@ fn is_iso_date_prefix(s: str) bool {
   return true
 }
 
-fn push_ics_escaped(b: *strings.Builder, s: str) {
+fn push_ics_escaped(b: *strings.Builder, s: str) in region {
   for i in 0..s.len {
     c := s[i]
     if c == '\\' {
@@ -171,14 +170,14 @@ fn push_ics_escaped(b: *strings.Builder, s: str) {
   }
 }
 
-fn push_ics_date_compact(b: *strings.Builder, iso: str) {
+fn push_ics_date_compact(b: *strings.Builder, iso: str) in region {
   // iso is guaranteed >= 10 chars YYYY-MM-DD
   strings.push(b, iso[0..4])
   strings.push(b, iso[5..7])
   strings.push(b, iso[8..10])
 }
 
-fn next_day_iso(arena: *mem.Arena, iso: str) str {
+fn next_day_iso(iso: str) str in region {
   y := parse.value<i64>(iso[0..4]) catch 2026
   m := parse.value<i64>(iso[5..7]) catch 1
   d := parse.value<i64>(iso[8..10]) catch 1
@@ -198,7 +197,7 @@ fn next_day_iso(arena: *mem.Arena, iso: str) str {
       y += 1
     }
   }
-  b := strings.make_builder(arena, 12)
+  b := strings.make_builder(12)
   if y < 1000 { strings.push_byte(&b, '0') }
   strings.push_format(&b, "{}", y)
   strings.push_byte(&b, '-')
@@ -211,116 +210,116 @@ fn next_day_iso(arena: *mem.Arena, iso: str) str {
 }
 
 fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
-  }
-  dfbuf := mem.push_bytes(arena, 128)
-  date_field := http.query_or(req, "date_field", dfbuf, "Date") catch "Date"
-  nbuf := mem.push_bytes(arena, 128)
-  cal_name := http.query_or(req, "name", nbuf, "Trackr Calendar") catch "Trackr Calendar"
-
-  nodes: []core.Node
-  all_props: []core.NodeProp
-  {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    nodes = core.query_collection(arena, app.engine, core.CollectionQuery{
-      workspace_id: ws_id,
-      scope: .Global,
-      limit: core.NoLimit,
-    }) catch {
-      try send_json(res, 500, encode_error(arena, "failed to load calendar items"))
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    all_props = core.list_workspace_props(arena, app.engine, ws_id) catch []
-  }
+    dfbuf := #alloc([]u8, 128)
+    date_field := http.query_or(req, "date_field", dfbuf, "Date") catch "Date"
+    nbuf := #alloc([]u8, 128)
+    cal_name := http.query_or(req, "name", nbuf, "Trackr Calendar") catch "Trackr Calendar"
 
-  out := strings.make_builder(arena, 4096)
-  strings.push(&out, "BEGIN:VCALENDAR\r\n")
-  strings.push(&out, "VERSION:2.0\r\n")
-  strings.push(&out, "PRODID:-//Trackr//Calendar Feed//EN\r\n")
-  strings.push(&out, "CALSCALE:GREGORIAN\r\n")
-  strings.push(&out, "X-WR-CALNAME:")
-  push_ics_escaped(&out, cal_name)
-  strings.push(&out, "\r\n")
-
-  for node in nodes {
-    date_val: str = ""
-    loc_val: str = ""
-    // all_props is ordered by node_id ASC — binary search for this node's slice.
-    lo: usize = 0
-    hi: usize = all_props.len
-    for lo < hi {
-      mid := lo + (hi - lo) / 2
-      if all_props[mid].node_id < node.id { lo = mid + 1 } else { hi = mid }
-    }
-    for pi in lo..all_props.len {
-      p := all_props[pi]
-      if p.node_id != node.id { break }
-      if p.key == date_field || (date_val.len == 0 && ascii_equal_ci(p.key, date_field)) {
-        date_val = strings.trim(p.val_text)
-      } else if ascii_equal_ci(p.key, "location") {
-        loc_val = strings.trim(p.val_text)
+    nodes: []core.Node
+    all_props: []core.NodeProp
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      nodes = core.query_collection( app.engine, core.CollectionQuery{
+        workspace_id: ws_id,
+        scope: .Global,
+        limit: core.NoLimit,
+      }) catch {
+        try send_json(res, 500, encode_error("failed to load calendar items"))
+        return
       }
+      all_props = core.list_workspace_props(app.engine, ws_id) catch []
     }
-    if !is_iso_date_prefix(date_val) { continue }
-    start_iso := date_val[0..10]
-    end_iso := start_iso
-    // Optional range "YYYY-MM-DD..YYYY-MM-DD" or "YYYY-MM-DD/YYYY-MM-DD"
-    if date_val.len >= 22 && date_val[10] == '.' && date_val[11] == '.' && is_iso_date_prefix(date_val[12..]) {
-      end_iso = date_val[12..22]
-    } else if date_val.len >= 21 && date_val[10] == '/' && is_iso_date_prefix(date_val[11..]) {
-      end_iso = date_val[11..21]
-    }
-    excl_end := next_day_iso(arena, end_iso)
 
-    strings.push(&out, "BEGIN:VEVENT\r\n")
-    strings.push_format(&out, "UID:trackr-{}-{}@trackr.local\r\n", ws_id, node.id)
-    strings.push(&out, "DTSTART;VALUE=DATE:")
-    push_ics_date_compact(&out, start_iso)
+    out := strings.make_builder(4096)
+    strings.push(&out, "BEGIN:VCALENDAR\r\n")
+    strings.push(&out, "VERSION:2.0\r\n")
+    strings.push(&out, "PRODID:-//Trackr//Calendar Feed//EN\r\n")
+    strings.push(&out, "CALSCALE:GREGORIAN\r\n")
+    strings.push(&out, "X-WR-CALNAME:")
+    push_ics_escaped(&out, cal_name)
     strings.push(&out, "\r\n")
-    strings.push(&out, "DTEND;VALUE=DATE:")
-    push_ics_date_compact(&out, excl_end)
-    strings.push(&out, "\r\n")
-    strings.push(&out, "SUMMARY:")
-    ev_title: str = "Untitled"
-    if node.title.len > 0 { ev_title = node.title }
-    push_ics_escaped(&out, ev_title)
-    strings.push(&out, "\r\n")
-    if loc_val.len > 0 {
-      strings.push(&out, "LOCATION:")
-      push_ics_escaped(&out, loc_val)
+
+    for node in nodes {
+      date_val: str = ""
+      loc_val: str = ""
+      // all_props is ordered by node_id ASC — binary search for this node's slice.
+      lo: usize = 0
+      hi: usize = all_props.len
+      for lo < hi {
+        mid := lo + (hi - lo) / 2
+        if all_props[mid].node_id < node.id { lo = mid + 1 } else { hi = mid }
+      }
+      for pi in lo..all_props.len {
+        p := all_props[pi]
+        if p.node_id != node.id { break }
+        if p.key == date_field || (date_val.len == 0 && ascii_equal_ci(p.key, date_field)) {
+          date_val = strings.trim(p.val_text)
+        } else if ascii_equal_ci(p.key, "location") {
+          loc_val = strings.trim(p.val_text)
+        }
+      }
+      if !is_iso_date_prefix(date_val) { continue }
+      start_iso := date_val[0..10]
+      end_iso := start_iso
+      // Optional range "YYYY-MM-DD..YYYY-MM-DD" or "YYYY-MM-DD/YYYY-MM-DD"
+      if date_val.len >= 22 && date_val[10] == '.' && date_val[11] == '.' && is_iso_date_prefix(date_val[12..]) {
+        end_iso = date_val[12..22]
+      } else if date_val.len >= 21 && date_val[10] == '/' && is_iso_date_prefix(date_val[11..]) {
+        end_iso = date_val[11..21]
+      }
+      excl_end := next_day_iso(end_iso)
+
+      strings.push(&out, "BEGIN:VEVENT\r\n")
+      strings.push_format(&out, "UID:trackr-{}-{}@trackr.local\r\n", ws_id, node.id)
+      strings.push(&out, "DTSTART;VALUE=DATE:")
+      push_ics_date_compact(&out, start_iso)
       strings.push(&out, "\r\n")
-    }
-    if node.body_md.len > 0 {
-      cap := node.body_md.len
-      if cap > 600 { cap = 600 }
-      strings.push(&out, "DESCRIPTION:")
-      push_ics_escaped(&out, node.body_md[0..cap])
+      strings.push(&out, "DTEND;VALUE=DATE:")
+      push_ics_date_compact(&out, excl_end)
       strings.push(&out, "\r\n")
+      strings.push(&out, "SUMMARY:")
+      ev_title: str = "Untitled"
+      if node.title.len > 0 { ev_title = node.title }
+      push_ics_escaped(&out, ev_title)
+      strings.push(&out, "\r\n")
+      if loc_val.len > 0 {
+        strings.push(&out, "LOCATION:")
+        push_ics_escaped(&out, loc_val)
+        strings.push(&out, "\r\n")
+      }
+      if node.body_md.len > 0 {
+        cap := node.body_md.len
+        if cap > 600 { cap = 600 }
+        strings.push(&out, "DESCRIPTION:")
+        push_ics_escaped(&out, node.body_md[0..cap])
+        strings.push(&out, "\r\n")
+      }
+      strings.push(&out, "END:VEVENT\r\n")
     }
-    strings.push(&out, "END:VEVENT\r\n")
+
+    strings.push(&out, "END:VCALENDAR\r\n")
+    headers: [5]http.Header
+    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+    headers[1] = http.Header{ name: "Content-Disposition", value: "inline; filename=\"trackr-calendar.ics\"" }
+    n := add_cors_headers(headers[..], 2)
+    try http.respond_str(res, strings.text(&out), http.ResponseOptions{
+      status: 200,
+      content_type: "text/calendar; charset=utf-8",
+      headers: headers[..n],
+    })
   }
-
-  strings.push(&out, "END:VCALENDAR\r\n")
-  headers: [5]http.Header
-  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-  headers[1] = http.Header{ name: "Content-Disposition", value: "inline; filename=\"trackr-calendar.ics\"" }
-  n := add_cors_headers(headers[..], 2)
-  try http.respond_str(res, strings.text(&out), http.ResponseOptions{
-    status: 200,
-    content_type: "text/calendar; charset=utf-8",
-    headers: headers[..n],
-  })
 }
 
 // --- Public Read-Only Page Share API ---
 
-fn encode_share_status(arena: *mem.Arena, shared: bool, token: str, created_at: str) str {
-  w := json.writer(mem.push_bytes(arena, 256 + jsize(token) + jsize(created_at)))
+fn encode_share_status(shared: bool, token: str, created_at: str) str in region {
+  w := json.writer(#alloc([]u8, 256 + jsize(token) + jsize(created_at)))
   json.object_begin(&w)
   json.field(&w, "shared", shared)
   if shared {
@@ -332,68 +331,68 @@ fn encode_share_status(arena: *mem.Arena, shared: bool, token: str, created_at: 
 }
 
 fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    sh := core.get_page_share(app.engine, ws_id, node_id) catch {
+      try send_json(res, 200, encode_share_status(false, "", ""))
+      return
+    }
+    try send_json(res, 200, encode_share_status(true, sh.token, sh.created_at))
   }
-  node_id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid node id"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  sh := core.get_page_share(arena, app.engine, ws_id, node_id) catch {
-    try send_json(res, 200, encode_share_status(arena, false, "", ""))
-    return
-  }
-  try send_json(res, 200, encode_share_status(arena, true, sh.token, sh.created_at))
 }
 
 fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    sh := core.create_page_share(app.engine, ws_id, node_id) catch {
+      try send_json(res, 404, encode_error("page not found or could not be shared"))
+      return
+    }
+    try send_json(res, 200, encode_share_status(true, sh.token, sh.created_at))
   }
-  node_id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid node id"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  sh := core.create_page_share(arena, app.engine, ws_id, node_id) catch {
-    try send_json(res, 404, encode_error(arena, "page not found or could not be shared"))
-    return
-  }
-  try send_json(res, 200, encode_share_status(arena, true, sh.token, sh.created_at))
 }
 
 fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    core.revoke_page_share(app.engine, ws_id, node_id) catch {
+      try send_json(res, 500, encode_error("failed to revoke share link"))
+      return
+    }
+    try send_json(res, 200, encode_share_status(false, "", ""))
   }
-  node_id := parse_id_param(req, "id") catch {
-    try send_json(res, 400, encode_error(arena, "invalid node id"))
-    return
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  core.revoke_page_share(arena, app.engine, ws_id, node_id) catch {
-    try send_json(res, 500, encode_error(arena, "failed to revoke share link"))
-    return
-  }
-  try send_json(res, 200, encode_share_status(arena, false, "", ""))
 }
 
 // --- Public Read-Only HTML Renderer (GET /s/:token) ---
 
-fn push_html_escaped(b: *strings.Builder, s: str) {
+fn push_html_escaped(b: *strings.Builder, s: str) in region {
   for i in 0..s.len {
     c := s[i]
     if c == '&' {
@@ -427,7 +426,7 @@ fn cover_gradient_css(val: str) str {
   return ""
 }
 
-fn render_markdown_to_safe_html(b: *strings.Builder, md: str) {
+fn render_markdown_to_safe_html(b: *strings.Builder, md: str) in region {
   in_code := false
   pos: usize = 0
   for pos <= md.len {
@@ -501,178 +500,178 @@ fn render_markdown_to_safe_html(b: *strings.Builder, md: str) {
 }
 
 fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  token := http.param(req, "token") catch ""
+  region {
+    token := http.param(req, "token") catch ""
 
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  node := core.resolve_page_share(arena, app.engine, token) catch {
-    headers: [3]http.Header = [
-      http.Header{ name: "Cache-Control", value: "no-store" },
-      http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
-      http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'" },
-    ]
-    try http.respond(
-      res,
-      "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Page not found · Trackr</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111318;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:420px;padding:28px;border-radius:14px;border:1px solid #262b36;background:#181b22;text-align:center}p{color:#9ca3af}</style></head><body><div class=\"card\"><h2>Shared link not found</h2><p>This page may have been unshared or removed.</p></div></body></html>",
-      http.ResponseOptions{
-        status: 404,
-        content_type: "text/html; charset=utf-8",
-        headers: headers[..],
-      },
-    )
-    return
-  }
-
-  props := core.list_props(arena, app.engine, node.id) catch []
-  cover_css: str = ""
-  desc_val: str = ""
-  for p in props {
-    if p.key == "cover" {
-      cover_css = cover_gradient_css(strings.trim(p.val_text))
-    } else if p.key == "description" {
-      desc_val = strings.trim(p.val_text)
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    node := core.resolve_page_share(app.engine, token) catch {
+      headers: [3]http.Header = [
+        http.Header{ name: "Cache-Control", value: "no-store" },
+        http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
+        http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'" },
+      ]
+      try http.respond(
+        res,
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Page not found · Trackr</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111318;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:420px;padding:28px;border-radius:14px;border:1px solid #262b36;background:#181b22;text-align:center}p{color:#9ca3af}</style></head><body><div class=\"card\"><h2>Shared link not found</h2><p>This page may have been unshared or removed.</p></div></body></html>",
+        http.ResponseOptions{
+          status: 404,
+          content_type: "text/html; charset=utf-8",
+          headers: headers[..],
+        },
+      )
+      return
     }
-  }
 
-  page_title: str = "Untitled"
-  if node.title.len > 0 { page_title = node.title }
-  out := strings.make_builder(arena, 4096 + node.body_md.len * 2)
-  strings.push(&out, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
-  push_html_escaped(&out, page_title)
-  strings.push(&out, " · Trackr</title><style>")
-  strings.push(&out, ":root{color-scheme:dark light}body{margin:0;background:#111318;color:#eceff4;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.65}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.sheet{background:#fff;border-color:#e2e8f0}.prop{background:#f1f5f9;border-color:#e2e8f0}pre{background:#f1f5f9;border-color:#e2e8f0}.muted,.badge{color:#64748b}}")
-  strings.push(&out, ".wrap{max-width:860px;margin:0 auto;padding:28px 18px 64px}.sheet{background:#181b22;border:1px solid #272c37;border-radius:16px;padding:28px 26px;box-shadow:0 16px 40px rgba(0,0,0,.22)}.cover{height:150px;border-radius:12px;margin-bottom:20px}.badge{font-size:12px;color:#94a3b8;margin-bottom:10px}h1.title{margin:0 0 8px;font-size:28px;line-height:1.25}.desc{margin:0 0 16px;color:#94a3b8;font-size:15px}.props{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px;padding-bottom:16px;border-bottom:1px solid #272c37}.prop{font-size:12.5px;padding:4px 10px;border-radius:8px;background:#222631;border:1px solid #2e3443}.prop strong{font-weight:600;margin-right:6px}.body h1{font-size:22px;margin:20px 0 8px}.body h2{font-size:19px;margin:18px 0 6px}.body h3{font-size:16px;margin:14px 0 6px}.body p{margin:0 0 12px}.bullet,.task{margin:4px 0 4px 4px}.task.done{text-decoration:line-through;opacity:.65}blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid #60a5fa;background:rgba(96,165,250,.08);border-radius:0 8px 8px 0}pre{padding:12px 14px;border-radius:10px;background:#0e1116;border:1px solid #272c37;overflow-x:auto;font-size:13px}hr{border:none;border-top:1px solid #272c37;margin:18px 0}.pub-col{margin-top:22px;border:1px solid #272c37;border-radius:12px;overflow:hidden}.pub-col-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:rgba(148,163,184,.08);border-bottom:1px solid #272c37;font-weight:600;font-size:14px}.pub-col-count{font-size:12px;font-weight:500;color:#94a3b8}.pub-table-wrap{overflow-x:auto}table.pub-table{width:100%;border-collapse:collapse;font-size:13.5px}table.pub-table th,table.pub-table td{padding:9px 12px;text-align:left;border-bottom:1px solid #272c37;vertical-align:top}table.pub-table th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:#94a3b8;font-weight:600}table.pub-table tr:last-child td{border-bottom:none}.pub-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:rgba(96,165,250,.14);color:inherit}@media(prefers-color-scheme:light){.pub-col,.pub-col-head,table.pub-table th,table.pub-table td{border-color:#e2e8f0}}")
-  strings.push(&out, "</style></head><body><main class=\"wrap\"><article class=\"sheet\">")
-  strings.push(&out, "<div class=\"badge\">Shared read-only page · Trackr</div>")
-  if cover_css.len > 0 {
-    strings.push(&out, "<div class=\"cover\" style=\"background:")
-    strings.push(&out, cover_css)
-    strings.push(&out, "\"></div>")
-  }
-  strings.push(&out, "<h1 class=\"title\">")
-  push_html_escaped(&out, page_title)
-  strings.push(&out, "</h1>")
-  if desc_val.len > 0 {
-    strings.push(&out, "<p class=\"desc\">")
-    push_html_escaped(&out, desc_val)
-    strings.push(&out, "</p>")
-  }
-
-  has_visible_props := false
-  for p in props {
-    if !is_hidden_share_prop(p.key) && strings.trim(p.val_text).len > 0 {
-      has_visible_props = true
-      break
-    }
-  }
-  if has_visible_props {
-    strings.push(&out, "<div class=\"props\">")
+    props := core.list_props(app.engine, node.id) catch []
+    cover_css: str = ""
+    desc_val: str = ""
     for p in props {
-      if is_hidden_share_prop(p.key) { continue }
-      v := strings.trim(p.val_text)
-      if v.len == 0 { continue }
-      strings.push(&out, "<span class=\"prop\"><strong>")
-      push_html_escaped(&out, p.key)
-      strings.push(&out, ":</strong>")
-      push_html_escaped(&out, v)
-      strings.push(&out, "</span>")
+      if p.key == "cover" {
+        cover_css = cover_gradient_css(strings.trim(p.val_text))
+      } else if p.key == "description" {
+        desc_val = strings.trim(p.val_text)
+      }
     }
+
+    page_title: str = "Untitled"
+    if node.title.len > 0 { page_title = node.title }
+    out := strings.make_builder(4096 + node.body_md.len * 2)
+    strings.push(&out, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
+    push_html_escaped(&out, page_title)
+    strings.push(&out, " · Trackr</title><style>")
+    strings.push(&out, ":root{color-scheme:dark light}body{margin:0;background:#111318;color:#eceff4;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.65}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.sheet{background:#fff;border-color:#e2e8f0}.prop{background:#f1f5f9;border-color:#e2e8f0}pre{background:#f1f5f9;border-color:#e2e8f0}.muted,.badge{color:#64748b}}")
+    strings.push(&out, ".wrap{max-width:860px;margin:0 auto;padding:28px 18px 64px}.sheet{background:#181b22;border:1px solid #272c37;border-radius:16px;padding:28px 26px;box-shadow:0 16px 40px rgba(0,0,0,.22)}.cover{height:150px;border-radius:12px;margin-bottom:20px}.badge{font-size:12px;color:#94a3b8;margin-bottom:10px}h1.title{margin:0 0 8px;font-size:28px;line-height:1.25}.desc{margin:0 0 16px;color:#94a3b8;font-size:15px}.props{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px;padding-bottom:16px;border-bottom:1px solid #272c37}.prop{font-size:12.5px;padding:4px 10px;border-radius:8px;background:#222631;border:1px solid #2e3443}.prop strong{font-weight:600;margin-right:6px}.body h1{font-size:22px;margin:20px 0 8px}.body h2{font-size:19px;margin:18px 0 6px}.body h3{font-size:16px;margin:14px 0 6px}.body p{margin:0 0 12px}.bullet,.task{margin:4px 0 4px 4px}.task.done{text-decoration:line-through;opacity:.65}blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid #60a5fa;background:rgba(96,165,250,.08);border-radius:0 8px 8px 0}pre{padding:12px 14px;border-radius:10px;background:#0e1116;border:1px solid #272c37;overflow-x:auto;font-size:13px}hr{border:none;border-top:1px solid #272c37;margin:18px 0}.pub-col{margin-top:22px;border:1px solid #272c37;border-radius:12px;overflow:hidden}.pub-col-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:rgba(148,163,184,.08);border-bottom:1px solid #272c37;font-weight:600;font-size:14px}.pub-col-count{font-size:12px;font-weight:500;color:#94a3b8}.pub-table-wrap{overflow-x:auto}table.pub-table{width:100%;border-collapse:collapse;font-size:13.5px}table.pub-table th,table.pub-table td{padding:9px 12px;text-align:left;border-bottom:1px solid #272c37;vertical-align:top}table.pub-table th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:#94a3b8;font-weight:600}table.pub-table tr:last-child td{border-bottom:none}.pub-pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:rgba(96,165,250,.14);color:inherit}@media(prefers-color-scheme:light){.pub-col,.pub-col-head,table.pub-table th,table.pub-table td{border-color:#e2e8f0}}")
+    strings.push(&out, "</style></head><body><main class=\"wrap\"><article class=\"sheet\">")
+    strings.push(&out, "<div class=\"badge\">Shared read-only page · Trackr</div>")
+    if cover_css.len > 0 {
+      strings.push(&out, "<div class=\"cover\" style=\"background:")
+      strings.push(&out, cover_css)
+      strings.push(&out, "\"></div>")
+    }
+    strings.push(&out, "<h1 class=\"title\">")
+    push_html_escaped(&out, page_title)
+    strings.push(&out, "</h1>")
+    if desc_val.len > 0 {
+      strings.push(&out, "<p class=\"desc\">")
+      push_html_escaped(&out, desc_val)
+      strings.push(&out, "</p>")
+    }
+
+    has_visible_props := false
+    for p in props {
+      if !is_hidden_share_prop(p.key) && strings.trim(p.val_text).len > 0 {
+        has_visible_props = true
+        break
+      }
+    }
+    if has_visible_props {
+      strings.push(&out, "<div class=\"props\">")
+      for p in props {
+        if is_hidden_share_prop(p.key) { continue }
+        v := strings.trim(p.val_text)
+        if v.len == 0 { continue }
+        strings.push(&out, "<span class=\"prop\"><strong>")
+        push_html_escaped(&out, p.key)
+        strings.push(&out, ":</strong>")
+        push_html_escaped(&out, v)
+        strings.push(&out, "</span>")
+      }
+      strings.push(&out, "</div>")
+    }
+
+    strings.push(&out, "<div class=\"body\">")
+    render_markdown_to_safe_html(&out, node.body_md)
     strings.push(&out, "</div>")
-  }
 
-  strings.push(&out, "<div class=\"body\">")
-  render_markdown_to_safe_html(&out, node.body_md)
-  strings.push(&out, "</div>")
-
-  // Render any collection blocks on this page as clean read-only public tables.
-  page_blocks := core.list_blocks(arena, app.engine, node.workspace_id, node.id) catch []
-  for blk in page_blocks {
-    if blk.kind != "collection" { continue }
-    rows := core.collection_rows(arena, app.engine, node.workspace_id, blk.id) catch []
-    col_title: str = "Collection"
-    if blk.config_dcf.len > 0 {
-      cfg_root := dcf.parse_value(arena, blk.config_dcf) catch nil
-      if cfg_root != nil {
-        parsed_title := strings.trim(dcf.text(dcf.get(cfg_root, "title")))
-        if parsed_title.len > 0 { col_title = parsed_title }
-      }
-    }
-
-    // Discover up to 5 visible non-internal property columns across rows.
-    col_keys: [5]str
-    col_count: usize = 0
-    for r in rows {
-      if col_count >= 5 { break }
-      rprops := core.list_props(arena, app.engine, r.id) catch []
-      for rp in rprops {
-        if col_count >= 5 { break }
-        if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
-        seen := false
-        for ci in 0..col_count {
-          if col_keys[ci] == rp.key {
-            seen = true
-            break
-          }
-        }
-        if !seen {
-          col_keys[col_count] = rp.key
-          col_count += 1
+    // Render any collection blocks on this page as clean read-only public tables.
+    page_blocks := core.list_blocks(app.engine, node.workspace_id, node.id) catch []
+    for blk in page_blocks {
+      if blk.kind != "collection" { continue }
+      rows := core.collection_rows(app.engine, node.workspace_id, blk.id) catch []
+      col_title: str = "Collection"
+      if blk.config_dcf.len > 0 {
+        cfg_root := dcf.parse_value(blk.config_dcf) catch nil
+        if cfg_root != nil {
+          parsed_title := strings.trim(dcf.text(dcf.get(cfg_root, "title")))
+          if parsed_title.len > 0 { col_title = parsed_title }
         }
       }
-    }
 
-    strings.push(&out, "<section class=\"pub-col\"><div class=\"pub-col-head\"><span>")
-    push_html_escaped(&out, col_title)
-    strings.push_format(&out, "</span><span class=\"pub-col-count\">{} items</span></div>", rows.len)
-    if rows.len > 0 {
-      strings.push(&out, "<div class=\"pub-table-wrap\"><table class=\"pub-table\"><thead><tr><th>Name</th>")
-      for ci in 0..col_count {
-        strings.push(&out, "<th>")
-        push_html_escaped(&out, col_keys[ci])
-        strings.push(&out, "</th>")
-      }
-      strings.push(&out, "</tr></thead><tbody>")
+      // Discover up to 5 visible non-internal property columns across rows.
+      col_keys: [5]str
+      col_count: usize = 0
       for r in rows {
-        rprops := core.list_props(arena, app.engine, r.id) catch []
-        strings.push(&out, "<tr><td><strong>")
-        push_html_escaped(&out, r.title)
-        strings.push(&out, "</strong></td>")
-        for ci in 0..col_count {
-          cell_val: str = ""
-          for rp in rprops {
-            if rp.key == col_keys[ci] {
-              cell_val = strings.trim(rp.val_text)
+        if col_count >= 5 { break }
+        rprops := core.list_props(app.engine, r.id) catch []
+        for rp in rprops {
+          if col_count >= 5 { break }
+          if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
+          seen := false
+          for ci in 0..col_count {
+            if col_keys[ci] == rp.key {
+              seen = true
               break
             }
           }
-          strings.push(&out, "<td>")
-          if cell_val.len > 0 {
-            push_html_escaped(&out, cell_val)
-          } else {
-            strings.push(&out, "<span class=\"muted\">—</span>")
+          if !seen {
+            col_keys[col_count] = rp.key
+            col_count += 1
           }
-          strings.push(&out, "</td>")
         }
-        strings.push(&out, "</tr>")
       }
-      strings.push(&out, "</tbody></table></div>")
+
+      strings.push(&out, "<section class=\"pub-col\"><div class=\"pub-col-head\"><span>")
+      push_html_escaped(&out, col_title)
+      strings.push_format(&out, "</span><span class=\"pub-col-count\">{} items</span></div>", rows.len)
+      if rows.len > 0 {
+        strings.push(&out, "<div class=\"pub-table-wrap\"><table class=\"pub-table\"><thead><tr><th>Name</th>")
+        for ci in 0..col_count {
+          strings.push(&out, "<th>")
+          push_html_escaped(&out, col_keys[ci])
+          strings.push(&out, "</th>")
+        }
+        strings.push(&out, "</tr></thead><tbody>")
+        for r in rows {
+          rprops := core.list_props(app.engine, r.id) catch []
+          strings.push(&out, "<tr><td><strong>")
+          push_html_escaped(&out, r.title)
+          strings.push(&out, "</strong></td>")
+          for ci in 0..col_count {
+            cell_val: str = ""
+            for rp in rprops {
+              if rp.key == col_keys[ci] {
+                cell_val = strings.trim(rp.val_text)
+                break
+              }
+            }
+            strings.push(&out, "<td>")
+            if cell_val.len > 0 {
+              push_html_escaped(&out, cell_val)
+            } else {
+              strings.push(&out, "<span class=\"muted\">—</span>")
+            }
+            strings.push(&out, "</td>")
+          }
+          strings.push(&out, "</tr>")
+        }
+        strings.push(&out, "</tbody></table></div>")
+      }
+      strings.push(&out, "</section>")
     }
-    strings.push(&out, "</section>")
+
+    strings.push(&out, "</article></main></body></html>")
+
+    headers: [4]http.Header = [
+      http.Header{ name: "Cache-Control", value: "no-store" },
+      http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
+      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+      http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:" },
+    ]
+    try http.respond_str(res, strings.text(&out), http.ResponseOptions{
+      status: 200,
+      content_type: "text/html; charset=utf-8",
+      headers: headers[..],
+    })
   }
-
-  strings.push(&out, "</article></main></body></html>")
-
-  headers: [4]http.Header = [
-    http.Header{ name: "Cache-Control", value: "no-store" },
-    http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
-    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-    http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:" },
-  ]
-  try http.respond_str(res, strings.text(&out), http.ResponseOptions{
-    status: 200,
-    content_type: "text/html; charset=utf-8",
-    headers: headers[..],
-  })
 }

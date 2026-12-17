@@ -2,9 +2,6 @@
 // batched 1-to-many eager loading, and embedded SQL migrations.
 
 use "core/io"
-use "heap/container/array"
-use "heap/container/map"
-use "heap/mem"
 
 pub struct Row {
   cells: []Value,
@@ -20,8 +17,8 @@ pub struct ResultSet {
 pub struct Db {
   dialect: Dialect,
   ctx: rawptr,
-  exec_fn: fn(rawptr, *mem.Arena, str, []const Value) i64!io.IoErr,
-  query_fn: fn(rawptr, *mem.Arena, str, []const Value) ResultSet!io.IoErr,
+  exec_fn: fn(rawptr, str, []const Value) i64!io.IoErr in region,
+  query_fn: fn(rawptr, str, []const Value) ResultSet!io.IoErr in region,
   close_fn: fn(rawptr),
 }
 
@@ -32,187 +29,192 @@ pub fn close(db: *Db) {
   db.ctx = nil
 }
 
-pub fn exec_compiled(arena: *mem.Arena, db: *const Db, c: Compiled) i64!io.IoErr {
+pub fn exec_compiled(db: *const Db, c: Compiled) i64!io.IoErr in region {
   if db.exec_fn == nil { fail .InvalidInput }
-  return try db.exec_fn(db.ctx, arena, c.sql, c.params)
+  return try db.exec_fn(db.ctx, c.sql, c.params)
 }
 
-pub fn query_compiled(arena: *mem.Arena, db: *const Db, c: Compiled) ResultSet!io.IoErr {
+pub fn query_compiled(db: *const Db, c: Compiled) ResultSet!io.IoErr in region {
   if db.query_fn == nil { fail .InvalidInput }
-  return try db.query_fn(db.ctx, arena, c.sql, c.params)
+  return try db.query_fn(db.ctx, c.sql, c.params)
 }
 
-// Executes a SELECT query described by Q and scans every row into []T in arena.
-pub fn find<T>(arena: *mem.Arena, db: *const Db, q: Q) []T!io.IoErr {
-  compiled := compile_select<T>(arena, db.dialect, q)
-  rs := try query_compiled(arena, db, compiled)
-  out := mem.push_array<T>(arena, rs.rows.len)
+// Executes a SELECT query described by Q and scans every row into []T in the active region.
+pub fn find<T>(db: *const Db, q: Q) []T!io.IoErr in region {
+  compiled := compile_select<T>(db.dialect, q)
+  rs := try query_compiled(db, compiled)
+  out := #alloc([]T, rs.rows.len)
   for i in 0..rs.rows.len {
-    out[i] = try scan_row<T>(arena, rs.rows[i])
+    out[i] = try scan_row<T>(rs.rows[i])
   }
   return out
 }
 
 // Executes a SELECT query (auto-adding LIMIT 1) and returns the first row, or
 // fails with io.IoErr.NotFound when no row matches.
-pub fn one<T>(arena: *mem.Arena, db: *const Db, q: Q) T!io.IoErr {
+pub fn one<T>(db: *const Db, q: Q) T!io.IoErr in region {
   bounded := q
   if bounded.limit == 0 { bounded.limit = 1 }
-  rows := try find<T>(arena, db, bounded)
+  rows := try find<T>(db, bounded)
   if rows.len == 0 { fail .NotFound }
   return rows[0]
 }
 
 // Returns the row count matching Q.
-pub fn count(arena: *mem.Arena, db: *const Db, q: Q) i64!io.IoErr {
-  compiled := compile_count(arena, db.dialect, q)
-  rs := try query_compiled(arena, db, compiled)
+pub fn count(db: *const Db, q: Q) i64!io.IoErr in region {
+  compiled := compile_count(db.dialect, q)
+  rs := try query_compiled(db, compiled)
   if rs.rows.len == 0 || rs.rows[0].cells.len == 0 { return 0 }
   return try value_as_i64(rs.rows[0].cells[0])
 }
 
 // Inserts a struct row using #typeof(T). All fields are inserted verbatim.
-pub fn insert<T>(arena: *mem.Arena, db: *const Db, table: str, row: T) i64!io.IoErr {
-  compiled := compile_insert<T>(arena, db.dialect, table, &row, false)
-  return try exec_compiled(arena, db, compiled)
+pub fn insert<T>(db: *const Db, table: str, row: T) i64!io.IoErr in region {
+  compiled := compile_insert<T>(db.dialect, table, &row, false)
+  return try exec_compiled(db, compiled)
 }
 
 // Inserts a struct row, omitting `id` when `id == 0` so the database assigns
 // an auto-increment primary key.
-pub fn insert_auto_id<T>(arena: *mem.Arena, db: *const Db, table: str, row: T) i64!io.IoErr {
-  compiled := compile_insert<T>(arena, db.dialect, table, &row, true)
-  return try exec_compiled(arena, db, compiled)
+pub fn insert_auto_id<T>(db: *const Db, table: str, row: T) i64!io.IoErr in region {
+  compiled := compile_insert<T>(db.dialect, table, &row, true)
+  return try exec_compiled(db, compiled)
 }
 
-pub fn update(arena: *mem.Arena, db: *const Db, u: Update) i64!io.IoErr {
-  compiled := compile_update(arena, db.dialect, u)
-  return try exec_compiled(arena, db, compiled)
+pub fn update(db: *const Db, u: Update) i64!io.IoErr in region {
+  compiled := compile_update(db.dialect, u)
+  return try exec_compiled(db, compiled)
 }
 
-pub fn delete(arena: *mem.Arena, db: *const Db, d: Delete) i64!io.IoErr {
-  compiled := compile_delete(arena, db.dialect, d)
-  return try exec_compiled(arena, db, compiled)
+pub fn delete(db: *const Db, d: Delete) i64!io.IoErr in region {
+  compiled := compile_delete(db.dialect, d)
+  return try exec_compiled(db, compiled)
 }
 
 // Raw parameterized SQL escape hatch (`{}` rewrites to `?` or `$1, $2`).
-pub fn exec_sql(arena: *mem.Arena, db: *const Db, template: str, args: ...any) i64!io.IoErr {
-  params := mem.push_array<Value>(arena, args.len)
+pub fn exec_sql(db: *const Db, template: str, args: ...any) i64!io.IoErr in region {
+  params := #alloc([]Value, args.len)
   for i in 0..args.len {
     params[i] = val(args[i])
   }
-  compiled := compile_raw(arena, db.dialect, Expr{ sql: template, params: params })
-  return try exec_compiled(arena, db, compiled)
+  compiled := compile_raw(db.dialect, Expr{ sql: template, params: params })
+  return try exec_compiled(db, compiled)
 }
 
 // Scans rows from raw parameterized SQL (`{}` rewrites to `?` or `$1, $2`).
-pub fn query_sql<T>(arena: *mem.Arena, db: *const Db, template: str, args: ...any) []T!io.IoErr {
-  params := mem.push_array<Value>(arena, args.len)
+pub fn query_sql<T>(db: *const Db, template: str, args: ...any) []T!io.IoErr in region {
+  params := #alloc([]Value, args.len)
   for i in 0..args.len {
     params[i] = val(args[i])
   }
-  return try query_expr<T>(arena, db, Expr{ sql: template, params: params })
+  return try query_expr<T>(db, Expr{ sql: template, params: params })
 }
 
-pub fn one_sql<T>(arena: *mem.Arena, db: *const Db, template: str, args: ...any) T!io.IoErr {
-  params := mem.push_array<Value>(arena, args.len)
+pub fn one_sql<T>(db: *const Db, template: str, args: ...any) T!io.IoErr in region {
+  params := #alloc([]Value, args.len)
   for i in 0..args.len {
     params[i] = val(args[i])
   }
-  return try one_expr<T>(arena, db, Expr{ sql: template, params: params })
+  return try one_expr<T>(db, Expr{ sql: template, params: params })
 }
 
 // Scans rows from a pre-built orm.Expr.
-pub fn query_expr<T>(arena: *mem.Arena, db: *const Db, expr: Expr) []T!io.IoErr {
-  compiled := compile_raw(arena, db.dialect, expr)
-  rs := try query_compiled(arena, db, compiled)
-  out := mem.push_array<T>(arena, rs.rows.len)
+pub fn query_expr<T>(db: *const Db, expr: Expr) []T!io.IoErr in region {
+  compiled := compile_raw(db.dialect, expr)
+  rs := try query_compiled(db, compiled)
+  out := #alloc([]T, rs.rows.len)
   for i in 0..rs.rows.len {
-    out[i] = try scan_row<T>(arena, rs.rows[i])
+    out[i] = try scan_row<T>(rs.rows[i])
   }
   return out
 }
 
-pub fn one_expr<T>(arena: *mem.Arena, db: *const Db, expr: Expr) T!io.IoErr {
-  compiled := compile_raw(arena, db.dialect, expr)
-  rs := try query_compiled(arena, db, compiled)
+pub fn one_expr<T>(db: *const Db, expr: Expr) T!io.IoErr in region {
+  compiled := compile_raw(db.dialect, expr)
+  rs := try query_compiled(db, compiled)
   if rs.rows.len == 0 { fail .NotFound }
-  return try scan_row<T>(arena, rs.rows[0])
+  return try scan_row<T>(rs.rows[0])
 }
 
 // Creates a table from struct T and optional column constraints.
-pub fn create_table<T>(arena: *mem.Arena, db: *const Db, table: Table) !io.IoErr {
-  ddl := compile_create_table<T>(arena, db.dialect, table)
-  _ = try exec_compiled(arena, db, Compiled{ sql: ddl })
+pub fn create_table<T>(db: *const Db, table: Table) !io.IoErr in region {
+  ddl := compile_create_table<T>(db.dialect, table)
+  _ = try exec_compiled(db, Compiled{ sql: ddl })
 }
 
 // Batched 1-to-many eager loader (2 queries, zero N+1):
 //   1. Queries parents via parent_q.
 //   2. Queries all children with `child_fk IN (parent_ids...)` and groups them
-//      onto each parent inside arena.
+//      onto each parent inside the active region.
 pub fn find_many_with<P, C>(
-  arena: *mem.Arena,
   db: *const Db,
   parent_q: Q,
   parent_key: Col,
   child_table: str,
   child_fk: Col,
-) []WithMany<P, C>!io.IoErr {
-  parents := try find<P>(arena, db, parent_q)
-  out := mem.push_array<WithMany<P, C>>(arena, parents.len)
+) []WithMany<P, C>!io.IoErr in region {
+  parents := try find<P>(db, parent_q)
+  out := #alloc([]WithMany<P, C>, parents.len)
   if parents.len == 0 { return out }
 
-  ids := mem.push_array<i64>(arena, parents.len)
-  idx_by_id := map.make_in<i64, usize>(arena)
-  buckets := mem.push_array<array.Array<C>>(arena, parents.len)
+  ids := #alloc([]i64, parents.len)
+  idx_by_id: map[i64]usize
+  #reserve(&idx_by_id, parents.len)
   for i in 0..parents.len {
     pid := try read_i64_field<P>(&parents[i], parent_key.name)
     ids[i] = pid
-    map.insert(&idx_by_id, pid, i)
-    // Children hold text from the arena, which outlives the buckets.
-    buckets[i] = array.make_borrowing<C>(arena)
+    idx_by_id[pid] = i
     out[i] = WithMany<P, C>{ parent: parents[i] }
   }
 
-  children := try find<C>(arena, db, Q{
+  children := try find<C>(db, Q{
     from: child_table,
-    where: in_ints(arena, child_fk, ids),
+    where: in_ints(child_fk, ids),
   })
+  counts := #alloc([]usize, parents.len)
   for child in children {
     fk := try read_i64_field<C>(&child, child_fk.name)
-    slot := map.get(&idx_by_id, fk) catch { continue }
-    array.push(&buckets[slot], child)
+    slot := idx_by_id[fk] catch { continue }
+    counts[slot] += 1
   }
   for i in 0..parents.len {
-    out[i].children = buckets[i].items
+    out[i].children = #alloc([]C, counts[i])
+  }
+  cursors := #alloc([]usize, parents.len)
+  for child in children {
+    fk := try read_i64_field<C>(&child, child_fk.name)
+    slot := idx_by_id[fk] catch { continue }
+    out[slot].children[cursors[slot]] = child
+    cursors[slot] += 1
   }
   return out
 }
 
 // Straight-line defer transaction guard:
-//   tx := try orm.begin(arena, &db)
-//   defer orm.rollback_if_open(arena, &tx)
+//   tx := try orm.begin(&db)
+//   defer orm.rollback_if_open(&tx)
 //   ...
-//   try orm.commit(arena, &tx)
+//   try orm.commit(&tx)
 pub struct Tx {
   db: *const Db,
   open: bool,
 }
 
-pub fn begin(arena: *mem.Arena, db: *const Db) Tx!io.IoErr {
-  _ = try exec_compiled(arena, db, Compiled{ sql: "BEGIN" })
+pub fn begin(db: *const Db) Tx!io.IoErr in region {
+  _ = try exec_compiled(db, Compiled{ sql: "BEGIN" })
   return Tx{ db: db, open: true }
 }
 
-pub fn commit(arena: *mem.Arena, tx: *Tx) !io.IoErr {
+pub fn commit(tx: *Tx) !io.IoErr in region {
   if !tx.open { return }
   tx.open = false
-  _ = try exec_compiled(arena, tx.db, Compiled{ sql: "COMMIT" })
+  _ = try exec_compiled(tx.db, Compiled{ sql: "COMMIT" })
 }
 
-pub fn rollback_if_open(arena: *mem.Arena, tx: *Tx) {
+pub fn rollback_if_open(tx: *Tx) in region {
   if !tx.open { return }
   tx.open = false
-  _ = exec_compiled(arena, tx.db, Compiled{ sql: "ROLLBACK" }) catch 0
+  _ = exec_compiled(tx.db, Compiled{ sql: "ROLLBACK" }) catch 0
 }
 
 struct AppliedMigration {
@@ -222,28 +224,29 @@ struct AppliedMigration {
 
 // Applies ordered versioned migrations tracked in `_dyn_migrations`.
 // Returns the number of newly applied migrations.
-pub fn migrate(arena: *mem.Arena, db: *const Db, migrations: []const Migration) usize!io.IoErr {
-  try create_table<AppliedMigration>(arena, db, Table{
+pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr in region {
+  try create_table<AppliedMigration>(db, Table{
     name: "_dyn_migrations",
     columns: [ColumnDef{ name: "version", primary_key: true }],
     if_not_exists: true,
   })
-  applied := try find<AppliedMigration>(arena, db, Q{ from: "_dyn_migrations" })
-  seen := map.make_in<i64, bool>(arena)
+  applied := try find<AppliedMigration>(db, Q{ from: "_dyn_migrations" })
+  seen: map[i64]bool
+  #reserve(&seen, applied.len)
   for m in applied {
-    map.insert(&seen, m.version, true)
+    seen[m.version] = true
   }
   ran: usize = 0
   for m in migrations {
-    if map.contains(&seen, m.version) { continue }
-    tx := try begin(arena, db)
-    defer rollback_if_open(arena, &tx)
-    _ = try exec_compiled(arena, db, Compiled{ sql: m.sql })
-    _ = try insert<AppliedMigration>(arena, db, "_dyn_migrations", AppliedMigration{
+    if m.version in seen { continue }
+    tx := try begin(db)
+    defer rollback_if_open(&tx)
+    _ = try exec_compiled(db, Compiled{ sql: m.sql })
+    _ = try insert<AppliedMigration>(db, "_dyn_migrations", AppliedMigration{
       version: m.version,
       name: m.name,
     })
-    try commit(arena, &tx)
+    try commit(&tx)
     ran += 1
   }
   return ran

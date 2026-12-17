@@ -1,0 +1,400 @@
+// Unit tests for {{user}} automation templates, automation run permissions,
+// collection permissions (including automations-only), and conditional row locks.
+
+use "heap/strings"
+use json "heap/encoding/json"
+use "std/sync"
+use "std/testing"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+
+fn test_automation_user_template_and_permissions() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := create_workspace(eng, "Main", "test") catch {
+      testing.expect(false, "create_workspace failed")
+      return
+    }
+    home := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Home", actor: "test" }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+
+    // Collection 1: Time Entries (owned by Employee, locked on Submitted/Approved for non-owners)
+    entries_cfg := "title = \"Time Entries\"\ncollection_tag = \"col_entries\"\nowner_field = \"Employee\"\nlock_field = \"Status\"\nlock_values = \"Submitted, Approved\"\nlock_scope = \"non_owners\"\n"
+    entries_blk := upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: home.id,
+      kind: "collection",
+      config_dcf: entries_cfg,
+    }, "test") catch {
+      testing.expect(false, "upsert entries collection failed")
+      return
+    }
+
+    // Collection 2: Timesheets (automations-only create & edit!)
+    sheets_cfg := "title = \"Timesheets\"\ncollection_tag = \"col_sheets\"\nperm_create = \"automations\"\nperm_edit = \"automations\"\n"
+    sheets_blk := upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: home.id,
+      kind: "collection",
+      config_dcf: sheets_cfg,
+    }, "test") catch {
+      testing.expect(false, "upsert sheets collection failed")
+      return
+    }
+
+    // Direct create into Timesheets is blocked even for owners / local users
+    sheet_props: [1]PropInput = [PropInput{ key: "_collection", val_type: .String, val_text: "col_sheets", val_dcf: "col_sheets" }]
+    testing.expect(
+      check_create_in_collection(eng, ws.id, sheets_blk.id, orm.some<i64>(home.id), sheet_props[..], "owner", "boss", true).len > 0,
+      "automations-only collection blocks direct creates even for owners",
+    )
+    testing.expect(
+      check_create_in_collection(eng, ws.id, 0, orm.some<i64>(home.id), sheet_props[..], "", "", false).len > 0,
+      "automations-only collection blocks direct creates via _collection tag too",
+    )
+
+    // Row ownership on create: bob cannot create an entry assigned to alice,
+    // and missing owner_field is detected for auto-stamping
+    spoof_props: [2]PropInput = [
+      PropInput{ key: "_collection", val_type: .String, val_text: "col_entries", val_dcf: "col_entries" },
+      PropInput{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
+    ]
+    testing.expect(
+      check_create_in_collection(eng, ws.id, entries_blk.id, orm.some<i64>(home.id), spoof_props[..], "editor", "bob", false).len > 0,
+      "editor cannot create row owned by another user",
+    )
+    testing.expect(
+      check_create_in_collection(eng, ws.id, entries_blk.id, orm.some<i64>(home.id), spoof_props[..], "editor", "alice", false).len == 0,
+      "editor can create row owned by themselves",
+    )
+    testing.expect(
+      check_create_in_collection(eng, ws.id, entries_blk.id, orm.some<i64>(home.id), spoof_props[..], "owner", "boss", false).len == 0,
+      "owner can create row owned by another user",
+    )
+    empty_owner_props: [1]PropInput = [
+      PropInput{ key: "_collection", val_type: .String, val_text: "col_entries", val_dcf: "col_entries" },
+    ]
+    testing.expect(
+      default_owner_field_for_create(eng, ws.id, entries_blk.id, orm.some<i64>(home.id), empty_owner_props[..], "editor", "alice", false) == "Employee",
+      "default_owner_field_for_create returns owner_field when omitted by non-owner",
+    )
+
+    // Create two draft Time Entries (one for alice, one for bob)
+    alice_entry := create_page(eng, NewPage{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(home.id),
+      title: "API work",
+      collection_block: entries_blk.id,
+      props: [
+        PropInput{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
+        PropInput{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
+      ],
+      actor: "alice",
+    }) catch {
+      testing.expect(false, "create alice entry failed")
+      return
+    }
+    bob_entry := create_page(eng, NewPage{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(home.id),
+      title: "Docs work",
+      collection_block: entries_blk.id,
+      props: [
+        PropInput{ key: "Employee", val_type: .String, val_text: "bob", val_dcf: "bob" },
+        PropInput{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
+      ],
+      actor: "bob",
+    }) catch {
+      testing.expect(false, "create bob entry failed")
+      return
+    }
+
+    // Draft entry is editable by its owner (alice) or vault owners, NOT by bob
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, [], [], false, "editor", "alice", false).len == 0,
+      "draft entry can be edited by its owner",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, [], [], false, "editor", "bob", false).len > 0,
+      "draft entry cannot be edited by another editor",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, [], [], false, "owner", "boss", false).len == 0,
+      "draft entry can be edited by vault owner",
+    )
+    reassign_props: [1]PropInput = [
+      PropInput{ key: "Employee", val_type: .String, val_text: "bob", val_dcf: "bob" },
+    ]
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, reassign_props[..], [], false, "editor", "alice", false).len > 0,
+      "owner_field cannot be reassigned to another user by non-owner",
+    )
+    clear_keys: [1]str = ["Employee"]
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, [], clear_keys[..], false, "editor", "alice", false).len > 0,
+      "owner_field cannot be cleared by non-owner",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, reassign_props[..], [], false, "owner", "boss", false).len == 0,
+      "vault owner can reassign owner_field",
+    )
+
+    // Submit Timesheet automation: allowed for editors, uses {{user}} in Only-if, create_item, and match filter
+    submit_json := strings.format(
+      "{{\"version\":2,\"name\":\"Submit Timesheet\",\"enabled\":true,\"permissions\":{{\"run\":\"editors\"}},\"trigger\":{{\"kind\":\"manual\",\"collectionBlock\":{},\"filters\":[{{\"field\":\"Status\",\"op\":\"is\",\"value\":\"Draft\"}},{{\"field\":\"Employee\",\"op\":\"is\",\"value\":\"{{{{user}}}}\"}}]}},\"inputs\":[],\"steps\":[{{\"kind\":\"create_item\",\"collectionBlock\":{},\"title\":\"Timesheet for {{{{user}}}}\",\"props\":{{\"Employee\":\"{{{{user}}}}\",\"Status\":\"Submitted\"}}}},{{\"kind\":\"update_item\",\"target\":\"matches\",\"match\":{{\"collectionBlock\":{},\"filters\":[{{\"field\":\"Status\",\"op\":\"is\",\"value\":\"Draft\"}},{{\"field\":\"Employee\",\"op\":\"is\",\"value\":\"{{{{user}}}}\"}}]}},\"props\":{{\"Status\":\"Submitted\",\"Timesheet\":\"{{{{created.id}}}}\"}}}}]}}",
+      entries_blk.id,
+      sheets_blk.id,
+      entries_blk.id,
+    )
+    submit_blk := add_automation(eng, ws.id, home.id, submit_json)
+    submit_def := parse_automation(submit_blk) catch {
+      testing.expect(false, "parse submit automation failed")
+      return
+    }
+
+    // Only-if holds for alice, not for charlie (no drafts)
+    clock := system_clock()
+    testing.expect(only_if_holds_for_user(eng, ws.id, &submit_def, 0, &clock, "alice"), "only-if holds for alice")
+    testing.expect(!only_if_holds_for_user(eng, ws.id, &submit_def, 0, &clock, "charlie"), "only-if fails for charlie")
+
+    // Run Submit Timesheet as alice
+    lock: sync.Mutex
+    run := run_automation(eng, &lock, RunRequest{
+      workspace_id: ws.id,
+      def: submit_def,
+      trigger_kind: "manual",
+      triggered_by: "alice",
+    })
+    testing.expect(run.status == "ok", "submit automation succeeded")
+    testing.expect(prop_of(eng, alice_entry.node.id, "Status") == "Submitted", "alice entry became Submitted")
+    testing.expect(prop_of(eng, bob_entry.node.id, "Status") == "Draft", "bob entry stayed Draft")
+    testing.expect(prop_of(eng, alice_entry.node.id, "Timesheet").len > 0, "alice entry linked to created timesheet")
+
+    // Submitted entry is now locked for editors (even its owner alice), still editable by owners
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, [], [], false, "editor", "alice", false).len > 0,
+      "submitted entry is locked for non-owners",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_entry.node.id, [], [], false, "owner", "boss", false).len == 0,
+      "submitted entry remains editable by owners when lock_scope is non_owners",
+    )
+  }
+}
+
+fn test_automation_permission_roles_and_tamper_guards() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := create_workspace(eng, "Main", "test") catch {
+      testing.expect(false, "create_workspace failed")
+      return
+    }
+    home := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Home", actor: "test" }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+
+    owners_blk := add_automation(eng, ws.id, home.id, "{\"version\":2,\"name\":\"Approve\",\"enabled\":true,\"permissions\":{\"run\":\"owners\"},\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}")
+    owners_def := parse_automation(owners_blk) catch {
+      testing.expect(false, "parse owners automation failed")
+      return
+    }
+    testing.expect(automation_allows_caller(&owners_def, "owner", "boss", false), "owners can run owners-only automation")
+    testing.expect(!automation_allows_caller(&owners_def, "editor", "alice", false), "editors cannot run owners-only automation")
+    testing.expect(automation_allows_caller(&owners_def, "", "", false), "local open mode can run owners-only automation")
+
+    users_blk := add_automation(eng, ws.id, home.id, "{\"version\":2,\"name\":\"Payroll\",\"enabled\":true,\"permissions\":{\"run\":\"users\",\"users\":[\"Alice\",\"Bob\"]},\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}")
+    users_def := parse_automation(users_blk) catch {
+      testing.expect(false, "parse users automation failed")
+      return
+    }
+    testing.expect(automation_allows_caller(&users_def, "editor", "alice", false), "listed user allowed (case-insensitive)")
+    testing.expect(!automation_allows_caller(&users_def, "editor", "eve", false), "unlisted editor denied")
+
+    viewers_blk := add_automation(eng, ws.id, home.id, "{\"version\":2,\"name\":\"Request\",\"enabled\":true,\"permissions\":{\"run\":\"viewers\"},\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}")
+    viewers_def := parse_automation(viewers_blk) catch {
+      testing.expect(false, "parse viewers automation failed")
+      return
+    }
+    testing.expect(automation_allows_caller(&viewers_def, "viewer", "guest", false), "viewer allowed when run is viewers")
+    testing.expect(role_allows("viewer", "POST", "/api/v1/workspaces/1/automations/2/run"), "viewer route reaches automation permission check")
+
+    // Non-owners cannot edit or delete restricted automations or alter collection permissions
+    testing.expect(
+      check_block_permission_change(eng, ws.id, owners_blk.id, "automation", owners_blk.config_dcf, "editor", false).len > 0,
+      "editor cannot edit owners-only automation",
+    )
+    testing.expect(
+      check_block_permission_change(eng, ws.id, owners_blk.id, "automation", owners_blk.config_dcf, "owner", false).len == 0,
+      "owner can edit owners-only automation",
+    )
+    testing.expect(
+      check_delete_block_perms(eng, ws.id, owners_blk.id, "editor", false).len > 0,
+      "editor cannot delete restricted automation",
+    )
+
+    col_blk := upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: home.id,
+      kind: "collection",
+      config_dcf: "title = \"Sheets\"\nperm_create = \"automations\"\n",
+    }, "owner") catch {
+      testing.expect(false, "upsert col failed")
+      return
+    }
+    testing.expect(
+      check_block_permission_change(eng, ws.id, col_blk.id, "collection", "title = \"Sheets\"\nperm_create = \"editors\"\n", "editor", false).len > 0,
+      "editor cannot relax collection permissions",
+    )
+    testing.expect(
+      check_block_permission_change(eng, ws.id, col_blk.id, "collection", "title = \"Sheets Renamed\"\nperm_create = \"automations\"\n", "editor", false).len == 0,
+      "editor can still rename collection without altering permissions",
+    )
+    testing.expect(
+      check_delete_block_perms(eng, ws.id, col_blk.id, "editor", false).len > 0,
+      "editor cannot delete collection with custom permissions",
+    )
+
+    owner_col := upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: home.id,
+      kind: "collection",
+      config_dcf: "title = \"Entries\"\nowner_field = \"Employee\"\n",
+    }, "owner") catch {
+      testing.expect(false, "upsert owner_col failed")
+      return
+    }
+    testing.expect(
+      check_block_permission_change(eng, ws.id, owner_col.id, "collection", "title = \"Entries\"\nowner_field = \"\"\n", "editor", false).len > 0,
+      "editor cannot clear owner_field",
+    )
+  }
+}
+
+fn test_page_policy_inheritance_and_overrides() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := create_workspace(eng, "Main", "test") catch {
+      testing.expect(false, "create_workspace failed")
+      return
+    }
+    // Parent page: HR sets Row security (ownerField = Employee, lock Status = Submitted)
+    // and Automation security (owners only).
+    hr := create_node(eng, CreateNode{ workspace_id: ws.id, title: "HR", actor: "owner" }) catch {
+      testing.expect(false, "create HR failed")
+      return
+    }
+    hr_policy := "{\"row\":{\"enabled\":true,\"create\":\"editors\",\"edit\":\"editors\",\"ownerField\":\"Employee\",\"lockField\":\"Status\",\"lockValues\":\"Submitted\"},\"automation\":{\"enabled\":true,\"run\":\"owners\"}}"
+    _ = patch_node(eng, PatchNode{
+      update: UpdateNode{ workspace_id: ws.id, id: hr.id, actor: "owner" },
+      props: [PropInput{ key: "_perm_policy", val_type: .String, val_text: hr_policy, val_dcf: hr_policy }],
+    }) catch {
+      testing.expect(false, "patch HR policy failed")
+      return
+    }
+
+    // Child page under HR inherits HR's policy
+    time_page := create_node(eng, CreateNode{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(hr.id),
+      title: "Time Tracking",
+      actor: "owner",
+    }) catch {
+      testing.expect(false, "create child page failed")
+      return
+    }
+
+    pol := resolve_page_policy(eng, ws.id, time_page.id)
+    testing.expect(pol.found && pol.source_page_id == hr.id, "child page inherits HR policy")
+    testing.expect(pol.row_enabled && pol.row.owner_field == "Employee", "inherited row policy has owner_field")
+    testing.expect(pol.auto_enabled && pol.auto_run == "owners", "inherited automation policy is owners")
+
+    // Collection on child page with NO explicit perms inherits HR's row security
+    entries_blk := upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: time_page.id,
+      kind: "collection",
+      config_dcf: "title = \"Entries\"\ncollection_tag = \"col_hr_entries\"\n",
+    }, "owner") catch {
+      testing.expect(false, "upsert entries_blk failed")
+      return
+    }
+    alice_row := create_page(eng, NewPage{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(time_page.id),
+      title: "Mon",
+      collection_block: entries_blk.id,
+      props: [
+        PropInput{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
+        PropInput{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
+      ],
+      actor: "alice",
+    }) catch {
+      testing.expect(false, "create alice_row failed")
+      return
+    }
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_row.node.id, [], [], false, "editor", "alice", false).len == 0,
+      "inherited owner_field allows alice on her own row",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, alice_row.node.id, [], [], false, "editor", "bob", false).len > 0,
+      "inherited owner_field blocks bob on alice's row",
+    )
+
+    // Automation on child page with NO explicit permissions inherits HR's owners-only policy
+    approve_blk := add_automation(eng, ws.id, time_page.id, "{\"version\":2,\"name\":\"Approve\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}")
+    approve_def := parse_automation(approve_blk) catch {
+      testing.expect(false, "parse approve_blk failed")
+      return
+    }
+    testing.expect(
+      check_automation_run_allowed(eng, ws.id, &approve_def, "editor", "alice", false).len > 0,
+      "inherited automation policy blocks editor",
+    )
+    testing.expect(
+      check_automation_run_allowed(eng, ws.id, &approve_def, "owner", "boss", false).len == 0,
+      "inherited automation policy allows owner",
+    )
+
+    // Automation with explicit override ("editors") overrides HR's owners-only policy
+    submit_blk := add_automation(eng, ws.id, time_page.id, "{\"version\":2,\"name\":\"Submit\",\"enabled\":true,\"permissions\":{\"run\":\"editors\"},\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}")
+    submit_def := parse_automation(submit_blk) catch {
+      testing.expect(false, "parse submit_blk failed")
+      return
+    }
+    testing.expect(
+      check_automation_run_allowed(eng, ws.id, &submit_def, "editor", "alice", false).len == 0,
+      "explicit editors override allows editor despite parent owners-only policy",
+    )
+
+    // Non-owner cannot tamper with _perm_policy or move child page out of HR policy scope
+    tamper_props: [1]PropInput = [PropInput{ key: "_perm_policy", val_type: .String, val_text: "", val_dcf: "" }]
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, hr.id, tamper_props[..], [], false, "editor", "alice", false).len > 0,
+      "editor cannot modify _perm_policy",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, time_page.id, [], [], true, "editor", "alice", false).len > 0,
+      "editor cannot reparent a page out of a protected policy scope",
+    )
+    testing.expect(
+      check_edit_node_collections(eng, ws.id, time_page.id, [], [], true, "owner", "boss", false).len == 0,
+      "owner can reparent a page inside a protected policy scope",
+    )
+  }
+}

@@ -10,8 +10,6 @@
 // only docSpec.
 
 use "core/io"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use json "heap/encoding/json"
 use sorting "core/sort"
@@ -103,12 +101,12 @@ fn prop_string(p: ChildPropRow) str {
   return p.val_text
 }
 
-fn add_key(seen: *array.Array<str>, key: str) {
+fn add_key(seen: *[..]str, key: str) in region {
   if is_internal_prop_key(key) { return }
-  for k in seen.items {
+  for k in seen[..] {
     if k == key { return }
   }
-  array.push(seen, key)
+  #push(seen, key)
 }
 
 // The columns a v1 table without chosen properties showed: every property of
@@ -116,10 +114,10 @@ fn add_key(seen: *array.Array<str>, key: str) {
 // web/src/pageView.ts), only rows of `tag` when it is set, internal keys left
 // out. Pages in id order, each page's keys as the client lists them: array
 // indexes first, in number order, then the rest in key order.
-fn v1_table_keys(arena: *mem.Arena, eng: *Engine, page_id: i64, tag: str) []str!io.IoErr {
-  children := try orm.query_sql<ChildRow>(arena, &eng.db, "SELECT id, view_mode FROM nodes WHERE parent_id = {} ORDER BY id", page_id)
-  props := try orm.query_sql<ChildPropRow>(arena, &eng.db, "SELECT p.node_id, p.key, p.val_type, p.val_text, p.val_num, p.val_bool FROM node_props p INNER JOIN nodes n ON n.id = p.node_id WHERE n.parent_id = {} ORDER BY p.node_id, p.key", page_id)
-  seen := array.make_borrowing<str>(arena)
+fn v1_table_keys(eng: *Engine, page_id: i64, tag: str) []str!io.IoErr in region {
+  children := try orm.query_sql<ChildRow>(&eng.db, "SELECT id, view_mode FROM nodes WHERE parent_id = {} ORDER BY id", page_id)
+  props := try orm.query_sql<ChildPropRow>(&eng.db, "SELECT p.node_id, p.key, p.val_type, p.val_text, p.val_num, p.val_bool FROM node_props p INNER JOIN nodes n ON n.id = p.node_id WHERE n.parent_id = {} ORDER BY p.node_id, p.key", page_id)
+  seen: [..]str
   for child in children {
     is_row := false
     row_tag: str = ""
@@ -131,14 +129,14 @@ fn v1_table_keys(arena: *mem.Arena, eng: *Engine, page_id: i64, tag: str) []str!
     shows_collection := strings.trim(child.view_mode) == "collection"
     if !is_row && shows_collection { continue }
     if tag.len > 0 && row_tag != tag { continue }
-    indexes := array.make_borrowing<IndexKey>(arena)
+    indexes: [..]IndexKey
     for p in props {
       if p.node_id != child.id { continue }
       idx := array_index(p.key)
-      if idx.n > 0 { array.push(&indexes, idx) }
+      if idx.n > 0 { #push(&indexes, idx) }
     }
-    sorting.sort_by(indexes.items, index_key_less)
-    for idx in indexes.items {
+    sorting.sort_by(indexes[..], index_key_less)
+    for idx in indexes[..] {
       add_key(&seen, idx.key)
     }
     for p in props {
@@ -146,25 +144,25 @@ fn v1_table_keys(arena: *mem.Arena, eng: *Engine, page_id: i64, tag: str) []str!
       add_key(&seen, p.key)
     }
   }
-  return seen.items
+  return seen[..]
 }
 
-fn push_items_source(arena: *mem.Arena, b: *strings.Builder, doc: *const json.Value, tag: str) {
+fn push_items_source(b: *strings.Builder, doc: *const json.Value, tag: str) in region {
   strings.push_format(b, "{{\"id\":\"{}\",\"name\":\"items\"", V1Source)
-  if tag.len > 0 { strings.push_format(b, ",\"collectionTag\":{}", json.write_string(arena, tag)) }
+  if tag.len > 0 { strings.push_format(b, ",\"collectionTag\":{}", json.write_string(tag)) }
   field := strings.trim(v1_str(doc, "filterField"))
   equals := strings.trim(v1_str(doc, "filterEquals"))
   if field.len > 0 && equals.len > 0 {
-    strings.push_format(b, ",\"filterField\":{},\"filterValue\":{}", json.write_string(arena, field), json.write_string(arena, equals))
+    strings.push_format(b, ",\"filterField\":{},\"filterValue\":{}", json.write_string(field), json.write_string(equals))
   } else if field.len > 0 {
-    script := strings.format(arena, "filled(prop({}))", json.write_string(arena, field))
-    strings.push_format(b, ",\"filterScript\":{}", json.write_string(arena, script))
+    script := strings.format("filled(prop({}))", json.write_string(field))
+    strings.push_format(b, ",\"filterScript\":{}", json.write_string(script))
   }
   strings.push(b, "}")
 }
 
-fn push_field_column(arena: *mem.Arena, b: *strings.Builder, id: str, label: str, field: str) {
-  strings.push_format(b, "{{\"id\":{},\"label\":{},\"mode\":\"field\",\"field\":{},\"format\":\"text\",\"align\":\"left\",\"summary\":\"none\"}}", json.write_string(arena, id), json.write_string(arena, label), json.write_string(arena, field))
+fn push_field_column(b: *strings.Builder, id: str, label: str, field: str) in region {
+  strings.push_format(b, "{{\"id\":{},\"label\":{},\"mode\":\"field\",\"field\":{},\"format\":\"text\",\"align\":\"left\",\"summary\":\"none\"}}", json.write_string(id), json.write_string(label), json.write_string(field))
 }
 
 // A version-1 report's settings as the Studio document the client made of
@@ -172,9 +170,9 @@ fn push_field_column(arena: *mem.Arena, b: *strings.Builder, id: str, label: str
 // defaultDocStyle() in web/src/reportStudio/spec.ts with the v1 page size and
 // footer. `keys` are the table columns when the report chose no properties
 // (v1_table_keys).
-fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) str {
+fn v1_report_spec(doc: *const json.Value, keys: []const str) str in region {
   tag := strings.trim(v1_str(doc, "sourceCollectionTag"))
-  chosen := v1_chosen_props(arena, doc)
+  chosen := v1_chosen_props(doc)
   include_body := true
   body := json.object_get(doc, "includeBody")
   if json.kind(body) == .Bool && !body.boolean { include_body = false }
@@ -186,26 +184,26 @@ fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) 
   if footer.len == 0 { footer = V1DefaultFooter }
   header := strings.trim(v1_str(doc, "headerText"))
 
-  b := strings.make_builder(arena, 1024)
+  b := strings.make_builder(1024)
   strings.push(&b, "{\"version\":2,\"params\":[],\"sources\":[")
-  push_items_source(arena, &b, doc, tag)
+  push_items_source(&b, doc, tag)
   strings.push(&b, "],\"style\":{\"pageSize\":")
-  strings.push(&b, json.write_string(arena, page_size))
+  strings.push(&b, json.write_string(page_size))
   strings.push(&b, ",\"orientation\":\"portrait\",\"margins\":\"normal\",\"theme\":\"clean\",\"fontFamily\":\"sans\",\"fontSize\":10,\"accentColor\":\"#1d4ed8\",\"currencySymbol\":\"$\",\"showPageNumbers\":true,\"headerText\":\"\",\"footerText\":")
-  strings.push(&b, json.write_string(arena, footer))
+  strings.push(&b, json.write_string(footer))
   strings.push(&b, "},\"blocks\":[")
   strings.push(&b, "{\"id\":\"b_header\",\"kind\":\"header\",\"title\":\"{{report}}\",\"subtitle\":\"{{page}} · {{count}} entries · {{today}}\",\"align\":\"left\",\"showAccentBar\":true}")
   if header.len > 0 {
-    strings.push_format(&b, ",{{\"id\":\"b_intro\",\"kind\":\"text\",\"markdown\":{}}}", json.write_string(arena, header))
+    strings.push_format(&b, ",{{\"id\":\"b_intro\",\"kind\":\"text\",\"markdown\":{}}}", json.write_string(header))
   }
   if layout == "table" {
     columns: []const str = chosen
     if columns.len == 0 { columns = keys }
     strings.push_format(&b, ",{{\"id\":\"b_table\",\"kind\":\"table\",\"sourceId\":\"{}\",\"striped\":true,\"columns\":[", V1Source)
-    push_field_column(arena, &b, "col_title", "Name", "title")
+    push_field_column(&b, "col_title", "Name", "title")
     for i in 0..columns.len {
       strings.push(&b, ",")
-      push_field_column(arena, &b, strings.format(arena, "col_{}", i), columns[i], columns[i])
+      push_field_column(&b, strings.format("col_{}", i), columns[i], columns[i])
     }
     strings.push_format(&b, "],\"emptyText\":\"{}\"}}", V1EmptyText)
     if include_body {
@@ -213,10 +211,10 @@ fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) 
     }
   } else {
     fields: str = "*"
-    if chosen.len > 0 { fields = strings.join(arena, chosen, ", ") }
+    if chosen.len > 0 { fields = strings.join(chosen, ", ") }
     items_layout: str = "sections"
     if layout == "cards" { items_layout = "cards" }
-    strings.push_format(&b, ",{{\"id\":\"b_items\",\"kind\":\"items\",\"sourceId\":\"{}\",\"fields\":{},\"showBody\":{},\"layout\":\"{}\",\"emptyText\":\"{}\"}}", V1Source, json.write_string(arena, fields), include_body, items_layout, V1EmptyText)
+    strings.push_format(&b, ",{{\"id\":\"b_items\",\"kind\":\"items\",\"sourceId\":\"{}\",\"fields\":{},\"showBody\":{},\"layout\":\"{}\",\"emptyText\":\"{}\"}}", V1Source, json.write_string(fields), include_body, items_layout, V1EmptyText)
   }
   strings.push(&b, "]}")
   return strings.text(&b)
@@ -224,15 +222,15 @@ fn v1_report_spec(arena: *mem.Arena, doc: *const json.Value, keys: []const str) 
 
 // The properties a v1 report chose (includeProps, comma-separated), trimmed,
 // empty ones dropped.
-fn v1_chosen_props(arena: *mem.Arena, doc: *const json.Value) []str {
-  out := array.make_borrowing<str>(arena)
+fn v1_chosen_props(doc: *const json.Value) []str in region {
+  out: [..]str
   raw := v1_str(doc, "includeProps")
-  if raw.len == 0 { return out.items }
-  for part in strings.split(arena, raw, ",") {
+  if raw.len == 0 { return out[..] }
+  for part in strings.split(raw, ",") {
     p := strings.trim(part)
-    if p.len > 0 { array.push(&out, p) }
+    if p.len > 0 { #push(&out, p) }
   }
-  return out.items
+  return out[..]
 }
 
 // Rewrites every version-1 report block (a document report whose report_json
@@ -241,34 +239,34 @@ fn v1_chosen_props(arena: *mem.Arena, doc: *const json.Value) []str {
 // settings don't parse are left alone. Runs when a vault opens on its home
 // copy, after the legacy-block sweep has turned webhook reports into
 // automations; a synced device gets the result by sync.
-pub fn upgrade_v1_reports(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+pub fn upgrade_v1_reports(eng: *Engine) !io.IoErr in region {
   if eng.device != 0 { return }
-  pending := try orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'")
+  pending := try orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_reports'")
   if pending.len == 0 { return }
-  found := try orm.query_sql<ReportBlockRow>(arena, &eng.db, "SELECT id, container_id, config_dcf FROM container_blocks WHERE kind = 'report' ORDER BY id")
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  found := try orm.query_sql<ReportBlockRow>(&eng.db, "SELECT id, container_id, config_dcf FROM container_blocks WHERE kind = 'report' ORDER BY id")
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   for blk in found {
-    raw := config_text(arena, blk.config_dcf, "report_json")
+    raw := config_text(blk.config_dcf, "report_json")
     if raw.len == 0 { continue }
-    doc := json.parse_borrowed(arena, raw) catch { continue }
+    doc := json.parse_borrowed(raw) catch { continue }
     if !json.is_object(doc) { continue }
     kind := v1_str(doc, "kind")
     if !is_document_kind(kind) || has_doc_spec(doc) { continue }
     name := v1_str(doc, "name")
-    if name.len == 0 { name = config_text(arena, blk.config_dcf, "title") }
+    if name.len == 0 { name = config_text(blk.config_dcf, "title") }
     if name.len == 0 { name = "Untitled report" }
     layout := v1_str(doc, "layout")
     is_table := layout != "cards" && layout != "document"
     keys: []str
-    if is_table && v1_chosen_props(arena, doc).len == 0 {
-      keys = try v1_table_keys(arena, eng, blk.container_id, strings.trim(v1_str(doc, "sourceCollectionTag")))
+    if is_table && v1_chosen_props(doc).len == 0 {
+      keys = try v1_table_keys(eng, blk.container_id, strings.trim(v1_str(doc, "sourceCollectionTag")))
     }
-    spec := v1_report_spec(arena, doc, keys)
-    stored := strings.format(arena, "{{\"name\":{},\"kind\":{},\"docSpec\":{}}}", json.write_string(arena, name), json.write_string(arena, kind), spec)
-    next := config_with(arena, blk.config_dcf, "report_json", dcf_str_lit(arena, stored))
-    _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+    spec := v1_report_spec(doc, keys)
+    stored := strings.format("{{\"name\":{},\"kind\":{},\"docSpec\":{}}}", json.write_string(name), json.write_string(kind), spec)
+    next := config_with(blk.config_dcf, "report_json", dcf_str_lit(stored))
+    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
   }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_reports'")
-  try orm.commit(arena, &tx)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_reports'")
+  try orm.commit(&tx)
 }

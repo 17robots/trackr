@@ -5,6 +5,8 @@ import {
   type AutomationFilter,
   type AutomationDraft,
   type AutomationInput,
+  type AutomationPermissions,
+  type AutomationRunPerm,
   type AutomationStep,
   type AutomationTrigger,
   type InputType,
@@ -40,6 +42,8 @@ export interface EditorState {
   trigger: AutomationTrigger;
   inputs: EditInput[];
   steps: EditStep[];
+  runPerm: AutomationRunPerm;
+  runUsersText: string;
 }
 
 let uidCounter = 0;
@@ -142,6 +146,8 @@ export function toEditorState(d: AutomationDraft): EditorState {
       default: i.default ?? "",
     })),
     steps: d.steps.map(toEditStep),
+    runPerm: d.permissions?.run ?? "inherit",
+    runUsersText: (d.permissions?.users ?? []).join(", "),
   };
 }
 
@@ -171,11 +177,17 @@ function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
     if (out.every === "week") out.days = t.days ?? "";
   }
   if ((t.kind === "form" || t.kind === "webhook") && t.secret) out.secret = t.secret;
+  if (t.kind === "manual" && t.pageContext) out.pageContext = true;
   return out;
 }
 
 export function fromEditorState(s: EditorState): AutomationDraft {
   const asksInputs = s.trigger.kind === "manual" || s.trigger.kind === "form" || s.trigger.kind === "webhook";
+  const users = s.runPerm === "users" ? parseCsvStrings(s.runUsersText) : [];
+  const permissions: AutomationPermissions | undefined =
+    s.runPerm !== "inherit"
+      ? { run: s.runPerm, ...(users.length > 0 ? { users } : {}) }
+      : undefined;
   return {
     name: s.name.trim(),
     description: s.description.trim(),
@@ -193,6 +205,7 @@ export function fromEditorState(s: EditorState): AutomationDraft {
           })
       : [],
     steps: s.steps.map(fromEditStep),
+    ...(permissions ? { permissions } : {}),
   };
 }
 
@@ -206,7 +219,10 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
     ids.add(inp.id);
     if (inp.type === "select" && !inp.choices?.length) return `Give “${inp.label}” some choices.`;
   }
-  const fromItem = itemTrigger(d.trigger.kind);
+  const fromItem = itemTrigger(d.trigger.kind) || (d.trigger.kind === "manual" && Boolean(d.trigger.pageContext));
+  if (d.permissions?.run === "users" && !(d.permissions.users?.length)) {
+    return "Enter at least one username allowed to run this automation.";
+  }
   if (d.trigger.kind === "items_match" && !d.trigger.filters?.length) return "Add at least one filter the pages must match.";
   const rowProblem = (rows: AutomationFilter[] | undefined, where: string): string | null => {
     for (const r of rows ?? []) {

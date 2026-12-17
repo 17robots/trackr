@@ -6,7 +6,6 @@
 use "core/crypto/sha256"
 use "core/io"
 use "heap/encoding/hex"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use orm "../deps/dyn_orm/orm"
@@ -36,11 +35,11 @@ pub fn is_valid_blob_hash(h: str) bool {
   return true
 }
 
-pub fn sanitize_blob_filename(arena: *mem.Arena, raw: str) str {
+pub fn sanitize_blob_filename(raw: str) str in region {
   trimmed := strings.trim(raw)
   if trimmed.len == 0 { return "file" }
   // Strip any directory components and unsafe header characters
-  b := strings.make_builder(arena, trimmed.len)
+  b := strings.make_builder(trimmed.len)
   for i in 0..trimmed.len {
     c := trimmed[i]
     if c == '/' || c == '\\' || c == '"' || c == '\r' || c == '\n' || c == 0 {
@@ -76,7 +75,7 @@ fn is_mime_token_char(c: u8) bool {
 
 // A Content-Type reduced to a lowercase `type/subtype` with no parameters,
 // or "" when it is not a well-formed media type.
-pub fn normalize_mime_type(arena: *mem.Arena, raw: str) str {
+pub fn normalize_mime_type(raw: str) str in region {
   clean := strings.trim(raw)
   semi: usize = 0
   for semi < clean.len {
@@ -85,7 +84,7 @@ pub fn normalize_mime_type(arena: *mem.Arena, raw: str) str {
   }
   clean = strings.trim(clean[..semi])
   if clean.len == 0 || clean.len > 127 { return "" }
-  out := mem.push_bytes(arena, clean.len)
+  out := #alloc([]u8, clean.len)
   slashes: usize = 0
   slash_at: usize = 0
   for i in 0..clean.len {
@@ -125,8 +124,8 @@ pub fn blob_active(mime: str) bool {
   }
 }
 
-pub fn infer_mime_type(arena: *mem.Arena, filename: str, header_ct: str) str {
-  clean_ct := normalize_mime_type(arena, header_ct)
+pub fn infer_mime_type(filename: str, header_ct: str) str in region {
+  clean_ct := normalize_mime_type(header_ct)
   if clean_ct.len > 0 && clean_ct != "application/octet-stream" {
     return clean_ct
   }
@@ -149,35 +148,34 @@ pub fn infer_mime_type(arena: *mem.Arena, filename: str, header_ct: str) str {
   return "application/octet-stream"
 }
 
-pub fn blob_file_path(arena: *mem.Arena, eng: *const Engine, hash: str) str!io.IoErr {
+pub fn blob_file_path(eng: *const Engine, hash: str) str!io.IoErr in region {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
-  return strings.format(arena, "{}/{}", blobs_dir(eng), hash)
+  return strings.format("{}/{}", blobs_dir(eng), hash)
 }
 
 pub fn save_blob(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   node_id: orm.Null<i64>,
   filename: str,
   header_ct: str,
   data: []const u8,
-) Attachment!io.IoErr {
+) Attachment!io.IoErr in region {
   clear_last_error(eng)
   if data.len == 0 {
     set_last_error(eng, "empty file upload")
     fail .InvalidInput
   }
-  now := now_iso(arena)
-  safe_name := sanitize_blob_filename(arena, filename)
-  mime := infer_mime_type(arena, safe_name, header_ct)
+  now := now_iso()
+  safe_name := sanitize_blob_filename(filename)
+  mime := infer_mime_type(safe_name, header_ct)
 
   digest: [32]u8
-  hash_hex := hex.encode_str(arena, sha256.sum(digest[..], data))
+  hash_hex := hex.encode_str(sha256.sum(digest[..], data))
 
   dir := blobs_dir(eng)
   try fs.make_directory_all(dir)
-  fpath := strings.format(arena, "{}/{}", dir, hash_hex)
+  fpath := strings.format("{}/{}", dir, hash_hex)
   if !fs.exists(fpath) {
     try fs.write_all(fpath, data)
   }
@@ -185,10 +183,9 @@ pub fn save_blob(
   size_i64 := #cast(i64, data.len)
   if node_id.valid {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-      try next_id(arena, eng, "attachments"),
+      try next_id(eng, "attachments"),
       workspace_id,
       node_id.value,
       hash_hex,
@@ -199,10 +196,9 @@ pub fn save_blob(
     )
   } else {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
-      try next_id(arena, eng, "attachments"),
+      try next_id(eng, "attachments"),
       workspace_id,
       hash_hex,
       safe_name,
@@ -211,25 +207,23 @@ pub fn save_blob(
       now,
     )
   }
-  id_row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
+  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
   att := try orm.one_sql<Attachment>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE id = {}",
     id_row.id,
   )
-  emit_event(arena, eng, workspace_id, "blob_uploaded", node_id, "local", safe_name) catch {}
+  emit_event(eng, workspace_id, "blob_uploaded", node_id, "local", safe_name) catch {}
   return att
 }
 
 // Serving metadata for a blob: attachment att_id when it holds these bytes,
 // else the oldest upload of them, so a later upload of identical bytes under
 // another type or name does not change how existing embeds are served.
-pub fn get_blob_meta_by_hash(arena: *mem.Arena, eng: *const Engine, hash: str, att_id: i64) Attachment!io.IoErr {
+pub fn get_blob_meta_by_hash(eng: *const Engine, hash: str, att_id: i64) Attachment!io.IoErr in region {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
   if att_id > 0 {
     att := orm.one_sql<Attachment>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} AND id = {}",
       hash,
@@ -238,7 +232,6 @@ pub fn get_blob_meta_by_hash(arena: *mem.Arena, eng: *const Engine, hash: str, a
     if att.id > 0 { return att }
   }
   return try orm.one_sql<Attachment>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} ORDER BY id ASC LIMIT 1",
     hash,
@@ -246,14 +239,12 @@ pub fn get_blob_meta_by_hash(arena: *mem.Arena, eng: *const Engine, hash: str, a
 }
 
 pub fn list_attachments(
-  arena: *mem.Arena,
   eng: *const Engine,
   workspace_id: i64,
   node_id: orm.Null<i64>,
-) []Attachment!io.IoErr {
+) []Attachment!io.IoErr in region {
   if node_id.valid {
     return try orm.query_sql<Attachment>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND node_id = {} ORDER BY id DESC",
       workspace_id,
@@ -261,17 +252,15 @@ pub fn list_attachments(
     )
   }
   return try orm.query_sql<Attachment>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} ORDER BY id DESC LIMIT 500",
     workspace_id,
   )
 }
 
-pub fn delete_attachment(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id: i64) !io.IoErr {
+pub fn delete_attachment(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in region {
   clear_last_error(eng)
   att := orm.one_sql<Attachment>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND id = {}",
     workspace_id,
@@ -281,7 +270,6 @@ pub fn delete_attachment(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id:
     fail .NotFound
   }
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "DELETE FROM attachments WHERE workspace_id = {} AND id = {}",
     workspace_id,
@@ -289,16 +277,15 @@ pub fn delete_attachment(arena: *mem.Arena, eng: *Engine, workspace_id: i64, id:
   )
   // Garbage-collect underlying blob file if no other attachment references this hash
   rem := orm.one_sql<CountRow>(
-    arena,
     &eng.db,
     "SELECT COUNT(*) AS cnt FROM attachments WHERE hash = {}",
     att.hash,
   ) catch { break CountRow{ cnt: 1 } }
   if rem.cnt == 0 {
-    fpath := blob_file_path(arena, eng, att.hash) catch ""
+    fpath := blob_file_path(eng, att.hash) catch ""
     if fpath.len > 0 && fs.exists(fpath) {
       _ = fs.remove(fpath) catch {}
     }
   }
-  emit_event(arena, eng, workspace_id, "blob_deleted", att.node_id, "local", att.filename) catch {}
+  emit_event(eng, workspace_id, "blob_deleted", att.node_id, "local", att.filename) catch {}
 }

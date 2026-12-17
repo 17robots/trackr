@@ -10,22 +10,20 @@
 //         "nodes":[pages moved, and pages whose text changed]}
 
 use "core/io"
-use "heap/container/array"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/net/http"
 use "std/sync"
 use core "../core"
 
-fn page_befores_json(arena: *mem.Arena, pages: []const core.PageBefore) str {
+fn page_befores_json(pages: []const core.PageBefore) str in region {
   size: usize = 64
   for p in pages {
     size += 4 * core.JsonMemberSize
     for m in p.models { size += core.json_text_size(m) }
     for q in p.props { size += core.prop_json_size(q) }
   }
-  w := json.writer(mem.push_bytes(arena, size))
+  w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for p in pages {
     json.object_begin(&w)
@@ -47,63 +45,76 @@ fn page_befores_json(arena: *mem.Arena, pages: []const core.PageBefore) str {
 }
 
 fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  ws_id := parse_id_param(req, "ws") catch {
-    try send_json(res, 400, encode_error(arena, "invalid workspace id"))
-    return
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    ids := ids_field(doc, "ids")
+    if ids.len == 0 {
+      try send_json(res, 400, encode_error("ids is required"))
+      return
+    }
+    to := core.MoveTarget{
+      collection_block: json.get<i64>(doc, "collection_block") catch 0,
+      page: json.get<i64>(doc, "page") catch 0,
+      tile: json.get<bool>(doc, "tile") catch false,
+    }
+    offset := json.get<i64>(doc, "at_offset") catch -1
+    to.place = core.BlockPlace{
+      after_block: json.get<i64>(doc, "after_block") catch 0,
+      at_offset: offset >= 0,
+      offset: offset,
+    }
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    caller_user := current_vault_username()
+    for nid in ids {
+      err := core.check_edit_node_collections(app.engine, ws_id, nid, [], [], true, vault_access, caller_user, vault_is_admin)
+      if err.len > 0 {
+        try send_json(res, 403, encode_error(err))
+        return
+      }
+    }
+    if to.collection_block > 0 {
+      err := core.check_create_in_collection(app.engine, ws_id, to.collection_block, orm.none<i64>(), [], vault_access, caller_user, vault_is_admin)
+      if err.len > 0 {
+        try send_json(res, 403, encode_error(err))
+        return
+      }
+    }
+    moved := core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
+      msg := core.last_error(app.engine)
+      if msg.len == 0 { msg = "failed to move" }
+      try send_json(res, 422, encode_error(msg))
+      return
+    }
+    steps: str = "[]"
+    if moved.step.stamp.len > 0 {
+      steps = strings.format(
+        "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
+        json.write_string(moved.step.stamp),
+        ids_json(moved.step.blocks),
+        ids_json(moved.step.hosts),
+        nodes_member(app.engine, ws_id, moved.step.nodes, moved.step.hosts),
+      )
+    }
+    page_ids: [..]i64
+    for p in moved.pages { #push(&page_ids, p.id) }
+    // The page the tiles went on: its text changed.
+    hosts: [..]i64
+    for h in moved.step.hosts { #push(&hosts, h) }
+    if moved.made.len > 0 { #push(&hosts, to.page) }
+    try send_json(res, 200, strings.format(
+      "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
+      page_befores_json(moved.pages),
+      steps,
+      member_array(encode_blocks(moved.made)),
+      nodes_member(app.engine, ws_id, page_ids[..], hosts[..]),
+    ))
   }
-  doc := json.parse_borrowed_bytes(arena, req.body) catch {
-    try send_json(res, 400, encode_error(arena, "invalid JSON body"))
-    return
-  }
-  ids := ids_field(arena, doc, "ids")
-  if ids.len == 0 {
-    try send_json(res, 400, encode_error(arena, "ids is required"))
-    return
-  }
-  to := core.MoveTarget{
-    collection_block: json.get<i64>(doc, "collection_block") catch 0,
-    page: json.get<i64>(doc, "page") catch 0,
-    tile: json.get<bool>(doc, "tile") catch false,
-  }
-  offset := json.get<i64>(doc, "at_offset") catch -1
-  to.place = core.BlockPlace{
-    after_block: json.get<i64>(doc, "after_block") catch 0,
-    at_offset: offset >= 0,
-    offset: offset,
-  }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  moved := core.move_pages(arena, app.engine, ws_id, ids, to, request_actor(req)) catch {
-    msg := core.last_error(app.engine)
-    if msg.len == 0 { msg = "failed to move" }
-    try send_json(res, 422, encode_error(arena, msg))
-    return
-  }
-  steps: str = "[]"
-  if moved.step.stamp.len > 0 {
-    steps = strings.format(
-      arena,
-      "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
-      json.write_string(arena, moved.step.stamp),
-      ids_json(arena, moved.step.blocks),
-      ids_json(arena, moved.step.hosts),
-      nodes_member(arena, app.engine, ws_id, moved.step.nodes, moved.step.hosts),
-    )
-  }
-  page_ids := array.make_borrowing<i64>(arena)
-  for p in moved.pages { array.push(&page_ids, p.id) }
-  // The page the tiles went on: its text changed.
-  hosts := array.make_borrowing<i64>(arena)
-  for h in moved.step.hosts { array.push(&hosts, h) }
-  if moved.made.len > 0 { array.push(&hosts, to.page) }
-  try send_json(res, 200, strings.format(
-    arena,
-    "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
-    page_befores_json(arena, moved.pages),
-    steps,
-    member_array(encode_blocks(arena, moved.made)),
-    nodes_member(arena, app.engine, ws_id, page_ids.items, hosts.items),
-  ))
 }

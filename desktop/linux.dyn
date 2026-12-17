@@ -3,7 +3,6 @@
 
 use "core/io"
 use "heap/c"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 use "std/fs"
@@ -122,49 +121,49 @@ extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboar
 extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
 extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
 
-fn platform_cookie_path(arena: *mem.Arena) str {
-  data := process.environment_or(arena, "XDG_DATA_HOME", "")
+fn platform_cookie_path() str in region {
+  data := process.environment_or("XDG_DATA_HOME", "")
   base: str = ""
   if data.len > 0 && data[0] == '/' {
-    base = strings.format(arena, "{}/trackr", trimmed_slashes(data))
+    base = strings.format("{}/trackr", trimmed_slashes(data))
   } else {
-    home := process.environment_or(arena, "HOME", "")
+    home := process.environment_or("HOME", "")
     if home.len == 0 { return "" }
-    base = strings.format(arena, "{}/.local/share/trackr", trimmed_slashes(home))
+    base = strings.format("{}/.local/share/trackr", trimmed_slashes(home))
   }
   fs.make_directory_all(base) catch { return "" }
-  return strings.format(arena, "{}/cookies.sqlite", base)
+  return strings.format("{}/cookies.sqlite", base)
 }
 
-fn platform_self_exe(arena: *mem.Arena, argv0: str) str {
-  exe: str = fs.read_link(arena, "/proc/self/exe") catch ""
+fn platform_self_exe(argv0: str) str in region {
+  exe: str = fs.read_link("/proc/self/exe") catch ""
   if exe.len > 0 { return exe }
   if argv0.len > 0 && fs.exists(argv0) { return argv0 }
-  found: str = process.find_executable(arena, "trackr-desktop") catch ""
+  found: str = process.find_executable("trackr-desktop") catch ""
   return found
 }
 
 // ~/Trackr when it holds any .trackr file (the folder earlier versions
 // opened), else $XDG_DATA_HOME/trackr/vaults or ~/.local/share/trackr/vaults.
-fn platform_default_folder(arena: *mem.Arena) str!io.IoErr {
-  home := trimmed_slashes(try process.environment(arena, "HOME"))
-  earlier := strings.format(arena, "{}/Trackr", home)
-  if fs.exists(strings.format(arena, "{}/.trackr-linked.json", earlier)) ||
-    fs.exists(strings.format(arena, "{}/.trackr-server.db", earlier)) {
+fn platform_default_folder() str!io.IoErr in region {
+  home := trimmed_slashes(try process.environment("HOME"))
+  earlier := strings.format("{}/Trackr", home)
+  if fs.exists(strings.format("{}/.trackr-linked.json", earlier)) ||
+    fs.exists(strings.format("{}/.trackr-server.db", earlier)) {
     return earlier
   }
-  for e in fs.list(arena, earlier) catch [] {
+  for e in fs.list(earlier) catch [] {
     if strings.ends_with(e.name, vaultname.Extension) { return earlier }
   }
-  data := process.environment_or(arena, "XDG_DATA_HOME", "")
+  data := process.environment_or("XDG_DATA_HOME", "")
   if data.len > 0 && data[0] == '/' {
-    return strings.format(arena, "{}/trackr/vaults", trimmed_slashes(data))
+    return strings.format("{}/trackr/vaults", trimmed_slashes(data))
   }
-  return strings.format(arena, "{}/.local/share/trackr/vaults", home)
+  return strings.format("{}/.local/share/trackr/vaults", home)
 }
 
 // Shows url, or when problem is set, a page saying it.
-fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *LocalServer) i32 {
+fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in region {
   set_program_name("trackr")
   if gtk_start(nil, nil) == 0 {
     console.eprintln("trackr-desktop: no display to open a window on")
@@ -191,12 +190,12 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
     web_context_set_cache_model(ctx, 0)
     // Native Save As dialog for report & file downloads instead of silent drops into ~/Downloads.
     _ = signal_connect_data(ctx, "download-started", #cast(rawptr, on_download_started), window, nil, 0)
-    cookie_path := platform_cookie_path(arena)
+    cookie_path := platform_cookie_path()
     if cookie_path.len > 0 {
       cm := web_context_get_cookie_manager(ctx)
       if cm != nil {
         // 1 == WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
-        cookie_manager_set_persistent_storage(cm, c.cstr_from_str(arena, cookie_path) catch nil, 1)
+        cookie_manager_set_persistent_storage(cm, c.cstr_from_str(cookie_path) catch nil, 1)
       }
     }
   }
@@ -209,14 +208,14 @@ fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *Local
   settings := web_view_settings(view)
   settings_clipboard(settings, 1)
   settings_enable_page_cache(settings, 0)
-  if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
+  if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
     settings_developer_extras(settings, 1)
   }
   container_add(window, view)
   if problem.len > 0 {
-    web_view_load_html(view, c.cstr_from_str(arena, problem_page(arena, problem)) catch nil, nil)
+    web_view_load_html(view, c.cstr_from_str(problem_page(problem)) catch nil, nil)
   } else {
-    web_view_load(view, c.cstr_from_str(arena, url) catch nil)
+    web_view_load(view, c.cstr_from_str(url) catch nil)
   }
   widget_show_all(window)
   // Holding a reference keeps the window object valid after the user closes

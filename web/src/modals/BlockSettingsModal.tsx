@@ -12,6 +12,16 @@ import type { Automation } from "../automations/model";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { REPORT_KIND_META, type ReportDef } from "../reports";
+import {
+  formatCollectionPermsSummary,
+  isVaultOwner,
+  parseCollectionPerms,
+  resolvePagePolicy,
+  rowPolicyToCollectionPerms,
+  type CollectionLockScope,
+  type CollectionPermLevel,
+  type CollectionPermMode,
+} from "../app/access";
 import { focusInput } from "./dcfFields";
 
 export function BlockSettingsModal(props: {
@@ -19,6 +29,8 @@ export function BlockSettingsModal(props: {
   models: Model[];
   /** Pages a page tile can point at. */
   docs: TrackrNode[];
+  /** All workspace nodes, for resolving inherited page permission policies. */
+  allNodes?: TrackrNode[];
   /** Pages a collection can gather rows from. */
   sourcePages: TrackrNode[];
   otherCollections: { block: PageBlock; containerTitle: string; title: string }[];
@@ -50,6 +62,38 @@ export function BlockSettingsModal(props: {
   const [includeSubtrees, setIncludeSubtrees] = createSignal(initial.include_subtrees === "true");
   const [sourceCollections, setSourceCollections] = createSignal<number[]>(initSrcCols);
   const [extraFields, setExtraFields] = createSignal(initial.extra_fields || "");
+  const initPerms = parseCollectionPerms(initial);
+  const inheritedPagePolicy = () => resolvePagePolicy(props.block.container_id, props.allNodes);
+  const inheritedRowSummary = () => {
+    const pol = inheritedPagePolicy();
+    if (pol.policy?.row.enabled && pol.sourceNode) {
+      return `Inherited from ${pol.sourceNode.title} · ${formatCollectionPermsSummary(rowPolicyToCollectionPerms(pol.policy.row))}`;
+    }
+    return "Inherited · Default (editors & owners)";
+  };
+  const [permMode, setPermMode] = createSignal<CollectionPermMode>(initPerms.mode);
+  const [permCreate, setPermCreate] = createSignal<CollectionPermLevel>(initPerms.create);
+  const [permEdit, setPermEdit] = createSignal<CollectionPermLevel>(initPerms.edit);
+  const [ownerField, setOwnerField] = createSignal(initPerms.ownerField);
+  const [lockField, setLockField] = createSignal(initPerms.lockField);
+  const [lockValues, setLockValues] = createSignal(initPerms.lockValues.join(", "));
+  const [lockScope, setLockScope] = createSignal<CollectionLockScope>(initPerms.lockScope);
+  const [selectedRowActions, setSelectedRowActions] = createSignal<number[]>(
+    parseCsvIds(initial.row_actions),
+  );
+  const [rowActionsOpen, setRowActionsOpen] = createSignal(parseCsvIds(initial.row_actions).length > 0);
+  const rowActionChoices = () => {
+    const picked = new Set(selectedRowActions());
+    return props.automations.filter(
+      (a) =>
+        picked.has(a.id) ||
+        (a.trigger.kind === "manual" && Boolean(a.trigger.pageContext)),
+    );
+  };
+  function toggleRowAction(id: number) {
+    const cur = selectedRowActions();
+    setSelectedRowActions(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
+  }
   const [buttonAction, setButtonAction] = createSignal<"create" | "automation" | "report">(
     initial.action === "automation"
       ? "automation"
@@ -137,6 +181,26 @@ export function BlockSettingsModal(props: {
       cfg.model = mList[0] ?? "";
       cfg.models = mList.join(",");
       cfg.extra_fields = extraFields().trim();
+      cfg.row_actions = selectedRowActions().join(",");
+      if (isVaultOwner()) {
+        if (permMode() === "inherit") {
+          cfg.perm_mode = "";
+          cfg.perm_create = "";
+          cfg.perm_edit = "";
+          cfg.owner_field = "";
+          cfg.lock_field = "";
+          cfg.lock_values = "";
+          cfg.lock_scope = "";
+        } else {
+          cfg.perm_mode = "custom";
+          cfg.perm_create = permCreate() === "editors" ? "" : permCreate();
+          cfg.perm_edit = permEdit() === "editors" ? "" : permEdit();
+          cfg.owner_field = ownerField().trim();
+          cfg.lock_field = lockField().trim();
+          cfg.lock_values = lockField().trim() ? lockValues().trim() : "";
+          cfg.lock_scope = lockField().trim() && lockScope() === "all" ? "all" : "";
+        }
+      }
     }
 
     if (isPageTile(props.block) && docNodeId()) {
@@ -406,6 +470,192 @@ export function BlockSettingsModal(props: {
               onInput={(e) => setExtraFields(e.currentTarget.value)}
               placeholder="e.g. mood, owner, aisle, estimate"
             />
+          </div>
+
+          <div class="sources-box">
+            <div class="perm-collapsible-head">
+              <div>
+                <div class="row" style="gap: 6px; flex-wrap: wrap">
+                  <strong style="font-size: 12.5px">🔒 Permissions</strong>
+                  <span class={permMode() === "custom" ? "npill npill-purple" : "subtle-tag"}>
+                    {permMode() === "custom" ? "Custom override" : inheritedRowSummary()}
+                  </span>
+                </div>
+                <div class="muted" style="font-size: 11.5px; margin-top: 2px">
+                  {permMode() === "custom"
+                    ? "Overrides this page’s permission policy for this collection."
+                    : "Manage defaults in Page Settings → Permissions, or override just this collection."}
+                </div>
+              </div>
+              <Show when={isVaultOwner()}>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    if (permMode() === "inherit") {
+                      const pol = inheritedPagePolicy().policy;
+                      if (pol?.row.enabled) {
+                        setPermCreate(pol.row.create);
+                        setPermEdit(pol.row.edit);
+                        setOwnerField(pol.row.ownerField);
+                        setLockField(pol.row.lockField);
+                        setLockValues(pol.row.lockValues);
+                        setLockScope(pol.row.lockScope);
+                      }
+                      setPermMode("custom");
+                    } else {
+                      setPermMode("inherit");
+                    }
+                  }}
+                >
+                  {permMode() === "custom" ? "Reset to inherit" : "Override…"}
+                </button>
+              </Show>
+            </div>
+
+            <Show when={permMode() === "custom"}>
+              <div class="perm-section-body" style="margin-top: 10px">
+                <div class="field-grid">
+                  <div class="field">
+                    <label><span>Who can add items</span></label>
+                    <select
+                      class="input"
+                      value={permCreate()}
+                      disabled={!isVaultOwner()}
+                      onChange={(e) => setPermCreate(e.currentTarget.value as CollectionPermLevel)}
+                    >
+                      <option value="editors">Editors &amp; owners (default)</option>
+                      <option value="owners">Owners only (and automations)</option>
+                      <option value="automations">Automations only</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label><span>Who can edit &amp; delete</span></label>
+                    <select
+                      class="input"
+                      value={permEdit()}
+                      disabled={!isVaultOwner()}
+                      onChange={(e) => setPermEdit(e.currentTarget.value as CollectionPermLevel)}
+                    >
+                      <option value="editors">Editors &amp; owners (default)</option>
+                      <option value="owners">Owners only (and automations)</option>
+                      <option value="automations">Automations only</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field" style="margin-top: 6px">
+                  <label>
+                    <span>Row owner field</span>
+                    <span>optional · non-owners edit only their own rows</span>
+                  </label>
+                  <input
+                    class="input"
+                    value={ownerField()}
+                    disabled={!isVaultOwner()}
+                    onInput={(e) => setOwnerField(e.currentTarget.value)}
+                    placeholder="e.g. Employee, Owner, Assignee"
+                  />
+                </div>
+                <div class="field-grid" style="margin-top: 6px">
+                  <div class="field">
+                    <label><span>Lock rows when field</span><span>optional</span></label>
+                    <input
+                      class="input"
+                      value={lockField()}
+                      disabled={!isVaultOwner()}
+                      onInput={(e) => setLockField(e.currentTarget.value)}
+                      placeholder="e.g. Status"
+                    />
+                  </div>
+                  <div class="field">
+                    <label><span>Matches values</span><span>comma-separated</span></label>
+                    <input
+                      class="input"
+                      value={lockValues()}
+                      disabled={!isVaultOwner() || !lockField().trim()}
+                      onInput={(e) => setLockValues(e.currentTarget.value)}
+                      placeholder="e.g. Submitted, Approved"
+                    />
+                  </div>
+                </div>
+                <Show when={lockField().trim()}>
+                  <div class="field" style="margin-top: 6px">
+                    <label><span>Lock applies to</span></label>
+                    <select
+                      class="input"
+                      value={lockScope()}
+                      disabled={!isVaultOwner()}
+                      onChange={(e) => setLockScope(e.currentTarget.value as CollectionLockScope)}
+                    >
+                      <option value="non_owners">Non-owners (owners &amp; automations can still edit)</option>
+                      <option value="all">Everyone (only automations can edit)</option>
+                    </select>
+                  </div>
+                </Show>
+                <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                  Automations run server-side and can still create or update rows even in Automations-only collections.
+                </div>
+              </div>
+            </Show>
+          </div>
+
+          <div class="sources-box">
+            <div class="perm-collapsible-head">
+              <div>
+                <div class="row" style="gap: 6px; flex-wrap: wrap">
+                  <strong style="font-size: 12.5px">⚡ Inline Row Actions</strong>
+                  <span class="subtle-tag">
+                    {selectedRowActions().length > 0
+                      ? `${selectedRowActions().length} active`
+                      : "None"}
+                  </span>
+                </div>
+                <div class="muted" style="font-size: 11.5px; margin-top: 2px">
+                  One-click automation buttons shown on rows &amp; cards.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="btn compact"
+                onClick={() => setRowActionsOpen(!rowActionsOpen())}
+              >
+                {rowActionsOpen() ? "Hide" : "Configure…"}
+              </button>
+            </div>
+            <Show when={rowActionsOpen()}>
+              <div style="margin-top: 8px">
+                <Show
+                  when={rowActionChoices().length > 0}
+                  fallback={
+                    <div class="muted" style="font-size: 11.5px">
+                      Create a manual automation with “Acts on the page its button lives on” enabled to add one-click row buttons (e.g. Approve, Deny, Check Out).
+                    </div>
+                  }
+                >
+                  <div class="source-chip-list">
+                    <For each={rowActionChoices()}>
+                      {(a) => (
+                        <button
+                          type="button"
+                          class={
+                            selectedRowActions().includes(a.id)
+                              ? "source-toggle active"
+                              : "source-toggle"
+                          }
+                          onClick={() => toggleRowAction(a.id)}
+                        >
+                          <span>{selectedRowActions().includes(a.id) ? "✓" : "+"}</span>
+                          <span>{a.name}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                    Each button respects its automation’s permissions and “Only if” filters per row.
+                  </div>
+                </Show>
+              </div>
+            </Show>
           </div>
 
           <div class="muted" style="font-size: 12.5px">

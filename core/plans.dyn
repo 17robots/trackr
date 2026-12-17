@@ -13,7 +13,6 @@
 use "core/io"
 use "core/parse"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use orm "../deps/dyn_orm/orm"
 
@@ -139,9 +138,8 @@ pub fn default_account_plan(user_id: i64) AccountPlan {
   }
 }
 
-pub fn get_account_plan(arena: *mem.Arena, acc: *Accounts, user_id: i64) AccountPlan {
+pub fn get_account_plan(acc: *Accounts, user_id: i64) AccountPlan in region {
   row := orm.one_sql<AccountPlan>(
-    arena,
     &acc.db,
     "SELECT user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at FROM account_plans WHERE user_id = {}",
     user_id,
@@ -151,16 +149,14 @@ pub fn get_account_plan(arena: *mem.Arena, acc: *Accounts, user_id: i64) Account
   return row
 }
 
-pub fn list_account_plans(arena: *mem.Arena, acc: *Accounts) []AccountPlan!io.IoErr {
+pub fn list_account_plans(acc: *Accounts) []AccountPlan!io.IoErr in region {
   return try orm.query_sql<AccountPlan>(
-    arena,
     &acc.db,
     "SELECT user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at FROM account_plans ORDER BY user_id ASC",
   )
 }
 
 pub fn set_account_plan(
-  arena: *mem.Arena,
   acc: *Accounts,
   user_id: i64,
   plan_in: str,
@@ -171,7 +167,7 @@ pub fn set_account_plan(
   billing_email: str,
   stripe_customer_id: str,
   stripe_sub_id: str,
-) AccountPlan!io.IoErr {
+) AccountPlan!io.IoErr in region {
   if !valid_plan(plan_in) { fail .InvalidInput }
   sp := plan_spec(plan_in)
   seats := seats_in
@@ -186,9 +182,8 @@ pub fn set_account_plan(
   if plan_in == "team" && members_override < 0 && seats > max_m {
     max_m = seats
   }
-  now := now_iso(arena)
+  now := now_iso()
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO account_plans (user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, seats = excluded.seats, quota_bytes = excluded.quota_bytes, max_vaults = excluded.max_vaults, max_members = excluded.max_members, billing_email = CASE WHEN excluded.billing_email != '' THEN excluded.billing_email ELSE account_plans.billing_email END, stripe_customer_id = CASE WHEN excluded.stripe_customer_id != '' THEN excluded.stripe_customer_id ELSE account_plans.stripe_customer_id END, stripe_sub_id = CASE WHEN excluded.stripe_sub_id != '' THEN excluded.stripe_sub_id ELSE account_plans.stripe_sub_id END, updated_at = excluded.updated_at",
     user_id,
@@ -202,12 +197,11 @@ pub fn set_account_plan(
     strings.trim(stripe_sub_id),
     now,
   )
-  return get_account_plan(arena, acc, user_id)
+  return get_account_plan(acc, user_id)
 }
 
-pub fn user_owned_vault_count(arena: *mem.Arena, acc: *Accounts, user_id: i64) i64 {
+pub fn user_owned_vault_count(acc: *Accounts, user_id: i64) i64 in region {
   rows := orm.query_sql<AccountCountRow>(
-    arena,
     &acc.db,
     "SELECT COUNT(*) AS n FROM vault_members WHERE user_id = {} AND role = 'owner'",
     user_id,
@@ -216,9 +210,8 @@ pub fn user_owned_vault_count(arena: *mem.Arena, acc: *Accounts, user_id: i64) i
   return rows[0].n
 }
 
-pub fn vault_member_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
+pub fn vault_member_count(acc: *Accounts, vault: str) i64 in region {
   rows := orm.query_sql<AccountCountRow>(
-    arena,
     &acc.db,
     "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {}",
     vault,
@@ -229,13 +222,13 @@ pub fn vault_member_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
 
 // Returns the highest-tier plan among a vault's owners (so a Team/Enterprise
 // owner's vault grants its seat & storage quota to all collaborators).
-pub fn vault_owner_plan(arena: *mem.Arena, acc: *Accounts, vault: str) AccountPlan {
-  members := list_members(arena, acc, vault) catch []
+pub fn vault_owner_plan(acc: *Accounts, vault: str) AccountPlan in region {
+  members := list_members(acc, vault) catch []
   best := default_account_plan(0)
   has_owner := false
   for m in members {
     if m.role != "owner" { continue }
-    p := get_account_plan(arena, acc, m.user_id)
+    p := get_account_plan(acc, m.user_id)
     if !has_owner || plan_rank(p.plan) > plan_rank(best.plan) ||
       (plan_rank(p.plan) == plan_rank(best.plan) && p.quota_bytes > best.quota_bytes) {
       best = p
@@ -245,51 +238,49 @@ pub fn vault_owner_plan(arena: *mem.Arena, acc: *Accounts, vault: str) AccountPl
   return best
 }
 
-pub fn enforce_plans_enabled(arena: *mem.Arena, acc: *Accounts) bool {
-  rows := orm.query_sql<SettingRow>(arena, &acc.db, "SELECT value FROM server_settings WHERE key = 'enforce_plans'") catch []
+pub fn enforce_plans_enabled(acc: *Accounts) bool in region {
+  rows := orm.query_sql<SettingRow>(&acc.db, "SELECT value FROM server_settings WHERE key = 'enforce_plans'") catch []
   if rows.len == 0 { return false }
   return rows[0].value == "1"
 }
 
-pub fn set_enforce_plans(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoErr {
+pub fn set_enforce_plans(acc: *Accounts, enabled: bool) !io.IoErr in region {
   val: str = "0"
   if enabled { val = "1" }
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO server_settings (key, value) VALUES ('enforce_plans', {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     val,
   )
 }
 
-fn find_user_for_billing(arena: *mem.Arena, acc: *Accounts, username: str, email: str) i64 {
+fn find_user_for_billing(acc: *Accounts, username: str, email: str) i64 in region {
   if username.len > 0 {
-    u := user_by_name(arena, acc, strings.ascii_lower(arena, username)) catch { break User{} }
+    u := user_by_name(acc, strings.ascii_lower(username)) catch { break User{} }
     if u.id > 0 { return u.id }
   }
   if email.len > 0 {
-    low := strings.ascii_lower(arena, email)
+    low := strings.ascii_lower(email)
     by_plan := orm.query_sql<IdRow>(
-      arena,
       &acc.db,
       "SELECT user_id AS id FROM account_plans WHERE LOWER(billing_email) = {} LIMIT 1",
       low,
     ) catch []
     if by_plan.len > 0 { return by_plan[0].id }
     // Also match direct username == email or username == local-part of email.
-    u := user_by_name(arena, acc, low) catch { break User{} }
+    u := user_by_name(acc, low) catch { break User{} }
     if u.id > 0 { return u.id }
     at: usize = 0
     for at < low.len && low[at] != '@' { at += 1 }
     if at >= 2 && at < low.len {
-      u2 := user_by_name(arena, acc, low[..at]) catch { break User{} }
+      u2 := user_by_name(acc, low[..at]) catch { break User{} }
       if u2.id > 0 { return u2.id }
     }
   }
   return 0
 }
 
-fn extract_stripe_plan_and_seats(arena: *mem.Arena, obj: *const json.Value, out_seats: *i64) str {
+fn extract_stripe_plan_and_seats(obj: *const json.Value, out_seats: *i64) str in region {
   meta := json.object_get(obj, "metadata")
   raw_plan := strings.trim(json.get<str>(meta, "plan") catch "")
   seats := json.get<i64>(obj, "quantity") catch 0
@@ -300,7 +291,7 @@ fn extract_stripe_plan_and_seats(arena: *mem.Arena, obj: *const json.Value, out_
   if seats <= 0 { seats = 1 }
   out_seats.* = seats
   if raw_plan.len > 0 {
-    return normalize_plan_id(strings.ascii_lower(arena, raw_plan))
+    return normalize_plan_id(strings.ascii_lower(raw_plan))
   }
   if seats > 1 { return "team" }
   return "pro"
@@ -308,15 +299,14 @@ fn extract_stripe_plan_and_seats(arena: *mem.Arena, obj: *const json.Value, out_
 
 // Applies a verified Stripe webhook payload to a Hosted Cloud (`trackr serve --vaults`) account.
 pub fn apply_cloud_stripe_webhook(
-  arena: *mem.Arena,
   acc: *Accounts,
   body: str,
-) StripeWebhookResult!io.IoErr {
-  doc := json.parse_borrowed(arena, body) catch { fail .InvalidInput }
+) StripeWebhookResult!io.IoErr in region {
+  doc := json.parse_borrowed(body) catch { fail .InvalidInput }
   ev_type := strings.trim(json.get<str>(doc, "type") catch "")
   data := json.object_get(doc, "data")
   obj := json.object_get(data, "object")
-  email := strings.ascii_lower(arena, extract_stripe_email(obj))
+  email := strings.ascii_lower(extract_stripe_email(obj))
   meta := json.object_get(obj, "metadata")
   uname := strings.trim(json.get<str>(meta, "username") catch "")
   cust_id := strings.trim(json.get<str>(obj, "customer") catch "")
@@ -326,20 +316,20 @@ pub fn apply_cloud_stripe_webhook(
   }
 
   res := StripeWebhookResult{ event_type: ev_type, email: email }
-  uid := find_user_for_billing(arena, acc, uname, email)
+  uid := find_user_for_billing(acc, uname, email)
   if uid <= 0 { return res }
 
   seats: i64 = 1
-  target_plan := extract_stripe_plan_and_seats(arena, obj, &seats)
+  target_plan := extract_stripe_plan_and_seats(obj, &seats)
 
   if ev_type == "checkout.session.completed" {
-    _ = try set_account_plan(arena, acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
+    _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
     res.plan = target_plan
     res.updated = true
     return res
   }
   if ev_type == "customer.subscription.deleted" {
-    _ = try set_account_plan(arena, acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
+    _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
     res.plan = "free"
     res.updated = true
     return res
@@ -347,11 +337,11 @@ pub fn apply_cloud_stripe_webhook(
   if ev_type == "customer.subscription.updated" {
     status := strings.trim(json.get<str>(obj, "status") catch "")
     if status == "active" || status == "trialing" {
-      _ = try set_account_plan(arena, acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
+      _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
       res.plan = target_plan
       res.updated = true
     } else if status == "canceled" || status == "unpaid" || status == "past_due" {
-      _ = try set_account_plan(arena, acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
+      _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
       res.plan = "free"
       res.updated = true
     }

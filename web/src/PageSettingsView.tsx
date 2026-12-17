@@ -7,7 +7,9 @@ import {
   type TrackrNode,
 } from "./api";
 import { PageAutomations, type AutomationsPageProps } from "./AutomationsView";
+import { PagePermissionsPanel } from "./PagePermissionsPanel";
 import { ReportsPanel } from "./ReportsPanel";
+import { parsePagePolicy } from "./app/access";
 import {
   parseBulkImportText,
   type ReportDef,
@@ -19,7 +21,8 @@ export type PageSettingsTab =
   | "models"
   | "import"
   | "automations"
-  | "reports";
+  | "reports"
+  | "permissions";
 
 export interface PageSettingsViewProps {
   page: TrackrNode;
@@ -74,6 +77,10 @@ export interface PageSettingsViewProps {
   /** Open this report in the Studio once the Reports section shows. */
   openStudioFor?: number | "new" | null;
   onStudioOpened?: () => void;
+
+  // Permissions
+  onSavePagePolicy?: (encodedJson: string) => Promise<void>;
+  onEditBlock?: (block: PageBlock) => void;
 }
 
 export function PageSettingsView(props: PageSettingsViewProps) {
@@ -137,6 +144,16 @@ export function PageSettingsView(props: PageSettingsViewProps) {
       count: () => props.automationProps.automations.filter((a) => a.containerId === props.page.id).length,
     },
     { id: "reports", icon: "▤", label: "Reports", count: () => props.reports.length },
+    {
+      id: "permissions",
+      icon: "🔒",
+      label: "Permissions",
+      count: () => {
+        const pol = parsePagePolicy(props.page);
+        if (!pol) return 0;
+        return (pol.row.enabled ? 1 : 0) + (pol.automation.enabled ? 1 : 0);
+      },
+    },
   ];
 
   function onSettingsKeyDown(e: KeyboardEvent) {
@@ -546,6 +563,22 @@ export function PageSettingsView(props: PageSettingsViewProps) {
             Need the raw data instead? Export a collection as CSV, Markdown, or JSON from its view menu,
             a page from its ⋯ menu, or the whole workspace from App Settings.
           </p>
+        </Show>
+
+        {/* ================= 6. PERMISSIONS ================= */}
+        <Show when={props.section === "permissions"}>
+          <PagePermissionsPanel
+            page={props.page}
+            allNodes={props.allNodes}
+            canvasBlocks={props.canvasBlocks}
+            automations={props.automationProps.automations}
+            onSavePolicy={async (encoded) => {
+              await props.onSavePagePolicy?.(encoded);
+            }}
+            onEditBlock={props.onEditBlock}
+            onEditAutomation={props.automationProps.onEdit}
+            onNotify={props.onNotify}
+          />
         </Show>
 
       </div>

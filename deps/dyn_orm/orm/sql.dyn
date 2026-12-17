@@ -1,8 +1,7 @@
 // Dialect-aware SQL compilers for SELECT, COUNT, INSERT, UPDATE, DELETE,
 // and CREATE TABLE. Every value is bound via placeholders — never interpolated.
 
-use "heap/container/array"
-use "heap/mem"
+use "core/bytes"
 use "heap/strings"
 
 fn join_keyword(kind: JoinKind) str {
@@ -17,13 +16,13 @@ fn join_keyword(kind: JoinKind) str {
 // Compiles a SELECT query from option struct Q. When q.select is empty,
 // columns are derived automatically from #typeof(T) (including nested structs
 // for joins).
-pub fn compile_select<T>(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
+pub fn compile_select<T>(dialect: Dialect, q: Q) Compiled in region {
   probe: T
   anchor_type(&probe)
   info := #typeof(T)
 
-  b := strings.make_builder(arena, 128)
-  params := array.make_borrowing<Value>(arena)
+  b := strings.make_builder(128)
+  params: [..]Value
 
   strings.push(&b, "SELECT ")
   if q.unique { strings.push(&b, "DISTINCT ") }
@@ -35,18 +34,18 @@ pub fn compile_select<T>(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
     }
   } else {
     // Collect active tables (from + joined tables/aliases) for nested-struct joins.
-    tables := array.make_in<str>(arena)
-    if q.from.len != 0 { array.push(&tables, q.from) }
+    tables: [..]str
+    if q.from.len != 0 { #push(&tables, q.from) }
     for j in q.joins {
       if j.alias.len != 0 {
-        array.push(&tables, j.alias)
+        #push(&tables, j.alias)
       } else {
-        array.push(&tables, j.table)
+        #push(&tables, j.table)
       }
     }
     tidx: usize = 0
     written: usize = 0
-    append_type_columns(&b, dialect, info, tables.items, &tidx, &written)
+    append_type_columns(&b, dialect, info, tables[..], &tidx, &written)
     if written == 0 { strings.push_byte(&b, '*') }
   }
 
@@ -111,12 +110,12 @@ pub fn compile_select<T>(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
     strings.push_format(&b, " OFFSET {}", q.offset)
   }
 
-  return Compiled{ sql: strings.text(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params[..] }
 }
 
-pub fn compile_count(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
-  b := strings.make_builder(arena, 96)
-  params := array.make_borrowing<Value>(arena)
+pub fn compile_count(dialect: Dialect, q: Q) Compiled in region {
+  b := strings.make_builder(96)
+  params: [..]Value
   strings.push(&b, "SELECT COUNT(*) FROM ")
   append_ident(&b, dialect, q.from)
   for j in q.joins {
@@ -135,34 +134,35 @@ pub fn compile_count(arena: *mem.Arena, dialect: Dialect, q: Q) Compiled {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, q.where)
   }
-  return Compiled{ sql: strings.text(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params[..] }
 }
 
-pub fn compile_insert<T>(arena: *mem.Arena, dialect: Dialect, table: str, row: *const T, skip_zero_id: bool) Compiled {
-  names := array.make_in<str>(arena)
-  vals := array.make_borrowing<Value>(arena)
-  extract_insert_fields<T>(arena, row, skip_zero_id, &names, &vals)
+pub fn compile_insert<T>(dialect: Dialect, table: str, row: *const T, skip_zero_id: bool) Compiled in region {
+  names: [..]str
+  vals: [..]Value
+  extract_insert_fields<T>(row, skip_zero_id, &names, &vals)
 
-  b := strings.make_builder(arena, 96)
+  b := strings.make_builder(96)
   strings.push(&b, "INSERT INTO ")
   append_ident(&b, dialect, table)
   strings.push(&b, " (")
-  for i in 0..names.items.len {
+  for i in 0..names.len {
     if i != 0 { strings.push(&b, ", ") }
-    append_ident(&b, dialect, names.items[i])
+    append_ident(&b, dialect, names[i])
   }
   strings.push(&b, ") VALUES (")
-  for i in 0..vals.items.len {
+  for i in 0..vals.len {
     if i != 0 { strings.push(&b, ", ") }
     append_placeholder(&b, dialect, i + 1)
   }
   strings.push_byte(&b, ')')
-  return Compiled{ sql: strings.text(&b), params: vals.items }
+  return Compiled{ sql: strings.text(&b), params: vals[..] }
 }
 
-pub fn compile_update(arena: *mem.Arena, dialect: Dialect, u: Update) Compiled {
-  b := strings.make_builder(arena, 96)
-  params := array.make_borrowing<Value>(arena)
+pub fn compile_update(dialect: Dialect, u: Update) Compiled in region {
+  b := strings.make_builder(96)
+  params: [..]Value
+  #reserve(&params, u.set.len + u.where.params.len)
   strings.push(&b, "UPDATE ")
   append_ident(&b, dialect, u.table)
   strings.push(&b, " SET ")
@@ -170,50 +170,50 @@ pub fn compile_update(arena: *mem.Arena, dialect: Dialect, u: Update) Compiled {
     if i != 0 { strings.push(&b, ", ") }
     append_ident(&b, dialect, u.set[i].col.name)
     strings.push(&b, " = ")
-    array.push(&params, u.set[i].value)
-    append_placeholder(&b, dialect, params.items.len)
+    #push(&params, u.set[i].value)
+    append_placeholder(&b, dialect, params.len)
   }
   if u.where.sql.len != 0 {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, u.where)
   }
-  return Compiled{ sql: strings.text(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params[..] }
 }
 
-pub fn compile_delete(arena: *mem.Arena, dialect: Dialect, d: Delete) Compiled {
-  b := strings.make_builder(arena, 64)
-  params := array.make_borrowing<Value>(arena)
+pub fn compile_delete(dialect: Dialect, d: Delete) Compiled in region {
+  b := strings.make_builder(64)
+  params: [..]Value
   strings.push(&b, "DELETE FROM ")
   append_ident(&b, dialect, d.table)
   if d.where.sql.len != 0 {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, d.where)
   }
-  return Compiled{ sql: strings.text(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params[..] }
 }
 
-pub fn compile_raw(arena: *mem.Arena, dialect: Dialect, expr: Expr) Compiled {
-  b := strings.make_builder(arena, 64)
-  params := array.make_borrowing<Value>(arena)
+pub fn compile_raw(dialect: Dialect, expr: Expr) Compiled in region {
+  b := strings.make_builder(64)
+  params: [..]Value
   append_expr_sql(&b, &params, dialect, expr)
-  return Compiled{ sql: strings.text(&b), params: params.items }
+  return Compiled{ sql: strings.text(&b), params: params[..] }
 }
 
 fn find_col_override(defs: []const ColumnDef, name: str) ColumnDef {
   for d in defs {
-    if d.name == name { return d }
+    if bytes.equal(d.name, name) { return d }
   }
   return ColumnDef{}
 }
 
 // Compiles a dialect-specific CREATE TABLE statement from struct T + optional
 // ColumnDef constraints (primary_key, auto_increment, unique, references, etc.).
-pub fn compile_create_table<T>(arena: *mem.Arena, dialect: Dialect, table: Table) str {
+pub fn compile_create_table<T>(dialect: Dialect, table: Table) str in region {
   probe: T
   anchor_type(&probe)
   info := #typeof(T)
 
-  b := strings.make_builder(arena, 128)
+  b := strings.make_builder(128)
   strings.push(&b, "CREATE TABLE ")
   if table.if_not_exists { strings.push(&b, "IF NOT EXISTS ") }
   append_ident(&b, dialect, table.name)
@@ -222,12 +222,11 @@ pub fn compile_create_table<T>(arena: *mem.Arena, dialect: Dialect, table: Table
   for i in 0..info.fields.len {
     if i != 0 { strings.push(&b, ", ") }
     member := info.fields[i]
-    member_name := #cast(str, member.name)
-    ov := find_col_override(table.columns, member_name)
+    ov := find_col_override(table.columns, strings.from_bytes(member.name))
     minfo := type_info_for(member.type_id)
     nullable := is_null_wrapper(minfo)
 
-    append_ident(&b, dialect, member_name)
+    append_ident(&b, dialect, strings.from_bytes(member.name))
     strings.push_byte(&b, ' ')
 
     if ov.primary_key && ov.auto_increment {

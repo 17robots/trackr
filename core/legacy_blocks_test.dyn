@@ -3,7 +3,6 @@
 // document reports stay, and a block an earlier upgrade replaced is only
 // removed; a page tile that kept its own text gets a page.
 
-use "heap/mem"
 use "heap/strings"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -14,38 +13,38 @@ struct BlockKindRow {
   config_dcf: str,
 }
 
-fn legacy_block(arena: *mem.Arena, eng: *Engine, ws: i64, page: i64, kind: str, key: str, doc: str) i64 {
-  id := next_id(arena, eng, "container_blocks") catch 0
-  cfg := strings.format(arena, "title = Old\n{} = {}", key, dcf_str_lit(arena, strings.replace(arena, doc, "'", "\"")))
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 12, 2)", id, ws, page, kind, cfg) catch 0
+fn legacy_block(eng: *Engine, ws: i64, page: i64, kind: str, key: str, doc: str) i64 in region {
+  id := next_id(eng, "container_blocks") catch 0
+  cfg := strings.format("title = Old\n{} = {}", key, dcf_str_lit(strings.replace(doc, "'", "\"")))
+  _ = orm.exec_sql(&eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 12, 2)", id, ws, page, kind, cfg) catch 0
   return id
 }
 
-fn button_to(arena: *mem.Arena, eng: *Engine, ws: i64, page: i64, action: str, key: str, target: i64) i64 {
-  cfg := strings.format(arena, "label = Go\naction = {}\n{} = {}", action, key, target)
-  blk := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws, container_id: page, kind: "button", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
+fn button_to(eng: *Engine, ws: i64, page: i64, action: str, key: str, target: i64) i64 in region {
+  cfg := strings.format("label = Go\naction = {}\n{} = {}", action, key, target)
+  blk := upsert_block(eng, UpsertBlock{ workspace_id: ws, container_id: page, kind: "button", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
   return blk.id
 }
 
 // The automation made on page `page` whose name is `name`, as JSON text.
-fn automation_named(arena: *mem.Arena, eng: *Engine, page: i64, name: str) str {
-  rows := orm.query_sql<BlockKindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind = 'automation' AND container_id = {} ORDER BY id", page) catch []
+fn automation_named(eng: *Engine, page: i64, name: str) str in region {
+  rows := orm.query_sql<BlockKindRow>(&eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind = 'automation' AND container_id = {} ORDER BY id", page) catch []
   for r in rows {
-    if config_text(arena, r.config_dcf, "title") == name { return config_text(arena, r.config_dcf, "automation_json") }
+    if config_text(r.config_dcf, "title") == name { return config_text(r.config_dcf, "automation_json") }
   }
   return ""
 }
 
-fn automation_id_named(arena: *mem.Arena, eng: *Engine, page: i64, name: str) i64 {
-  rows := orm.query_sql<BlockKindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind = 'automation' AND container_id = {} ORDER BY id", page) catch []
+fn automation_id_named(eng: *Engine, page: i64, name: str) i64 in region {
+  rows := orm.query_sql<BlockKindRow>(&eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind = 'automation' AND container_id = {} ORDER BY id", page) catch []
   for r in rows {
-    if config_text(arena, r.config_dcf, "title") == name { return r.id }
+    if config_text(r.config_dcf, "title") == name { return r.id }
   }
   return 0
 }
 
-fn expect_json(arena: *mem.Arena, got: str, want: str, what: str) {
-  w := strings.replace(arena, want, "'", "\"")
+fn expect_json(got: str, want: str, what: str) in region {
+  w := strings.replace(want, "'", "\"")
   testing.expect(got == w, what)
   if got != w {
     testing.expect(false, got)
@@ -53,111 +52,111 @@ fn expect_json(arena: *mem.Arena, got: str, want: str, what: str) {
 }
 
 fn test_legacy_blocks_become_automations() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Ops" }) catch { break Node{} }
+    set_secret(eng, ws.id, "gh_token", "someone else's") catch { testing.expect(false, "secret set") }
+    // As an earlier, interrupted upgrade left it: the same URL under the name the sweep picks.
+    set_secret(eng, ws.id, "ping_url", "https://hooks.test/x") catch { testing.expect(false, "secret set") }
+
+    form := legacy_block(eng, ws.id, page.id, "input", "input_json", "{'name':'Intake','kind':'form','targetModel':'task','titleField':'subject','bodyField':'notes','fields':[{'name':'who','label':'Who','type':'select','choices':'a, b'},{'name':'notes','type':'text'}]}")
+    hook := legacy_block(eng, ws.id, page.id, "report", "report_json", "{'name':'Ping','kind':'slack','event':'prop.changed','filterField':'Status','filterEquals':'Done','url':'https://hooks.test/x','authHeader':'X-Key: k1','payloadTemplate':'{\\'t\\':\\'{{ trigger.title }} {{step.1.id}}\\'}'}")
+    gh := legacy_block(eng, ws.id, page.id, "integration", "integration_json", "{'name':'GH','provider':'github','endpoint':'https://api.github.com/x','authToken':'token ghp_1','targetCollectionTag':'col_issues','enabled':false}")
+    idle := legacy_block(eng, ws.id, page.id, "integration", "integration_json", "{'name':'Nothing','provider':'generic'}")
+    doc := legacy_block(eng, ws.id, page.id, "report", "report_json", "{'name':'Weekly','kind':'pdf'}")
+    broken := legacy_block(eng, ws.id, page.id, "input", "input_json", "not json")
+    hook_btn := button_to(eng, ws.id, page.id, "report", "report_id", hook)
+    gh_btn := button_to(eng, ws.id, page.id, "integration", "integration_id", gh)
+
+    // A form an earlier client upgrade already turned into an automation.
+    done := legacy_block(eng, ws.id, page.id, "input", "input_json", "{'name':'Done before'}")
+    made_cfg := strings.format("title = Earlier\nautomation_json = {}", dcf_str_lit(strings.format("{{\"version\":2,\"name\":\"Earlier\",\"enabled\":true,\"trigger\":{{\"kind\":\"form\"}},\"inputs\":[],\"steps\":[],\"migratedFrom\":{}}}", done)))
+    earlier := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: page.id, kind: "automation", config_dcf: made_cfg }, "test") catch { break ContainerBlock{} }
+    done_btn := button_to(eng, ws.id, page.id, "integration", "integration_id", done)
+
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('legacy_blocks')") catch 0
+    upgrade_legacy_blocks(eng) catch { testing.expect(false, "the sweep failed") }
+
+    intake := automation_named(eng, page.id, "Intake")
+    want_intake := strings.format("{{'version':2,'name':'Intake','description':'','enabled':true,'trigger':{{'kind':'form'}},'inputs':[{{'id':'subject','label':'Title','type':'text','required':true}},{{'id':'who','label':'Who','type':'select','choices':['a','b']}},{{'id':'notes','label':'notes','type':'text'}}],'steps':[{{'kind':'create_item','containerId':{},'model':'task','title':'{{{{input.subject}}}}','body':'{{{{input.notes}}}}','props':{{'who':'{{{{input.who}}}}'}}}}]}}", page.id)
+    expect_json(intake, want_intake, "an input block is a form that makes one page")
+
+    ping := automation_named(eng, page.id, "Ping")
+    want_ping := strings.format("{{'version':2,'name':'Ping','description':'','enabled':true,'trigger':{{'kind':'prop_changed','containerId':{},'directChildren':true,'prop':'Status','to':'Done'}},'inputs':[],'steps':[{{'kind':'send_webhook','preset':'generic','url':'{{{{secret.ping_url}}}}','headers':[{{'name':'X-Key','value':'{{{{secret.ping_auth}}}}'}}],'body':'{{\\'t\\':\\'{{{{item.title}}}} \\'}}'}}]}}", page.id)
+    expect_json(ping, want_ping, "a templated Slack output is a JSON POST on the change it watched")
+    testing.expect(secret_value(eng, ws.id, "ping_url") == "https://hooks.test/x" && secret_value(eng, ws.id, "ping_auth") == "k1", "its URL and header value are secrets")
+    testing.expect(secret_value(eng, ws.id, "ping_url_2").len == 0, "a secret already holding the value keeps its name")
+
+    issues := automation_named(eng, page.id, "GH")
+    want_gh := strings.format("{{'version':2,'name':'GH','description':'','enabled':false,'trigger':{{'kind':'manual'}},'inputs':[],'steps':[{{'kind':'import_url','preset':'github','url':'https://api.github.com/x','headers':[{{'name':'Authorization','value':'token {{{{secret.gh_token_2}}}}'}}],'containerId':{},'collection':'col_issues','titleField':'title','keyField':'id','props':{{'url':'html_url','state':'state'}},'limit':100}}]}}", page.id)
+    expect_json(issues, want_gh, "a GitHub integration is an import run by hand")
+    testing.expect(secret_value(eng, ws.id, "gh_token_2") == "ghp_1" && secret_value(eng, ws.id, "gh_token") == "someone else's", "a secret is never replaced; the token takes the next free name")
+
+    ping_id := automation_id_named(eng, page.id, "Ping")
+    gh_id := automation_id_named(eng, page.id, "GH")
+    pb := get_block(eng, ws.id, hook_btn) catch { break ContainerBlock{} }
+    testing.expect(config_raw(pb.config_dcf, "action") == "automation" && config_int(pb.config_dcf, "automation_id") == ping_id && config_raw(pb.config_dcf, "report_id").len == 0, "a button that sent the output runs its automation")
+    gb := get_block(eng, ws.id, gh_btn) catch { break ContainerBlock{} }
+    testing.expect(config_int(gb.config_dcf, "automation_id") == gh_id && config_raw(gb.config_dcf, "integration_id").len == 0, "a button that ran the integration runs its automation")
+    db := get_block(eng, ws.id, done_btn) catch { break ContainerBlock{} }
+    testing.expect(config_int(db.config_dcf, "automation_id") == earlier.id, "a block upgraded before points its buttons at the automation it became")
+    testing.expect(automation_named(eng, page.id, "Done before").len == 0, "and is not upgraded twice")
+
+    left := orm.query_sql<BlockKindRow>(&eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind IN ('input', 'integration', 'report') ORDER BY id") catch []
+    testing.expect(left.len == 2 && left[0].id == doc && left[1].id == broken, "the old blocks are gone, but a document report and a block that doesn't parse stay")
+    gone := orm.query_sql<BlockKindRow>(&eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE id IN ({}, {})", form, idle) catch []
+    testing.expect(gone.len == 0 && automation_named(eng, page.id, "Nothing").len == 0, "an integration without a URL did nothing and becomes nothing")
+
+    pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'legacy_blocks'") catch []
+    testing.expect(pending.len == 0, "the sweep runs once")
+    bad := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: page.id, kind: "integration", config_dcf: "" }, "test") catch { break ContainerBlock{} }
+    testing.expect(bad.id == 0, "an integration block is refused after the sweep")
   }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  page := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Ops" }) catch { break Node{} }
-  set_secret(arena, eng, ws.id, "gh_token", "someone else's") catch { testing.expect(false, "secret set") }
-  // As an earlier, interrupted upgrade left it: the same URL under the name the sweep picks.
-  set_secret(arena, eng, ws.id, "ping_url", "https://hooks.test/x") catch { testing.expect(false, "secret set") }
-
-  form := legacy_block(arena, eng, ws.id, page.id, "input", "input_json", "{'name':'Intake','kind':'form','targetModel':'task','titleField':'subject','bodyField':'notes','fields':[{'name':'who','label':'Who','type':'select','choices':'a, b'},{'name':'notes','type':'text'}]}")
-  hook := legacy_block(arena, eng, ws.id, page.id, "report", "report_json", "{'name':'Ping','kind':'slack','event':'prop.changed','filterField':'Status','filterEquals':'Done','url':'https://hooks.test/x','authHeader':'X-Key: k1','payloadTemplate':'{\\'t\\':\\'{{ trigger.title }} {{step.1.id}}\\'}'}")
-  gh := legacy_block(arena, eng, ws.id, page.id, "integration", "integration_json", "{'name':'GH','provider':'github','endpoint':'https://api.github.com/x','authToken':'token ghp_1','targetCollectionTag':'col_issues','enabled':false}")
-  idle := legacy_block(arena, eng, ws.id, page.id, "integration", "integration_json", "{'name':'Nothing','provider':'generic'}")
-  doc := legacy_block(arena, eng, ws.id, page.id, "report", "report_json", "{'name':'Weekly','kind':'pdf'}")
-  broken := legacy_block(arena, eng, ws.id, page.id, "input", "input_json", "not json")
-  hook_btn := button_to(arena, eng, ws.id, page.id, "report", "report_id", hook)
-  gh_btn := button_to(arena, eng, ws.id, page.id, "integration", "integration_id", gh)
-
-  // A form an earlier client upgrade already turned into an automation.
-  done := legacy_block(arena, eng, ws.id, page.id, "input", "input_json", "{'name':'Done before'}")
-  made_cfg := strings.format(arena, "title = Earlier\nautomation_json = {}", dcf_str_lit(arena, strings.format(arena, "{{\"version\":2,\"name\":\"Earlier\",\"enabled\":true,\"trigger\":{{\"kind\":\"form\"}},\"inputs\":[],\"steps\":[],\"migratedFrom\":{}}}", done)))
-  earlier := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: page.id, kind: "automation", config_dcf: made_cfg }, "test") catch { break ContainerBlock{} }
-  done_btn := button_to(arena, eng, ws.id, page.id, "integration", "integration_id", done)
-
-  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('legacy_blocks')") catch 0
-  upgrade_legacy_blocks(arena, eng) catch { testing.expect(false, "the sweep failed") }
-
-  intake := automation_named(arena, eng, page.id, "Intake")
-  want_intake := strings.format(arena, "{{'version':2,'name':'Intake','description':'','enabled':true,'trigger':{{'kind':'form'}},'inputs':[{{'id':'subject','label':'Title','type':'text','required':true}},{{'id':'who','label':'Who','type':'select','choices':['a','b']}},{{'id':'notes','label':'notes','type':'text'}}],'steps':[{{'kind':'create_item','containerId':{},'model':'task','title':'{{{{input.subject}}}}','body':'{{{{input.notes}}}}','props':{{'who':'{{{{input.who}}}}'}}}}]}}", page.id)
-  expect_json(arena, intake, want_intake, "an input block is a form that makes one page")
-
-  ping := automation_named(arena, eng, page.id, "Ping")
-  want_ping := strings.format(arena, "{{'version':2,'name':'Ping','description':'','enabled':true,'trigger':{{'kind':'prop_changed','containerId':{},'directChildren':true,'prop':'Status','to':'Done'}},'inputs':[],'steps':[{{'kind':'send_webhook','preset':'generic','url':'{{{{secret.ping_url}}}}','headers':[{{'name':'X-Key','value':'{{{{secret.ping_auth}}}}'}}],'body':'{{\\'t\\':\\'{{{{item.title}}}} \\'}}'}}]}}", page.id)
-  expect_json(arena, ping, want_ping, "a templated Slack output is a JSON POST on the change it watched")
-  testing.expect(secret_value(arena, eng, ws.id, "ping_url") == "https://hooks.test/x" && secret_value(arena, eng, ws.id, "ping_auth") == "k1", "its URL and header value are secrets")
-  testing.expect(secret_value(arena, eng, ws.id, "ping_url_2").len == 0, "a secret already holding the value keeps its name")
-
-  issues := automation_named(arena, eng, page.id, "GH")
-  want_gh := strings.format(arena, "{{'version':2,'name':'GH','description':'','enabled':false,'trigger':{{'kind':'manual'}},'inputs':[],'steps':[{{'kind':'import_url','preset':'github','url':'https://api.github.com/x','headers':[{{'name':'Authorization','value':'token {{{{secret.gh_token_2}}}}'}}],'containerId':{},'collection':'col_issues','titleField':'title','keyField':'id','props':{{'url':'html_url','state':'state'}},'limit':100}}]}}", page.id)
-  expect_json(arena, issues, want_gh, "a GitHub integration is an import run by hand")
-  testing.expect(secret_value(arena, eng, ws.id, "gh_token_2") == "ghp_1" && secret_value(arena, eng, ws.id, "gh_token") == "someone else's", "a secret is never replaced; the token takes the next free name")
-
-  ping_id := automation_id_named(arena, eng, page.id, "Ping")
-  gh_id := automation_id_named(arena, eng, page.id, "GH")
-  pb := get_block(arena, eng, ws.id, hook_btn) catch { break ContainerBlock{} }
-  testing.expect(config_raw(pb.config_dcf, "action") == "automation" && config_int(pb.config_dcf, "automation_id") == ping_id && config_raw(pb.config_dcf, "report_id").len == 0, "a button that sent the output runs its automation")
-  gb := get_block(arena, eng, ws.id, gh_btn) catch { break ContainerBlock{} }
-  testing.expect(config_int(gb.config_dcf, "automation_id") == gh_id && config_raw(gb.config_dcf, "integration_id").len == 0, "a button that ran the integration runs its automation")
-  db := get_block(arena, eng, ws.id, done_btn) catch { break ContainerBlock{} }
-  testing.expect(config_int(db.config_dcf, "automation_id") == earlier.id, "a block upgraded before points its buttons at the automation it became")
-  testing.expect(automation_named(arena, eng, page.id, "Done before").len == 0, "and is not upgraded twice")
-
-  left := orm.query_sql<BlockKindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE kind IN ('input', 'integration', 'report') ORDER BY id") catch []
-  testing.expect(left.len == 2 && left[0].id == doc && left[1].id == broken, "the old blocks are gone, but a document report and a block that doesn't parse stay")
-  gone := orm.query_sql<BlockKindRow>(arena, &eng.db, "SELECT id, kind, config_dcf FROM container_blocks WHERE id IN ({}, {})", form, idle) catch []
-  testing.expect(gone.len == 0 && automation_named(arena, eng, page.id, "Nothing").len == 0, "an integration without a URL did nothing and becomes nothing")
-
-  pending := orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'legacy_blocks'") catch []
-  testing.expect(pending.len == 0, "the sweep runs once")
-  bad := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: page.id, kind: "integration", config_dcf: "" }, "test") catch { break ContainerBlock{} }
-  testing.expect(bad.id == 0, "an integration block is refused after the sweep")
 }
 
 fn test_a_new_vault_runs_the_legacy_sweep_at_open() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'legacy_blocks'") catch []
+    testing.expect(pending.len == 0, "migration 9 asks for the sweep and opening runs it")
   }
-  defer close_engine(eng)
-  pending := orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'legacy_blocks'") catch []
-  testing.expect(pending.len == 0, "migration 9 asks for the sweep and opening runs it")
 }
 
 fn test_a_page_tile_that_kept_its_text_gets_a_page() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    named := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Named", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
+    inline_id := next_id(eng, "container_blocks") catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 2)", inline_id, ws.id, host.id, "title = Plan\nbody = \"# Plan\\nsteps\"") catch 0
+    linked_cfg := strings.format("title = Named\nnode_id = {}", named.id)
+    linked_id := next_id(eng, "container_blocks") catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 2)", linked_id, ws.id, host.id, linked_cfg) catch 0
+
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('legacy_blocks')") catch 0
+    upgrade_legacy_blocks(eng) catch { testing.expect(false, "the sweep failed") }
+
+    tile := get_block(eng, ws.id, inline_id) catch { break ContainerBlock{} }
+    made := config_int(tile.config_dcf, "node_id")
+    testing.expect(made > 0 && config_raw(tile.config_dcf, "body").len == 0 && config_text(tile.config_dcf, "title") == "Plan", "the tile names a page and keeps no text")
+    page := get_node(eng, ws.id, made) catch { break Node{} }
+    testing.expect(page.title == "Plan" && page.body_md == "# Plan\nsteps", "the page holds the tile's title and text")
+    testing.expect(page.parent_id.valid && page.parent_id.value == host.id, "the page is a child of the tile's page")
+    kept := get_block(eng, ws.id, linked_id) catch { break ContainerBlock{} }
+    testing.expect(kept.config_dcf == linked_cfg, "a tile that names a page is left as it was")
   }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-  named := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Named", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
-  inline_id := next_id(arena, eng, "container_blocks") catch 0
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 2)", inline_id, ws.id, host.id, "title = Plan\nbody = \"# Plan\\nsteps\"") catch 0
-  linked_cfg := strings.format(arena, "title = Named\nnode_id = {}", named.id)
-  linked_id := next_id(arena, eng, "container_blocks") catch 0
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 2)", linked_id, ws.id, host.id, linked_cfg) catch 0
-
-  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('legacy_blocks')") catch 0
-  upgrade_legacy_blocks(arena, eng) catch { testing.expect(false, "the sweep failed") }
-
-  tile := get_block(arena, eng, ws.id, inline_id) catch { break ContainerBlock{} }
-  made := config_int(tile.config_dcf, "node_id")
-  testing.expect(made > 0 && config_raw(tile.config_dcf, "body").len == 0 && config_text(arena, tile.config_dcf, "title") == "Plan", "the tile names a page and keeps no text")
-  page := get_node(arena, eng, ws.id, made) catch { break Node{} }
-  testing.expect(page.title == "Plan" && page.body_md == "# Plan\nsteps", "the page holds the tile's title and text")
-  testing.expect(page.parent_id.valid && page.parent_id.value == host.id, "the page is a child of the tile's page")
-  kept := get_block(arena, eng, ws.id, linked_id) catch { break ContainerBlock{} }
-  testing.expect(kept.config_dcf == linked_cfg, "a tile that names a page is left as it was")
 }

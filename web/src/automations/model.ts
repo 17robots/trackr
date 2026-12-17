@@ -12,6 +12,13 @@ import type { ReportParamDef } from "../reportStudio";
 
 export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule" | "items_match";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
+export type AutomationRunPerm = "inherit" | "editors" | "owners" | "viewers" | "users";
+
+export interface AutomationPermissions {
+  run?: AutomationRunPerm;
+  /** Allowed usernames when run === "users". */
+  users?: string[];
+}
 
 /** One filter row (core/filters.dyn; the format views use): all rows must hold. */
 export interface AutomationFilter {
@@ -66,6 +73,8 @@ export interface AutomationTrigger {
   days?: string;
   /** form / webhook: callers must send this secret's value as X-Trackr-Token or ?token=. */
   secret?: string;
+  /** manual: when true, steps may act on "item" (the page whose button fired the automation). */
+  pageContext?: boolean;
 }
 
 export type InputType = "text" | "textarea" | "number" | "date" | "select";
@@ -151,6 +160,7 @@ export interface Automation {
   trigger: AutomationTrigger;
   inputs: AutomationInput[];
   steps: AutomationStep[];
+  permissions?: AutomationPermissions;
 }
 
 export type AutomationDraft = Omit<Automation, "id" | "containerId">;
@@ -189,13 +199,18 @@ export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, has
   const vars: string[] = [];
   for (const inp of a.inputs) if (inp.id) vars.push(`input.${inp.id}`);
   if (a.trigger.kind === "webhook") vars.push("input.<any JSON field>");
-  if (a.trigger.kind === "item_created" || a.trigger.kind === "prop_changed" || a.trigger.kind === "items_match") {
+  if (
+    a.trigger.kind === "item_created" ||
+    a.trigger.kind === "prop_changed" ||
+    a.trigger.kind === "items_match" ||
+    (a.trigger.kind === "manual" && a.trigger.pageContext)
+  ) {
     vars.push("item.title", "item.id", "item.<property>");
   }
   if (a.trigger.kind === "prop_changed") vars.push("change.from", "change.to");
   if (hasCreated) vars.push("created.title", "created.id", "steps.<n>.title");
   if (hasReport) vars.push("steps.<n>.file_url", "steps.<n>.filename", "steps.<n>.text");
-  vars.push("today", "now", "automation", "secret.<name>");
+  vars.push("user", "today", "now", "automation", "secret.<name>");
   return vars;
 }
 
@@ -225,6 +240,19 @@ export function parseAutomationBlock(block: PageBlock): Automation | null {
   try {
     const p = JSON.parse(cfg.automation_json) as Partial<AutomationDraft> & { version?: number };
     if (p.version !== 2) return null;
+    const rawPerms = p.permissions;
+    let permissions: AutomationPermissions | undefined;
+    if (rawPerms && typeof rawPerms === "object") {
+      const run = rawPerms.run;
+      const validRun: AutomationRunPerm | undefined =
+        run === "owners" || run === "viewers" || run === "users" || run === "editors" ? run : undefined;
+      const users = Array.isArray(rawPerms.users)
+        ? rawPerms.users.map((u) => String(u).trim()).filter(Boolean)
+        : undefined;
+      if (validRun || (users && users.length > 0)) {
+        permissions = { run: validRun ?? "editors", ...(users && users.length > 0 ? { users } : {}) };
+      }
+    }
     return {
       id: block.id,
       containerId: block.container_id,
@@ -234,6 +262,7 @@ export function parseAutomationBlock(block: PageBlock): Automation | null {
       trigger: p.trigger && TRIGGER_META[p.trigger.kind] ? p.trigger : { kind: "manual" },
       inputs: Array.isArray(p.inputs) ? p.inputs : [],
       steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]) : [],
+      ...(permissions ? { permissions } : {}),
     };
   } catch {
     return null;

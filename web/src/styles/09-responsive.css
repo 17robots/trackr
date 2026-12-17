@@ -1601,6 +1601,8 @@
   }
 
   .calendar-day-add,
+  .calendar-day-add-spacer,
+  .calendar-month-prefix,
   .calendar-cell-items {
     display: none !important;
   }

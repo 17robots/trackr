@@ -1,12 +1,11 @@
 // trackr: single native binary uniting core/, server/, and cli/.
 
-use "heap/mem"
 use "std/process"
 use "./cli"
 
 fn main() i32 {
   program := process.start()
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  return cli.run(arena, program.args)
+  region {
+    return cli.run(program.args)
+  }
 }

@@ -33,7 +33,7 @@ import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
 import { createWorkspaceData } from "./app/workspaceData";
 import { createFeedback } from "./app/feedback";
-import { canEdit, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
+import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
@@ -621,6 +621,7 @@ export function App() {
   const autoActions = createAutomationActions({
     client,
     workspace,
+    allNodes: nodes,
     allBlocks,
     setAllBlocks,
     showToast: (msg) => showToast(msg),
@@ -631,7 +632,7 @@ export function App() {
     deleteBlocks: (ids, label, toast) => deleteBlocks(ids, label, toast),
   });
   const automations = autoActions.automations;
-  const triggerAutomationById = (id: number) => autoActions.runById(id);
+  const triggerAutomationById = (id: number, itemId?: number) => autoActions.runById(id, itemId);
   const runAutoPrompt = autoActions.runPrompt;
   const setRunAutoPrompt = autoActions.setRunPrompt;
 
@@ -1148,7 +1149,7 @@ export function App() {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations: autoActions.automations, triggerAutomationById, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -1289,11 +1290,17 @@ export function App() {
       // Reuse /api/v1/meta cached during boot when on the same origin to avoid a duplicate RTT.
       const bootMeta = (window as unknown as { __trackrBootMeta?: ServerMeta }).__trackrBootMeta;
       if (bootMeta && serverOrigin(startUrl) === window.location.origin) {
-        if (bootMeta.user?.username) setActiveServerUser({ username: bootMeta.user.username });
+        if (bootMeta.user?.username) {
+          setActiveServerUser({ username: bootMeta.user.username });
+          setCurrentUser({ username: bootMeta.user.username, isAdmin: Boolean(bootMeta.user.is_admin) });
+        }
       } else {
         void serverCall<ServerMeta>(serverOrigin(startUrl), "GET", "/api/v1/meta")
           .then((m) => {
-            if (m?.user?.username) setActiveServerUser({ username: m.user.username });
+            if (m?.user?.username) {
+              setActiveServerUser({ username: m.user.username });
+              setCurrentUser({ username: m.user.username, isAdmin: Boolean(m.user.is_admin) });
+            }
           })
           .catch(() => {});
       }

@@ -2,7 +2,6 @@
 // On Linux, std/thread automatically creates pthreads whenever libc is linked
 // (SQLite/GTK/WebKit), and on macOS/Windows uses native pthreads / Win32 threads.
 
-use "heap/mem"
 use "std/thread"
 
 struct WorkerBox {
@@ -14,12 +13,12 @@ fn run_worker_box(box: *WorkerBox) {
   _ = box.entry(box.ctx)
 }
 
-fn server_worker_spawn(data: rawptr, arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, ctx: rawptr) rawptr {
+fn server_worker_spawn(data: rawptr, stack_size: usize, entry: fn(rawptr) isize, ctx: rawptr) rawptr in region {
   _ = data
-  box := mem.push<WorkerBox>(arena)
+  box := #alloc(WorkerBox)
   box.entry = entry
   box.ctx = ctx
-  t := thread.spawn<WorkerBox>(arena, run_worker_box, box, thread.SpawnOptions{ stack_size: stack_size }) catch { return nil }
+  t := thread.spawn<WorkerBox>(run_worker_box, box, thread.SpawnOptions{ stack_size: stack_size }) catch { return nil }
   return #cast(rawptr, t)
 }
 

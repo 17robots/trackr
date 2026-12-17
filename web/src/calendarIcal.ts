@@ -43,8 +43,11 @@ export function parseTimeRangeMinutes(raw: PropValue | undefined): {
   return { startMin: parseSingleTimeMinutes(s), endMin: null };
 }
 
-/** Extracts a node's scheduled time (if any) from common Time / Start Time / End Time properties. */
-export function extractNodeTime(node: TrackrNode): {
+/** Extracts a node's scheduled time (if any) from common Time / Start Time / End Time properties or an ISO datetime dateField. */
+export function extractNodeTime(
+  node: TrackrNode,
+  dateField?: string,
+): {
   startMin: number | null;
   endMin: number | null;
   label: string;
@@ -69,6 +72,25 @@ export function extractNodeTime(node: TrackrNode): {
           }
         }
         return { startMin: parsed.startMin, endMin, label: raw.trim(), timeFieldKey: key };
+      }
+    }
+  }
+  if (dateField && dateField !== "updated_at") {
+    const dr = parseDateRange(node.props[dateField]);
+    if (dr?.startTime) {
+      const startMin = parseSingleTimeMinutes(dr.startTime);
+      if (startMin !== null) {
+        const endMin = dr.endTime ? parseSingleTimeMinutes(dr.endTime) : null;
+        const label =
+          endMin !== null && endMin > startMin
+            ? `${formatMinutesLabel(startMin)} – ${formatMinutesLabel(endMin)}`
+            : formatMinutesLabel(startMin);
+        return {
+          startMin,
+          endMin: endMin !== null && endMin > startMin ? endMin : null,
+          label,
+          timeFieldKey: dateField,
+        };
       }
     }
   }

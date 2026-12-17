@@ -2,7 +2,6 @@
 // templates become template pages, and the built-in "container" and "kind"
 // columns become "page" and "view".
 
-use "heap/mem"
 use "heap/strings"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -13,10 +12,9 @@ struct TemplatePageRow {
   body_md: str,
 }
 
-fn seed_raw_block(arena: *mem.Arena, eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str) i64 {
-  id := next_id(arena, eng, "container_blocks") catch 0
+fn seed_raw_block(eng: *Engine, ws_id: i64, page_id: i64, kind: str, cfg: str) i64 in region {
+  id := next_id(eng, "container_blocks") catch 0
   _ = orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 1, 1)",
     id,
@@ -44,112 +42,111 @@ fn block_of(blocks: []const ContainerBlock, kind: str, needle: str) ContainerBlo
 }
 
 fn test_block_templates_become_template_pages() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Home" }) catch { break Node{} }
+
+    // A saved block template as the old client wrote it on the first page: a
+    // half-width collection of its own rows beside a page tile saved as a copy,
+    // a section holding a tile, and a union over the collection below.
+    specs := strings.replace("{'name':'Sprint','description':'Two weeks','blocks':[{'source_id':10,'kind':'collection','config_dcf':'title = Tasks\\nscope = local\\ncollection_tag = col_old','x':0,'y':0,'w':6,'h':4},{'source_id':11,'kind':'page','config_dcf':'title = Notes','x':6,'y':0,'w':6,'h':4,'doc_title':'Notes','doc_body':'Hello','doc_view':''},{'source_id':12,'kind':'section','config_dcf':'title = Links','x':0,'y':1,'w':12,'h':2},{'source_id':13,'kind':'page','config_dcf':'title = Linked\\nnode_id = 999\\nsection_id = 12','x':0,'y':2,'w':12,'h':1},{'source_id':14,'kind':'collection','config_dcf':'title = All\\nsource_collections = 10','x':0,'y':3,'w':12,'h':4}]}", "'", "\"")
+    cfg := strings.format("title = Sprint\ntemplate_json = {}", dcf_str_lit(specs))
+    _ = seed_raw_block(eng, ws.id, host.id, "template", cfg)
+
+    fold_block_templates(eng) catch { testing.expect(false, "the sweep failed") }
+
+    left := orm.query_sql<ConfigRow>(&eng.db, "SELECT id, config_dcf FROM container_blocks WHERE kind = 'template'") catch []
+    testing.expect(left.len == 0, "the template block is gone")
+    pages := orm.query_sql<TemplatePageRow>(
+      &eng.db,
+      "SELECT n.id, n.title, n.body_md FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_page_template' AND p.val_text = 'true'",
+    ) catch []
+    testing.expect(pages.len == 1 && pages[0].title == "Sprint", "it is a template page with the template's name")
+    if pages.len != 1 { return }
+    page := get_node(eng, ws.id, pages[0].id) catch { break Node{} }
+    testing.expect(!page.parent_id.valid && page.view_mode.len == 0, "a top-level text page")
+    about := current_prop_text(eng, page.id, "description")
+    testing.expect(about == "Two weeks", "its description is a property")
+
+    blocks := list_blocks(eng, ws.id, page.id) catch []
+    testing.expect(blocks.len == 5, "every spec is a block on the page")
+    tasks := block_of(blocks, "collection", "Tasks")
+    notes := block_of(blocks, "page", "Notes")
+    links := block_of(blocks, "section", "Links")
+    linked := block_of(blocks, "page", "Linked")
+    all := block_of(blocks, "collection", "All")
+    want := strings.format(":::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n", tasks.id, notes.id, links.id, all.id)
+    testing.expect(page.body_md == want, "its body places the blocks in rows by their grid, the section's tile inside it")
+
+    kids := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(page.id), limit: NoLimit }) catch []
+    testing.expect(kids.len == 1 && kids[0].title == "Notes" && kids[0].body_md == "Hello", "a tile saved as a copy gets its own page under the template")
+    if kids.len == 1 {
+      testing.expect(config_int(notes.config_dcf, "node_id") == kids[0].id, "the tile shows that page")
+    }
+    testing.expect(config_int(linked.config_dcf, "node_id") == 999, "a tile of a page elsewhere keeps linking to it")
+    testing.expect(config_int(linked.config_dcf, "section_id") == links.id, "the tile's section is the copy")
+    testing.expect(config_text(all.config_dcf, "source_collections") == strings.format("{}", tasks.id), "the union reads the copied collection")
+    testing.expect(config_text(tasks.config_dcf, "collection_tag") == strings.format("col_tpl_{}", tasks.id), "the collection gets its own tag")
+
+    // A second open finds nothing left to fold.
+    fold_block_templates(eng) catch { testing.expect(false, "the second sweep failed") }
+    again := orm.query_sql<TemplatePageRow>(&eng.db, "SELECT n.id, n.title, n.body_md FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_page_template'") catch []
+    testing.expect(again.len == 1, "the sweep runs once")
+
+    // A client can't save a block template any more.
+    refused := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
+    testing.expect(refused.id == 0, "a template block is refused")
   }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Home" }) catch { break Node{} }
-
-  // A saved block template as the old client wrote it on the first page: a
-  // half-width collection of its own rows beside a page tile saved as a copy,
-  // a section holding a tile, and a union over the collection below.
-  specs := strings.replace(arena, "{'name':'Sprint','description':'Two weeks','blocks':[{'source_id':10,'kind':'collection','config_dcf':'title = Tasks\\nscope = local\\ncollection_tag = col_old','x':0,'y':0,'w':6,'h':4},{'source_id':11,'kind':'page','config_dcf':'title = Notes','x':6,'y':0,'w':6,'h':4,'doc_title':'Notes','doc_body':'Hello','doc_view':''},{'source_id':12,'kind':'section','config_dcf':'title = Links','x':0,'y':1,'w':12,'h':2},{'source_id':13,'kind':'page','config_dcf':'title = Linked\\nnode_id = 999\\nsection_id = 12','x':0,'y':2,'w':12,'h':1},{'source_id':14,'kind':'collection','config_dcf':'title = All\\nsource_collections = 10','x':0,'y':3,'w':12,'h':4}]}", "'", "\"")
-  cfg := strings.format(arena, "title = Sprint\ntemplate_json = {}", dcf_str_lit(arena, specs))
-  _ = seed_raw_block(arena, eng, ws.id, host.id, "template", cfg)
-
-  fold_block_templates(arena, eng) catch { testing.expect(false, "the sweep failed") }
-
-  left := orm.query_sql<ConfigRow>(arena, &eng.db, "SELECT id, config_dcf FROM container_blocks WHERE kind = 'template'") catch []
-  testing.expect(left.len == 0, "the template block is gone")
-  pages := orm.query_sql<TemplatePageRow>(
-    arena,
-    &eng.db,
-    "SELECT n.id, n.title, n.body_md FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_page_template' AND p.val_text = 'true'",
-  ) catch []
-  testing.expect(pages.len == 1 && pages[0].title == "Sprint", "it is a template page with the template's name")
-  if pages.len != 1 { return }
-  page := get_node(arena, eng, ws.id, pages[0].id) catch { break Node{} }
-  testing.expect(!page.parent_id.valid && page.view_mode.len == 0, "a top-level text page")
-  about := current_prop_text(arena, eng, page.id, "description")
-  testing.expect(about == "Two weeks", "its description is a property")
-
-  blocks := list_blocks(arena, eng, ws.id, page.id) catch []
-  testing.expect(blocks.len == 5, "every spec is a block on the page")
-  tasks := block_of(blocks, "collection", "Tasks")
-  notes := block_of(blocks, "page", "Notes")
-  links := block_of(blocks, "section", "Links")
-  linked := block_of(blocks, "page", "Linked")
-  all := block_of(blocks, "collection", "All")
-  want := strings.format(arena, ":::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n", tasks.id, notes.id, links.id, all.id)
-  testing.expect(page.body_md == want, "its body places the blocks in rows by their grid, the section's tile inside it")
-
-  kids := query_collection(arena, eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(page.id), limit: NoLimit }) catch []
-  testing.expect(kids.len == 1 && kids[0].title == "Notes" && kids[0].body_md == "Hello", "a tile saved as a copy gets its own page under the template")
-  if kids.len == 1 {
-    testing.expect(config_int(notes.config_dcf, "node_id") == kids[0].id, "the tile shows that page")
-  }
-  testing.expect(config_int(linked.config_dcf, "node_id") == 999, "a tile of a page elsewhere keeps linking to it")
-  testing.expect(config_int(linked.config_dcf, "section_id") == links.id, "the tile's section is the copy")
-  testing.expect(config_text(arena, all.config_dcf, "source_collections") == strings.format(arena, "{}", tasks.id), "the union reads the copied collection")
-  testing.expect(config_text(arena, tasks.config_dcf, "collection_tag") == strings.format(arena, "col_tpl_{}", tasks.id), "the collection gets its own tag")
-
-  // A second open finds nothing left to fold.
-  fold_block_templates(arena, eng) catch { testing.expect(false, "the second sweep failed") }
-  again := orm.query_sql<TemplatePageRow>(arena, &eng.db, "SELECT n.id, n.title, n.body_md FROM nodes n JOIN node_props p ON p.node_id = n.id WHERE p.key = '_page_template'") catch []
-  testing.expect(again.len == 1, "the sweep runs once")
-
-  // A client can't save a block template any more.
-  refused := upsert_block(arena, eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
-  testing.expect(refused.id == 0, "a template block is refused")
 }
 
 fn test_container_and_kind_columns_become_page_and_view() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  eng := open_memory(arena) catch {
-    testing.expect(false, "open_memory failed")
-    return
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+
+    // Views, fields and a report as older clients stored them.
+    views := strings.replace("[{'id':'default','name':'container view','type':'table','filters':[{'field':'container','op':'eq','value':'container'}],'filterScript':'container == \\'Home\\' and prop(\\'container\\') != \\'container\\'','sortField':'container','sortDir':'asc','sorts':[{'field':'container','dir':'desc'}],'groupBy':'kind','hiddenCols':['kind','container'],'colWidths':{'container':120,'containers':80}}]", "'", "\"")
+    fields := strings.replace("[{'name':'Where','type':'text','doc':'@formula(upper(container) + `container` + \\'container\\')'}]", "'", "\"")
+    report := strings.replace("{'sources':[{'id':'s','sortField':'container','filterScript':'container_name == 1'}],'blocks':[{'kind':'table','columns':[{'mode':'formula','formula':'Container'}],'fields':'title, container'}]}", "'", "\"")
+    col_cfg := strings.format("title = All\nsource_collections = \"1,2\"\nviews_json = {}\nfields_json = {}", dcf_str_lit(views), dcf_str_lit(fields))
+    col := seed_raw_block(eng, ws.id, host.id, "collection", col_cfg)
+    rep := seed_raw_block(eng, ws.id, host.id, "report", strings.format("title = R\nreport_json = {}", dcf_str_lit(report)))
+    section := seed_raw_block(eng, ws.id, host.id, "section", "title = The container\nbody = \"container\"")
+    _ = orm.exec_sql(&eng.db, "INSERT INTO models (workspace_id, name, schema_dcf, updated_at) VALUES ({}, 'Task', 'fields {\n  where = string @formula(container)\n  container_note = string\n}', '')", ws.id) catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('builtin_columns')") catch 0
+
+    rename_builtin_columns(eng) catch { testing.expect(false, "the sweep failed") }
+
+    c := get_block(eng, ws.id, col) catch { break ContainerBlock{} }
+    got_views := config_text(c.config_dcf, "views_json")
+    want_views := strings.replace("[{'id':'default','name':'container view','type':'table','filters':[{'field':'page','op':'eq','value':'container'}],'filterScript':'page == \\'Home\\' and prop(\\'page\\') != \\'container\\'','sortField':'page','sortDir':'asc','sorts':[{'field':'page','dir':'desc'}],'groupBy':'view','hiddenCols':['view','page'],'colWidths':{'page':120,'containers':80}}]", "'", "\"")
+    testing.expect(got_views == want_views, "views name the page and view columns; names, values and other columns stay")
+    testing.expect(config_text(c.config_dcf, "title") == "All" && config_text(c.config_dcf, "source_collections") == "1,2", "the rest of the config stays")
+    got_fields := config_text(c.config_dcf, "fields_json")
+    want_fields := strings.replace("[{'name':'Where','type':'text','doc':'@formula(upper(page) + `page` + \\'container\\')'}]", "'", "\"")
+    testing.expect(got_fields == want_fields, "a field's formula names the page column")
+    r := get_block(eng, ws.id, rep) catch { break ContainerBlock{} }
+    want_report := strings.replace("{'sources':[{'id':'s','sortField':'page','filterScript':'container_name == 1'}],'blocks':[{'kind':'table','columns':[{'mode':'formula','formula':'page'}],'fields':'title, page'}]}", "'", "\"")
+    testing.expect(config_text(r.config_dcf, "report_json") == want_report, "a report's sources, formulas and field lists name the page column")
+    s := get_block(eng, ws.id, section) catch { break ContainerBlock{} }
+    testing.expect(s.config_dcf == "title = The container\nbody = \"container\"", "text blocks are not touched")
+    schemas := orm.query_sql<ModelSchemaRow>(&eng.db, "SELECT id, schema_dcf FROM models WHERE name = 'Task'") catch []
+    testing.expect(schemas.len == 1 && schemas[0].schema_dcf == "fields {\n  where = string @formula(page)\n  container_note = string\n}", "a model formula names the page column")
+
+    // The sweep runs once: a column named container made later is left alone.
+    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", col_cfg, col) catch 0
+    rename_builtin_columns(eng) catch { testing.expect(false, "the second sweep failed") }
+    c2 := get_block(eng, ws.id, col) catch { break ContainerBlock{} }
+    testing.expect(c2.config_dcf == col_cfg, "the sweep runs once")
   }
-  defer close_engine(eng)
-  ws := ensure_workspace(arena, eng, "default", "Personal") catch { break Workspace{} }
-  host := create_node(arena, eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-
-  // Views, fields and a report as older clients stored them.
-  views := strings.replace(arena, "[{'id':'default','name':'container view','type':'table','filters':[{'field':'container','op':'eq','value':'container'}],'filterScript':'container == \\'Home\\' and prop(\\'container\\') != \\'container\\'','sortField':'container','sortDir':'asc','sorts':[{'field':'container','dir':'desc'}],'groupBy':'kind','hiddenCols':['kind','container'],'colWidths':{'container':120,'containers':80}}]", "'", "\"")
-  fields := strings.replace(arena, "[{'name':'Where','type':'text','doc':'@formula(upper(container) + `container` + \\'container\\')'}]", "'", "\"")
-  report := strings.replace(arena, "{'sources':[{'id':'s','sortField':'container','filterScript':'container_name == 1'}],'blocks':[{'kind':'table','columns':[{'mode':'formula','formula':'Container'}],'fields':'title, container'}]}", "'", "\"")
-  col_cfg := strings.format(arena, "title = All\nsource_collections = \"1,2\"\nviews_json = {}\nfields_json = {}", dcf_str_lit(arena, views), dcf_str_lit(arena, fields))
-  col := seed_raw_block(arena, eng, ws.id, host.id, "collection", col_cfg)
-  rep := seed_raw_block(arena, eng, ws.id, host.id, "report", strings.format(arena, "title = R\nreport_json = {}", dcf_str_lit(arena, report)))
-  section := seed_raw_block(arena, eng, ws.id, host.id, "section", "title = The container\nbody = \"container\"")
-  _ = orm.exec_sql(arena, &eng.db, "INSERT INTO models (workspace_id, name, schema_dcf, updated_at) VALUES ({}, 'Task', 'fields {\n  where = string @formula(container)\n  container_note = string\n}', '')", ws.id) catch 0
-  _ = orm.exec_sql(arena, &eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('builtin_columns')") catch 0
-
-  rename_builtin_columns(arena, eng) catch { testing.expect(false, "the sweep failed") }
-
-  c := get_block(arena, eng, ws.id, col) catch { break ContainerBlock{} }
-  got_views := config_text(arena, c.config_dcf, "views_json")
-  want_views := strings.replace(arena, "[{'id':'default','name':'container view','type':'table','filters':[{'field':'page','op':'eq','value':'container'}],'filterScript':'page == \\'Home\\' and prop(\\'page\\') != \\'container\\'','sortField':'page','sortDir':'asc','sorts':[{'field':'page','dir':'desc'}],'groupBy':'view','hiddenCols':['view','page'],'colWidths':{'page':120,'containers':80}}]", "'", "\"")
-  testing.expect(got_views == want_views, "views name the page and view columns; names, values and other columns stay")
-  testing.expect(config_text(arena, c.config_dcf, "title") == "All" && config_text(arena, c.config_dcf, "source_collections") == "1,2", "the rest of the config stays")
-  got_fields := config_text(arena, c.config_dcf, "fields_json")
-  want_fields := strings.replace(arena, "[{'name':'Where','type':'text','doc':'@formula(upper(page) + `page` + \\'container\\')'}]", "'", "\"")
-  testing.expect(got_fields == want_fields, "a field's formula names the page column")
-  r := get_block(arena, eng, ws.id, rep) catch { break ContainerBlock{} }
-  want_report := strings.replace(arena, "{'sources':[{'id':'s','sortField':'page','filterScript':'container_name == 1'}],'blocks':[{'kind':'table','columns':[{'mode':'formula','formula':'page'}],'fields':'title, page'}]}", "'", "\"")
-  testing.expect(config_text(arena, r.config_dcf, "report_json") == want_report, "a report's sources, formulas and field lists name the page column")
-  s := get_block(arena, eng, ws.id, section) catch { break ContainerBlock{} }
-  testing.expect(s.config_dcf == "title = The container\nbody = \"container\"", "text blocks are not touched")
-  schemas := orm.query_sql<ModelSchemaRow>(arena, &eng.db, "SELECT id, schema_dcf FROM models WHERE name = 'Task'") catch []
-  testing.expect(schemas.len == 1 && schemas[0].schema_dcf == "fields {\n  where = string @formula(page)\n  container_note = string\n}", "a model formula names the page column")
-
-  // The sweep runs once: a column named container made later is left alone.
-  _ = orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", col_cfg, col) catch 0
-  rename_builtin_columns(arena, eng) catch { testing.expect(false, "the second sweep failed") }
-  c2 := get_block(arena, eng, ws.id, col) catch { break ContainerBlock{} }
-  testing.expect(c2.config_dcf == col_cfg, "the sweep runs once")
 }

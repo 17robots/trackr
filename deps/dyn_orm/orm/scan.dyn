@@ -1,11 +1,10 @@
 // Reflection-backed row scanning, struct field extraction, and DDL type mapping
 // over Dyn's builtin #typeof(T) and core/reflect.
 
+use "core/bytes"
 use "core/io"
 use "core/parse"
 use reflect "core/reflect"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 
 // Anchors T (and every nested field / distinct underlying type) in the
@@ -23,8 +22,8 @@ fn type_info_for(type_id: u64) TypeInfo {
 // { value: T, valid: bool }.
 fn is_null_wrapper(info: TypeInfo) bool {
   if info.kind != .Struct || info.fields.len != 2 { return false }
-  return #cast(str, info.fields[0].name) == "value" &&
-    #cast(str, info.fields[1].name) == "valid" &&
+  return bytes.equal(info.fields[0].name, "value") &&
+    bytes.equal(info.fields[1].name, "valid") &&
     info.fields[1].type_id == #typeof(bool).id
 }
 
@@ -37,7 +36,7 @@ fn append_type_columns(
   tables: []const str,
   table_idx: *usize,
   written: *usize,
-) {
+) in region {
   if info.kind != .Struct { return }
   // Check whether this is a nested-join container struct (fields are structs / Null<Struct>).
   has_nested := false
@@ -70,12 +69,12 @@ fn append_type_columns(
             append_ident(b, dialect, tbl)
             strings.push_byte(b, '.')
           }
-          append_ident(b, dialect, #cast(str, leaf.name))
+          append_ident(b, dialect, strings.from_bytes(leaf.name))
           written.* += 1
         }
       } else {
         if written.* != 0 { strings.push(b, ", ") }
-        append_ident(b, dialect, #cast(str, member.name))
+        append_ident(b, dialect, strings.from_bytes(member.name))
         written.* += 1
       }
     }
@@ -90,7 +89,7 @@ fn append_type_columns(
       append_ident(b, dialect, tbl)
       strings.push_byte(b, '.')
     }
-    append_ident(b, dialect, #cast(str, member.name))
+    append_ident(b, dialect, strings.from_bytes(member.name))
     written.* += 1
   }
 }
@@ -130,11 +129,11 @@ fn value_as_bool(v: Value) bool!io.IoErr {
     .Bool(x) => { return x }
     .Int(x) => { return x != 0 }
     .Text(s) => {
-      t := strings.trim(s)
-      if t == "1" || t == "t" || t == "true" || t == "TRUE" {
+      t := bytes.trim(s)
+      if bytes.equal(t, "1") || bytes.equal(t, "t") || bytes.equal(t, "true") || bytes.equal(t, "TRUE") {
         return true
       }
-      if t == "0" || t == "f" || t == "false" || t == "FALSE" {
+      if bytes.equal(t, "0") || bytes.equal(t, "f") || bytes.equal(t, "false") || bytes.equal(t, "FALSE") {
         return false
       }
       fail .InvalidInput
@@ -144,12 +143,12 @@ fn value_as_bool(v: Value) bool!io.IoErr {
   }
 }
 
-fn value_as_text(arena: *mem.Arena, v: Value) str!io.IoErr {
+fn value_as_text(v: Value) str!io.IoErr in region {
   case v {
-    .Text(s) => { return s }
-    .Blob(b) => { return #cast(str, b) }
-    .Int(x) => { return strings.format(arena, "{}", x) }
-    .Float(x) => { return strings.format(arena, "{}", x) }
+    .Text(s) => { return #clone(s) }
+    .Blob(b) => { return #clone(strings.from_bytes(b)) }
+    .Int(x) => { return strings.format("{}", x) }
+    .Float(x) => { return strings.format("{}", x) }
     .Bool(x) => {
       if x { return "true" }
       return "false"
@@ -165,7 +164,15 @@ fn is_null_value(v: Value) bool {
   }
 }
 
-fn write_scalar(arena: *mem.Arena, at: usize, type_id: u64, v: Value) !io.IoErr {
+fn store_str(at: usize, value: str) {
+  #cast(*str, at).* = value
+}
+
+fn store_bytes(at: usize, value: []const u8) {
+  #cast(*[]const u8, at).* = value
+}
+
+fn write_scalar(at: usize, type_id: u64, v: Value) !io.IoErr in region {
   if type_id == #typeof(i64).id {
     #cast(*i64, at).* = try value_as_i64(v)
   } else if type_id == #typeof(i32).id {
@@ -193,13 +200,13 @@ fn write_scalar(arena: *mem.Arena, at: usize, type_id: u64, v: Value) !io.IoErr 
   } else if type_id == #typeof(bool).id {
     #cast(*bool, at).* = try value_as_bool(v)
   } else if type_id == #typeof(str).id {
-    #cast(*str, at).* = try value_as_text(arena, v)
+    store_str(at, try value_as_text(v))
   } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
-    #cast(*[]const u8, at).* = #cast([]const u8, try value_as_text(arena, v))
+    store_bytes(at, #cast([]const u8, try value_as_text(v)))
   } else {
     info := type_info_for(type_id)
     if info.underlying_id != 0 {
-      try write_scalar(arena, at, info.underlying_id, v)
+      try write_scalar(at, info.underlying_id, v)
       return
     }
     if info.kind == .Enum {
@@ -208,7 +215,7 @@ fn write_scalar(arena: *mem.Arena, at: usize, type_id: u64, v: Value) !io.IoErr 
       case v {
         .Text(name) => {
           for variant in info.variants {
-            if #cast(str, variant.name) == name {
+            if bytes.equal(variant.name, name) {
               tag = variant.value
               matched = true
               break
@@ -243,7 +250,7 @@ fn write_scalar(arena: *mem.Arena, at: usize, type_id: u64, v: Value) !io.IoErr 
   }
 }
 
-fn scan_struct_at(arena: *mem.Arena, at: usize, info: TypeInfo, cells: []const Value, cursor: *usize) !io.IoErr {
+fn scan_struct_at(at: usize, info: TypeInfo, cells: []const Value, cursor: *usize) !io.IoErr in region {
   if info.kind != .Struct { fail .InvalidInput }
   for member in info.fields {
     field_at := at + #cast(usize, member.value)
@@ -268,7 +275,7 @@ fn scan_struct_at(arena: *mem.Arena, at: usize, info: TypeInfo, cells: []const V
           #cast(*bool, valid_at).* = false
           cursor.* += count
         } else {
-          try scan_struct_at(arena, val_at, inner_info, cells, cursor)
+          try scan_struct_at(val_at, inner_info, cells, cursor)
           #cast(*bool, valid_at).* = true
         }
       } else {
@@ -278,28 +285,28 @@ fn scan_struct_at(arena: *mem.Arena, at: usize, info: TypeInfo, cells: []const V
         if is_null_value(cell) {
           #cast(*bool, valid_at).* = false
         } else {
-          try write_scalar(arena, val_at, inner_id, cell)
+          try write_scalar(val_at, inner_id, cell)
           #cast(*bool, valid_at).* = true
         }
       }
     } else if minfo.kind == .Struct {
-      try scan_struct_at(arena, field_at, minfo, cells, cursor)
+      try scan_struct_at(field_at, minfo, cells, cursor)
     } else {
       if cursor.* >= cells.len { fail .InvalidInput }
       cell := cells[cursor.*]
       cursor.* += 1
-      try write_scalar(arena, field_at, member.type_id, cell)
+      try write_scalar(field_at, member.type_id, cell)
     }
   }
 }
 
 // Scans one database Row into a newly initialized value of struct T.
-pub fn scan_row<T>(arena: *mem.Arena, row: Row) T!io.IoErr {
+pub fn scan_row<T>(row: Row) T!io.IoErr in region {
   result: T
   anchor_type(&result)
   info := #typeof(T)
   cursor: usize = 0
-  try scan_struct_at(arena, #cast(usize, &result), info, row.cells, &cursor)
+  try scan_struct_at(#cast(usize, &result), info, row.cells, &cursor)
   return result
 }
 
@@ -333,12 +340,10 @@ fn read_scalar(at: usize, type_id: u64) Value {
   } else if type_id == #typeof(str).id {
     return .Text(#cast(*const str, at).*)
   } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
-    return .Text(#cast(str, #cast(*const []const u8, at).*))
+    return .Text(strings.from_bytes(#cast(*const []const u8, at).*))
   }
   info := type_info_for(type_id)
-  if info.underlying_id != 0 {
-    return read_scalar(at, info.underlying_id)
-  }
+  if info.underlying_id != 0 { return read_scalar(at, info.underlying_id) }
   if is_null_wrapper(info) {
     valid := #cast(*const bool, at + #cast(usize, info.fields[1].value)).*
     if !valid { return .Null }
@@ -356,7 +361,7 @@ fn read_scalar(at: usize, type_id: u64) Value {
       tag = #cast(*const u64, at).*
     }
     for variant in info.variants {
-      if variant.value == tag { return .Text(#cast(str, variant.name)) }
+      if variant.value == tag { return .Text(strings.from_bytes(variant.name)) }
     }
     return .Int(#cast(i64, tag))
   }
@@ -369,7 +374,7 @@ fn read_i64_field<T>(value: *const T, field_name: str) i64!io.IoErr {
   info := #typeof(T)
   base := #cast(usize, value)
   for member in info.fields {
-    if #cast(str, member.name) == field_name {
+    if bytes.equal(member.name, field_name) {
       v := read_scalar(base + #cast(usize, member.value), member.type_id)
       return try value_as_i64(v)
     }
@@ -380,12 +385,8 @@ fn read_i64_field<T>(value: *const T, field_name: str) i64!io.IoErr {
 // Maps a Dyn field type_id to a dialect-appropriate SQL DDL column type.
 fn sql_type_for(dialect: Dialect, type_id: u64) str {
   info := type_info_for(type_id)
-  if is_null_wrapper(info) {
-    return sql_type_for(dialect, info.fields[0].type_id)
-  }
-  if info.underlying_id != 0 {
-    return sql_type_for(dialect, info.underlying_id)
-  }
+  if is_null_wrapper(info) { return sql_type_for(dialect, info.fields[0].type_id) }
+  if info.underlying_id != 0 { return sql_type_for(dialect, info.underlying_id) }
   if type_id == #typeof(i64).id || type_id == #typeof(u64).id ||
     type_id == #typeof(isize).id || type_id == #typeof(usize).id {
     if dialect == .Sqlite { return "INTEGER" }
@@ -413,19 +414,17 @@ fn sql_type_for(dialect: Dialect, type_id: u64) str {
 
 // Builds (field_names, values) for INSERT from a struct value.
 fn extract_insert_fields<T>(
-  arena: *mem.Arena,
   value: *const T,
   skip_zero_id: bool,
-  names_out: *array.Array<str>,
-  values_out: *array.Array<Value>,
-) {
+  names_out: *[..]str,
+  values_out: *[..]Value,
+) in region {
   anchor_type(value)
   info := #typeof(T)
   base := #cast(usize, value)
   for member in info.fields {
-    name := #cast(str, member.name)
     v := read_scalar(base + #cast(usize, member.value), member.type_id)
-    if skip_zero_id && name == "id" {
+    if skip_zero_id && bytes.equal(member.name, "id") {
       case v {
         .Int(n) => {
           if n == 0 { continue }
@@ -433,8 +432,7 @@ fn extract_insert_fields<T>(
         _ => {}
       }
     }
-    array.push(names_out, name)
-    array.push(values_out, v)
+    #push(names_out, strings.from_bytes(member.name))
+    #push(values_out, v)
   }
-  _ = arena
 }

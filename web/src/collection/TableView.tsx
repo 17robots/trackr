@@ -14,6 +14,7 @@ import { isNarrowViewport } from "../app/mobile";
 import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from "../collectionEngine";
 import { clearNodeDrag } from "../dragTransfer";
 import { summarizeColumn } from "./collectionHelpers";
+import { rowActionNeedsIcon } from "./rowActions";
 import type { CollectionCtx } from "./context";
 
 // The table view: sortable, resizable, draggable column headers, grouped or
@@ -83,6 +84,8 @@ export function TableView(p: { ctx: CollectionCtx }) {
     renderEditableTitle,
     renderTableCell,
     highlightClassFor,
+    hasRowActions,
+    rowActionsForItem,
   } = p.ctx;
 
   function startColResize(col: string, e: PointerEvent) {
@@ -305,6 +308,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 );
               }}
             </For>
+            <Show when={hasRowActions()}>
+              <th class="table-actions-th">Actions</th>
+            </Show>
             <Show when={props.onSaveFieldSpec || props.onAddProperty}>
               <th class="table-add-col-th">
                 <button
@@ -449,6 +455,30 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   <For each={visibleColumns()}>
                     {(col, idx) => renderTableCell(n, col, idx() + 1)}
                   </For>
+                  <Show when={hasRowActions()}>
+                    <td class="table-actions-td" onClick={(e) => e.stopPropagation()}>
+                      <div class="row-actions-strip">
+                        <For each={rowActionsForItem(n)}>
+                          {(a) => (
+                            <button
+                              type="button"
+                              class="row-action-btn"
+                              title={a.description || `Run “${a.name}” on ${n.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onRunRowAction?.(a, n);
+                              }}
+                            >
+                              <Show when={rowActionNeedsIcon(a.name)}>
+                                <span class="row-action-glyph">▶</span>
+                              </Show>
+                              <span>{a.name}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </td>
+                  </Show>
                   <Show when={props.onSaveFieldSpec || props.onAddProperty}>
                     <td class="table-add-col-td" />
                   </Show>
@@ -459,6 +489,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
             const totalColSpan = () =>
               visibleColumns().length +
               1 +
+              (hasRowActions() ? 1 : 0) +
               (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0);
 
             return (
@@ -565,6 +596,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 colspan={
                   visibleColumns().length +
                   1 +
+                  (hasRowActions() ? 1 : 0) +
                   (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0)
                 }
                 class="base-empty"
@@ -585,6 +617,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     colspan={
                       visibleColumns().length +
                       1 +
+                      (hasRowActions() ? 1 : 0) +
                       (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0)
                     }
                   >
@@ -721,6 +754,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     );
                   }}
                 </For>
+                <Show when={hasRowActions()}>
+                  <td />
+                </Show>
                 <Show when={props.onSaveFieldSpec || props.onAddProperty}>
                   <td class="table-quick-add-actions">
                     <button
@@ -813,6 +849,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   );
                 }}
               </For>
+              <Show when={hasRowActions()}>
+                <td class="table-summary-cell" />
+              </Show>
               <Show when={props.onSaveFieldSpec || props.onAddProperty}>
                 <td class="table-summary-cell" />
               </Show>

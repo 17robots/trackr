@@ -6,8 +6,6 @@
 // - Introspects `dcf.Rule` trees to auto-generate typed UI Form Descriptors.
 
 use "core/io"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
@@ -25,7 +23,7 @@ struct DbLoaderCtx {
   scope_node_id: orm.Null<i64>,
 }
 
-fn db_schema_load(arena: *mem.Arena, user: rawptr, _base_path: str, import_path: str) dcf.SchemaLoadResult {
+fn db_schema_load(user: rawptr, _base_path: str, import_path: str) dcf.SchemaLoadResult in region {
   ctx := #cast(*const DbLoaderCtx, user)
   // Allow `extend task` or `extend task.schema.dcf` or `extend models/task`.
   name := import_path
@@ -35,10 +33,10 @@ fn db_schema_load(arena: *mem.Arena, user: rawptr, _base_path: str, import_path:
   if strings.starts_with(name, "models/") {
     name = name[7..]
   }
-  m := resolve_model_for_scope(arena, ctx.eng, ctx.workspace_id, ctx.scope_node_id, name) catch {
+  m := resolve_model_for_scope(ctx.eng, ctx.workspace_id, ctx.scope_node_id, name) catch {
     return dcf.SchemaLoadResult{
       ok: false,
-      error_message: strings.format(arena, "model \"{}\" not found in workspace", name),
+      error_message: strings.format("model \"{}\" not found in workspace", name),
     }
   }
   return dcf.SchemaLoadResult{
@@ -49,33 +47,31 @@ fn db_schema_load(arena: *mem.Arena, user: rawptr, _base_path: str, import_path:
 }
 
 pub fn compile_model_schema_scoped(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   scope_node_id: orm.Null<i64>,
   model_name: str,
   schema_dcf: str,
-) *const dcf.Schema!io.IoErr {
+) *const dcf.Schema!io.IoErr in region {
   ctx := DbLoaderCtx{ eng: eng, workspace_id: workspace_id, scope_node_id: scope_node_id }
   loader := dcf.SchemaLoader{ load: db_schema_load, user: #cast(rawptr, &ctx) }
-  s := dcf.parse_schema_with_loader(arena, schema_dcf, model_name, &loader) catch err {
-    set_last_error(eng, dcf.format_error(arena, err))
+  s := dcf.parse_schema_with_loader(schema_dcf, model_name, &loader) catch err {
+    set_last_error(eng, dcf.format_error(err))
     fail .InvalidInput
   }
   return s
 }
 
 pub fn compile_model_schema(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   model_name: str,
   schema_dcf: str,
-) *const dcf.Schema!io.IoErr {
-  return try compile_model_schema_scoped(arena, eng, workspace_id, orm.none<i64>(), model_name, schema_dcf)
+) *const dcf.Schema!io.IoErr in region {
+  return try compile_model_schema_scoped(eng, workspace_id, orm.none<i64>(), model_name, schema_dcf)
 }
 
-pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.IoErr {
+pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
   clear_last_error(eng)
   if strings.trim(in.name).len == 0 {
     set_last_error(eng, "model name cannot be empty")
@@ -83,13 +79,12 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
   }
 
   // Validate schema syntax, types, formats, unions, rest rules, and `use`/`extend` via DCF 0.6.
-  _ = try compile_model_schema_scoped(arena, eng, in.workspace_id, in.scope_node_id, in.name, in.schema_dcf)
+  _ = try compile_model_schema_scoped(eng, in.workspace_id, in.scope_node_id, in.name, in.schema_dcf)
 
-  now := now_iso(arena)
+  now := now_iso()
   if in.scope_node_id.valid {
     sid := in.scope_node_id.value
     existing := orm.one_sql<Model>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
       in.workspace_id,
@@ -97,10 +92,9 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
       in.name,
     ) catch {
       _ = try orm.exec_sql(
-        arena,
         &eng.db,
         "INSERT INTO models (id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at) VALUES ({}, {}, {}, {}, {}, 1, {})",
-        try next_id(arena, eng, "models"),
+        try next_id(eng, "models"),
         in.workspace_id,
         sid,
         in.name,
@@ -108,7 +102,6 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
         now,
       )
       return try orm.one_sql<Model>(
-        arena,
         &eng.db,
         "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
         in.workspace_id,
@@ -118,7 +111,6 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
     }
     next_ver := existing.version + 1
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "UPDATE models SET schema_dcf = {}, version = {}, updated_at = {} WHERE id = {}",
       in.schema_dcf,
@@ -127,7 +119,6 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
       existing.id,
     )
     return try orm.one_sql<Model>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE id = {}",
       existing.id,
@@ -135,24 +126,21 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
   }
 
   existing := orm.one_sql<Model>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
     in.workspace_id,
     in.name,
   ) catch {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO models (id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at) VALUES ({}, {}, NULL, {}, {}, 1, {})",
-      try next_id(arena, eng, "models"),
+      try next_id(eng, "models"),
       in.workspace_id,
       in.name,
       in.schema_dcf,
       now,
     )
     return try orm.one_sql<Model>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
       in.workspace_id,
@@ -162,7 +150,6 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
 
   next_ver := existing.version + 1
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "UPDATE models SET schema_dcf = {}, version = {}, updated_at = {} WHERE id = {}",
     in.schema_dcf,
@@ -171,7 +158,6 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
     existing.id,
   )
   return try orm.one_sql<Model>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE id = {}",
     existing.id,
@@ -179,15 +165,13 @@ pub fn upsert_model(arena: *mem.Arena, eng: *Engine, in: CreateModel) Model!io.I
 }
 
 pub fn get_model_scoped(
-  arena: *mem.Arena,
   eng: *const Engine,
   workspace_id: i64,
   scope_node_id: orm.Null<i64>,
   name: str,
-) Model!io.IoErr {
+) Model!io.IoErr in region {
   if scope_node_id.valid {
     return try orm.one_sql<Model>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
       workspace_id,
@@ -196,7 +180,6 @@ pub fn get_model_scoped(
     )
   }
   return try orm.one_sql<Model>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
     workspace_id,
@@ -205,24 +188,22 @@ pub fn get_model_scoped(
 }
 
 pub fn resolve_model_for_scope(
-  arena: *mem.Arena,
   eng: *const Engine,
   workspace_id: i64,
   start_node_id: orm.Null<i64>,
   name: str,
-) Model!io.IoErr {
+) Model!io.IoErr in region {
   cur := start_node_id
   hops: i64 = 0
   for cur.valid && hops < 64 {
     found := orm.one_sql<Model>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
       workspace_id,
       cur.value,
       name,
     ) catch {
-      n := get_node(arena, eng, workspace_id, cur.value) catch {
+      n := get_node(eng, workspace_id, cur.value) catch {
         break
       }
       cur = n.parent_id
@@ -231,19 +212,17 @@ pub fn resolve_model_for_scope(
     }
     return found
   }
-  return try get_model(arena, eng, workspace_id, name)
+  return try get_model(eng, workspace_id, name)
 }
 
-pub fn get_model(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, name: str) Model!io.IoErr {
+pub fn get_model(eng: *const Engine, workspace_id: i64, name: str) Model!io.IoErr in region {
   global := orm.one_sql<Model>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
     workspace_id,
     name,
   ) catch {
     return try orm.one_sql<Model>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND name = {} ORDER BY id ASC LIMIT 1",
       workspace_id,
@@ -253,19 +232,17 @@ pub fn get_model(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, name:
   return global
 }
 
-pub fn list_models(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []Model!io.IoErr {
+pub fn list_models(eng: *const Engine, workspace_id: i64) []Model!io.IoErr in region {
   return try orm.query_sql<Model>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} ORDER BY name ASC, id ASC",
     workspace_id,
   )
 }
 
-pub fn delete_model_by_id(arena: *mem.Arena, eng: *Engine, workspace_id: i64, model_id: i64) !io.IoErr {
+pub fn delete_model_by_id(eng: *Engine, workspace_id: i64, model_id: i64) !io.IoErr in region {
   clear_last_error(eng)
   m := orm.one_sql<Model>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE id = {} AND workspace_id = {}",
     model_id,
@@ -274,40 +251,37 @@ pub fn delete_model_by_id(arena: *mem.Arena, eng: *Engine, workspace_id: i64, mo
     set_last_error(eng, "model not found")
     fail .NotFound
   }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
 }
 
 pub fn delete_model_scoped(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   scope_node_id: orm.Null<i64>,
   name: str,
-) !io.IoErr {
+) !io.IoErr in region {
   clear_last_error(eng)
-  m := get_model_scoped(arena, eng, workspace_id, scope_node_id, name) catch {
+  m := get_model_scoped(eng, workspace_id, scope_node_id, name) catch {
     set_last_error(eng, "model not found")
     fail .NotFound
   }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
 }
 
-pub fn delete_model(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
+pub fn delete_model(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
   clear_last_error(eng)
-  m := get_model(arena, eng, workspace_id, name) catch {
+  m := get_model(eng, workspace_id, name) catch {
     set_last_error(eng, "model not found")
     fail .NotFound
   }
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "DELETE FROM node_models WHERE model_id = {}",
     m.id,
   )
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "DELETE FROM models WHERE id = {} AND workspace_id = {}",
     m.id,
@@ -317,20 +291,20 @@ pub fn delete_model(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: st
 
 // --- DCF Value <-> PropInput conversion ---
 
-fn prop_input_to_dcf_value(arena: *mem.Arena, p: PropInput) *dcf.Value {
+fn prop_input_to_dcf_value(p: PropInput) *dcf.Value in region {
   // If raw DCF text is given for Duration / Size / List / Dcf, parse it through DCF.
   if (p.val_type == .Duration || p.val_type == .Size || p.val_type == .List || p.val_type == .Dcf) && p.val_dcf.len > 0 {
-    wrapped := strings.format(arena, "v = {}", p.val_dcf)
-    parsed := dcf.parse_value(arena, wrapped) catch nil
+    wrapped := strings.format("v = {}", p.val_dcf)
+    parsed := dcf.parse_value(wrapped) catch nil
     if parsed != nil {
       inner := dcf.get(parsed, "v")
       if !dcf.is_missing(inner) {
-        return dcf.clone_value(arena, inner)
+        return dcf.clone_value(inner)
       }
     }
   }
 
-  v := mem.push<dcf.Value>(arena)
+  v := #alloc(dcf.Value)
   v.* = dcf.Value{ line: 1, column: 1, key_line: 1, key_column: 1 }
   case p.val_type {
     .Bool => {
@@ -360,12 +334,12 @@ fn prop_input_to_dcf_value(arena: *mem.Arena, p: PropInput) *dcf.Value {
       // If it parses cleanly as an integer in DCF (no '.' or 'e'), keep Kind.Integer
       // so integer schema fields (u8, i32, i64) accept JSON numbers cleanly!
       if p.val_text.len > 0 && !strings.contains(p.val_text, ".") && !strings.contains(p.val_text, "e") && !strings.contains(p.val_text, "E") {
-        wrapped := strings.format(arena, "v = {}", p.val_text)
-        parsed := dcf.parse_value(arena, wrapped) catch nil
+        wrapped := strings.format("v = {}", p.val_text)
+        parsed := dcf.parse_value(wrapped) catch nil
         if parsed != nil {
           inner := dcf.get(parsed, "v")
           if inner.kind == .Integer {
-            return dcf.clone_value(arena, inner)
+            return dcf.clone_value(inner)
           }
         }
       }
@@ -381,16 +355,16 @@ fn prop_input_to_dcf_value(arena: *mem.Arena, p: PropInput) *dcf.Value {
   return v
 }
 
-fn format_dcf_inline(arena: *mem.Arena, v: *const dcf.Value) str {
-  s := dcf.format_value(arena, v)
+fn format_dcf_inline(v: *const dcf.Value) str in region {
+  s := dcf.format_value(v)
   if s.len > 0 && s[s.len - 1] == '\n' {
     return s[..s.len - 1]
   }
   return s
 }
 
-fn dcf_value_to_prop_input(arena: *mem.Arena, key: str, v: *const dcf.Value) PropInput {
-  formatted := format_dcf_inline(arena, v)
+fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
+  formatted := format_dcf_inline(v)
   case dcf.kind(v) {
     .Bool => {
       b := dcf.boolean(v)
@@ -499,62 +473,60 @@ fn table_append(table: *dcf.Value, key: str, child: *dcf.Value) {
 // 2. Keys NOT declared by any attached Model are preserved freely as ad-hoc
 //    custom properties!
 pub fn validate_props(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   model_names: []const str,
   props: []const PropInput,
-) []const PropInput!io.IoErr {
-  return try validate_props_for_scope(arena, eng, workspace_id, orm.none<i64>(), model_names, props)
+) []const PropInput!io.IoErr in region {
+  return try validate_props_for_scope(eng, workspace_id, orm.none<i64>(), model_names, props)
 }
 
 pub fn validate_props_for_scope(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   scope_node_id: orm.Null<i64>,
   model_names: []const str,
   props: []const PropInput,
-) []const PropInput!io.IoErr {
+) []const PropInput!io.IoErr in region {
   if model_names.len == 0 {
     return props
   }
 
   // Compile all attached models first (resolving lexically from scope_node_id up to global).
-  schemas := mem.push_array<*const dcf.Schema>(arena, model_names.len)
+  schemas := #alloc([]*const dcf.Schema, model_names.len)
   for i in 0..model_names.len {
-    m := resolve_model_for_scope(arena, eng, workspace_id, scope_node_id, model_names[i]) catch {
-      set_last_error(eng, strings.format(arena, "unknown model \"{}\"", model_names[i]))
+    m := resolve_model_for_scope(eng, workspace_id, scope_node_id, model_names[i]) catch {
+      set_last_error(eng, strings.format("unknown model \"{}\"", model_names[i]))
       fail .InvalidInput
     }
-    schemas[i] = try compile_model_schema_scoped(arena, eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
+    schemas[i] = try compile_model_schema_scoped(eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
   }
 
   // Output merged table (resolved model defaults + validated fields + ad-hoc fields).
-  merged := mem.push<dcf.Value>(arena)
+  merged := #alloc(dcf.Value)
   merged.* = dcf.Value{ kind: .Table, line: 1, column: 1 }
 
   // 1. For each attached Model, extract its declared keys and run `dcf.resolve`.
   for i in 0..model_names.len {
     s := schemas[i]
-    slice_tbl := mem.push<dcf.Value>(arena)
+    slice_tbl := #alloc(dcf.Value)
     slice_tbl.* = dcf.Value{ kind: .Table, line: 1, column: 1 }
 
     for p in props {
       if schema_has_field(s, p.key) || (s.root.rest != nil && !strings.starts_with(p.key, "_")) {
-        val := prop_input_to_dcf_value(arena, p)
+        val := prop_input_to_dcf_value(p)
         table_append(slice_tbl, p.key, val)
       }
     }
 
     problem: dcf.Problem
-    resolved := dcf.resolve(arena, slice_tbl, s, &problem) catch {
-      set_last_error(eng, strings.format(arena, "model {}: {}", model_names[i], dcf.describe(arena, &problem)))
+    resolved := dcf.resolve(slice_tbl, s, &problem) catch {
+      set_last_error(eng, strings.format("model {}: {}", model_names[i], dcf.describe(&problem)))
       fail .InvalidInput
     }
 
     // Merge resolved fields (including schema-injected defaults!) into `merged`.
-    merged = dcf.clone_value(arena, dcf.merge(arena, merged, resolved))
+    merged = dcf.clone_value(dcf.merge(merged, resolved))
   }
 
   // 2. Preserve every ad-hoc property not declared by any attached Model.
@@ -568,20 +540,20 @@ pub fn validate_props_for_scope(
     }
     if !declared {
       if dcf.is_missing(dcf.get(merged, p.key)) {
-        val := prop_input_to_dcf_value(arena, p)
+        val := prop_input_to_dcf_value(p)
         table_append(merged, p.key, val)
       }
     }
   }
 
   // Convert merged DCF table back into []PropInput for `node_props` storage.
-  out := array.make_borrowing<PropInput>(arena)
+  out: [..]PropInput
   member := merged.first
   for member != nil {
-    array.push(&out, dcf_value_to_prop_input(arena, member.key, member))
+    #push(&out, dcf_value_to_prop_input(member.key, member))
     member = member.next
   }
-  return out.items
+  return out[..]
 }
 
 // --- Auto-Generated UI Form Descriptor from DCF Schema ---
@@ -634,32 +606,31 @@ fn parse_relation_doc(doc: str) ParsedRelation {
   return ParsedRelation{ target: target, doc: tail }
 }
 
-pub fn describe_model_form(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str) ModelForm!io.IoErr {
-  return try describe_model_form_scoped(arena, eng, workspace_id, orm.none<i64>(), name)
+pub fn describe_model_form(eng: *Engine, workspace_id: i64, name: str) ModelForm!io.IoErr in region {
+  return try describe_model_form_scoped(eng, workspace_id, orm.none<i64>(), name)
 }
 
 pub fn describe_model_form_scoped(
-  arena: *mem.Arena,
   eng: *Engine,
   workspace_id: i64,
   scope_node_id: orm.Null<i64>,
   name: str,
-) ModelForm!io.IoErr {
+) ModelForm!io.IoErr in region {
   clear_last_error(eng)
-  m := try resolve_model_for_scope(arena, eng, workspace_id, scope_node_id, name)
-  s := try compile_model_schema_scoped(arena, eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
+  m := try resolve_model_for_scope(eng, workspace_id, scope_node_id, name)
+  s := try compile_model_schema_scoped(eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
 
-  fields := array.make_borrowing<FormField>(arena)
+  fields: [..]FormField
   rule := s.root.fields
   for rule != nil {
-    choices := array.make_in<str>(arena)
+    choices: [..]str
     if rule.one_of != nil {
       ch := rule.one_of.first
       for ch != nil {
         if ch.kind == .String {
-          array.push(&choices, ch.text)
+          #push(&choices, ch.text)
         } else {
-          array.push(&choices, format_dcf_inline(arena, ch))
+          #push(&choices, format_dcf_inline(ch))
         }
         ch = ch.next
       }
@@ -670,14 +641,14 @@ pub fn describe_model_form_scoped(
       if rule.default.kind == .String {
         def_txt = rule.default.text
       } else {
-        def_txt = format_dcf_inline(arena, rule.default)
+        def_txt = format_dcf_inline(rule.default)
       }
     }
 
     min_txt: str = ""
-    if rule.min != nil { min_txt = format_dcf_inline(arena, rule.min) }
+    if rule.min != nil { min_txt = format_dcf_inline(rule.min) }
     max_txt: str = ""
-    if rule.max != nil { max_txt = format_dcf_inline(arena, rule.max) }
+    if rule.max != nil { max_txt = format_dcf_inline(rule.max) }
 
     rel := parse_relation_doc(rule.doc)
     widget := widget_for_rule(rule)
@@ -685,7 +656,7 @@ pub fn describe_model_form_scoped(
       widget = "relation"
     }
 
-    array.push(&fields, FormField{
+    #push(&fields, FormField{
       name: rule.name,
       widget: widget,
       relation_model: rel.target,
@@ -694,7 +665,7 @@ pub fn describe_model_form_scoped(
       doc: rel.doc,
       required: rule.required,
       default_text: def_txt,
-      choices: choices.items,
+      choices: choices[..],
       min_text: min_txt,
       max_text: max_txt,
     })
@@ -704,6 +675,6 @@ pub fn describe_model_form_scoped(
   return ModelForm{
     model_name: m.name,
     version: m.version,
-    fields: fields.items,
+    fields: fields[..],
   }
 }

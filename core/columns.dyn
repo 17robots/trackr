@@ -9,8 +9,6 @@
 
 use "core/bytes"
 use "core/io"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use json "heap/encoding/json"
 use dcf "../deps/dcf"
@@ -79,8 +77,8 @@ fn after_column_call(text: str, at: usize) bool {
 // A formula with the old column renamed where it is a name: a bare or
 // backquoted identifier, or the string given to prop() or field(). Other
 // strings are values and stay.
-fn rename_in_expression(arena: *mem.Arena, text: str) str {
-  b := strings.make_builder(arena, text.len + 8)
+fn rename_in_expression(text: str) str in region {
+  b := strings.make_builder(text.len + 8)
   i: usize = 0
   for i < text.len {
     c := text[i]
@@ -133,9 +131,9 @@ fn rename_in_expression(arena: *mem.Arena, text: str) str {
 
 // Text with the old column renamed inside each @formula(...) annotation, as
 // model schemas and collection fields keep their formulas.
-fn rename_in_formula_annotations(arena: *mem.Arena, text: str) str {
+fn rename_in_formula_annotations(text: str) str in region {
   tag := "@formula("
-  b := strings.make_builder(arena, text.len + 8)
+  b := strings.make_builder(text.len + 8)
   rest := text
   for rest.len > 0 {
     at := strings.find(rest, tag) catch rest.len
@@ -165,7 +163,7 @@ fn rename_in_formula_annotations(arena: *mem.Arena, text: str) str {
       j += 1
     }
     if j > rest.len { j = rest.len }
-    strings.push(&b, rename_in_expression(arena, rest[open..j]))
+    strings.push(&b, rename_in_expression(rest[open..j]))
     rest = rest[j..]
   }
   return strings.text(&b)
@@ -174,8 +172,8 @@ fn rename_in_formula_annotations(arena: *mem.Arena, text: str) str {
 // JSON with the old column renamed where views, fields and reports name a
 // column: object keys (column widths and summaries), the values of column
 // keys, expressions, and formulas in field annotations.
-fn rename_in_json(arena: *mem.Arena, src: str) str {
-  b := strings.make_builder(arena, src.len + 16)
+fn rename_in_json(src: str) str in region {
+  b := strings.make_builder(src.len + 16)
   last_key: str = ""
   i: usize = 0
   for i < src.len {
@@ -196,7 +194,7 @@ fn rename_in_json(arena: *mem.Arena, src: str) str {
     }
     raw := src[i..j + 1]
     i = j + 1
-    text := json.as<str>(json.parse_borrowed(arena, raw) catch &json.Nil) catch {
+    text := json.as<str>(json.parse_borrowed(raw) catch &json.Nil) catch {
       strings.push(&b, raw)
       continue
     }
@@ -205,7 +203,7 @@ fn rename_in_json(arena: *mem.Arena, src: str) str {
     if k < src.len && src[k] == ':' {
       last_key = text
       if text == OldColumn {
-        strings.push(&b, json.write_string(arena, NewColumn))
+        strings.push(&b, json.write_string(NewColumn))
       } else {
         strings.push(&b, raw)
       }
@@ -216,37 +214,37 @@ fn rename_in_json(arena: *mem.Arena, src: str) str {
       if text == OldColumn { out = NewColumn }
       if text == OldViewColumn { out = ViewColumn }
     } else if in_list(last_key, expression_keys[..]) {
-      out = rename_in_expression(arena, text)
+      out = rename_in_expression(text)
     } else if strings.contains(text, "@formula(") {
-      out = rename_in_formula_annotations(arena, text)
+      out = rename_in_formula_annotations(text)
     }
     if out == text {
       strings.push(&b, raw)
     } else {
-      strings.push(&b, json.write_string(arena, out))
+      strings.push(&b, json.write_string(out))
     }
   }
   return strings.text(&b)
 }
 
 // A block config with the old column renamed in its JSON keys.
-fn rename_in_block_config(arena: *mem.Arena, config_dcf: str) str {
-  lines := strings.split(arena, config_dcf, "\n")
+fn rename_in_block_config(config_dcf: str) str in region {
+  lines := strings.split(config_dcf, "\n")
   changed := false
   for i in 0..lines.len {
     for key in json_config_keys {
       if !is_config_line(lines[i], key) { continue }
-      parsed := dcf.parse_value(arena, lines[i]) catch { continue }
+      parsed := dcf.parse_value(lines[i]) catch { continue }
       before := dcf.text(dcf.get(parsed, key))
-      after := rename_in_json(arena, before)
+      after := rename_in_json(before)
       if before != after {
-        lines[i] = strings.format(arena, "{} = {}", key, dcf_str_lit(arena, after))
+        lines[i] = strings.format("{} = {}", key, dcf_str_lit(after))
         changed = true
       }
     }
   }
   if !changed { return config_dcf }
-  return strings.join(arena, lines, "\n")
+  return strings.join(lines, "\n")
 }
 
 // Renames the built-in "container" column to "page" in every view, report,
@@ -254,32 +252,30 @@ fn rename_in_block_config(arena: *mem.Arena, config_dcf: str) str {
 // view or report names a column, once, when migration 7 asks for it.
 // Runs when a vault opens on its home copy; a synced device gets the result
 // by sync.
-pub fn rename_builtin_columns(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+pub fn rename_builtin_columns(eng: *Engine) !io.IoErr in region {
   if eng.device != 0 { return }
-  pending := try orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'builtin_columns'")
+  pending := try orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'builtin_columns'")
   if pending.len == 0 { return }
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   blocks := try orm.query_sql<ConfigRow>(
-    arena,
     &eng.db,
     "SELECT id, config_dcf FROM container_blocks WHERE config_dcf LIKE '%container%' OR config_dcf LIKE '%kind%' ORDER BY id",
   )
   for blk in blocks {
-    next := rename_in_block_config(arena, blk.config_dcf)
+    next := rename_in_block_config(blk.config_dcf)
     if next == blk.config_dcf { continue }
-    _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
   }
   models := try orm.query_sql<ModelSchemaRow>(
-    arena,
     &eng.db,
     "SELECT id, schema_dcf FROM models WHERE schema_dcf LIKE '%@formula(%container%' ORDER BY id",
   )
   for m in models {
-    next := rename_in_formula_annotations(arena, m.schema_dcf)
+    next := rename_in_formula_annotations(m.schema_dcf)
     if next == m.schema_dcf { continue }
-    _ = try orm.exec_sql(arena, &eng.db, "UPDATE models SET schema_dcf = {} WHERE id = {}", next, m.id)
+    _ = try orm.exec_sql(&eng.db, "UPDATE models SET schema_dcf = {} WHERE id = {}", next, m.id)
   }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM pending_sweeps WHERE name = 'builtin_columns'")
-  try orm.commit(arena, &tx)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'builtin_columns'")
+  try orm.commit(&tx)
 }

@@ -38,9 +38,7 @@
 
 use "core/bytes"
 use "core/parse"
-use "heap/container/array"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/time"
 use zone "std/time/zone"
@@ -101,18 +99,18 @@ pub struct ItemFacts {
 // --- Rows ---
 
 // The enabled rows of a JSON filter list (anything else is no rows).
-pub fn parse_filters(arena: *mem.Arena, list: *const json.Value) []FilterRow {
-  out := array.make_borrowing<FilterRow>(arena)
-  if !json.is_array(list) { return out.items }
+pub fn parse_filters(list: *const json.Value) []FilterRow in region {
+  out: [..]FilterRow
+  if !json.is_array(list) { return out[..] }
   for i in 0..json.count(list) {
     row := json.at(list, i)
     if json.get<bool>(row, "disabled") catch false { continue }
     field := strings.trim(json.get<str>(row, "field") catch "")
     op := strings.trim(json.get<str>(row, "op") catch "")
     if field.len == 0 || op.len == 0 { continue }
-    array.push(&out, FilterRow{ field: field, op: op, value: json_value_text(arena, json.object_get(row, "value")) })
+    #push(&out, FilterRow{ field: field, op: op, value: json_value_text(json.object_get(row, "value")) })
   }
-  return out.items
+  return out[..]
 }
 
 // Whether an op reads no value.
@@ -123,9 +121,9 @@ pub fn op_needs_no_value(op: str) bool {
 // --- Clock ---
 
 // Now, in this computer's zone.
-pub fn system_clock(arena: *mem.Arena) Clock {
-  tz := mem.push<zone.Zone>(arena)
-  tz.* = zone.system(arena) catch zone.utc()
+pub fn system_clock() Clock in region {
+  tz := #alloc(zone.Zone)
+  tz.* = zone.system() catch zone.utc()
   return Clock{ now: time.realtime_now().seconds, tz: tz }
 }
 
@@ -351,26 +349,26 @@ pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
   return shift_moment(clock, base, n, amt.unit)
 }
 
-fn two_digits(arena: *mem.Arena, v: i64) str {
-  if v < 10 { return strings.format(arena, "0{}", v) }
-  return strings.format(arena, "{}", v)
+fn two_digits(v: i64) str in region {
+  if v < 10 { return strings.format("0{}", v) }
+  return strings.format("{}", v)
 }
 
 // A moment as a field stores it: YYYY-MM-DD, or a local YYYY-MM-DDTHH:MM.
-pub fn format_moment(arena: *mem.Arena, clock: *const Clock, m: Moment) str {
+pub fn format_moment(clock: *const Clock, m: Moment) str in region {
   if !m.valid { return "" }
   if m.date_only {
     dt := time.civil_from_days(m.day)
-    return strings.format(arena, "{}-{}-{}", dt.year, two_digits(arena, dt.month), two_digits(arena, dt.day))
+    return strings.format("{}-{}-{}", dt.year, two_digits(dt.month), two_digits(dt.day))
   }
   dt := local_of(clock, m.at)
-  return strings.format(arena, "{}-{}-{}T{}:{}", dt.year, two_digits(arena, dt.month), two_digits(arena, dt.day), two_digits(arena, dt.hour), two_digits(arena, dt.minute))
+  return strings.format("{}-{}-{}T{}:{}", dt.year, two_digits(dt.month), two_digits(dt.day), two_digits(dt.hour), two_digits(dt.minute))
 }
 
 // A value an automation sets: a date expression that starts with today or
 // now, or a date or time moved by an amount, becomes the date or time it
 // names; anything else stays as it is.
-pub fn resolve_date_value(arena: *mem.Arena, clock: *const Clock, text: str) str {
+pub fn resolve_date_value(clock: *const Clock, text: str) str in region {
   t := strings.trim(text)
   relative := word_then(t, "today") || word_then(t, "now")
   if !relative {
@@ -379,19 +377,19 @@ pub fn resolve_date_value(arena: *mem.Arena, clock: *const Clock, text: str) str
   }
   m := parse_date_expr(t, clock)
   if !m.valid { return text }
-  return format_moment(arena, clock, m)
+  return format_moment(clock, m)
 }
 
 // --- Matching ---
 
-fn field_text(arena: *mem.Arena, item: *const ItemFacts, field: str) str {
+fn field_text(item: *const ItemFacts, field: str) str in region {
   if field == "title" { return item.title }
   if field == "created_at" { return item.created_at }
   if field == "updated_at" { return item.updated_at }
   for p in item.props {
     if p.key == field { return p.val_text }
   }
-  if field == "id" { return strings.format(arena, "{}", item.id) }
+  if field == "id" { return strings.format("{}", item.id) }
   return ""
 }
 
@@ -410,8 +408,8 @@ fn has_field(item: *const ItemFacts, field: str) bool {
 }
 
 // Lowercased and trimmed, with the yes / no spellings made one.
-fn canon(arena: *mem.Arena, text: str) str {
-  t := strings.ascii_lower(arena, strings.trim(text))
+fn canon(text: str) str in region {
+  t := strings.ascii_lower(strings.trim(text))
   if t == "yes" || t == "true" || t == "checked" { return "true" }
   if t == "no" || t == "false" || t == "unchecked" { return "false" }
   return t
@@ -444,9 +442,9 @@ fn compare_moments(a: Moment, b: Moment) i64 {
 }
 
 // Whether one row holds for the page.
-pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, clock: *const Clock) bool {
-  raw := field_text(arena, item, row.field)
-  actual := canon(arena, raw)
+pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) bool in region {
+  raw := field_text(item, row.field)
+  actual := canon(raw)
   op := row.op
   if op == "is_empty" { return actual.len == 0 }
   if op == "is_not_empty" { return actual.len > 0 }
@@ -492,7 +490,7 @@ pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, cl
     if op == "before" { return c < 0 }
     return c > 0
   }
-  expected := canon(arena, row.value)
+  expected := canon(row.value)
   if expected.len == 0 { return true }
   if op == "is" {
     if expected == "false" && actual.len == 0 { return true }
@@ -503,12 +501,12 @@ pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, cl
     return actual != expected
   }
   if op == "contains" {
-    return strings.contains(strings.ascii_lower(arena, strings.trim(raw)), strings.ascii_lower(arena, strings.trim(row.value)))
+    return strings.contains(strings.ascii_lower(strings.trim(raw)), strings.ascii_lower(strings.trim(row.value)))
   }
   if op == "gt" || op == "lt" {
     if actual.len == 0 { return false }
-    a_low := strings.ascii_lower(arena, strings.trim(raw))
-    b_low := strings.ascii_lower(arena, strings.trim(row.value))
+    a_low := strings.ascii_lower(strings.trim(raw))
+    b_low := strings.ascii_lower(strings.trim(row.value))
     a := number_of(a_low)
     b := number_of(b_low)
     if a.ok && b.ok {
@@ -533,9 +531,9 @@ pub fn row_matches(arena: *mem.Arena, item: *const ItemFacts, row: FilterRow, cl
 }
 
 // Whether every row holds for the page.
-pub fn item_matches(arena: *mem.Arena, item: *const ItemFacts, rows: []const FilterRow, clock: *const Clock) bool {
+pub fn item_matches(item: *const ItemFacts, rows: []const FilterRow, clock: *const Clock) bool in region {
   for row in rows {
-    if !row_matches(arena, item, row, clock) { return false }
+    if !row_matches(item, row, clock) { return false }
   }
   return true
 }

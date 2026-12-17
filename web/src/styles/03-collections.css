@@ -1743,16 +1743,21 @@ tr:hover .inline-rename-btn,
   z-index: 3;
 }
 
-.calendar-tg-time {
-  font-size: 10.5px;
-  font-weight: 600;
-  opacity: 0.85;
-  flex-shrink: 0;
+.calendar-tg-time,
+.calendar-event-time {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .calendar-cell {
-  min-height: 108px;
-  padding: 6px;
+  min-height: 116px;
+  padding: 5px 6px 8px;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -1768,7 +1773,7 @@ tr:hover .inline-rename-btn,
 }
 
 .calendar-cell.today {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent-soft) 32%, var(--surface));
 }
 
 .calendar-cell.drag-over {
@@ -1780,39 +1785,58 @@ tr:hover .inline-rename-btn,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 4px;
+  min-height: 22px;
+}
+
+.calendar-day-add-spacer {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
 .calendar-day-num {
-  font-size: var(--fs-xs);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-soft);
-  width: 24px;
-  height: 24px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .calendar-day-num.today {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--danger, var(--accent));
+  color: #ffffff;
+  font-weight: 600;
 }
 
 .calendar-day-add {
   opacity: 0;
   width: 22px;
   height: 22px;
-  border-radius: 5px;
-  border: none;
-  background: var(--subtle-hover);
-  color: var(--text);
-  font-size: 14px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: opacity 100ms ease, background 100ms ease;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.calendar-day-add:hover {
+  background: var(--subtle-hover);
+  border-color: var(--border);
+  color: var(--text);
 }
 
 .calendar-cell:hover .calendar-day-add,
@@ -1823,36 +1847,91 @@ tr:hover .inline-rename-btn,
 .calendar-cell-items {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.calendar-event {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 3px;
-  width: 100%;
-  padding: 4px 7px;
-  border-radius: 6px;
-  border: none;
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-  transition: filter 100ms ease, transform 100ms ease;
-}
-
-.calendar-event-head {
-  display: flex;
-  align-items: center;
   gap: 5px;
   min-width: 0;
 }
 
-.calendar-event-props,
+/* Notion-style database calendar cards */
+.calendar-event {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 110ms ease, border-color 110ms ease, box-shadow 120ms ease;
+}
+
+:root[data-theme="notion-light"] .calendar-event {
+  background: var(--surface);
+  border-color: rgba(55, 53, 47, 0.11);
+  box-shadow: rgba(15, 15, 15, 0.08) 0px 1px 2px, rgba(15, 15, 15, 0.04) 0px 0px 0px 1px;
+}
+
+.calendar-tg-event {
+  border-left: 3px solid var(--cal-accent, var(--accent));
+  padding-left: 7px;
+}
+
+.calendar-event-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.calendar-event-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.calendar-event-props {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  margin-top: 1px;
+}
+
+.calendar-event-props:empty {
+  display: none;
+}
+
+.calendar-event-props .compact-prop-badge {
+  font-size: 11px;
+  line-height: 1.35;
+  font-weight: 450;
+  color: var(--text-soft);
+  opacity: 1;
+}
+
+.calendar-event-props .compact-prop-key {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.calendar-event-props .compact-prop-pill {
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
 .timeline-label-props {
   display: flex;
   flex-wrap: wrap;
@@ -1865,6 +1944,7 @@ tr:hover .inline-rename-btn,
   display: inline-flex;
   flex-wrap: wrap;
   gap: 3px;
+  max-width: 100%;
 }
 
 .compact-prop-badge {
@@ -1905,29 +1985,39 @@ tr:hover .inline-rename-btn,
 }
 
 .calendar-event:hover {
-  filter: brightness(1.1);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+:root[data-theme="notion-light"] .calendar-event:hover {
+  background: #f9f9f8;
+  border-color: rgba(55, 53, 47, 0.18);
+  box-shadow: rgba(15, 15, 15, 0.1) 0px 2px 5px;
 }
 
 .calendar-event.event-focused {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-  filter: brightness(1.14);
+  border-color: var(--accent-border);
 }
 
 .calendar-event.span-start {
   border-top-right-radius: 2px;
   border-bottom-right-radius: 2px;
+  box-shadow: inset 3px 0 0 var(--cal-accent, var(--accent)), 0 1px 2px rgba(0, 0, 0, 0.14);
+  padding-left: 10px;
 }
 
 .calendar-event.span-mid {
   border-radius: 2px;
-  opacity: 0.88;
+  opacity: 0.9;
 }
 
 .calendar-event.span-end {
   border-top-left-radius: 2px;
   border-bottom-left-radius: 2px;
-  opacity: 0.92;
+  opacity: 0.94;
 }
 
 .calendar-event.recurring-occ {
@@ -1982,9 +2072,12 @@ tr:hover .inline-rename-btn,
 }
 
 .calendar-event-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
 }
 
 .calendar-unscheduled {
@@ -2671,4 +2764,71 @@ tr:hover .inline-rename-btn,
   border: 1px solid var(--border);
   background: var(--subtle-bg);
 }
+
+/* --- Inline Row Action Buttons (Collection Workflow Actions) --- */
+
+.table-actions-th {
+  width: 1%;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--muted);
+  padding: 0 10px;
+}
+
+.table-actions-td {
+  width: 1%;
+  white-space: nowrap;
+  padding: 4px 8px;
+  vertical-align: middle;
+}
+
+.row-actions-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.card-row-actions {
+  display: flex;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.row-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  min-height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--subtle-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.row-action-btn:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--subtle-hover));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  color: var(--text);
+}
+
+.row-action-btn:active {
+  transform: translateY(0.5px);
+}
+
+.row-action-glyph {
+  font-size: 9px;
+  color: var(--accent);
+}
+
 

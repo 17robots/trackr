@@ -2,8 +2,7 @@
 // Zero hidden allocation, dialect-aware SQL compilation (SQLite, PostgreSQL,
 // MySQL, DuckDB), and #typeof(T) reflection for scanning, inserts, and DDL.
 
-use "heap/container/array"
-use "heap/mem"
+use "core/bytes"
 use "heap/strings"
 
 pub enum Dialect {
@@ -56,8 +55,8 @@ pub fn val(v: any) Value {
     f32(x) => { return .Float(x) }
     bool(x) => { return .Bool(x) }
     str(x) => { return .Text(x) }
-    []const u8(x) => { return .Text(#cast(str, x)) }
-    []u8(x) => { return .Text(#cast(str, x)) }
+    []const u8(x) => { return .Text(strings.from_bytes(x)) }
+    []u8(x) => { return .Text(strings.from_bytes(x)) }
     _ => { return .Null }
   }
 }
@@ -91,18 +90,14 @@ pub fn count_all() Col {
   return Col{ raw: "COUNT(*)" }
 }
 
-pub fn count_col(arena: *mem.Arena, c: Col) Col {
-  if c.table.len != 0 {
-    return Col{ raw: strings.format(arena, "COUNT({}.{})", c.table, c.name) }
-  }
-  return Col{ raw: strings.format(arena, "COUNT({})", c.name) }
+pub fn count_col(c: Col) Col in region {
+  if c.table.len != 0 { return Col{ raw: strings.format("COUNT({}.{})", c.table, c.name) } }
+  return Col{ raw: strings.format("COUNT({})", c.name) }
 }
 
-pub fn sum_col(arena: *mem.Arena, c: Col) Col {
-  if c.table.len != 0 {
-    return Col{ raw: strings.format(arena, "SUM({}.{})", c.table, c.name) }
-  }
-  return Col{ raw: strings.format(arena, "SUM({})", c.name) }
+pub fn sum_col(c: Col) Col in region {
+  if c.table.len != 0 { return Col{ raw: strings.format("SUM({}.{})", c.table, c.name) } }
+  return Col{ raw: strings.format("SUM({})", c.name) }
 }
 
 // A parameterized SQL expression (WHERE, ON, HAVING). Placeholders use `{}`
@@ -112,53 +107,49 @@ pub struct Expr {
   params: []const Value,
 }
 
-fn col_ref(arena: *mem.Arena, c: Col) str {
+fn col_ref(c: Col) str in region {
   if c.raw.len != 0 { return c.raw }
-  if c.table.len != 0 {
-    return strings.format(arena, "{}.{}", c.table, c.name)
-  }
+  if c.table.len != 0 { return strings.format("{}.{}", c.table, c.name) }
   return c.name
 }
 
-fn cmp_expr(arena: *mem.Arena, c: Col, op: str, v: Value) Expr {
-  p := mem.push_array<Value>(arena, 1)
+fn cmp_expr(c: Col, op: str, v: Value) Expr in region {
+  p := #alloc([]Value, 1)
   p[0] = v
   return Expr{
-    sql: strings.format(arena, "{} {} {}", col_ref(arena, c), op, "{}"),
+    sql: strings.format("{} {} {}", col_ref(c), op, "{}"),
     params: p,
   }
 }
 
-pub fn eq(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "=", val(v)) }
-pub fn ne(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "!=", val(v)) }
-pub fn lt(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "<", val(v)) }
-pub fn lte(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, "<=", val(v)) }
-pub fn gt(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, ">", val(v)) }
-pub fn gte(arena: *mem.Arena, c: Col, v: any) Expr { return cmp_expr(arena, c, ">=", val(v)) }
-pub fn like(arena: *mem.Arena, c: Col, pattern: str) Expr { return cmp_expr(arena, c, "LIKE", .Text(pattern)) }
+pub fn eq(c: Col, v: any) Expr in region { return cmp_expr(c, "=", val(v)) }
+pub fn ne(c: Col, v: any) Expr in region { return cmp_expr(c, "!=", val(v)) }
+pub fn lt(c: Col, v: any) Expr in region { return cmp_expr(c, "<", val(v)) }
+pub fn lte(c: Col, v: any) Expr in region { return cmp_expr(c, "<=", val(v)) }
+pub fn gt(c: Col, v: any) Expr in region { return cmp_expr(c, ">", val(v)) }
+pub fn gte(c: Col, v: any) Expr in region { return cmp_expr(c, ">=", val(v)) }
+pub fn like(c: Col, pattern: str) Expr in region { return cmp_expr(c, "LIKE", .Text(pattern)) }
 
-pub fn is_null(arena: *mem.Arena, c: Col) Expr {
-  return Expr{ sql: strings.format(arena, "{} IS NULL", col_ref(arena, c)) }
+pub fn is_null(c: Col) Expr in region {
+  return Expr{ sql: strings.format("{} IS NULL", col_ref(c)) }
 }
 
-pub fn is_not_null(arena: *mem.Arena, c: Col) Expr {
-  return Expr{ sql: strings.format(arena, "{} IS NOT NULL", col_ref(arena, c)) }
+pub fn is_not_null(c: Col) Expr in region {
+  return Expr{ sql: strings.format("{} IS NOT NULL", col_ref(c)) }
 }
 
-// Column-to-column equality for JOIN ON clauses (e.g. orm.on(arena, Posts.user_id, Users.id)).
-pub fn on(arena: *mem.Arena, left: Col, right: Col) Expr {
+// Column-to-column equality for JOIN ON clauses (e.g. orm.on(Posts.user_id, Users.id)).
+pub fn on(left: Col, right: Col) Expr in region {
   return Expr{
-    sql: strings.format(arena, "{} = {}", col_ref(arena, left), col_ref(arena, right)),
+    sql: strings.format("{} = {}", col_ref(left), col_ref(right)),
   }
 }
 
-pub fn in_ints(arena: *mem.Arena, c: Col, values: []const i64) Expr {
-  if values.len == 0 {
-    return Expr{ sql: "1 = 0" }
-  }
-  params := mem.push_array<Value>(arena, values.len)
-  b := strings.make_builder(arena, 64)
-  strings.push(&b, col_ref(arena, c))
+pub fn in_ints(c: Col, values: []const i64) Expr in region {
+  if values.len == 0 { return Expr{ sql: "1 = 0" } }
+  params := #alloc([]Value, values.len)
+  b := strings.make_builder(64)
+  strings.push(&b, col_ref(c))
   strings.push(&b, " IN (")
   for i in 0..values.len {
     if i != 0 { strings.push(&b, ", ") }
@@ -169,13 +160,11 @@ pub fn in_ints(arena: *mem.Arena, c: Col, values: []const i64) Expr {
   return Expr{ sql: strings.text(&b), params: params }
 }
 
-pub fn in_texts(arena: *mem.Arena, c: Col, values: []const str) Expr {
-  if values.len == 0 {
-    return Expr{ sql: "1 = 0" }
-  }
-  params := mem.push_array<Value>(arena, values.len)
-  b := strings.make_builder(arena, 64)
-  strings.push(&b, col_ref(arena, c))
+pub fn in_texts(c: Col, values: []const str) Expr in region {
+  if values.len == 0 { return Expr{ sql: "1 = 0" } }
+  params := #alloc([]Value, values.len)
+  b := strings.make_builder(64)
+  strings.push(&b, col_ref(c))
   strings.push(&b, " IN (")
   for i in 0..values.len {
     if i != 0 { strings.push(&b, ", ") }
@@ -186,15 +175,15 @@ pub fn in_texts(arena: *mem.Arena, c: Col, values: []const str) Expr {
   return Expr{ sql: strings.text(&b), params: params }
 }
 
-pub fn sql(arena: *mem.Arena, template: str, args: ...any) Expr {
-  params := mem.push_array<Value>(arena, args.len)
+pub fn sql(template: str, args: ...any) Expr in region {
+  params := #alloc([]Value, args.len)
   for i in 0..args.len {
     params[i] = val(args[i])
   }
   return Expr{ sql: template, params: params }
 }
 
-fn combine_exprs(arena: *mem.Arena, op: str, exprs: []const Expr) Expr {
+fn combine_exprs(op: str, exprs: []const Expr) Expr in region {
   total_params: usize = 0
   non_empty: usize = 0
   for e in exprs {
@@ -203,9 +192,9 @@ fn combine_exprs(arena: *mem.Arena, op: str, exprs: []const Expr) Expr {
     total_params += e.params.len
   }
   if non_empty == 0 { return Expr{} }
-  params := mem.push_array<Value>(arena, total_params)
+  params := #alloc([]Value, total_params)
   pidx: usize = 0
-  b := strings.make_builder(arena, 64)
+  b := strings.make_builder(64)
   written: usize = 0
   for e in exprs {
     if e.sql.len == 0 { continue }
@@ -224,26 +213,26 @@ fn combine_exprs(arena: *mem.Arena, op: str, exprs: []const Expr) Expr {
   return Expr{ sql: strings.text(&b), params: params }
 }
 
-pub fn and_expr(arena: *mem.Arena, a: Expr, b: Expr) Expr {
-  return combine_exprs(arena, " AND ", [a, b])
+pub fn and_expr(a: Expr, b: Expr) Expr in region {
+  return combine_exprs(" AND ", [a, b])
 }
 
-pub fn and_all(arena: *mem.Arena, exprs: []const Expr) Expr {
-  return combine_exprs(arena, " AND ", exprs)
+pub fn and_all(exprs: []const Expr) Expr in region {
+  return combine_exprs(" AND ", exprs)
 }
 
-pub fn or_expr(arena: *mem.Arena, a: Expr, b: Expr) Expr {
-  return combine_exprs(arena, " OR ", [a, b])
+pub fn or_expr(a: Expr, b: Expr) Expr in region {
+  return combine_exprs(" OR ", [a, b])
 }
 
-pub fn or_all(arena: *mem.Arena, exprs: []const Expr) Expr {
-  return combine_exprs(arena, " OR ", exprs)
+pub fn or_all(exprs: []const Expr) Expr in region {
+  return combine_exprs(" OR ", exprs)
 }
 
-pub fn not_expr(arena: *mem.Arena, e: Expr) Expr {
+pub fn not_expr(e: Expr) Expr in region {
   if e.sql.len == 0 { return Expr{} }
   return Expr{
-    sql: strings.format(arena, "NOT ({})", e.sql),
+    sql: strings.format("NOT ({})", e.sql),
     params: e.params,
   }
 }
@@ -357,22 +346,22 @@ pub struct WithMany<P, C> {
 }
 
 // Formats a Value as text (used by drivers that bind text parameters).
-pub fn value_to_text(arena: *mem.Arena, v: Value) str {
+pub fn value_to_text(v: Value) str in region {
   case v {
     .Null => { return "" }
-    .Int(x) => { return strings.format(arena, "{}", x) }
-    .Float(x) => { return strings.format(arena, "{}", x) }
+    .Int(x) => { return strings.format("{}", x) }
+    .Float(x) => { return strings.format("{}", x) }
     .Bool(x) => {
       if x { return "true" }
       return "false"
     }
     .Text(x) => { return x }
-    .Blob(x) => { return #cast(str, x) }
+    .Blob(x) => { return strings.from_bytes(x) }
   }
 }
 
 // Appends a dialect-specific placeholder (`?` or `$1, $2, ...`).
-fn append_placeholder(b: *strings.Builder, dialect: Dialect, index: usize) {
+fn append_placeholder(b: *strings.Builder, dialect: Dialect, index: usize) in region {
   case dialect {
     .Sqlite => { strings.push_byte(b, '?') }
     .Mysql => { strings.push_byte(b, '?') }
@@ -381,7 +370,7 @@ fn append_placeholder(b: *strings.Builder, dialect: Dialect, index: usize) {
   }
 }
 
-fn append_ident(b: *strings.Builder, dialect: Dialect, ident: str) {
+fn append_ident(b: *strings.Builder, dialect: Dialect, ident: str) in region {
   if dialect == .Mysql {
     strings.push_byte(b, '`')
     for ch in ident {
@@ -397,7 +386,7 @@ fn append_ident(b: *strings.Builder, dialect: Dialect, ident: str) {
   }
 }
 
-fn append_col_sql(b: *strings.Builder, dialect: Dialect, c: Col, with_alias: bool) {
+fn append_col_sql(b: *strings.Builder, dialect: Dialect, c: Col, with_alias: bool) in region {
   if c.raw.len != 0 {
     strings.push(b, c.raw)
   } else {
@@ -415,7 +404,7 @@ fn append_col_sql(b: *strings.Builder, dialect: Dialect, c: Col, with_alias: boo
 
 // Appends an Expr whose `{}` placeholders are rewritten for dialect, pushing
 // its bound values into params.
-fn append_expr_sql(b: *strings.Builder, params: *array.Array<Value>, dialect: Dialect, e: Expr) {
+fn append_expr_sql(b: *strings.Builder, params: *[..]Value, dialect: Dialect, e: Expr) in region {
   s := e.sql
   pidx: usize = 0
   in_quote := false
@@ -429,9 +418,9 @@ fn append_expr_sql(b: *strings.Builder, params: *array.Array<Value>, dialect: Di
       continue
     }
     if !in_quote && ch == '{' && i + 1 < s.len && s[i + 1] == '}' && pidx < e.params.len {
-      array.push(params, e.params[pidx])
+      #push(params, e.params[pidx])
       pidx += 1
-      append_placeholder(b, dialect, params.items.len)
+      append_placeholder(b, dialect, params.len)
       i += 2
       continue
     }
@@ -440,6 +429,7 @@ fn append_expr_sql(b: *strings.Builder, params: *array.Array<Value>, dialect: Di
   }
 }
 
+// Avoid unused import warning for bytes in orm.dyn.
 fn is_empty_text(s: str) bool {
-  return strings.trim(s).len == 0
+  return bytes.trim(s).len == 0
 }

@@ -14,7 +14,6 @@
 use "core/crypto/password"
 use "core/io"
 use "heap/encoding/hex"
-use "heap/mem"
 use "heap/strings"
 use random "std/crypto/random"
 use sqlitedb "../deps/dyn_orm/sqlite"
@@ -112,8 +111,8 @@ struct VaultRow {
   vault: str,
 }
 
-pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
-  db := try sqlitedb.open(arena, path)
+pub fn open_accounts(path: str) *Accounts!io.IoErr in region {
+  db := try sqlitedb.open(path)
   stmts: [26]str = [
     "PRAGMA foreign_keys = ON",
     "PRAGMA journal_mode = WAL",
@@ -143,13 +142,13 @@ pub fn open_accounts(arena: *mem.Arena, path: str) *Accounts!io.IoErr {
     "CREATE INDEX IF NOT EXISTS idx_vault_members_user ON vault_members(user_id)",
   ]
   for sql in stmts {
-    _ = orm.exec_sql(arena, &db, sql) catch err {
+    _ = orm.exec_sql(&db, sql) catch err {
       orm.close(&db)
       fail err
     }
   }
-  _ = orm.exec_sql(arena, &db, "CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)") catch 0
-  acc := mem.push<Accounts>(arena)
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)") catch 0
+  acc := #alloc(Accounts)
   acc.* = Accounts{ db: db }
   return acc
 }
@@ -172,54 +171,52 @@ pub fn valid_password(pw: str) bool {
   return pw.len >= MinPasswordLength && pw.len <= MaxPasswordLength
 }
 
-pub fn user_count(arena: *mem.Arena, acc: *Accounts) i64 {
-  rows := orm.query_sql<AccountCountRow>(arena, &acc.db, "SELECT COUNT(*) AS n FROM users") catch []
+pub fn user_count(acc: *Accounts) i64 in region {
+  rows := orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM users") catch []
   if rows.len == 0 { return 0 }
   return rows[0].n
 }
 
-fn hash_password(arena: *mem.Arena, pw: str) str!io.IoErr {
+fn hash_password(pw: str) str!io.IoErr in region {
   salt: [16]u8
   random.fill(salt[..]) catch { fail .Unsupported }
   params := password.Argon2Recommended
-  work_arena := mem.arena_alloc(0)
-  defer mem.arena_release(work_arena)
-  work := mem.push_array<u64>(work_arena, password.argon2id_workspace_words(params))
   digest: [32]u8
-  password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
-  out := mem.push_bytes(arena, 160)
+  region {
+    work := #alloc([]u64, password.argon2id_workspace_words(params))
+    password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
+  }
+  out := #alloc([]u8, 160)
   return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
-fn verify_password(arena: *mem.Arena, encoded: str, pw: str) bool {
-  _ = arena
+fn verify_password(encoded: str, pw: str) bool {
   words := password.argon2id_verify_words(encoded) catch { return false }
-  work_arena := mem.arena_alloc(0)
-  defer mem.arena_release(work_arena)
-  work := mem.push_array<u64>(work_arena, words)
-  return password.argon2id_verify(encoded, pw, work) catch false
+  region {
+    work := #alloc([]u64, words)
+    return password.argon2id_verify(encoded, pw, work) catch false
+  }
 }
 
 // The first account is always an admin who can create vaults.
-pub fn create_user(arena: *mem.Arena, acc: *Accounts, username: str, pw: str, is_admin: bool, can_create: bool) User!io.IoErr {
+pub fn create_user(acc: *Accounts, username: str, pw: str, is_admin: bool, can_create: bool) User!io.IoErr in region {
   if !valid_username(username) || !valid_password(pw) { fail .InvalidInput }
-  existing := try orm.query_sql<AccountCountRow>(arena, &acc.db, "SELECT COUNT(*) AS n FROM users WHERE username = {}", username)
+  existing := try orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM users WHERE username = {}", username)
   if existing.len > 0 && existing[0].n > 0 { fail .AlreadyExists }
-  first := user_count(arena, acc) == 0
+  first := user_count(acc) == 0
   admin := is_admin || first
   create := can_create || admin
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO users (username, pw_hash, is_admin, can_create_vaults, mcp_allowed, created_at) VALUES ({}, {}, {}, {}, {}, {})",
     username,
-    try hash_password(arena, pw),
+    try hash_password(pw),
     flag(admin),
     flag(create),
     flag(admin),
-    now_iso(arena),
+    now_iso(),
   )
-  return try user_by_name(arena, acc, username)
+  return try user_by_name(acc, username)
 }
 
 fn flag(b: bool) i64 {
@@ -228,65 +225,64 @@ fn flag(b: bool) i64 {
 }
 
 
-pub fn user_by_name(arena: *mem.Arena, acc: *Accounts, username: str) User!io.IoErr {
-  rows := try orm.query_sql<User>(arena, &acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users WHERE username = {}", username)
+pub fn user_by_name(acc: *Accounts, username: str) User!io.IoErr in region {
+  rows := try orm.query_sql<User>(&acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users WHERE username = {}", username)
   if rows.len == 0 { fail .NotFound }
   return rows[0]
 }
 
-pub fn user_by_id(arena: *mem.Arena, acc: *Accounts, id: i64) User!io.IoErr {
-  rows := try orm.query_sql<User>(arena, &acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users WHERE id = {}", id)
+pub fn user_by_id(acc: *Accounts, id: i64) User!io.IoErr in region {
+  rows := try orm.query_sql<User>(&acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users WHERE id = {}", id)
   if rows.len == 0 { fail .NotFound }
   return rows[0]
 }
 
-pub fn list_users(arena: *mem.Arena, acc: *Accounts) []User!io.IoErr {
-  return try orm.query_sql<User>(arena, &acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users ORDER BY username")
+pub fn list_users(acc: *Accounts) []User!io.IoErr in region {
+  return try orm.query_sql<User>(&acc.db, "SELECT id, username, is_admin, can_create_vaults, mcp_allowed, disabled, created_at FROM users ORDER BY username")
 }
 
-pub fn user_password_hash(arena: *mem.Arena, acc: *Accounts, username: str) str!io.IoErr {
-  rows := orm.query_sql<HashRow>(arena, &acc.db, "SELECT pw_hash FROM users WHERE username = {}", username) catch []
+pub fn user_password_hash(acc: *Accounts, username: str) str!io.IoErr in region {
+  rows := orm.query_sql<HashRow>(&acc.db, "SELECT pw_hash FROM users WHERE username = {}", username) catch []
   if rows.len == 0 { fail .PermissionDenied }
   return rows[0].pw_hash
 }
 
 pub fn verify_user_password(encoded: str, pw: str) bool {
   if encoded.len == 0 || pw.len > MaxPasswordLength { return false }
-  return verify_password(nil, encoded, pw)
+  return verify_password(encoded, pw)
 }
 
 // The account for username and pw, or PermissionDenied (wrong name or
 // password, or a disabled account; the caller says only "wrong").
-pub fn check_password(arena: *mem.Arena, acc: *Accounts, username: str, pw: str) User!io.IoErr {
-  rows := orm.query_sql<HashRow>(arena, &acc.db, "SELECT pw_hash FROM users WHERE username = {}", username) catch []
+pub fn check_password(acc: *Accounts, username: str, pw: str) User!io.IoErr in region {
+  rows := orm.query_sql<HashRow>(&acc.db, "SELECT pw_hash FROM users WHERE username = {}", username) catch []
   if rows.len == 0 || pw.len > MaxPasswordLength { fail .PermissionDenied }
-  if !verify_password(arena, rows[0].pw_hash, pw) { fail .PermissionDenied }
-  user := try user_by_name(arena, acc, username)
+  if !verify_password(rows[0].pw_hash, pw) { fail .PermissionDenied }
+  user := try user_by_name(acc, username)
   if user.disabled != 0 { fail .PermissionDenied }
   return user
 }
 
-pub fn set_password(arena: *mem.Arena, acc: *Accounts, user_id: i64, pw: str) !io.IoErr {
+pub fn set_password(acc: *Accounts, user_id: i64, pw: str) !io.IoErr in region {
   if !valid_password(pw) { fail .InvalidInput }
-  _ = try orm.exec_sql(arena, &acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", try hash_password(arena, pw), user_id)
+  _ = try orm.exec_sql(&acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", try hash_password(pw), user_id)
   // A new password signs out every session.
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
 }
 
-fn admin_count(arena: *mem.Arena, acc: *Accounts) i64 {
-  rows := orm.query_sql<AccountCountRow>(arena, &acc.db, "SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND disabled = 0") catch []
+fn admin_count(acc: *Accounts) i64 in region {
+  rows := orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND disabled = 0") catch []
   if rows.len == 0 { return 0 }
   return rows[0].n
 }
 
 // Changes an account's permissions. The last active admin can't lose admin
 // or be disabled (InvalidInput), so the server always has one.
-pub fn set_user_flags(arena: *mem.Arena, acc: *Accounts, user_id: i64, is_admin: bool, can_create: bool, mcp: bool, disabled: bool) !io.IoErr {
-  user := try user_by_id(arena, acc, user_id)
+pub fn set_user_flags(acc: *Accounts, user_id: i64, is_admin: bool, can_create: bool, mcp: bool, disabled: bool) !io.IoErr in region {
+  user := try user_by_id(acc, user_id)
   losing_admin := user.is_admin != 0 && user.disabled == 0 && (!is_admin || disabled)
-  if losing_admin && admin_count(arena, acc) <= 1 { fail .InvalidInput }
+  if losing_admin && admin_count(acc) <= 1 { fail .InvalidInput }
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "UPDATE users SET is_admin = {}, can_create_vaults = {}, mcp_allowed = {}, disabled = {} WHERE id = {}",
     flag(is_admin),
@@ -296,110 +292,108 @@ pub fn set_user_flags(arena: *mem.Arena, acc: *Accounts, user_id: i64, is_admin:
     user_id,
   )
   if disabled {
-    _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
+    _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
   }
 }
 
-pub fn delete_user(arena: *mem.Arena, acc: *Accounts, user_id: i64) !io.IoErr {
-  user := try user_by_id(arena, acc, user_id)
-  if user.is_admin != 0 && user.disabled == 0 && admin_count(arena, acc) <= 1 { fail .InvalidInput }
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM users WHERE id = {}", user_id)
+pub fn delete_user(acc: *Accounts, user_id: i64) !io.IoErr in region {
+  user := try user_by_id(acc, user_id)
+  if user.is_admin != 0 && user.disabled == 0 && admin_count(acc) <= 1 { fail .InvalidInput }
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM users WHERE id = {}", user_id)
 }
 
 // --- Sessions and API keys ---
 
-fn new_token(arena: *mem.Arena, prefix: str) str!io.IoErr {
+fn new_token(prefix: str) str!io.IoErr in region {
   raw: [32]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return strings.format(arena, "{}{}", prefix, hex.encode_str(arena, raw[..]))
+  return strings.format("{}{}", prefix, hex.encode_str(raw[..]))
 }
 
 // Signs user in: returns a new session token, which is not stored.
-pub fn start_session(arena: *mem.Arena, acc: *Accounts, user_id: i64) str!io.IoErr {
-  token := try new_token(arena, SessionPrefix)
-  _ = try orm.exec_sql(arena, &acc.db, "INSERT INTO sessions (hash, user_id, created_at) VALUES ({}, {}, {})", token_hash(arena, token), user_id, now_iso(arena))
+pub fn start_session(acc: *Accounts, user_id: i64) str!io.IoErr in region {
+  token := try new_token(SessionPrefix)
+  _ = try orm.exec_sql(&acc.db, "INSERT INTO sessions (hash, user_id, created_at) VALUES ({}, {}, {})", token_hash(token), user_id, now_iso())
   return token
 }
 
-pub fn end_session(arena: *mem.Arena, acc: *Accounts, token: str) {
-  _ = orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(arena, strings.trim(token))) catch 0
+pub fn end_session(acc: *Accounts, token: str) in region {
+  _ = orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(strings.trim(token))) catch 0
 }
 
-pub fn session_hash(arena: *mem.Arena, token: str) str {
+pub fn session_hash(token: str) str in region {
   t := strings.trim(token)
   if t.len == 0 { return "" }
-  return token_hash(arena, t)
+  return token_hash(t)
 }
 
-pub fn list_sessions(arena: *mem.Arena, acc: *Accounts, user_id: i64) []SessionInfo!io.IoErr {
+pub fn list_sessions(acc: *Accounts, user_id: i64) []SessionInfo!io.IoErr in region {
   return try orm.query_sql<SessionInfo>(
-    arena,
     &acc.db,
     "SELECT hash, created_at FROM sessions WHERE user_id = {} ORDER BY created_at DESC",
     user_id,
   )
 }
 
-pub fn revoke_session_prefix(arena: *mem.Arena, acc: *Accounts, user_id: i64, prefix_in: str) !io.IoErr {
+pub fn revoke_session_prefix(acc: *Accounts, user_id: i64, prefix_in: str) !io.IoErr in region {
   prefix := strings.trim(prefix_in)
   if prefix.len < 8 { fail .InvalidInput }
-  list := try list_sessions(arena, acc, user_id)
+  list := try list_sessions(acc, user_id)
   for s in list {
     if strings.starts_with(s.hash, prefix) {
-      _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash = {}", user_id, s.hash)
+      _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash = {}", user_id, s.hash)
       return
     }
   }
   fail .NotFound
 }
 
-pub fn revoke_other_sessions(arena: *mem.Arena, acc: *Accounts, user_id: i64, keep_token: str) !io.IoErr {
-  keep_hash := session_hash(arena, keep_token)
+pub fn revoke_other_sessions(acc: *Accounts, user_id: i64, keep_token: str) !io.IoErr in region {
+  keep_hash := session_hash(keep_token)
   if keep_hash.len == 0 {
-    _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
+    _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
     return
   }
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash != {}", user_id, keep_hash)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {} AND hash != {}", user_id, keep_hash)
 }
 
 // The active account a session token or API key belongs to; NotFound when
 // it belongs to none (or to a disabled account, or an API key of an account
 // no longer allowed to use them).
-pub fn token_user(arena: *mem.Arena, acc: *Accounts, token: str) User!io.IoErr {
+pub fn token_user(acc: *Accounts, token: str) User!io.IoErr in region {
   t := strings.trim(token)
   if t.len < 8 || t.len > 128 { fail .NotFound }
-  hash := token_hash(arena, t)
+  hash := token_hash(t)
   rows: []User
   if strings.starts_with(t, SessionPrefix) {
-    rows = try orm.query_sql<User>(arena, &acc.db, "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = {}", hash)
+    rows = try orm.query_sql<User>(&acc.db, "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = {}", hash)
   } else if strings.starts_with(t, ApiKeyPrefix) {
-    rows = try orm.query_sql<User>(arena, &acc.db, "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.hash = {} AND u.mcp_allowed = 1", hash)
+    rows = try orm.query_sql<User>(&acc.db, "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.hash = {} AND u.mcp_allowed = 1", hash)
   }
   if rows.len == 0 || rows[0].disabled != 0 { fail .NotFound }
   return rows[0]
 }
 
-pub fn create_api_key(arena: *mem.Arena, acc: *Accounts, user_id: i64, name: str) str!io.IoErr {
+pub fn create_api_key(acc: *Accounts, user_id: i64, name: str) str!io.IoErr in region {
   if name.len == 0 || name.len > 48 { fail .InvalidInput }
-  token := try new_token(arena, ApiKeyPrefix)
+  token := try new_token(ApiKeyPrefix)
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO api_keys (hash, user_id, name, created_at) VALUES ({}, {}, {}, {}) ON CONFLICT(user_id, name) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at",
-    token_hash(arena, token),
+    token_hash(token),
     user_id,
     name,
-    now_iso(arena),
+    now_iso(),
   )
   return token
 }
 
-pub fn list_api_keys(arena: *mem.Arena, acc: *Accounts, user_id: i64) []ApiKey!io.IoErr {
-  return try orm.query_sql<ApiKey>(arena, &acc.db, "SELECT name, created_at FROM api_keys WHERE user_id = {} ORDER BY name", user_id)
+pub fn list_api_keys(acc: *Accounts, user_id: i64) []ApiKey!io.IoErr in region {
+  return try orm.query_sql<ApiKey>(&acc.db, "SELECT name, created_at FROM api_keys WHERE user_id = {} ORDER BY name", user_id)
 }
 
-pub fn revoke_api_key(arena: *mem.Arena, acc: *Accounts, user_id: i64, name: str) !io.IoErr {
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM api_keys WHERE user_id = {} AND name = {}", user_id, name)
+pub fn revoke_api_key(acc: *Accounts, user_id: i64, name: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM api_keys WHERE user_id = {} AND name = {}", user_id, name)
 }
 
 // --- Vault members ---
@@ -416,21 +410,21 @@ pub fn role_allows(role: str, method: str, path: str) bool {
   if role != "viewer" { return false }
   if method == "GET" || method == "HEAD" || method == "OPTIONS" { return true }
   if method == "POST" && path == "/api/v1/sync/join" { return true }
-  return method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.ends_with(path, "/query")
+  if method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.ends_with(path, "/query") { return true }
+  return method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.contains(path, "/automations/") && strings.ends_with(path, "/run")
 }
 
 // user's role in vault: "owner", "editor", "viewer", or "" for none.
 // Direct vault membership takes precedence; otherwise inherits from an org that owns the vault.
-pub fn vault_role(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64) str {
-  rows := orm.query_sql<RoleRow>(arena, &acc.db, "SELECT role FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id) catch []
+pub fn vault_role(acc: *Accounts, vault: str, user_id: i64) str in region {
+  rows := orm.query_sql<RoleRow>(&acc.db, "SELECT role FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id) catch []
   if rows.len > 0 { return rows[0].role }
-  return org_vault_role(arena, acc, vault, user_id)
+  return org_vault_role(acc, vault, user_id)
 }
 
-pub fn set_member(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64, role: str) !io.IoErr {
+pub fn set_member(acc: *Accounts, vault: str, user_id: i64, role: str) !io.IoErr in region {
   if !valid_role(role) { fail .InvalidInput }
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO vault_members (vault, user_id, role) VALUES ({}, {}, {}) ON CONFLICT(vault, user_id) DO UPDATE SET role = excluded.role",
     vault,
@@ -439,36 +433,35 @@ pub fn set_member(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64, r
   )
 }
 
-pub fn remove_member(arena: *mem.Arena, acc: *Accounts, vault: str, user_id: i64) !io.IoErr {
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id)
+pub fn remove_member(acc: *Accounts, vault: str, user_id: i64) !io.IoErr in region {
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id)
 }
 
-pub fn list_members(arena: *mem.Arena, acc: *Accounts, vault: str) []Member!io.IoErr {
-  return try orm.query_sql<Member>(arena, &acc.db, "SELECT m.user_id, u.username, m.role FROM vault_members m JOIN users u ON u.id = m.user_id WHERE m.vault = {} ORDER BY u.username", vault)
+pub fn list_members(acc: *Accounts, vault: str) []Member!io.IoErr in region {
+  return try orm.query_sql<Member>(&acc.db, "SELECT m.user_id, u.username, m.role FROM vault_members m JOIN users u ON u.id = m.user_id WHERE m.vault = {} ORDER BY u.username", vault)
 }
 
-pub fn member_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
-  rows := orm.query_sql<AccountCountRow>(arena, &acc.db, "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {}", vault) catch []
+pub fn member_count(acc: *Accounts, vault: str) i64 in region {
+  rows := orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {}", vault) catch []
   if rows.len == 0 { return 0 }
   return rows[0].n
 }
 
-pub fn owner_count(arena: *mem.Arena, acc: *Accounts, vault: str) i64 {
-  rows := orm.query_sql<AccountCountRow>(arena, &acc.db, "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {} AND role = 'owner'", vault) catch []
+pub fn owner_count(acc: *Accounts, vault: str) i64 in region {
+  rows := orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {} AND role = 'owner'", vault) catch []
   if rows.len == 0 { return 0 }
   return rows[0].n
 }
 
 // The vaults user is a member of (directly or via an organization).
-pub fn member_vaults(arena: *mem.Arena, acc: *Accounts, user_id: i64) []str {
+pub fn member_vaults(acc: *Accounts, user_id: i64) []str in region {
   rows := orm.query_sql<VaultRow>(
-    arena,
     &acc.db,
     "SELECT vault FROM vault_members WHERE user_id = {} UNION SELECT ov.vault FROM org_vaults ov JOIN org_members om ON om.org_id = ov.org_id WHERE om.user_id = {} ORDER BY vault",
     user_id,
     user_id,
   ) catch []
-  out := mem.push_array<str>(arena, rows.len)
+  out := #alloc([]str, rows.len)
   for i in 0..rows.len {
     out[i] = rows[i].vault
   }
@@ -477,40 +470,38 @@ pub fn member_vaults(arena: *mem.Arena, acc: *Accounts, user_id: i64) []str {
 
 // --- Server settings & invite codes ---
 
-pub fn open_signup_enabled(arena: *mem.Arena, acc: *Accounts) bool {
-  rows := orm.query_sql<SettingRow>(arena, &acc.db, "SELECT value FROM server_settings WHERE key = 'allow_signup'") catch []
+pub fn open_signup_enabled(acc: *Accounts) bool in region {
+  rows := orm.query_sql<SettingRow>(&acc.db, "SELECT value FROM server_settings WHERE key = 'allow_signup'") catch []
   if rows.len == 0 { return false }
   return rows[0].value == "1"
 }
 
-pub fn set_open_signup(arena: *mem.Arena, acc: *Accounts, enabled: bool) !io.IoErr {
+pub fn set_open_signup(acc: *Accounts, enabled: bool) !io.IoErr in region {
   val: str = "0"
   if enabled { val = "1" }
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO server_settings (key, value) VALUES ('allow_signup', {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     val,
   )
 }
 
-fn new_invite_code(arena: *mem.Arena) str!io.IoErr {
+fn new_invite_code() str!io.IoErr in region {
   raw: [5]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode_str(arena, raw[..])
+  return hex.encode_str(raw[..])
 }
 
 // Creates a new invite code. max_uses == 0 means unlimited uses.
 // When vault is non-empty, role must be owner/editor/viewer.
 pub fn create_invite(
-  arena: *mem.Arena,
   acc: *Accounts,
   created_by: i64,
   vault_in: str,
   role_in: str,
   can_create: bool,
   max_uses_in: i64,
-) Invite!io.IoErr {
+) Invite!io.IoErr in region {
   vault := strings.trim(vault_in)
   role: str = ""
   if vault.len > 0 {
@@ -520,10 +511,9 @@ pub fn create_invite(
   }
   max_uses := max_uses_in
   if max_uses < 0 { max_uses = 0 }
-  code := try new_invite_code(arena)
-  now := now_iso(arena)
+  code := try new_invite_code()
+  now := now_iso()
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO invites (code, created_by, vault, role, can_create_vaults, max_uses, uses, created_at) VALUES ({}, {}, {}, {}, {}, {}, 0, {})",
     code,
@@ -545,17 +535,15 @@ pub fn create_invite(
   }
 }
 
-pub fn list_invites(arena: *mem.Arena, acc: *Accounts) []Invite!io.IoErr {
+pub fn list_invites(acc: *Accounts) []Invite!io.IoErr in region {
   return try orm.query_sql<Invite>(
-    arena,
     &acc.db,
     "SELECT code, vault, role, can_create_vaults, max_uses, uses, created_at FROM invites WHERE max_uses = 0 OR uses < max_uses ORDER BY created_at DESC",
   )
 }
 
-pub fn has_active_invites(arena: *mem.Arena, acc: *Accounts) bool {
+pub fn has_active_invites(acc: *Accounts) bool in region {
   rows := orm.query_sql<AccountCountRow>(
-    arena,
     &acc.db,
     "SELECT COUNT(*) AS n FROM invites WHERE max_uses = 0 OR uses < max_uses",
   ) catch []
@@ -563,11 +551,10 @@ pub fn has_active_invites(arena: *mem.Arena, acc: *Accounts) bool {
   return rows[0].n > 0
 }
 
-pub fn find_active_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) Invite!io.IoErr {
+pub fn find_active_invite(acc: *Accounts, code_in: str) Invite!io.IoErr in region {
   code := strings.trim(code_in)
   if code.len == 0 { fail .NotFound }
   rows := try orm.query_sql<Invite>(
-    arena,
     &acc.db,
     "SELECT code, vault, role, can_create_vaults, max_uses, uses, created_at FROM invites WHERE code = {} AND (max_uses = 0 OR uses < max_uses)",
     code,
@@ -576,15 +563,15 @@ pub fn find_active_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) Invit
   return rows[0]
 }
 
-pub fn consume_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) Invite!io.IoErr {
-  inv := try find_active_invite(arena, acc, code_in)
-  _ = try orm.exec_sql(arena, &acc.db, "UPDATE invites SET uses = uses + 1 WHERE code = {}", inv.code)
+pub fn consume_invite(acc: *Accounts, code_in: str) Invite!io.IoErr in region {
+  inv := try find_active_invite(acc, code_in)
+  _ = try orm.exec_sql(&acc.db, "UPDATE invites SET uses = uses + 1 WHERE code = {}", inv.code)
   inv.uses += 1
   return inv
 }
 
-pub fn revoke_invite(arena: *mem.Arena, acc: *Accounts, code_in: str) !io.IoErr {
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM invites WHERE code = {}", strings.trim(code_in))
+pub fn revoke_invite(acc: *Accounts, code_in: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM invites WHERE code = {}", strings.trim(code_in))
 }
 
 // --- External OIDC / Linked Sign-In Providers (Trackr Account, Google, Custom OIDC) ---
@@ -599,7 +586,6 @@ pub fn valid_provider_id(id: str) bool {
 }
 
 pub fn upsert_auth_provider(
-  arena: *mem.Arena,
   acc: *Accounts,
   id_in: str,
   label_in: str,
@@ -613,7 +599,7 @@ pub fn upsert_auth_provider(
   scopes_in: str,
   enabled: bool,
   allow_linking: bool,
-) AuthProvider!io.IoErr {
+) AuthProvider!io.IoErr in region {
   id := strings.trim(id_in)
   if !valid_provider_id(id) { fail .InvalidInput }
   label := strings.trim(label_in)
@@ -654,20 +640,19 @@ pub fn upsert_auth_provider(
     if userinfo_url.len == 0 { userinfo_url = "https://openidconnect.googleapis.com/v1/userinfo" }
   } else if kind == "trackr" {
     if issuer.len == 0 { issuer = "https://cloud.trackr.app" }
-    if authorize_url.len == 0 { authorize_url = strings.format(arena, "{}/oauth/authorize", issuer) }
-    if token_url.len == 0 { token_url = strings.format(arena, "{}/oauth/token", issuer) }
-    if userinfo_url.len == 0 { userinfo_url = strings.format(arena, "{}/oauth/userinfo", issuer) }
+    if authorize_url.len == 0 { authorize_url = strings.format("{}/oauth/authorize", issuer) }
+    if token_url.len == 0 { token_url = strings.format("{}/oauth/token", issuer) }
+    if userinfo_url.len == 0 { userinfo_url = strings.format("{}/oauth/userinfo", issuer) }
   }
 
   // Keep existing client_secret when updating without re-sending the secret.
   if client_secret.len == 0 {
-    prev := get_auth_provider(arena, acc, id) catch { break AuthProvider{} }
+    prev := get_auth_provider(acc, id) catch { break AuthProvider{} }
     if prev.id.len > 0 { client_secret = prev.client_secret }
   }
 
-  now := now_iso(arena)
+  now := now_iso()
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO auth_providers (id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET label = excluded.label, kind = excluded.kind, issuer = excluded.issuer, client_id = excluded.client_id, client_secret = excluded.client_secret, authorize_url = excluded.authorize_url, token_url = excluded.token_url, userinfo_url = excluded.userinfo_url, scopes = excluded.scopes, enabled = excluded.enabled, allow_linking = excluded.allow_linking",
     id,
@@ -684,12 +669,11 @@ pub fn upsert_auth_provider(
     flag(allow_linking),
     now,
   )
-  return try get_auth_provider(arena, acc, id)
+  return try get_auth_provider(acc, id)
 }
 
-pub fn get_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) AuthProvider!io.IoErr {
+pub fn get_auth_provider(acc: *Accounts, id: str) AuthProvider!io.IoErr in region {
   rows := try orm.query_sql<AuthProvider>(
-    arena,
     &acc.db,
     "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers WHERE id = {}",
     strings.trim(id),
@@ -698,42 +682,38 @@ pub fn get_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) AuthProvide
   return rows[0]
 }
 
-pub fn list_auth_providers(arena: *mem.Arena, acc: *Accounts) []AuthProvider!io.IoErr {
+pub fn list_auth_providers(acc: *Accounts) []AuthProvider!io.IoErr in region {
   return try orm.query_sql<AuthProvider>(
-    arena,
     &acc.db,
     "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers ORDER BY id",
   )
 }
 
-pub fn list_enabled_auth_providers(arena: *mem.Arena, acc: *Accounts) []AuthProvider!io.IoErr {
+pub fn list_enabled_auth_providers(acc: *Accounts) []AuthProvider!io.IoErr in region {
   return try orm.query_sql<AuthProvider>(
-    arena,
     &acc.db,
     "SELECT id, label, kind, issuer, client_id, client_secret, authorize_url, token_url, userinfo_url, scopes, enabled, allow_linking, created_at FROM auth_providers WHERE enabled = 1 AND client_id != '' ORDER BY id",
   )
 }
 
-pub fn delete_auth_provider(arena: *mem.Arena, acc: *Accounts, id: str) !io.IoErr {
-  _ = try orm.exec_sql(arena, &acc.db, "DELETE FROM auth_providers WHERE id = {}", strings.trim(id))
+pub fn delete_auth_provider(acc: *Accounts, id: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM auth_providers WHERE id = {}", strings.trim(id))
 }
 
 pub fn link_user_identity(
-  arena: *mem.Arena,
   acc: *Accounts,
   user_id: i64,
   provider_in: str,
   subject_in: str,
   email_in: str,
   display_name_in: str,
-) UserIdentity!io.IoErr {
+) UserIdentity!io.IoErr in region {
   provider := strings.trim(provider_in)
   subject := strings.trim(subject_in)
   email := strings.trim(email_in)
   display_name := strings.trim(display_name_in)
   if !valid_provider_id(provider) || subject.len == 0 || user_id <= 0 { fail .InvalidInput }
   existing := orm.query_sql<UserIdentity>(
-    arena,
     &acc.db,
     "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE provider = {} AND subject = {}",
     provider,
@@ -742,7 +722,6 @@ pub fn link_user_identity(
   if existing.len > 0 {
     if existing[0].user_id != user_id { fail .AlreadyExists }
     _ = try orm.exec_sql(
-      arena,
       &acc.db,
       "UPDATE user_identities SET email = {}, display_name = {} WHERE id = {}",
       email,
@@ -759,9 +738,8 @@ pub fn link_user_identity(
       created_at: existing[0].created_at,
     }
   }
-  now := now_iso(arena)
+  now := now_iso()
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO user_identities (user_id, provider, subject, email, display_name, created_at) VALUES ({}, {}, {}, {}, {}, {})",
     user_id,
@@ -772,7 +750,6 @@ pub fn link_user_identity(
     now,
   )
   rows := try orm.query_sql<UserIdentity>(
-    arena,
     &acc.db,
     "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE provider = {} AND subject = {}",
     provider,
@@ -782,11 +759,10 @@ pub fn link_user_identity(
   return rows[0]
 }
 
-pub fn unlink_user_identity(arena: *mem.Arena, acc: *Accounts, user_id: i64, provider_in: str) !io.IoErr {
+pub fn unlink_user_identity(acc: *Accounts, user_id: i64, provider_in: str) !io.IoErr in region {
   provider := strings.trim(provider_in)
   if provider.len == 0 || user_id <= 0 { fail .InvalidInput }
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "DELETE FROM user_identities WHERE user_id = {} AND provider = {}",
     user_id,
@@ -794,37 +770,35 @@ pub fn unlink_user_identity(arena: *mem.Arena, acc: *Accounts, user_id: i64, pro
   )
 }
 
-pub fn list_user_identities(arena: *mem.Arena, acc: *Accounts, user_id: i64) []UserIdentity!io.IoErr {
+pub fn list_user_identities(acc: *Accounts, user_id: i64) []UserIdentity!io.IoErr in region {
   return try orm.query_sql<UserIdentity>(
-    arena,
     &acc.db,
     "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE user_id = {} ORDER BY provider, id",
     user_id,
   )
 }
 
-pub fn find_user_by_identity(arena: *mem.Arena, acc: *Accounts, provider_in: str, subject_in: str) User!io.IoErr {
+pub fn find_user_by_identity(acc: *Accounts, provider_in: str, subject_in: str) User!io.IoErr in region {
   provider := strings.trim(provider_in)
   subject := strings.trim(subject_in)
   if provider.len == 0 || subject.len == 0 { fail .NotFound }
   rows := try orm.query_sql<UserIdentity>(
-    arena,
     &acc.db,
     "SELECT id, user_id, provider, subject, email, display_name, created_at FROM user_identities WHERE provider = {} AND subject = {}",
     provider,
     subject,
   )
   if rows.len == 0 { fail .NotFound }
-  u := try user_by_id(arena, acc, rows[0].user_id)
+  u := try user_by_id(acc, rows[0].user_id)
   if u.disabled != 0 { fail .PermissionDenied }
   return u
 }
 
-fn sanitize_external_username(arena: *mem.Arena, raw: str) str {
+fn sanitize_external_username(raw: str) str in region {
   src := strings.trim(raw)
   at_idx := strings.find_byte(src, '@') catch src.len
   if at_idx > 0 && at_idx < src.len { src = src[..at_idx] }
-  b := strings.make_builder(arena, 32)
+  b := strings.make_builder(32)
   for c in src {
     if strings.len(&b) >= 24 { break }
     ch := c
@@ -840,28 +814,27 @@ fn sanitize_external_username(arena: *mem.Arena, raw: str) str {
   return out
 }
 
-pub fn suggest_unique_username(arena: *mem.Arena, acc: *Accounts, preferred: str, email: str) str {
-  base := sanitize_external_username(arena, preferred)
+pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str in region {
+  base := sanitize_external_username(preferred)
   if base == "user" && email.len > 0 {
-    base = sanitize_external_username(arena, email)
+    base = sanitize_external_username(email)
   }
   if valid_username(base) {
-    found := user_by_name(arena, acc, base) catch { break User{} }
+    found := user_by_name(acc, base) catch { break User{} }
     if found.id == 0 { return base }
   }
   for i in 2..1000 {
-    cand := strings.format(arena, "{}-{}", base, i)
+    cand := strings.format("{}-{}", base, i)
     if cand.len > 32 { cand = cand[..32] }
     if valid_username(cand) {
-      found := user_by_name(arena, acc, cand) catch { break User{} }
+      found := user_by_name(acc, cand) catch { break User{} }
       if found.id == 0 { return cand }
     }
   }
-  return strings.format(arena, "user-{}", now_iso(arena))
+  return strings.format("user-{}", now_iso())
 }
 
 pub fn create_external_user(
-  arena: *mem.Arena,
   acc: *Accounts,
   preferred_username: str,
   provider: str,
@@ -870,19 +843,18 @@ pub fn create_external_user(
   display_name: str,
   is_admin: bool,
   can_create: bool,
-) User!io.IoErr {
+) User!io.IoErr in region {
   if !valid_provider_id(strings.trim(provider)) || strings.trim(subject).len == 0 { fail .InvalidInput }
   // Ensure this external identity isn't already bound to someone.
-  existing_u := find_user_by_identity(arena, acc, provider, subject) catch { break User{} }
+  existing_u := find_user_by_identity(acc, provider, subject) catch { break User{} }
   if existing_u.id > 0 { fail .AlreadyExists }
-  username := suggest_unique_username(arena, acc, preferred_username, email)
-  first := user_count(arena, acc) == 0
+  username := suggest_unique_username(acc, preferred_username, email)
+  first := user_count(acc) == 0
   admin := is_admin || first
   create := can_create || admin
   // Non-argon2id marker ensures password sign-in is refused until a password is set.
   pw_marker := "!external"
   _ = try orm.exec_sql(
-    arena,
     &acc.db,
     "INSERT INTO users (username, pw_hash, is_admin, can_create_vaults, mcp_allowed, created_at) VALUES ({}, {}, {}, {}, {}, {})",
     username,
@@ -890,9 +862,9 @@ pub fn create_external_user(
     flag(admin),
     flag(create),
     flag(admin),
-    now_iso(arena),
+    now_iso(),
   )
-  user := try user_by_name(arena, acc, username)
-  _ = try link_user_identity(arena, acc, user.id, provider, subject, email, display_name)
+  user := try user_by_name(acc, username)
+  _ = try link_user_identity(acc, user.id, provider, subject, email, display_name)
   return user
 }

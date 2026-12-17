@@ -30,7 +30,7 @@ export interface DocBlockDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   setEditBlockModal: Setter<PageBlock | null>;
-  triggerAutomationById: (autoId: number) => void;
+  triggerAutomationById: (autoId: number, itemId?: number) => void;
   handleRunReportById: (reportId: number) => Promise<void>;
   openDailyNote: () => Promise<void>;
   openNode: (n: TrackrNode) => void;
@@ -222,7 +222,7 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     const cfg = parseFlatDcf(blk.config_dcf);
     const action = cfg.action || "create";
     if (action === "automation" && Number(cfg.automation_id || 0) > 0) {
-      triggerAutomationById(Number(cfg.automation_id));
+      triggerAutomationById(Number(cfg.automation_id), blk.container_id);
       return;
     }
     if (reportIdOfButton(cfg) > 0) {

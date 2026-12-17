@@ -1,6 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { AutomationRun, SecretInfo } from "../api";
+import type { AutomationRun, SecretInfo, TrackrNode } from "../api";
 import { describeTrigger, runsByHand, STEP_META, TRIGGER_META, type Automation, type StepKind } from "./model";
+import { canManageAutomation, canRunAutomation, formatRunPermLabel, resolveAutomationPerms } from "../app/access";
 import { writeClipboardText } from "../clipboardText";
 import { formatWhen } from "./fields";
 
@@ -8,6 +9,7 @@ export interface AutomationsPageProps {
   automations: Automation[];
   runs: AutomationRun[];
   secrets: SecretInfo[];
+  allNodes?: TrackrNode[];
   containerId: number | null;
   containerTitle: (id: number) => string | undefined;
   hookUrl: (a: Automation) => string;
@@ -167,6 +169,20 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
             <Show when={!a().enabled}>
               <span class="npill npill-gray">Paused</span>
             </Show>
+            {(() => {
+              const eff = resolveAutomationPerms(a(), props.allNodes);
+              if (eff.source === "default" || eff.run === "editors") return null;
+              const label = formatRunPermLabel(eff.run, eff.users);
+              const tip =
+                eff.source === "inherited" && eff.sourceNode
+                  ? `Inherited from ${eff.sourceNode.title}`
+                  : "Custom run permission";
+              return (
+                <span class="npill npill-purple" title={tip}>
+                  {eff.source === "inherited" ? `↳ ${label}` : label}
+                </span>
+              );
+            })()}
             <Show when={props.showHome}>
               <span class="subtle-tag">{props.containerTitle(a().containerId) ?? "?"}</span>
             </Show>
@@ -194,27 +210,35 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
             </button>
           </Show>
           <Show when={runsByHand(a())}>
-            <button type="button" class="btn compact" onClick={() => props.onRun(a())} disabled={!a().enabled} title="Run now">
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => props.onRun(a())}
+              disabled={!a().enabled || !canRunAutomation(a(), undefined, props.allNodes)}
+              title={canRunAutomation(a(), undefined, props.allNodes) ? "Run now" : "You don't have permission to run this automation"}
+            >
               ▶ Run
             </button>
           </Show>
-          <button type="button" class="btn compact" onClick={() => props.onToggle(a())}>
-            {a().enabled ? "Pause" : "Turn on"}
-          </button>
-          <button type="button" class="btn compact" onClick={() => props.onEdit(a())}>
-            Edit
-          </button>
-          <Show
-            when={confirmDelete()}
-            fallback={
-              <button type="button" class="btn compact" onClick={() => setConfirmDelete(true)} onBlur={() => setConfirmDelete(false)}>
-                Delete
-              </button>
-            }
-          >
-            <button type="button" class="btn compact danger" onClick={() => props.onDelete(a())} onBlur={() => setConfirmDelete(false)}>
-              Confirm delete
+          <Show when={canManageAutomation(a(), props.allNodes)}>
+            <button type="button" class="btn compact" onClick={() => props.onToggle(a())}>
+              {a().enabled ? "Pause" : "Turn on"}
             </button>
+            <button type="button" class="btn compact" onClick={() => props.onEdit(a())}>
+              Edit
+            </button>
+            <Show
+              when={confirmDelete()}
+              fallback={
+                <button type="button" class="btn compact" onClick={() => setConfirmDelete(true)} onBlur={() => setConfirmDelete(false)}>
+                  Delete
+                </button>
+              }
+            >
+              <button type="button" class="btn compact danger" onClick={() => props.onDelete(a())} onBlur={() => setConfirmDelete(false)}>
+                Confirm delete
+              </button>
+            </Show>
           </Show>
         </div>
       </div>

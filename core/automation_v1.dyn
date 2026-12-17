@@ -10,8 +10,6 @@
 use "core/bytes"
 use "core/io"
 use "core/parse"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use json "heap/encoding/json"
 use orm "../deps/dyn_orm/orm"
@@ -47,10 +45,10 @@ fn has_space(text: str) bool {
 // One {{...}} placeholder rewritten for version 2: trigger.X is item.X, step.N.X
 // is the step that made the Nth item (gone when no step did), and
 // container.title is gone.
-fn rewrite_placeholder(arena: *mem.Arena, inner: str, created: []const i64) str {
+fn rewrite_placeholder(inner: str, created: []const i64) str in region {
   if inner.len == 0 || has_space(inner) { return "" }
   if strings.starts_with(inner, "trigger.") && inner.len > 8 {
-    return strings.format(arena, "{{{{item.{}}}}}", inner[8..])
+    return strings.format("{{{{item.{}}}}}", inner[8..])
   }
   if strings.starts_with(inner, "step.") {
     rest := inner[5..]
@@ -58,7 +56,7 @@ fn rewrite_placeholder(arena: *mem.Arena, inner: str, created: []const i64) str 
     if dot > 0 && dot + 1 < rest.len && all_digits(rest[..dot]) {
       n := parse.value<i64>(rest[..dot]) catch 0
       if n < 1 || n > #cast(i64, created.len) { return "-" }
-      return strings.format(arena, "{{{{steps.{}.{}}}}}", created[#cast(usize, n - 1)], rest[dot + 1..])
+      return strings.format("{{{{steps.{}.{}}}}}", created[#cast(usize, n - 1)], rest[dot + 1..])
     }
   }
   if inner == "container.title" { return "-" }
@@ -66,8 +64,8 @@ fn rewrite_placeholder(arena: *mem.Arena, inner: str, created: []const i64) str 
 }
 
 // A v1 template with its placeholders rewritten (rewrite_placeholder).
-fn rewrite_v1_template(arena: *mem.Arena, tpl: str, created: []const i64) str {
-  b := strings.make_builder(arena, tpl.len + 8)
+fn rewrite_v1_template(tpl: str, created: []const i64) str in region {
+  b := strings.make_builder(tpl.len + 8)
   rest := tpl
   for rest.len > 0 {
     open := strings.find(rest, "{{") catch rest.len
@@ -80,7 +78,7 @@ fn rewrite_v1_template(arena: *mem.Arena, tpl: str, created: []const i64) str {
       break
     }
     whole := rest[open..open + 2 + close + 2]
-    out := rewrite_placeholder(arena, strings.trim(after[..close]), created)
+    out := rewrite_placeholder(strings.trim(after[..close]), created)
     if out.len == 0 {
       strings.push(&b, whole)
     } else if out != "-" {
@@ -92,38 +90,38 @@ fn rewrite_v1_template(arena: *mem.Arena, tpl: str, created: []const i64) str {
 }
 
 // A v1 props object as a version-2 one: every value as rewritten text.
-fn push_v1_props(arena: *mem.Arena, b: *strings.Builder, props: *const json.Value, created: []const i64) {
+fn push_v1_props(b: *strings.Builder, props: *const json.Value, created: []const i64) in region {
   strings.push(b, "{")
   first := true
   member := props.first
   for json.is_object(props) && member != nil {
     if !first { strings.push(b, ",") }
     first = false
-    strings.push(b, json.write_string(arena, member.key))
+    strings.push(b, json.write_string(member.key))
     strings.push(b, ":")
     text: str = ""
-    if json.kind(member) != .Null { text = json_value_text(arena, member) }
-    strings.push(b, json.write_string(arena, rewrite_v1_template(arena, text, created)))
+    if json.kind(member) != .Null { text = json_value_text(member) }
+    strings.push(b, json.write_string(rewrite_v1_template(text, created)))
     member = member.next
   }
   strings.push(b, "}")
 }
 
-fn push_v1_trigger(arena: *mem.Arena, b: *strings.Builder, trigger: *const json.Value) {
+fn push_v1_trigger(b: *strings.Builder, trigger: *const json.Value) in region {
   kind := v1_str(trigger, "kind")
   model := v1_str(trigger, "model")
   case kind {
     "node.created" => {
       strings.push(b, "{\"kind\":\"item_created\"")
-      if model.len > 0 { strings.push_format(b, ",\"model\":{}", json.write_string(arena, model)) }
+      if model.len > 0 { strings.push_format(b, ",\"model\":{}", json.write_string(model)) }
       strings.push(b, "}")
     }
     "prop.changed" => {
       strings.push(b, "{\"kind\":\"prop_changed\"")
-      if model.len > 0 { strings.push_format(b, ",\"model\":{}", json.write_string(arena, model)) }
-      strings.push_format(b, ",\"prop\":{}", json.write_string(arena, v1_str(trigger, "field")))
+      if model.len > 0 { strings.push_format(b, ",\"model\":{}", json.write_string(model)) }
+      strings.push_format(b, ",\"prop\":{}", json.write_string(v1_str(trigger, "field")))
       to := v1_str(trigger, "equals")
-      if to.len > 0 { strings.push_format(b, ",\"to\":{}", json.write_string(arena, to)) }
+      if to.len > 0 { strings.push_format(b, ",\"to\":{}", json.write_string(to)) }
       strings.push(b, "}")
     }
     "webhook" => {
@@ -140,43 +138,43 @@ fn is_input_type(t: str) bool {
 }
 
 // A v1 input's id: its name, else its id, else fieldN.
-fn v1_input_id(arena: *mem.Arena, inp: *const json.Value, i: usize) str {
+fn v1_input_id(inp: *const json.Value, i: usize) str in region {
   id := v1_str(inp, "name")
   if id.len == 0 { id = v1_str(inp, "id") }
-  if id.len == 0 { id = strings.format(arena, "field{}", i + 1) }
+  if id.len == 0 { id = strings.format("field{}", i + 1) }
   return strings.trim(id)
 }
 
 // The v1 inputs as a version-2 list, after `lead` (an input already written
 // as JSON) when it is not empty.
-fn push_v1_inputs(arena: *mem.Arena, b: *strings.Builder, inputs: *const json.Value, lead: str) {
+fn push_v1_inputs(b: *strings.Builder, inputs: *const json.Value, lead: str) in region {
   strings.push(b, "[")
   strings.push(b, lead)
   for i in 0..json.count(inputs) {
     inp := json.at(inputs, i)
     if i > 0 || lead.len > 0 { strings.push(b, ",") }
-    id := v1_input_id(arena, inp, i)
+    id := v1_input_id(inp, i)
     label := v1_str(inp, "label")
     if label.len == 0 { label = v1_str(inp, "name") }
-    if label.len == 0 { label = strings.format(arena, "Field {}", i + 1) }
+    if label.len == 0 { label = strings.format("Field {}", i + 1) }
     kind := v1_str(inp, "type")
     if !is_input_type(kind) { kind = "text" }
-    strings.push_format(b, "{{\"id\":{},\"label\":{},\"type\":{}", json.write_string(arena, id), json.write_string(arena, label), json.write_string(arena, kind))
+    strings.push_format(b, "{{\"id\":{},\"label\":{},\"type\":{}", json.write_string(id), json.write_string(label), json.write_string(kind))
     choices := v1_str(inp, "choices")
     if choices.len > 0 {
       strings.push(b, ",\"choices\":[")
       n: usize = 0
-      for raw in strings.split(arena, choices, ",") {
+      for raw in strings.split(choices, ",") {
         c := strings.trim(raw)
         if c.len == 0 { continue }
         if n > 0 { strings.push(b, ",") }
-        strings.push(b, json.write_string(arena, c))
+        strings.push(b, json.write_string(c))
         n += 1
       }
       strings.push(b, "]")
     }
     def := v1_str(inp, "defaultVal")
-    if def.len > 0 { strings.push_format(b, ",\"default\":{}", json.write_string(arena, def)) }
+    if def.len > 0 { strings.push_format(b, ",\"default\":{}", json.write_string(def)) }
     strings.push(b, "}")
   }
   strings.push(b, "]")
@@ -187,21 +185,21 @@ struct V1Steps {
   notes: []str,
 }
 
-fn note_once(notes: *array.Array<str>, note: str) {
-  for n in notes.items {
+fn note_once(notes: *[..]str, note: str) in region {
+  for n in notes[..] {
     if n == note { return }
   }
-  array.push(notes, note)
+  #push(notes, note)
 }
 
 // The v1 steps in order, as version-2 steps. A create_container step is a
 // create_item step, and a create_item step without a page goes inside the
 // page the latest create_container step made.
-fn v1_steps(arena: *mem.Arena, steps: *const json.Value) V1Steps {
-  b := strings.make_builder(arena, 256)
-  notes := array.make_borrowing<str>(arena)
+fn v1_steps(steps: *const json.Value) V1Steps in region {
+  b := strings.make_builder(256)
+  notes: [..]str
   // created[k] is the version-2 step (1-based) that made the (k+1)th item.
-  created := array.make_borrowing<i64>(arena)
+  created: [..]i64
   out: i64 = 0
   last_container: i64 = 0
   strings.push(&b, "[")
@@ -212,11 +210,11 @@ fn v1_steps(arena: *mem.Arena, steps: *const json.Value) V1Steps {
       "create_item", "create_container" => {
         is_container := kind == "create_container"
         if is_container && v1_num(s, "templateId") > 0 { note_once(&notes, "its block template is no longer applied") }
-        title := rewrite_v1_template(arena, v1_str(s, "title"), created.items)
+        title := rewrite_v1_template(v1_str(s, "title"), created[..])
         if title.len == 0 { title = "New Page" }
         if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"create_item\",\"title\":{},\"body\":{},\"props\":", json.write_string(arena, title), json.write_string(arena, rewrite_v1_template(arena, v1_str(s, "body"), created.items)))
-        push_v1_props(arena, &b, json.object_get(s, "props"), created.items)
+        strings.push_format(&b, "{{\"kind\":\"create_item\",\"title\":{},\"body\":{},\"props\":", json.write_string(title), json.write_string(rewrite_v1_template(v1_str(s, "body"), created[..])))
+        push_v1_props(&b, json.object_get(s, "props"), created[..])
         container := v1_num(s, "containerId")
         if container > 0 {
           strings.push_format(&b, ",\"containerId\":{}", container)
@@ -224,10 +222,10 @@ fn v1_steps(arena: *mem.Arena, steps: *const json.Value) V1Steps {
           strings.push_format(&b, ",\"containerStep\":{}", last_container)
         }
         model := v1_str(s, "model")
-        if model.len > 0 { strings.push_format(&b, ",\"model\":{}", json.write_string(arena, model)) }
+        if model.len > 0 { strings.push_format(&b, ",\"model\":{}", json.write_string(model)) }
         strings.push(&b, "}")
         out += 1
-        array.push(&created, out)
+        #push(&created, out)
         if is_container { last_container = out }
       }
       "update_prop" => {
@@ -241,46 +239,46 @@ fn v1_steps(arena: *mem.Arena, steps: *const json.Value) V1Steps {
         which: str = "item"
         if target == "prev_step" { which = "created" }
         if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"update_item\",\"target\":\"{}\",\"props\":{{{}:{}}}}}", which, json.write_string(arena, key), json.write_string(arena, rewrite_v1_template(arena, v1_str(s, "propValue"), created.items)))
+        strings.push_format(&b, "{{\"kind\":\"update_item\",\"target\":\"{}\",\"props\":{{{}:{}}}}}", which, json.write_string(key), json.write_string(rewrite_v1_template(v1_str(s, "propValue"), created[..])))
         out += 1
       }
       "webhook" => {
         if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"send_webhook\",\"preset\":\"generic\",\"url\":{},\"headers\":[],\"body\":{}}}", json.write_string(arena, v1_str(s, "url")), json.write_string(arena, rewrite_v1_template(arena, v1_str(s, "payloadJson"), created.items)))
+        strings.push_format(&b, "{{\"kind\":\"send_webhook\",\"preset\":\"generic\",\"url\":{},\"headers\":[],\"body\":{}}}", json.write_string(v1_str(s, "url")), json.write_string(rewrite_v1_template(v1_str(s, "payloadJson"), created[..])))
         out += 1
       }
       "notify" => {
         if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"notify\",\"message\":{}}}", json.write_string(arena, rewrite_v1_template(arena, v1_str(s, "message"), created.items)))
+        strings.push_format(&b, "{{\"kind\":\"notify\",\"message\":{}}}", json.write_string(rewrite_v1_template(v1_str(s, "message"), created[..])))
         out += 1
       }
       _ => {}
     }
   }
   strings.push(&b, "]")
-  return V1Steps{ text: strings.text(&b), notes: notes.items }
+  return V1Steps{ text: strings.text(&b), notes: notes[..] }
 }
 
 // A version-1 automation document as a version-2 one.
-pub fn upgrade_v1_automation_json(arena: *mem.Arena, doc: *const json.Value) str {
-  steps := v1_steps(arena, json.object_get(doc, "steps"))
+pub fn upgrade_v1_automation_json(doc: *const json.Value) str in region {
+  steps := v1_steps(json.object_get(doc, "steps"))
   name := v1_str(doc, "name")
   if name.len == 0 { name = "Automation" }
   description := v1_str(doc, "description")
   if steps.notes.len > 0 {
-    note := strings.format(arena, "Upgraded: {}.", strings.join(arena, steps.notes, "; "))
+    note := strings.format("Upgraded: {}.", strings.join(steps.notes, "; "))
     if description.len > 0 {
-      description = strings.format(arena, "{} {}", description, note)
+      description = strings.format("{} {}", description, note)
     } else {
       description = note
     }
   }
   enabled := json.get<bool>(doc, "enabled") catch true
-  b := strings.make_builder(arena, 512)
-  strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":{},\"enabled\":{},\"trigger\":", json.write_string(arena, name), json.write_string(arena, description), enabled)
-  push_v1_trigger(arena, &b, json.object_get(doc, "trigger"))
+  b := strings.make_builder(512)
+  strings.push_format(&b, "{{\"version\":2,\"name\":{},\"description\":{},\"enabled\":{},\"trigger\":", json.write_string(name), json.write_string(description), enabled)
+  push_v1_trigger(&b, json.object_get(doc, "trigger"))
   strings.push(&b, ",\"inputs\":")
-  push_v1_inputs(arena, &b, json.object_get(doc, "inputs"), "")
+  push_v1_inputs(&b, json.object_get(doc, "inputs"), "")
   strings.push(&b, ",\"steps\":")
   strings.push(&b, steps.text)
   strings.push(&b, "}")
@@ -290,26 +288,26 @@ pub fn upgrade_v1_automation_json(arena: *mem.Arena, doc: *const json.Value) str
 // Rewrites every version-1 automation block as version 2, once, when
 // migration 8 asks for it. Runs when a vault opens on its home copy; a synced
 // device gets the result by sync.
-pub fn upgrade_v1_automations(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+pub fn upgrade_v1_automations(eng: *Engine) !io.IoErr in region {
   if eng.device != 0 { return }
-  pending := try orm.query_sql<SweepRow>(arena, &eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_automations'")
+  pending := try orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_automations'")
   if pending.len == 0 { return }
-  found := try orm.query_sql<AutomationBlockRow>(arena, &eng.db, "SELECT id, config_dcf FROM container_blocks WHERE kind = 'automation' ORDER BY id")
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  found := try orm.query_sql<AutomationBlockRow>(&eng.db, "SELECT id, config_dcf FROM container_blocks WHERE kind = 'automation' ORDER BY id")
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   for blk in found {
-    raw := config_text(arena, blk.config_dcf, "automation_json")
+    raw := config_text(blk.config_dcf, "automation_json")
     if raw.len == 0 { continue }
-    doc := json.parse_borrowed(arena, raw) catch { continue }
+    doc := json.parse_borrowed(raw) catch { continue }
     if !json.is_object(doc) { continue }
     if (json.get<i64>(doc, "version") catch 0) == 2 { continue }
-    upgraded := upgrade_v1_automation_json(arena, doc)
+    upgraded := upgrade_v1_automation_json(doc)
     name := v1_str(doc, "name")
     if name.len == 0 { name = "Automation" }
-    next := config_with(arena, blk.config_dcf, "automation_json", dcf_str_lit(arena, upgraded))
-    next = config_with(arena, next, "title", dcf_str_lit(arena, name))
-    _ = try orm.exec_sql(arena, &eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+    next := config_with(blk.config_dcf, "automation_json", dcf_str_lit(upgraded))
+    next = config_with(next, "title", dcf_str_lit(name))
+    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
   }
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_automations'")
-  try orm.commit(arena, &tx)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_automations'")
+  try orm.commit(&tx)
 }

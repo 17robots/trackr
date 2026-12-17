@@ -9,6 +9,7 @@ import type {
   PropValue,
   TrackrNode,
 } from "../api";
+import type { Automation } from "../automations/model";
 import type { DropZone } from "../gridLayout";
 import type { BodyChangeHow } from "../app/modalState";
 import type { OpenDisplayMode } from "../NodePageView";
@@ -67,6 +68,8 @@ export interface BlockSurfaceProps {
   onUndo?: () => void;
   onRedo?: () => void;
   onRunButtonBlock: (block: PageBlock) => void;
+  automations?: Automation[];
+  onRunRowAutomation?: (automationId: number, nodeId: number) => void;
   onCreateChild: (opts: {
     parentId?: number;
     parentLabel?: string;

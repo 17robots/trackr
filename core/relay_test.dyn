@@ -1,283 +1,282 @@
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
 
 pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
+  region {
 
-  relay_db := "/tmp/trackr_relay_test_v011.db"
-  dev1_db := "/tmp/trackr_relay_dev1_v011.db"
-  dev2_db := "/tmp/trackr_relay_dev2_v011.db"
-  _ = fs.remove(relay_db) catch {}
-  _ = fs.remove(dev1_db) catch {}
-  _ = fs.remove(dev2_db) catch {}
-  _ = fs.remove_tree_in(arena, "/tmp/trackr_relay_test_v011.db.blobs") catch {}
-  _ = fs.remove_tree_in(arena, "/tmp/trackr_relay_dev1_v011.db.blobs") catch {}
-  _ = fs.remove_tree_in(arena, "/tmp/trackr_relay_dev2_v011.db.blobs") catch {}
-  defer {
+    relay_db := "/tmp/trackr_relay_test_v011.db"
+    dev1_db := "/tmp/trackr_relay_dev1_v011.db"
+    dev2_db := "/tmp/trackr_relay_dev2_v011.db"
     _ = fs.remove(relay_db) catch {}
     _ = fs.remove(dev1_db) catch {}
     _ = fs.remove(dev2_db) catch {}
-    _ = fs.remove_tree_in(arena, "/tmp/trackr_relay_test_v011.db.blobs") catch {}
-    _ = fs.remove_tree_in(arena, "/tmp/trackr_relay_dev1_v011.db.blobs") catch {}
-    _ = fs.remove_tree_in(arena, "/tmp/trackr_relay_dev2_v011.db.blobs") catch {}
-  }
+    _ = fs.remove_tree_in("/tmp/trackr_relay_test_v011.db.blobs") catch {}
+    _ = fs.remove_tree_in("/tmp/trackr_relay_dev1_v011.db.blobs") catch {}
+    _ = fs.remove_tree_in("/tmp/trackr_relay_dev2_v011.db.blobs") catch {}
+    defer {
+      _ = fs.remove(relay_db) catch {}
+      _ = fs.remove(dev1_db) catch {}
+      _ = fs.remove(dev2_db) catch {}
+      _ = fs.remove_tree_in("/tmp/trackr_relay_test_v011.db.blobs") catch {}
+      _ = fs.remove_tree_in("/tmp/trackr_relay_dev1_v011.db.blobs") catch {}
+      _ = fs.remove_tree_in("/tmp/trackr_relay_dev2_v011.db.blobs") catch {}
+    }
 
-  // 1. Open zero-knowledge Relay store & create user account.
-  relay := open_relay_store(arena, relay_db) catch {
-    testing.expect(false, "open_relay_store failed")
-    return
-  }
-  defer close_relay_store(relay)
+    // 1. Open zero-knowledge Relay store & create user account.
+    relay := open_relay_store(relay_db) catch {
+      testing.expect(false, "open_relay_store failed")
+      return
+    }
+    defer close_relay_store(relay)
 
-  acc := relay_create_account(arena, relay, "alice@example.com", "hunter2-strong", "pro", 10 * 1024 * 1024) catch {
-    testing.expect(false, "relay_create_account failed")
-    return
-  }
-  sess := relay_authenticate(arena, relay, "alice@example.com", "hunter2-strong") catch {
-    testing.expect(false, "relay_authenticate failed")
-    return
-  }
-  authed := relay_session_account(arena, relay, sess.token) catch {
-    testing.expect(false, "relay_session_account failed")
-    return
-  }
-  testing.expect(authed.id == acc.id, "session resolves to account")
+    acc := relay_create_account(relay, "alice@example.com", "hunter2-strong", "pro", 10 * 1024 * 1024) catch {
+      testing.expect(false, "relay_create_account failed")
+      return
+    }
+    sess := relay_authenticate(relay, "alice@example.com", "hunter2-strong") catch {
+      testing.expect(false, "relay_authenticate failed")
+      return
+    }
+    authed := relay_session_account(relay, sess.token) catch {
+      testing.expect(false, "relay_session_account failed")
+      return
+    }
+    testing.expect(authed.id == acc.id, "session resolves to account")
 
-  // 2. Device 1 creates a vault with a page + attachment, derives E2EE keys, and seeds Relay.
-  dev1 := open_sqlite(arena, dev1_db) catch {
-    testing.expect(false, "open dev1 failed")
-    return
-  }
-  defer close_engine(dev1)
-  ws1 := ensure_workspace(arena, dev1, "personal", "Personal") catch { break Workspace{} }
-  note1 := create_node(arena, dev1, CreateNode{
-    workspace_id: ws1.id,
-    title: "Secret Roadmap",
-    body_md: "Launch Trackr Sync E2EE\nZero knowledge FTW\n",
-    actor: "alice",
-  }) catch { break Node{} }
-  blob1 := save_blob(arena, dev1, ws1.id, orm.some<i64>(note1.id), "plan.png", "image/png", "RAW_SECRET_PNG_BYTES") catch {
-    testing.expect(false, "save_blob on dev1 failed")
-    return
-  }
+    // 2. Device 1 creates a vault with a page + attachment, derives E2EE keys, and seeds Relay.
+    dev1 := open_sqlite(dev1_db) catch {
+      testing.expect(false, "open dev1 failed")
+      return
+    }
+    defer close_engine(dev1)
+    ws1 := ensure_workspace(dev1, "personal", "Personal") catch { break Workspace{} }
+    note1 := create_node(dev1, CreateNode{
+      workspace_id: ws1.id,
+      title: "Secret Roadmap",
+      body_md: "Launch Trackr Sync E2EE\nZero knowledge FTW\n",
+      actor: "alice",
+    }) catch { break Node{} }
+    blob1 := save_blob(dev1, ws1.id, orm.some<i64>(note1.id), "plan.png", "image/png", "RAW_SECRET_PNG_BYTES") catch {
+      testing.expect(false, "save_blob on dev1 failed")
+      return
+    }
 
-  salt := generate_salt_hex(arena) catch ""
-  keys1 := derive_vault_keys_with_iters(arena, "my-secret-passphrase", salt, 1000) catch {
-    testing.expect(false, "derive keys1 failed")
-    return
-  }
-  name_enc := seal_meta_b64(arena, &keys1, "custom-uid-1234", "Personal Notes") catch ""
-  rv := relay_create_vault(arena, relay, acc.id, "custom-uid-1234", salt, keys1.key_check_hex, name_enc, "Arch Desktop") catch {
-    testing.expect(false, "relay_create_vault failed")
-    return
-  }
-  testing.expect(!strings.contains(rv.name_enc, "Personal Notes"), "relay hides vault name")
-  dec_name := open_meta_b64(arena, &keys1, rv.uid, rv.name_enc) catch ""
-  testing.expect(dec_name == "Personal Notes", "client decrypts vault name")
-  configure_relay_sync(arena, dev1, RelaySyncConfig{
-    enabled: 1,
-    relay_url: "http://127.0.0.1:7332",
-    token: sess.token,
-    vault_uid: rv.uid,
-    device_id: 1,
-    salt_hex: salt,
-    key_check_hex: keys1.key_check_hex,
-    master_key_hex: master_key_hex(arena, &keys1),
-    pulled_seq: 0,
-  }) catch {
-    testing.expect(false, "configure dev1 failed")
-    return
-  }
+    salt := generate_salt_hex() catch ""
+    keys1 := derive_vault_keys_with_iters("my-secret-passphrase", salt, 1000) catch {
+      testing.expect(false, "derive keys1 failed")
+      return
+    }
+    name_enc := seal_meta_b64(&keys1, "custom-uid-1234", "Personal Notes") catch ""
+    rv := relay_create_vault(relay, acc.id, "custom-uid-1234", salt, keys1.key_check_hex, name_enc, "Arch Desktop") catch {
+      testing.expect(false, "relay_create_vault failed")
+      return
+    }
+    testing.expect(!strings.contains(rv.name_enc, "Personal Notes"), "relay hides vault name")
+    dec_name := open_meta_b64(&keys1, rv.uid, rv.name_enc) catch ""
+    testing.expect(dec_name == "Personal Notes", "client decrypts vault name")
+    configure_relay_sync(dev1, RelaySyncConfig{
+      enabled: 1,
+      relay_url: "http://127.0.0.1:7332",
+      token: sess.token,
+      vault_uid: rv.uid,
+      device_id: 1,
+      salt_hex: salt,
+      key_check_hex: keys1.key_check_hex,
+      master_key_hex: master_key_hex(&keys1),
+      pulled_seq: 0,
+    }) catch {
+      testing.expect(false, "configure dev1 failed")
+      return
+    }
 
-  seed_json := relay_export_full_batch(arena, dev1) catch ""
-  seed_env := seal_envelope_b64(arena, &keys1, rv.uid, 1, seed_json) catch ""
-  seq1 := relay_append_delta(arena, relay, acc.id, rv.uid, 1, seed_env) catch 0
-  testing.expect(seq1 == 1, "seed delta appended as seq 1")
-  relay_clear_pending(arena, dev1) catch {}
-  update_relay_sync_progress(arena, dev1, seq1, 1000, "") catch {}
+    seed_json := relay_export_full_batch(dev1) catch ""
+    seed_env := seal_envelope_b64(&keys1, rv.uid, 1, seed_json) catch ""
+    seq1 := relay_append_delta(relay, acc.id, rv.uid, 1, seed_env) catch 0
+    testing.expect(seq1 == 1, "seed delta appended as seq 1")
+    relay_clear_pending(dev1) catch {}
+    update_relay_sync_progress(dev1, seq1, 1000, "") catch {}
 
-  // Upload encrypted blob under blinded HMAC blob_id.
-  enc_blob := seal_blob(arena, &keys1, rv.uid, blob1.hash, "RAW_SECRET_PNG_BYTES") catch []
-  bid := blind_blob_id(arena, &keys1, blob1.hash)
-  relay_put_blob(arena, relay, acc.id, rv.uid, bid, enc_blob) catch {
-    testing.expect(false, "relay_put_blob failed")
-    return
+    // Upload encrypted blob under blinded HMAC blob_id.
+    enc_blob := seal_blob(&keys1, rv.uid, blob1.hash, "RAW_SECRET_PNG_BYTES") catch []
+    bid := blind_blob_id(&keys1, blob1.hash)
+    relay_put_blob(relay, acc.id, rv.uid, bid, enc_blob) catch {
+      testing.expect(false, "relay_put_blob failed")
+      return
+    }
+
+    // Verify ZERO KNOWLEDGE: Relay DB & blob file contain NO plaintext!
+    pulled_raw := relay_pull_deltas(relay, acc.id, rv.uid, 0, 50) catch { break RelayDeltaPage{} }
+    testing.expect(pulled_raw.deltas.len == 1, "relay has 1 delta")
+    testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Secret Roadmap"), "relay delta hides title")
+    testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Zero knowledge"), "relay delta hides body")
+    raw_disk_blob := relay_get_blob(relay, acc.id, rv.uid, bid) catch []
+    testing.expect(!strings.contains(#cast(str, raw_disk_blob), "RAW_SECRET_PNG_BYTES"), "relay blob hides binary plaintext")
+
+    // 3. Device 2 joins the same Relay vault with the passphrase, pulls & decrypts everything!
+    dev2 := open_sqlite(dev2_db) catch {
+      testing.expect(false, "open dev2 failed")
+      return
+    }
+    defer close_engine(dev2)
+    join2 := relay_register_device(relay, acc.id, rv.uid, "MacBook Air") catch {
+      testing.expect(false, "relay_register_device failed")
+      return
+    }
+    testing.expect(join2.device_id == 2, "second device gets unique device_id 2")
+    keys2 := derive_vault_keys_with_iters("my-secret-passphrase", join2.salt_hex, 1000) catch {
+      testing.expect(false, "derive keys2 failed")
+      return
+    }
+    testing.expect(verify_key_check(&keys2, join2.key_check_hex), "dev2 passphrase passes key check")
+    configure_relay_sync(dev2, RelaySyncConfig{
+      enabled: 1,
+      relay_url: "http://127.0.0.1:7332",
+      token: sess.token,
+      vault_uid: rv.uid,
+      device_id: join2.device_id,
+      salt_hex: join2.salt_hex,
+      key_check_hex: join2.key_check_hex,
+      master_key_hex: master_key_hex(&keys2),
+      pulled_seq: 0,
+    }) catch {
+      testing.expect(false, "configure dev2 failed")
+      return
+    }
+
+    // Pull & apply delta 1 on Device 2.
+    dec1 := open_envelope_b64(&keys2, rv.uid, pulled_raw.deltas[0].device_id, pulled_raw.deltas[0].envelope_b64) catch ""
+    _ = relay_apply_remote_batch(dev2, pulled_raw.deltas[0].device_id, dec1) catch {
+      testing.expect(false, "relay_apply_remote_batch on dev2 failed")
+      return
+    }
+    update_relay_sync_progress(dev2, pulled_raw.head, 1001, "") catch {}
+
+    // Download & decrypt missing blob on Device 2.
+    miss := missing_blobs(dev2, 10)
+    testing.expect(miss.len == 1 && miss[0] == blob1.hash, "dev2 detects 1 missing blob")
+    got_enc := relay_get_blob(relay, acc.id, rv.uid, blind_blob_id(&keys2, miss[0])) catch []
+    got_plain := open_blob(&keys2, rv.uid, miss[0], got_enc) catch []
+    store_blob_bytes(dev2, miss[0], got_plain) catch {
+      testing.expect(false, "store_blob_bytes on dev2 failed")
+      return
+    }
+    testing.expect(missing_blobs(dev2, 10).len == 0, "dev2 now has all blobs locally")
+
+    // Verify Device 2 has the note AND didn't echo it back into local sync_log!
+    testing.expect(pending_count(dev2) == 0, "pulled batch does not echo back to sync_log")
+    ws2_list := list_workspaces(dev2) catch []
+    testing.expect(ws2_list.len == 1, "dev2 has 1 workspace")
+    dev2_nodes := query_collection(dev2, CollectionQuery{
+      workspace_id: ws2_list[0].id,
+      scope: .Global,
+      limit: NoLimit,
+    }) catch []
+    testing.expect(dev2_nodes.len == 1 && dev2_nodes[0].title == "Secret Roadmap", "dev2 decrypted Secret Roadmap")
+
+    // 4. Device 2 creates a new note (in device 2's disjoint ID span!) & pushes back to Device 1.
+    note2 := create_node(dev2, CreateNode{
+      workspace_id: ws2_list[0].id,
+      title: "Mobile Thought",
+      body_md: "Written offline on device 2\n",
+      actor: "alice-phone",
+    }) catch { break Node{} }
+    testing.expect(note2.id > 2 * DeviceSpan, "dev2 node uses disjoint device 2 ID range")
+
+    push2 := relay_take_push_batch(dev2, 200) catch { break RelayPushPayload{} }
+    testing.expect(push2.count > 0, "dev2 has pending changes to push")
+    env2 := seal_envelope_b64(&keys2, rv.uid, 2, push2.json) catch ""
+    seq2 := relay_append_delta(relay, acc.id, rv.uid, 2, env2) catch 0
+    testing.expect(seq2 == 2, "dev2 delta appended as seq 2")
+    relay_ack_push(dev2, push2.max_log_seq, push2.last_event) catch {}
+    testing.expect(pending_count(dev2) == 0, "ack cleared dev2 pending queue")
+
+    // Device 1 pulls delta 2 -> now has both notes!
+    page_for_1 := relay_pull_deltas(relay, acc.id, rv.uid, 1, 50) catch { break RelayDeltaPage{} }
+    testing.expect(page_for_1.deltas.len == 1 && page_for_1.deltas[0].device_id == 2, "dev1 pulls dev2 delta")
+    dec2 := open_envelope_b64(&keys1, rv.uid, 2, page_for_1.deltas[0].envelope_b64) catch ""
+    _ = relay_apply_remote_batch(dev1, 2, dec2) catch {
+      testing.expect(false, "dev1 apply dev2 delta failed")
+      return
+    }
+    dev1_nodes := query_collection(dev1, CollectionQuery{
+      workspace_id: ws1.id,
+      scope: .Global,
+      limit: NoLimit,
+    }) catch []
+    testing.expect(dev1_nodes.len == 2, "dev1 now has both Secret Roadmap and Mobile Thought")
+
+    // 5. Encrypted Snapshot Compaction: upload checkpoint through seq 2, prune old deltas, verify head & snapshot!
+    snap_json := relay_export_full_batch(dev1) catch ""
+    snap_env := seal_envelope_b64(&keys1, rv.uid, 1, snap_json) catch ""
+    pruned := relay_put_snapshot(relay, acc.id, rv.uid, 1, 2, snap_env) catch -1
+    testing.expect(pruned == 2, "compaction pruned both old deltas")
+    after_compact := relay_pull_deltas(relay, acc.id, rv.uid, 0, 50) catch { break RelayDeltaPage{} }
+    testing.expect(after_compact.deltas.len == 0, "pruned deltas are gone from relay_deltas")
+    got_snap := relay_get_snapshot(relay, acc.id, rv.uid) catch { break RelaySnapshot{} }
+    testing.expect(got_snap.through_seq == 2, "snapshot records through_seq = 2")
+    head_now := relay_vault_head(relay, acc.id, rv.uid) catch { break RelayHead{} }
+    testing.expect(head_now.head == 2 && head_now.snapshot_seq == 2, "head reflects snapshot_seq")
+
+    // 6. Device list & revocation: revoking device 2 blocks future pushes from device 2.
+    devs := relay_list_devices(relay, acc.id, rv.uid) catch []
+    testing.expect(devs.len == 2, "relay tracks both registered devices")
+    relay_revoke_device(relay, acc.id, rv.uid, 2) catch {
+      testing.expect(false, "relay_revoke_device failed")
+      return
+    }
+    revoked_blocked := false
+    _ = relay_append_delta(relay, acc.id, rv.uid, 2, env2) catch {
+      revoked_blocked = true
+      break 0
+    }
+    testing.expect(revoked_blocked, "revoked device cannot push deltas")
+
+    // 7. Password rotation revokes old session token & issues a working new token.
+    new_tok := relay_change_password(relay, acc.id, "hunter2-strong", "new-stronger-pw") catch ""
+    testing.expect(new_tok.len == 64, "password rotation returns fresh token")
+    old_valid := true
+    _ = relay_session_account(relay, sess.token) catch {
+      old_valid = false
+      break RelayAccount{}
+    }
+    testing.expect(!old_valid, "old session revoked on password change")
+    new_acc := relay_session_account(relay, new_tok) catch { break RelayAccount{} }
+    testing.expect(new_acc.id == acc.id, "new session token works")
+
+    // 8. Stripe billing webhook verification + Pro/Free plan updates.
+    stripe_sec := "whsec_test_secret_123"
+    stripe_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"customer_email\":\"alice@example.com\"}}}"
+    sig_hex := compute_stripe_v1_sig(stripe_sec, "1700000000", stripe_body)
+    hdr := strings.format("t=1700000000,v1={}", sig_hex)
+    testing.expect(verify_stripe_signature(stripe_sec, hdr, stripe_body, 1700000050), "valid stripe signature verifies")
+    testing.expect(!verify_stripe_signature(stripe_sec, hdr, stripe_body, 1700000500), "expired stripe signature fails replay check")
+    testing.expect(!verify_stripe_signature("wrong_secret", hdr, stripe_body, 1700000050), "wrong stripe secret fails")
+    sr := apply_stripe_webhook_event(relay, stripe_body) catch { break StripeWebhookResult{} }
+    testing.expect(sr.updated && sr.plan == "pro", "checkout.session.completed upgrades account to pro")
+
+    // 9. AWS SigV4 (S3 / Cloudflare R2) request signing produces valid AWS4-HMAC-SHA256 headers.
+    s3_cfg := RelayS3Config{
+      endpoint: "https://acct.r2.cloudflarestorage.com",
+      bucket: "trackr-sync",
+      region: "auto",
+      access_key: "AKIAEXAMPLE",
+      secret_key: "SECRETEXAMPLE",
+      prefix: "blobs",
+    }
+    uri := s3_object_uri(&s3_cfg, rv.uid, bid)
+    signed := s3_sign_request(&s3_cfg, "PUT", uri, "CIPHERTEXT", "20261214T000000Z") catch { break S3SignedRequest{} }
+    testing.expect(strings.starts_with(signed.authorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261214/auto/s3/aws4_request"), "SigV4 authorization header formatted correctly")
+    testing.expect(strings.contains(signed.url, "/trackr-sync/blobs/"), "S3/R2 URL includes bucket & prefix")
+
+    // 10. Quota enforcement rejects oversized delta when storage limit is exceeded.
+    relay_set_account_plan(relay, "alice@example.com", "tiny", 10) catch {}
+    quota_rejected := false
+    _ = relay_append_delta(relay, acc.id, rv.uid, 1, env2) catch {
+      quota_rejected = true
+      break 0
+    }
+    testing.expect(quota_rejected, "relay enforces storage_limit_bytes quota")
   }
-
-  // Verify ZERO KNOWLEDGE: Relay DB & blob file contain NO plaintext!
-  pulled_raw := relay_pull_deltas(arena, relay, acc.id, rv.uid, 0, 50) catch { break RelayDeltaPage{} }
-  testing.expect(pulled_raw.deltas.len == 1, "relay has 1 delta")
-  testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Secret Roadmap"), "relay delta hides title")
-  testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Zero knowledge"), "relay delta hides body")
-  raw_disk_blob := relay_get_blob(arena, relay, acc.id, rv.uid, bid) catch []
-  testing.expect(!strings.contains(#cast(str, raw_disk_blob), "RAW_SECRET_PNG_BYTES"), "relay blob hides binary plaintext")
-
-  // 3. Device 2 joins the same Relay vault with the passphrase, pulls & decrypts everything!
-  dev2 := open_sqlite(arena, dev2_db) catch {
-    testing.expect(false, "open dev2 failed")
-    return
-  }
-  defer close_engine(dev2)
-  join2 := relay_register_device(arena, relay, acc.id, rv.uid, "MacBook Air") catch {
-    testing.expect(false, "relay_register_device failed")
-    return
-  }
-  testing.expect(join2.device_id == 2, "second device gets unique device_id 2")
-  keys2 := derive_vault_keys_with_iters(arena, "my-secret-passphrase", join2.salt_hex, 1000) catch {
-    testing.expect(false, "derive keys2 failed")
-    return
-  }
-  testing.expect(verify_key_check(&keys2, join2.key_check_hex), "dev2 passphrase passes key check")
-  configure_relay_sync(arena, dev2, RelaySyncConfig{
-    enabled: 1,
-    relay_url: "http://127.0.0.1:7332",
-    token: sess.token,
-    vault_uid: rv.uid,
-    device_id: join2.device_id,
-    salt_hex: join2.salt_hex,
-    key_check_hex: join2.key_check_hex,
-    master_key_hex: master_key_hex(arena, &keys2),
-    pulled_seq: 0,
-  }) catch {
-    testing.expect(false, "configure dev2 failed")
-    return
-  }
-
-  // Pull & apply delta 1 on Device 2.
-  dec1 := open_envelope_b64(arena, &keys2, rv.uid, pulled_raw.deltas[0].device_id, pulled_raw.deltas[0].envelope_b64) catch ""
-  _ = relay_apply_remote_batch(arena, dev2, pulled_raw.deltas[0].device_id, dec1) catch {
-    testing.expect(false, "relay_apply_remote_batch on dev2 failed")
-    return
-  }
-  update_relay_sync_progress(arena, dev2, pulled_raw.head, 1001, "") catch {}
-
-  // Download & decrypt missing blob on Device 2.
-  miss := missing_blobs(arena, dev2, 10)
-  testing.expect(miss.len == 1 && miss[0] == blob1.hash, "dev2 detects 1 missing blob")
-  got_enc := relay_get_blob(arena, relay, acc.id, rv.uid, blind_blob_id(arena, &keys2, miss[0])) catch []
-  got_plain := open_blob(arena, &keys2, rv.uid, miss[0], got_enc) catch []
-  store_blob_bytes(arena, dev2, miss[0], got_plain) catch {
-    testing.expect(false, "store_blob_bytes on dev2 failed")
-    return
-  }
-  testing.expect(missing_blobs(arena, dev2, 10).len == 0, "dev2 now has all blobs locally")
-
-  // Verify Device 2 has the note AND didn't echo it back into local sync_log!
-  testing.expect(pending_count(arena, dev2) == 0, "pulled batch does not echo back to sync_log")
-  ws2_list := list_workspaces(arena, dev2) catch []
-  testing.expect(ws2_list.len == 1, "dev2 has 1 workspace")
-  dev2_nodes := query_collection(arena, dev2, CollectionQuery{
-    workspace_id: ws2_list[0].id,
-    scope: .Global,
-    limit: NoLimit,
-  }) catch []
-  testing.expect(dev2_nodes.len == 1 && dev2_nodes[0].title == "Secret Roadmap", "dev2 decrypted Secret Roadmap")
-
-  // 4. Device 2 creates a new note (in device 2's disjoint ID span!) & pushes back to Device 1.
-  note2 := create_node(arena, dev2, CreateNode{
-    workspace_id: ws2_list[0].id,
-    title: "Mobile Thought",
-    body_md: "Written offline on device 2\n",
-    actor: "alice-phone",
-  }) catch { break Node{} }
-  testing.expect(note2.id > 2 * DeviceSpan, "dev2 node uses disjoint device 2 ID range")
-
-  push2 := relay_take_push_batch(arena, dev2, 200) catch { break RelayPushPayload{} }
-  testing.expect(push2.count > 0, "dev2 has pending changes to push")
-  env2 := seal_envelope_b64(arena, &keys2, rv.uid, 2, push2.json) catch ""
-  seq2 := relay_append_delta(arena, relay, acc.id, rv.uid, 2, env2) catch 0
-  testing.expect(seq2 == 2, "dev2 delta appended as seq 2")
-  relay_ack_push(arena, dev2, push2.max_log_seq, push2.last_event) catch {}
-  testing.expect(pending_count(arena, dev2) == 0, "ack cleared dev2 pending queue")
-
-  // Device 1 pulls delta 2 -> now has both notes!
-  page_for_1 := relay_pull_deltas(arena, relay, acc.id, rv.uid, 1, 50) catch { break RelayDeltaPage{} }
-  testing.expect(page_for_1.deltas.len == 1 && page_for_1.deltas[0].device_id == 2, "dev1 pulls dev2 delta")
-  dec2 := open_envelope_b64(arena, &keys1, rv.uid, 2, page_for_1.deltas[0].envelope_b64) catch ""
-  _ = relay_apply_remote_batch(arena, dev1, 2, dec2) catch {
-    testing.expect(false, "dev1 apply dev2 delta failed")
-    return
-  }
-  dev1_nodes := query_collection(arena, dev1, CollectionQuery{
-    workspace_id: ws1.id,
-    scope: .Global,
-    limit: NoLimit,
-  }) catch []
-  testing.expect(dev1_nodes.len == 2, "dev1 now has both Secret Roadmap and Mobile Thought")
-
-  // 5. Encrypted Snapshot Compaction: upload checkpoint through seq 2, prune old deltas, verify head & snapshot!
-  snap_json := relay_export_full_batch(arena, dev1) catch ""
-  snap_env := seal_envelope_b64(arena, &keys1, rv.uid, 1, snap_json) catch ""
-  pruned := relay_put_snapshot(arena, relay, acc.id, rv.uid, 1, 2, snap_env) catch -1
-  testing.expect(pruned == 2, "compaction pruned both old deltas")
-  after_compact := relay_pull_deltas(arena, relay, acc.id, rv.uid, 0, 50) catch { break RelayDeltaPage{} }
-  testing.expect(after_compact.deltas.len == 0, "pruned deltas are gone from relay_deltas")
-  got_snap := relay_get_snapshot(arena, relay, acc.id, rv.uid) catch { break RelaySnapshot{} }
-  testing.expect(got_snap.through_seq == 2, "snapshot records through_seq = 2")
-  head_now := relay_vault_head(arena, relay, acc.id, rv.uid) catch { break RelayHead{} }
-  testing.expect(head_now.head == 2 && head_now.snapshot_seq == 2, "head reflects snapshot_seq")
-
-  // 6. Device list & revocation: revoking device 2 blocks future pushes from device 2.
-  devs := relay_list_devices(arena, relay, acc.id, rv.uid) catch []
-  testing.expect(devs.len == 2, "relay tracks both registered devices")
-  relay_revoke_device(arena, relay, acc.id, rv.uid, 2) catch {
-    testing.expect(false, "relay_revoke_device failed")
-    return
-  }
-  revoked_blocked := false
-  _ = relay_append_delta(arena, relay, acc.id, rv.uid, 2, env2) catch {
-    revoked_blocked = true
-    break 0
-  }
-  testing.expect(revoked_blocked, "revoked device cannot push deltas")
-
-  // 7. Password rotation revokes old session token & issues a working new token.
-  new_tok := relay_change_password(arena, relay, acc.id, "hunter2-strong", "new-stronger-pw") catch ""
-  testing.expect(new_tok.len == 64, "password rotation returns fresh token")
-  old_valid := true
-  _ = relay_session_account(arena, relay, sess.token) catch {
-    old_valid = false
-    break RelayAccount{}
-  }
-  testing.expect(!old_valid, "old session revoked on password change")
-  new_acc := relay_session_account(arena, relay, new_tok) catch { break RelayAccount{} }
-  testing.expect(new_acc.id == acc.id, "new session token works")
-
-  // 8. Stripe billing webhook verification + Pro/Free plan updates.
-  stripe_sec := "whsec_test_secret_123"
-  stripe_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"customer_email\":\"alice@example.com\"}}}"
-  sig_hex := compute_stripe_v1_sig(arena, stripe_sec, "1700000000", stripe_body)
-  hdr := strings.format(arena, "t=1700000000,v1={}", sig_hex)
-  testing.expect(verify_stripe_signature(arena, stripe_sec, hdr, stripe_body, 1700000050), "valid stripe signature verifies")
-  testing.expect(!verify_stripe_signature(arena, stripe_sec, hdr, stripe_body, 1700000500), "expired stripe signature fails replay check")
-  testing.expect(!verify_stripe_signature(arena, "wrong_secret", hdr, stripe_body, 1700000050), "wrong stripe secret fails")
-  sr := apply_stripe_webhook_event(arena, relay, stripe_body) catch { break StripeWebhookResult{} }
-  testing.expect(sr.updated && sr.plan == "pro", "checkout.session.completed upgrades account to pro")
-
-  // 9. AWS SigV4 (S3 / Cloudflare R2) request signing produces valid AWS4-HMAC-SHA256 headers.
-  s3_cfg := RelayS3Config{
-    endpoint: "https://acct.r2.cloudflarestorage.com",
-    bucket: "trackr-sync",
-    region: "auto",
-    access_key: "AKIAEXAMPLE",
-    secret_key: "SECRETEXAMPLE",
-    prefix: "blobs",
-  }
-  uri := s3_object_uri(arena, &s3_cfg, rv.uid, bid)
-  signed := s3_sign_request(arena, &s3_cfg, "PUT", uri, "CIPHERTEXT", "20261214T000000Z") catch { break S3SignedRequest{} }
-  testing.expect(strings.starts_with(signed.authorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261214/auto/s3/aws4_request"), "SigV4 authorization header formatted correctly")
-  testing.expect(strings.contains(signed.url, "/trackr-sync/blobs/"), "S3/R2 URL includes bucket & prefix")
-
-  // 10. Quota enforcement rejects oversized delta when storage limit is exceeded.
-  relay_set_account_plan(arena, relay, "alice@example.com", "tiny", 10) catch {}
-  quota_rejected := false
-  _ = relay_append_delta(arena, relay, acc.id, rv.uid, 1, env2) catch {
-    quota_rejected = true
-    break 0
-  }
-  testing.expect(quota_rejected, "relay enforces storage_limit_bytes quota")
 }

@@ -8,7 +8,6 @@ use "core/crypto/password"
 use "core/crypto/sha256"
 use "core/io"
 use "heap/encoding/hex"
-use "heap/mem"
 use "heap/strings"
 use "std/crypto/random"
 use "std/fs"
@@ -100,38 +99,37 @@ struct RelayIntRow {
   v: i64,
 }
 
-fn relay_hash_password(arena: *mem.Arena, pw: str) str!io.IoErr {
+fn relay_hash_password(pw: str) str!io.IoErr in region {
   salt: [16]u8
   random.fill(salt[..]) catch { fail .Unsupported }
   params := password.Argon2Recommended
-  work_arena := mem.arena_alloc(0)
-  defer mem.arena_release(work_arena)
-  work := mem.push_array<u64>(work_arena, password.argon2id_workspace_words(params))
   digest: [32]u8
-  password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
-  out := mem.push_array<u8>(arena, 256)
+  region {
+    work := #alloc([]u64, password.argon2id_workspace_words(params))
+    password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
+  }
+  out := #alloc([]u8, 256)
   return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
-fn relay_verify_password(arena: *mem.Arena, encoded: str, pw: str) bool {
-  _ = arena
+fn relay_verify_password(encoded: str, pw: str) bool {
   words := password.argon2id_verify_words(encoded) catch { return false }
-  work_arena := mem.arena_alloc(0)
-  defer mem.arena_release(work_arena)
-  work := mem.push_array<u64>(work_arena, words)
-  return password.argon2id_verify(encoded, pw, work) catch false
+  region {
+    work := #alloc([]u64, words)
+    return password.argon2id_verify(encoded, pw, work) catch false
+  }
 }
 
-fn relay_token_hash(arena: *mem.Arena, token: str) str {
+fn relay_token_hash(token: str) str in region {
   digest: [32]u8
   _ = sha256.sum(digest[..], token)
-  return hex.encode_str(arena, digest[..])
+  return hex.encode_str(digest[..])
 }
 
-fn relay_random_token(arena: *mem.Arena) str!io.IoErr {
+fn relay_random_token() str!io.IoErr in region {
   raw: [32]u8
   random.fill(raw[..]) catch { fail .Unsupported }
-  return hex.encode_str(arena, raw[..])
+  return hex.encode_str(raw[..])
 }
 
 pub fn relay_valid_id(s: str) bool {
@@ -156,64 +154,56 @@ pub fn relay_valid_email(raw: str) bool {
   return has_at
 }
 
-pub fn open_relay_store(arena: *mem.Arena, path: str) *RelayStore!io.IoErr {
-  db := try sqlitedb.open(arena, path)
-  _ = try orm.exec_sql(arena, &db, "PRAGMA journal_mode = WAL")
-  _ = try orm.exec_sql(arena, &db, "PRAGMA synchronous = NORMAL")
-  _ = try orm.exec_sql(arena, &db, "PRAGMA foreign_keys = ON")
-  _ = try orm.exec_sql(arena, &db, "PRAGMA busy_timeout = 5000")
-  _ = try orm.exec_sql(arena, &db, "PRAGMA cache_size = -2000")
-  _ = try orm.exec_sql(arena, &db, "PRAGMA temp_store = MEMORY")
-  _ = orm.exec_sql(arena, &db, "PRAGMA mmap_size = 0") catch 0
+pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
+  db := try sqlitedb.open(path)
+  _ = try orm.exec_sql(&db, "PRAGMA journal_mode = WAL")
+  _ = try orm.exec_sql(&db, "PRAGMA synchronous = NORMAL")
+  _ = try orm.exec_sql(&db, "PRAGMA foreign_keys = ON")
+  _ = try orm.exec_sql(&db, "PRAGMA busy_timeout = 5000")
+  _ = try orm.exec_sql(&db, "PRAGMA cache_size = -2000")
+  _ = try orm.exec_sql(&db, "PRAGMA temp_store = MEMORY")
+  _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch 0
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'free', storage_limit_bytes INTEGER NOT NULL DEFAULT 524288000, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
   )
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES relay_accounts(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
   )
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_vaults (uid TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES relay_accounts(id) ON DELETE CASCADE, name_enc TEXT NOT NULL DEFAULT '', salt_hex TEXT NOT NULL, key_check_hex TEXT NOT NULL, next_device_id INTEGER NOT NULL DEFAULT 2, bytes_used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(arena, &db, "ALTER TABLE relay_vaults ADD COLUMN name_enc TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(&db, "ALTER TABLE relay_vaults ADD COLUMN name_enc TEXT NOT NULL DEFAULT ''") catch 0
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_devices (vault_uid TEXT NOT NULL REFERENCES relay_vaults(uid) ON DELETE CASCADE, device_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (vault_uid, device_id))",
   )
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_snapshots (vault_uid TEXT PRIMARY KEY REFERENCES relay_vaults(uid) ON DELETE CASCADE, through_seq INTEGER NOT NULL, device_id INTEGER NOT NULL, envelope_b64 TEXT NOT NULL, size_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL)",
   )
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_deltas (seq INTEGER PRIMARY KEY AUTOINCREMENT, vault_uid TEXT NOT NULL REFERENCES relay_vaults(uid) ON DELETE CASCADE, device_id INTEGER NOT NULL, envelope_b64 TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL)",
   )
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE INDEX IF NOT EXISTS idx_relay_deltas_vault_seq ON relay_deltas (vault_uid, seq)",
   )
-  _ = orm.exec_sql(arena, &db, "CREATE INDEX IF NOT EXISTS idx_relay_vaults_owner ON relay_vaults (owner_id)") catch 0
-  _ = orm.exec_sql(arena, &db, "CREATE INDEX IF NOT EXISTS idx_relay_sessions_account ON relay_sessions (account_id)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_vaults_owner ON relay_vaults (owner_id)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_sessions_account ON relay_sessions (account_id)") catch 0
   _ = try orm.exec_sql(
-    arena,
     &db,
     "CREATE TABLE IF NOT EXISTS relay_blobs (vault_uid TEXT NOT NULL REFERENCES relay_vaults(uid) ON DELETE CASCADE, blob_id TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (vault_uid, blob_id))",
   )
 
-  bdir: str = strings.format(arena, "{}.blobs", path)
+  bdir: str = strings.format("{}.blobs", path)
   if path == ":memory:" {
     bdir = "/tmp/trackr_relay_mem_blobs"
   }
-  st := mem.push<RelayStore>(arena)
+  st := #alloc(RelayStore)
   st.* = RelayStore{ db: db, blobs_dir: bdir }
   return st
 }
@@ -223,23 +213,21 @@ pub fn close_relay_store(st: *RelayStore) {
 }
 
 pub fn relay_create_account(
-  arena: *mem.Arena,
   st: *RelayStore,
   raw_email: str,
   pw: str,
   plan: str,
   limit_bytes: i64,
-) RelayAccount!io.IoErr {
-  email := strings.ascii_lower(arena, strings.trim(raw_email))
+) RelayAccount!io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(raw_email))
   if !relay_valid_email(email) || pw.len < 6 { fail .InvalidInput }
   use_plan := strings.trim(plan)
   if use_plan.len == 0 { use_plan = "free" }
   use_limit := limit_bytes
   if use_limit <= 0 { use_limit = DefaultRelayQuotaBytes }
-  pw_hash := try relay_hash_password(arena, pw)
-  now := now_iso(arena)
+  pw_hash := try relay_hash_password(pw)
+  now := now_iso()
   _ = orm.exec_sql(
-    arena,
     &st.db,
     "INSERT INTO relay_accounts (email, pw_hash, plan, storage_limit_bytes, disabled, created_at) VALUES ({}, {}, {}, {}, 0, {})",
     email,
@@ -249,7 +237,6 @@ pub fn relay_create_account(
     now,
   ) catch { fail .AlreadyExists }
   rows := try orm.query_sql<RelayAccount>(
-    arena,
     &st.db,
     "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts WHERE email = {} LIMIT 1",
     email,
@@ -259,73 +246,65 @@ pub fn relay_create_account(
 }
 
 pub fn relay_authenticate(
-  arena: *mem.Arena,
   st: *RelayStore,
   raw_email: str,
   pw: str,
-) RelaySessionResult!io.IoErr {
-  email := strings.ascii_lower(arena, strings.trim(raw_email))
+) RelaySessionResult!io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(raw_email))
   hrows := orm.query_sql<RelayHashRow>(
-    arena,
     &st.db,
     "SELECT pw_hash FROM relay_accounts WHERE email = {} AND disabled = 0 LIMIT 1",
     email,
   ) catch []
-  if hrows.len == 0 || !relay_verify_password(arena, hrows[0].pw_hash, pw) {
+  if hrows.len == 0 || !relay_verify_password(hrows[0].pw_hash, pw) {
     fail .PermissionDenied
   }
   arows := try orm.query_sql<RelayAccount>(
-    arena,
     &st.db,
     "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts WHERE email = {} LIMIT 1",
     email,
   )
   if arows.len == 0 { fail .PermissionDenied }
-  tok := try relay_random_token(arena)
+  tok := try relay_random_token()
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "INSERT INTO relay_sessions (token_hash, account_id, created_at) VALUES ({}, {}, {})",
-    relay_token_hash(arena, tok),
+    relay_token_hash(tok),
     arows[0].id,
-    now_iso(arena),
+    now_iso(),
   )
   return RelaySessionResult{ token: tok, account: arows[0] }
 }
 
-pub fn relay_session_account(arena: *mem.Arena, st: *RelayStore, token: str) RelayAccount!io.IoErr {
+pub fn relay_session_account(st: *RelayStore, token: str) RelayAccount!io.IoErr in region {
   t := strings.trim(token)
   if t.len == 0 { fail .PermissionDenied }
   rows := orm.query_sql<RelayAccount>(
-    arena,
     &st.db,
     "SELECT a.id, a.email, a.plan, a.storage_limit_bytes, a.disabled, a.created_at FROM relay_sessions s JOIN relay_accounts a ON a.id = s.account_id WHERE s.token_hash = {} AND a.disabled = 0 LIMIT 1",
-    relay_token_hash(arena, t),
+    relay_token_hash(t),
   ) catch []
   if rows.len == 0 { fail .PermissionDenied }
   return rows[0]
 }
 
-pub fn relay_list_accounts(arena: *mem.Arena, st: *RelayStore) []RelayAccount!io.IoErr {
+pub fn relay_list_accounts(st: *RelayStore) []RelayAccount!io.IoErr in region {
   return try orm.query_sql<RelayAccount>(
-    arena,
     &st.db,
     "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts ORDER BY id ASC",
   )
 }
 
 pub fn relay_set_account_plan(
-  arena: *mem.Arena,
   st: *RelayStore,
   raw_email: str,
   plan: str,
   limit_bytes: i64,
-) !io.IoErr {
-  email := strings.ascii_lower(arena, strings.trim(raw_email))
+) !io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(raw_email))
   use_plan := strings.trim(plan)
   if use_plan.len == 0 || limit_bytes <= 0 { fail .InvalidInput }
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "UPDATE relay_accounts SET plan = {}, storage_limit_bytes = {} WHERE email = {}",
     use_plan,
@@ -334,9 +313,8 @@ pub fn relay_set_account_plan(
   )
 }
 
-pub fn relay_account_bytes_used(arena: *mem.Arena, st: *RelayStore, account_id: i64) i64 {
+pub fn relay_account_bytes_used(st: *RelayStore, account_id: i64) i64 in region {
   rows := orm.query_sql<RelayIntRow>(
-    arena,
     &st.db,
     "SELECT COALESCE(SUM(bytes_used), 0) AS v FROM relay_vaults WHERE owner_id = {}",
     account_id,
@@ -346,43 +324,39 @@ pub fn relay_account_bytes_used(arena: *mem.Arena, st: *RelayStore, account_id: 
 }
 
 pub fn relay_change_password(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   current_pw: str,
   new_pw: str,
-) str!io.IoErr {
+) str!io.IoErr in region {
   if new_pw.len < 6 { fail .InvalidInput }
   hrows := orm.query_sql<RelayHashRow>(
-    arena,
     &st.db,
     "SELECT pw_hash FROM relay_accounts WHERE id = {} AND disabled = 0 LIMIT 1",
     account_id,
   ) catch []
-  if hrows.len == 0 || !relay_verify_password(arena, hrows[0].pw_hash, current_pw) {
+  if hrows.len == 0 || !relay_verify_password(hrows[0].pw_hash, current_pw) {
     fail .PermissionDenied
   }
-  next_hash := try relay_hash_password(arena, new_pw)
-  tok := try relay_random_token(arena)
-  now := now_iso(arena)
-  tx := try orm.begin(arena, &st.db)
-  defer orm.rollback_if_open(arena, &tx)
-  _ = try orm.exec_sql(arena, &st.db, "UPDATE relay_accounts SET pw_hash = {} WHERE id = {}", next_hash, account_id)
-  _ = try orm.exec_sql(arena, &st.db, "DELETE FROM relay_sessions WHERE account_id = {}", account_id)
+  next_hash := try relay_hash_password(new_pw)
+  tok := try relay_random_token()
+  now := now_iso()
+  tx := try orm.begin(&st.db)
+  defer orm.rollback_if_open(&tx)
+  _ = try orm.exec_sql(&st.db, "UPDATE relay_accounts SET pw_hash = {} WHERE id = {}", next_hash, account_id)
+  _ = try orm.exec_sql(&st.db, "DELETE FROM relay_sessions WHERE account_id = {}", account_id)
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "INSERT INTO relay_sessions (token_hash, account_id, created_at) VALUES ({}, {}, {})",
-    relay_token_hash(arena, tok),
+    relay_token_hash(tok),
     account_id,
     now,
   )
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
   return tok
 }
 
 pub fn relay_create_vault(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   raw_uid: str,
@@ -390,17 +364,16 @@ pub fn relay_create_vault(
   key_check_hex: str,
   name_enc: str,
   device_name: str,
-) RelayVault!io.IoErr {
+) RelayVault!io.IoErr in region {
   uid := strings.trim(raw_uid)
-  if uid.len == 0 { uid = try generate_vault_uid(arena) }
+  if uid.len == 0 { uid = try generate_vault_uid() }
   if !relay_valid_id(uid) || strings.trim(salt_hex).len < 16 || strings.trim(key_check_hex).len < 16 {
     fail .InvalidInput
   }
-  now := now_iso(arena)
+  now := now_iso()
   dname := strings.trim(device_name)
   if dname.len == 0 { dname = "Device 1" }
   _ = orm.exec_sql(
-    arena,
     &st.db,
     "INSERT INTO relay_vaults (uid, owner_id, name_enc, salt_hex, key_check_hex, next_device_id, bytes_used, created_at) VALUES ({}, {}, {}, {}, {}, 2, 0, {})",
     uid,
@@ -411,7 +384,6 @@ pub fn relay_create_vault(
     now,
   ) catch { fail .AlreadyExists }
   _ = orm.exec_sql(
-    arena,
     &st.db,
     "INSERT OR IGNORE INTO relay_devices (vault_uid, device_id, name, revoked, created_at, last_seen) VALUES ({}, 1, {}, 0, {}, {})",
     uid,
@@ -420,7 +392,6 @@ pub fn relay_create_vault(
     now,
   ) catch 0
   rows := try orm.query_sql<RelayVault>(
-    arena,
     &st.db,
     "SELECT uid, owner_id, name_enc, salt_hex, key_check_hex, next_device_id, bytes_used, created_at FROM relay_vaults WHERE uid = {} LIMIT 1",
     uid,
@@ -429,19 +400,17 @@ pub fn relay_create_vault(
   return rows[0]
 }
 
-pub fn relay_list_vaults(arena: *mem.Arena, st: *RelayStore, account_id: i64) []RelayVault!io.IoErr {
+pub fn relay_list_vaults(st: *RelayStore, account_id: i64) []RelayVault!io.IoErr in region {
   return try orm.query_sql<RelayVault>(
-    arena,
     &st.db,
     "SELECT uid, owner_id, name_enc, salt_hex, key_check_hex, next_device_id, bytes_used, created_at FROM relay_vaults WHERE owner_id = {} ORDER BY created_at DESC",
     account_id,
   )
 }
 
-fn relay_get_owned_vault(arena: *mem.Arena, st: *RelayStore, account_id: i64, uid: str) RelayVault!io.IoErr {
+fn relay_get_owned_vault(st: *RelayStore, account_id: i64, uid: str) RelayVault!io.IoErr in region {
   if !relay_valid_id(uid) { fail .InvalidInput }
   rows := orm.query_sql<RelayVault>(
-    arena,
     &st.db,
     "SELECT uid, owner_id, name_enc, salt_hex, key_check_hex, next_device_id, bytes_used, created_at FROM relay_vaults WHERE uid = {} AND owner_id = {} LIMIT 1",
     uid,
@@ -452,29 +421,26 @@ fn relay_get_owned_vault(arena: *mem.Arena, st: *RelayStore, account_id: i64, ui
 }
 
 pub fn relay_register_device(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   device_name: str,
-) RelayDeviceJoin!io.IoErr {
-  tx := try orm.begin(arena, &st.db)
-  defer orm.rollback_if_open(arena, &tx)
-  v := try relay_get_owned_vault(arena, st, account_id, uid)
+) RelayDeviceJoin!io.IoErr in region {
+  tx := try orm.begin(&st.db)
+  defer orm.rollback_if_open(&tx)
+  v := try relay_get_owned_vault(st, account_id, uid)
   assigned := v.next_device_id
   if assigned < 2 { assigned = 2 }
   dname := strings.trim(device_name)
-  if dname.len == 0 { dname = strings.format(arena, "Device {}", assigned) }
-  now := now_iso(arena)
+  if dname.len == 0 { dname = strings.format("Device {}", assigned) }
+  now := now_iso()
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "UPDATE relay_vaults SET next_device_id = {} WHERE uid = {}",
     assigned + 1,
     uid,
   )
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "INSERT OR REPLACE INTO relay_devices (vault_uid, device_id, name, revoked, created_at, last_seen) VALUES ({}, {}, {}, 0, {}, {})",
     uid,
@@ -483,7 +449,7 @@ pub fn relay_register_device(
     now,
     now,
   )
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
   return RelayDeviceJoin{
     vault_uid: v.uid,
     device_id: assigned,
@@ -494,14 +460,12 @@ pub fn relay_register_device(
 }
 
 pub fn relay_list_devices(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
-) []RelayDevice!io.IoErr {
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
+) []RelayDevice!io.IoErr in region {
+  _ = try relay_get_owned_vault(st, account_id, uid)
   return try orm.query_sql<RelayDevice>(
-    arena,
     &st.db,
     "SELECT vault_uid, device_id, name, revoked, created_at, last_seen FROM relay_devices WHERE vault_uid = {} ORDER BY device_id ASC",
     uid,
@@ -509,16 +473,14 @@ pub fn relay_list_devices(
 }
 
 pub fn relay_revoke_device(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   device_id: i64,
-) !io.IoErr {
+) !io.IoErr in region {
   if device_id <= 0 { fail .InvalidInput }
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
+  _ = try relay_get_owned_vault(st, account_id, uid)
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "UPDATE relay_devices SET revoked = 1 WHERE vault_uid = {} AND device_id = {}",
     uid,
@@ -526,10 +488,9 @@ pub fn relay_revoke_device(
   )
 }
 
-fn relay_check_device_active(arena: *mem.Arena, st: *RelayStore, uid: str, device_id: i64) !io.IoErr {
+fn relay_check_device_active(st: *RelayStore, uid: str, device_id: i64) !io.IoErr in region {
   if device_id <= 0 { return }
   rows := orm.query_sql<RelayIntRow>(
-    arena,
     &st.db,
     "SELECT revoked AS v FROM relay_devices WHERE vault_uid = {} AND device_id = {} LIMIT 1",
     uid,
@@ -538,36 +499,34 @@ fn relay_check_device_active(arena: *mem.Arena, st: *RelayStore, uid: str, devic
   if rows.len > 0 && rows[0].v != 0 { fail .PermissionDenied }
   if rows.len > 0 {
     _ = orm.exec_sql(
-      arena,
       &st.db,
       "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
-      now_iso(arena),
+      now_iso(),
       uid,
       device_id,
     ) catch 0
   }
 }
 
-fn relay_recalc_vault_bytes(arena: *mem.Arena, st: *RelayStore, uid: str) {
-  d_rows := orm.query_sql<RelayIntRow>(arena, &st.db, "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_deltas WHERE vault_uid = {}", uid) catch []
-  s_rows := orm.query_sql<RelayIntRow>(arena, &st.db, "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_snapshots WHERE vault_uid = {}", uid) catch []
-  b_rows := orm.query_sql<RelayIntRow>(arena, &st.db, "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_blobs WHERE vault_uid = {}", uid) catch []
+fn relay_recalc_vault_bytes(st: *RelayStore, uid: str) in region {
+  d_rows := orm.query_sql<RelayIntRow>(&st.db, "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_deltas WHERE vault_uid = {}", uid) catch []
+  s_rows := orm.query_sql<RelayIntRow>(&st.db, "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_snapshots WHERE vault_uid = {}", uid) catch []
+  b_rows := orm.query_sql<RelayIntRow>(&st.db, "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_blobs WHERE vault_uid = {}", uid) catch []
   total: i64 = 0
   if d_rows.len > 0 { total += d_rows[0].v }
   if s_rows.len > 0 { total += s_rows[0].v }
   if b_rows.len > 0 { total += b_rows[0].v }
-  _ = orm.exec_sql(arena, &st.db, "UPDATE relay_vaults SET bytes_used = {} WHERE uid = {}", total, uid) catch 0
+  _ = orm.exec_sql(&st.db, "UPDATE relay_vaults SET bytes_used = {} WHERE uid = {}", total, uid) catch 0
 }
 
 pub fn relay_vault_head(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
-) RelayHead!io.IoErr {
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
-  h_rows := orm.query_sql<RelayIntRow>(arena, &st.db, "SELECT COALESCE(MAX(seq), 0) AS v FROM relay_deltas WHERE vault_uid = {}", uid) catch []
-  s_rows := orm.query_sql<RelayIntRow>(arena, &st.db, "SELECT COALESCE(through_seq, 0) AS v FROM relay_snapshots WHERE vault_uid = {} LIMIT 1", uid) catch []
+) RelayHead!io.IoErr in region {
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  h_rows := orm.query_sql<RelayIntRow>(&st.db, "SELECT COALESCE(MAX(seq), 0) AS v FROM relay_deltas WHERE vault_uid = {}", uid) catch []
+  s_rows := orm.query_sql<RelayIntRow>(&st.db, "SELECT COALESCE(through_seq, 0) AS v FROM relay_snapshots WHERE vault_uid = {} LIMIT 1", uid) catch []
   head: i64 = 0
   snap: i64 = 0
   if h_rows.len > 0 { head = h_rows[0].v }
@@ -577,25 +536,23 @@ pub fn relay_vault_head(
 }
 
 pub fn relay_put_snapshot(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   device_id: i64,
   through_seq: i64,
   envelope_b64: str,
-) i64!io.IoErr {
+) i64!io.IoErr in region {
   env := strings.trim(envelope_b64)
   if device_id <= 0 || through_seq < 0 || env.len == 0 { fail .InvalidInput }
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
-  try relay_check_device_active(arena, st, uid, device_id)
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  try relay_check_device_active(st, uid, device_id)
   sz := #cast(i64, env.len)
-  try check_account_quota(arena, st, account_id, sz)
-  now := now_iso(arena)
-  tx := try orm.begin(arena, &st.db)
-  defer orm.rollback_if_open(arena, &tx)
+  try check_account_quota(st, account_id, sz)
+  now := now_iso()
+  tx := try orm.begin(&st.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "INSERT OR REPLACE INTO relay_snapshots (vault_uid, through_seq, device_id, envelope_b64, size_bytes, updated_at) VALUES ({}, {}, {}, {}, {}, {})",
     uid,
@@ -606,7 +563,6 @@ pub fn relay_put_snapshot(
     now,
   )
   c_rows := orm.query_sql<RelayIntRow>(
-    arena,
     &st.db,
     "SELECT COUNT(*) AS v FROM relay_deltas WHERE vault_uid = {} AND seq <= {}",
     uid,
@@ -615,26 +571,23 @@ pub fn relay_put_snapshot(
   pruned: i64 = 0
   if c_rows.len > 0 { pruned = c_rows[0].v }
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "DELETE FROM relay_deltas WHERE vault_uid = {} AND seq <= {}",
     uid,
     through_seq,
   )
-  try orm.commit(arena, &tx)
-  relay_recalc_vault_bytes(arena, st, uid)
+  try orm.commit(&tx)
+  relay_recalc_vault_bytes(st, uid)
   return pruned
 }
 
 pub fn relay_get_snapshot(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
-) RelaySnapshot!io.IoErr {
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
+) RelaySnapshot!io.IoErr in region {
+  _ = try relay_get_owned_vault(st, account_id, uid)
   rows := orm.query_sql<RelaySnapshot>(
-    arena,
     &st.db,
     "SELECT vault_uid, through_seq, device_id, envelope_b64, size_bytes, updated_at FROM relay_snapshots WHERE vault_uid = {} LIMIT 1",
     uid,
@@ -643,73 +596,67 @@ pub fn relay_get_snapshot(
   return rows[0]
 }
 
-fn check_account_quota(arena: *mem.Arena, st: *RelayStore, account_id: i64, add_bytes: i64) !io.IoErr {
+fn check_account_quota(st: *RelayStore, account_id: i64, add_bytes: i64) !io.IoErr in region {
   arows := orm.query_sql<RelayAccount>(
-    arena,
     &st.db,
     "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts WHERE id = {} LIMIT 1",
     account_id,
   ) catch []
   if arows.len == 0 || arows[0].disabled != 0 { fail .PermissionDenied }
-  used := relay_account_bytes_used(arena, st, account_id)
+  used := relay_account_bytes_used(st, account_id)
   if used + add_bytes > arows[0].storage_limit_bytes {
     fail .PermissionDenied
   }
 }
 
 pub fn relay_append_delta(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   device_id: i64,
   envelope_b64: str,
-) i64!io.IoErr {
+) i64!io.IoErr in region {
   env := strings.trim(envelope_b64)
   if device_id <= 0 || env.len == 0 { fail .InvalidInput }
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
-  try relay_check_device_active(arena, st, uid, device_id)
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  try relay_check_device_active(st, uid, device_id)
   sz := #cast(i64, env.len)
-  try check_account_quota(arena, st, account_id, sz)
-  tx := try orm.begin(arena, &st.db)
-  defer orm.rollback_if_open(arena, &tx)
+  try check_account_quota(st, account_id, sz)
+  tx := try orm.begin(&st.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "INSERT INTO relay_deltas (vault_uid, device_id, envelope_b64, size_bytes, created_at) VALUES ({}, {}, {}, {}, {})",
     uid,
     device_id,
     env,
     sz,
-    now_iso(arena),
+    now_iso(),
   )
-  seq_rows := try orm.query_sql<RelayIntRow>(arena, &st.db, "SELECT last_insert_rowid() AS v")
+  seq_rows := try orm.query_sql<RelayIntRow>(&st.db, "SELECT last_insert_rowid() AS v")
   seq: i64 = 0
   if seq_rows.len > 0 { seq = seq_rows[0].v }
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "UPDATE relay_vaults SET bytes_used = bytes_used + {} WHERE uid = {}",
     sz,
     uid,
   )
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
   return seq
 }
 
 pub fn relay_pull_deltas(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   after_seq: i64,
   limit: i64,
-) RelayDeltaPage!io.IoErr {
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
+) RelayDeltaPage!io.IoErr in region {
+  _ = try relay_get_owned_vault(st, account_id, uid)
   lim := limit
   if lim <= 0 || lim > 200 { lim = 50 }
   deltas := try orm.query_sql<RelayDelta>(
-    arena,
     &st.db,
     "SELECT seq, vault_uid, device_id, envelope_b64, size_bytes, created_at FROM relay_deltas WHERE vault_uid = {} AND seq > {} ORDER BY seq ASC LIMIT {}",
     uid,
@@ -717,7 +664,6 @@ pub fn relay_pull_deltas(
     lim,
   )
   hrows := orm.query_sql<RelayIntRow>(
-    arena,
     &st.db,
     "SELECT COALESCE(MAX(seq), 0) AS v FROM relay_deltas WHERE vault_uid = {}",
     uid,
@@ -728,17 +674,15 @@ pub fn relay_pull_deltas(
 }
 
 pub fn relay_put_blob(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   blob_id: str,
   ciphertext: []const u8,
-) !io.IoErr {
+) !io.IoErr in region {
   if !is_valid_blob_hash(blob_id) || ciphertext.len == 0 { fail .InvalidInput }
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
+  _ = try relay_get_owned_vault(st, account_id, uid)
   existing := orm.query_sql<RelayIntRow>(
-    arena,
     &st.db,
     "SELECT size_bytes AS v FROM relay_blobs WHERE vault_uid = {} AND blob_id = {} LIMIT 1",
     uid,
@@ -746,42 +690,39 @@ pub fn relay_put_blob(
   ) catch []
   if existing.len > 0 { return }
   sz := #cast(i64, ciphertext.len)
-  try check_account_quota(arena, st, account_id, sz)
-  vdir := strings.format(arena, "{}/{}", st.blobs_dir, uid)
+  try check_account_quota(st, account_id, sz)
+  vdir := strings.format("{}/{}", st.blobs_dir, uid)
   try fs.make_directory_all(vdir)
-  fpath := strings.format(arena, "{}/{}", vdir, blob_id)
+  fpath := strings.format("{}/{}", vdir, blob_id)
   try fs.write_all(fpath, ciphertext)
-  tx := try orm.begin(arena, &st.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&st.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "INSERT OR IGNORE INTO relay_blobs (vault_uid, blob_id, size_bytes, created_at) VALUES ({}, {}, {}, {})",
     uid,
     blob_id,
     sz,
-    now_iso(arena),
+    now_iso(),
   )
   _ = try orm.exec_sql(
-    arena,
     &st.db,
     "UPDATE relay_vaults SET bytes_used = bytes_used + {} WHERE uid = {}",
     sz,
     uid,
   )
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
 }
 
 pub fn relay_get_blob(
-  arena: *mem.Arena,
   st: *RelayStore,
   account_id: i64,
   uid: str,
   blob_id: str,
-) []u8!io.IoErr {
+) []u8!io.IoErr in region {
   if !is_valid_blob_hash(blob_id) { fail .InvalidInput }
-  _ = try relay_get_owned_vault(arena, st, account_id, uid)
-  fpath := strings.format(arena, "{}/{}/{}", st.blobs_dir, uid, blob_id)
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  fpath := strings.format("{}/{}/{}", st.blobs_dir, uid, blob_id)
   if !fs.exists(fpath) { fail .NotFound }
-  return try fs.read_all(arena, fpath, 32 * mem.MiB)
+  return try fs.read_all(fpath, 32 * (1024 * 1024))
 }

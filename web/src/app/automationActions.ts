@@ -1,5 +1,6 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
-import { type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type Workspace } from "../api";
+import { type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { canRunAutomation } from "./access";
 import {
   encodeAutomationConfig,
   needsInputs,
@@ -16,6 +17,7 @@ import {
 export interface AutomationActionsDeps {
   client: () => TrackrClient;
   workspace: Accessor<Workspace | null>;
+  allNodes?: Accessor<TrackrNode[]>;
   allBlocks: Accessor<PageBlock[]>;
   setAllBlocks: Setter<PageBlock[]>;
   showToast: (msg: string, canUndo?: boolean, durationMs?: number) => void;
@@ -185,6 +187,10 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
     if (!a.enabled) {
       showToast(`“${a.name}” is paused`);
+      return;
+    }
+    if (!canRunAutomation(a, undefined, deps.allNodes?.())) {
+      showToast(`You don't have permission to run “${a.name}”`);
       return;
     }
     if (runningIds.has(a.id)) {

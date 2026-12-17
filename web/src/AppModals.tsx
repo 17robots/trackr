@@ -213,7 +213,7 @@ export interface AppModalsCtx {
   setModalError: Setter<string>;
   openModelCollection: (name: string) => Promise<void>;
   setContainerTab: (next: ContainerTab) => void;
-  triggerAutomationById: (id: number) => void;
+  triggerAutomationById: (id: number, itemId?: number) => void;
   openIntakeForm: (a: Automation) => void;
   instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
@@ -563,6 +563,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             block={blk()}
             models={models()}
             docs={nonTemplateNodes().filter((n) => n.id !== blk().container_id)}
+            allNodes={nodes()}
             sourcePages={treePages()}
             otherCollections={workspaceCollections(blk().id)}
             automations={automations()}
@@ -608,6 +609,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <Loading fallback={null}>
             <AutomationEditorModal
               initial={am().initial}
+              hostContainerId={am().initial?.containerId ?? am().containerId ?? currentPageId() ?? rootPages()[0]?.id ?? 0}
+              allNodes={nodes()}
               containers={automationPageOptions()}
               collections={automationCollections()}
               models={[...new Set(models().map((m) => m.name))].sort()}

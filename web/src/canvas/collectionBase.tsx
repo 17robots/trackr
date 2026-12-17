@@ -23,6 +23,14 @@ import { shallowArrayEqual } from "../reactive";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { type PageView } from "../pageView";
 import type { PageKeyActions } from "../pageKeys";
+import {
+  collectionCanCreate,
+  collectionCanEditNode,
+  currentUser,
+  formatCollectionPermsSummary,
+  resolveCollectionPerms,
+} from "../app/access";
+import { parseRowActionIds, resolveRowActionAutomations } from "../collection/rowActions";
 
 // Renders a collection block's body on any page: the CollectionViews
 // with its header, actions and create/paste/template wiring, or the collapsed
@@ -63,6 +71,29 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         : liveBlock(),
     );
     const cfg = () => cfgOf(liveBlock());
+    const resolvedPerms = createMemo(() =>
+      resolveCollectionPerms(cfg(), liveBlock().container_id, props.allNodes),
+    );
+    const colPerms = () => resolvedPerms().perms;
+    const canCreateHere = () => liveBlock().kind === "collection" && collectionCanCreate(colPerms());
+    const canEditAnyHere = () => collectionCanEditNode(colPerms());
+    const permBadgeLabel = () => {
+      const res = resolvedPerms();
+      if (res.source === "default") return "";
+      const summary = formatCollectionPermsSummary(res.perms);
+      if (summary === "Editors & owners") return "";
+      return `🔒 ${summary}`;
+    };
+    const defaultOwnerProps = (): Record<string, PropValue> => {
+      const field = colPerms().ownerField;
+      const username = currentUser()?.username?.trim() ?? "";
+      if (!field || !username) return {};
+      return { [field]: username };
+    };
+    const rowActionIds = createMemo(() => parseRowActionIds(cfg()));
+    const rowActions = createMemo(() =>
+      resolveRowActionAutomations(rowActionIds(), props.automations ?? [], undefined, props.allNodes),
+    );
     const fallbackType: BaseViewStyle = "table";
 
     const views = createMemo(() => parseSavedViews(cfg(), fallbackType));
@@ -118,7 +149,12 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const openCreateModalForCollection = (
       extraInitialProps?: Record<string, PropValue>,
       opts?: { useDefaultTemplate?: boolean; view?: PageView },
-    ) => openCreateFormForCollection(liveBlock(), extraInitialProps, opts);
+    ) =>
+      openCreateFormForCollection(
+        liveBlock(),
+        { ...defaultOwnerProps(), ...(extraInitialProps ?? {}) },
+        opts,
+      );
 
     const canCollapse = () => !expanded && !isFullPageDb();
     const isCollapsed = () => canCollapse() && cfgOf(menuTarget()).collapsed === "true";
@@ -227,6 +263,11 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                 </button>
               </Show>
               <span>{colDisplayTitle()}</span>
+              <Show when={permBadgeLabel()}>
+                <span class="subtle-tag" title="Collection write permissions enforced by server">
+                  {permBadgeLabel()}
+                </span>
+              </Show>
               <Show when={badgeText()}>
                 <Show
                   when={primaryModel() && props.onEditModel}
@@ -322,34 +363,39 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         addLabel={cfg().model ? cfg().model : "Page"}
         onAddNew={
-          liveBlock().kind === "collection"
+          canCreateHere()
             ? (extraInitialProps) => {
                 openCreateModalForCollection(extraInitialProps, { useDefaultTemplate: true });
               }
             : undefined
         }
         onAddBlankNew={
-          liveBlock().kind === "collection"
+          canCreateHere()
             ? () => openCreateModalForCollection(undefined, { useDefaultTemplate: false })
             : undefined
         }
         onAddWithView={
-          liveBlock().kind === "collection"
+          canCreateHere()
             ? (view) => openCreateModalForCollection(undefined, { useDefaultTemplate: false, view })
             : undefined
         }
         onQuickCreate={
-          liveBlock().kind === "collection"
+          canCreateHere()
             ? (title, initialProps, extra) => {
                 const def = defaultTpl();
                 // The collection's default template makes the row through the one
                 // template path; an imported note brings its own body and models.
                 if (def && extra?.body_md === undefined && props.onCreateItemFromTemplate) {
                   return props
-                    .onCreateItemFromTemplate(liveBlock(), def, initialProps, {
-                      title: def.titlePrefix ? `${def.titlePrefix}${title}` : title,
-                      open: false,
-                    })
+                    .onCreateItemFromTemplate(
+                      liveBlock(),
+                      def,
+                      { ...defaultOwnerProps(), ...(initialProps ?? {}) },
+                      {
+                        title: def.titlePrefix ? `${def.titlePrefix}${title}` : title,
+                        open: false,
+                      },
+                    )
                     .then(() => undefined);
                 }
                 const model = cfg().model || undefined;
@@ -361,6 +407,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                   body_md: extra?.body_md,
                   props: {
                     ...resolveDefaultProps(mergedForm()),
+                    ...defaultOwnerProps(),
                     ...(colTag() ? { _collection: colTag() } : {}),
                     ...(initialProps ?? {}),
                   },
@@ -368,8 +415,22 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
               }
             : undefined
         }
-        onQuickRename={props.onQuickRename}
-        onDeleteNode={props.onDeleteNode}
+        onQuickRename={
+          canEditAnyHere()
+            ? (node, title) => {
+                if (!collectionCanEditNode(colPerms(), node)) return;
+                props.onQuickRename?.(node, title);
+              }
+            : undefined
+        }
+        onDeleteNode={
+          canEditAnyHere()
+            ? (node) => {
+                if (!collectionCanEditNode(colPerms(), node)) return;
+                props.onDeleteNode?.(node);
+              }
+            : undefined
+        }
         onAddProperty={(fieldName) => {
           if (primaryModel() && props.onEditModel) {
             props.onEditModel(primaryModel(), true);
@@ -424,16 +485,25 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
         onOpenWikilink={props.onOpenWikilink}
-        onDuplicateNode={props.onDuplicateNode}
+        onDuplicateNode={
+          canCreateHere() ? props.onDuplicateNode : undefined
+        }
         onCopyNodes={props.onCopyNodes}
         onPasteNodes={
-          liveBlock().kind === "collection" && props.onPasteNodes
+          canCreateHere() && props.onPasteNodes
             ? (overrideProps) => pasteIntoCollectionBlock(liveBlock(), overrideProps)
             : undefined
         }
         copiedItemCount={props.copiedItemCount}
         onMoveNode={props.onMoveNode}
-        onBulkDeleteNodes={props.onBulkDeleteNodes}
+        onBulkDeleteNodes={
+          canEditAnyHere() && props.onBulkDeleteNodes
+            ? (nodes) => {
+                const editable = nodes.filter((n) => collectionCanEditNode(colPerms(), n));
+                if (editable.length > 0) props.onBulkDeleteNodes?.(editable);
+              }
+            : undefined
+        }
         itemTemplates={collectionTemplates()}
         defaultTemplateId={defaultTplId()}
         onSetDefaultTemplate={
@@ -447,9 +517,9 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             : undefined
         }
         onCreateFromTemplate={
-          liveBlock().kind === "collection" &&
+          canCreateHere() &&
           props.onCreateItemFromTemplate
-            ? (tpl) => void props.onCreateItemFromTemplate?.(liveBlock(), tpl)
+            ? (tpl) => void props.onCreateItemFromTemplate?.(liveBlock(), tpl, defaultOwnerProps())
             : undefined
         }
         onNewTemplate={
@@ -470,7 +540,14 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             ? (tpl) => props.onDeleteCollectionTemplate?.(liveBlock(), tpl)
             : undefined
         }
-        onQuickPropChange={props.onQuickPropChange}
+        onQuickPropChange={
+          canEditAnyHere()
+            ? (node, key, val) => {
+                if (!collectionCanEditNode(colPerms(), node)) return;
+                props.onQuickPropChange?.(node, key, val);
+              }
+            : undefined
+        }
         onUpdateBody={(node, body) => props.onUpdateBody(node, body, "typed")}
         onUploadFile={props.onUploadFile}
         blobBaseUrl={props.blobBaseUrl}
@@ -483,6 +560,12 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         onOpenCollectionNewTab={
           props.onOpenBlockNewTab ? () => props.onOpenBlockNewTab?.(liveBlock()) : undefined
+        }
+        rowActions={rowActions()}
+        onRunRowAction={
+          props.onRunRowAutomation
+            ? (a, node) => props.onRunRowAutomation?.(a.id, node.id)
+            : undefined
         }
       />
       </Loading>

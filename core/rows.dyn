@@ -30,9 +30,6 @@
 use "core/bytes"
 use "core/io"
 use "core/parse"
-use "heap/container/array"
-use "heap/container/map"
-use "heap/mem"
 use "heap/strings"
 use json "heap/encoding/json"
 use sorting "core/sort"
@@ -88,16 +85,16 @@ fn is_word_byte(c: u8) bool {
   return bytes.ascii_is_alnum(c) || c == '_'
 }
 
-fn one_column(arena: *mem.Arena, w: i64, item: RowItem) []RowColumn {
-  items := mem.push_array<RowItem>(arena, 1)
+fn one_column(w: i64, item: RowItem) []RowColumn in region {
+  items := #alloc([]RowItem, 1)
   items[0] = item
-  cols := mem.push_array<RowColumn>(arena, 1)
+  cols := #alloc([]RowColumn, 1)
   cols[0] = RowColumn{ w: w, items: items }
   return cols
 }
 
 // The row a header line starts, as written.
-fn parse_header(arena: *mem.Arena, text: str) RowHeader {
+fn parse_header(text: str) RowHeader in region {
   t := strings.trim(text)
   if strings.starts_with(t, EmbedPrefix) && strings.ends_with(t, MarkerEnd) && t.len >= EmbedPrefix.len + MarkerEnd.len + 2 {
     mid := t[EmbedPrefix.len..t.len - MarkerEnd.len]
@@ -106,7 +103,7 @@ fn parse_header(arena: *mem.Arena, text: str) RowHeader {
     digits := mid[lead..]
     if lead > 0 && all_digits(digits) {
       id := parse.value<i64>(digits) catch 0
-      return RowHeader{ found: true, cols: one_column(arena, 12, block_item(id)) }
+      return RowHeader{ found: true, cols: one_column(12, block_item(id)) }
     }
     return RowHeader{}
   }
@@ -115,7 +112,7 @@ fn parse_header(arena: *mem.Arena, text: str) RowHeader {
   if rest.len > 0 && is_word_byte(rest[0]) { return RowHeader{} }
   closed := strings.ends_with(rest, MarkerEnd)
   if closed { rest = rest[..rest.len - MarkerEnd.len] }
-  cols := array.make_borrowing<RowColumn>(arena)
+  cols: [..]RowColumn
   has_text := false
   toks := strings.fields(rest)
   for strings.next_field(&toks) {
@@ -127,30 +124,30 @@ fn parse_header(arena: *mem.Arena, text: str) RowHeader {
       w_raw = tok[..colon]
       id_part = tok[colon + 1..]
     }
-    items := array.make_borrowing<RowItem>(arena)
-    for p in strings.split(arena, id_part, ",") {
+    items: [..]RowItem
+    for p in strings.split(id_part, ",") {
       s := strings.trim(p)
       if s == TextToken {
-        array.push(&items, text_item(""))
+        #push(&items, text_item(""))
         has_text = true
         continue
       }
       if !all_digits(s) { continue }
       id := parse.value<i64>(s) catch 0
-      if id > 0 { array.push(&items, block_item(id)) }
+      if id > 0 { #push(&items, block_item(id)) }
     }
     w: i64 = 0
     if all_digits(w_raw) { w = parse.value<i64>(w_raw) catch 0 }
-    array.push(&cols, RowColumn{ w: w, items: items.items })
+    #push(&cols, RowColumn{ w: w, items: items[..] })
   }
   // An open header without a text item is not a row: plain text, as it always was.
   if !closed && !has_text { return RowHeader{} }
-  return RowHeader{ found: true, open: !closed && has_text, cols: cols.items }
+  return RowHeader{ found: true, open: !closed && has_text, cols: cols[..] }
 }
 
 // A line that only means something to rows: a header or a cell separator.
-fn is_block_marker_line(arena: *mem.Arena, text: str) bool {
-  return parse_header(arena, text).found || strings.trim(text) == TextSeparator
+fn is_block_marker_line(text: str) bool in region {
+  return parse_header(text).found || strings.trim(text) == TextSeparator
 }
 
 // An open code fence: its character and length, or found false.
@@ -194,9 +191,9 @@ fn is_blank(text: str) bool {
 }
 
 // A line that rows read: a closing line, a cell separator or a row header.
-fn is_row_line(arena: *mem.Arena, text: str) bool {
+fn is_row_line(text: str) bool in region {
   t := strings.trim(text)
-  return t == RowClose || t == TextSeparator || parse_header(arena, text).found
+  return t == RowClose || t == TextSeparator || parse_header(text).found
 }
 
 // A cell line that is a row line behind its leading spaces and `slashes`
@@ -208,21 +205,21 @@ struct Escapable {
   slashes: usize,
 }
 
-fn escapable(arena: *mem.Arena, text: str) Escapable {
+fn escapable(text: str) Escapable in region {
   lead: usize = 0
   for lead < text.len && bytes.ascii_is_whitespace(text[lead]) { lead += 1 }
   n: usize = 0
   for lead + n < text.len && text[lead + n] == '\\' { n += 1 }
   rest := text[lead + n..]
-  if !strings.starts_with(rest, MarkerEnd) || !is_row_line(arena, rest) { return Escapable{} }
+  if !strings.starts_with(rest, MarkerEnd) || !is_row_line(rest) { return Escapable{} }
   return Escapable{ found: true, lead: lead, slashes: n }
 }
 
 // A cell line as read: one backslash taken off an escaped row line.
-fn unescape_cell_line(arena: *mem.Arena, text: str) str {
-  e := escapable(arena, text)
+fn unescape_cell_line(text: str) str in region {
+  e := escapable(text)
   if !e.found || e.slashes == 0 { return text }
-  return strings.format(arena, "{}{}", text[..e.lead], text[e.lead + 1..])
+  return strings.format("{}{}", text[..e.lead], text[e.lead + 1..])
 }
 
 // A cell's text as written: a backslash before each line that would read
@@ -231,13 +228,13 @@ fn unescape_cell_line(arena: *mem.Arena, text: str) str {
 // reader (one that doesn't count fences included) ends the cell early.
 // Bodies written before, with a bare row line in a cell's fence, still read
 // the same.
-fn escape_cell(arena: *mem.Arena, text: str) str {
-  b := strings.make_builder(arena, text.len + 16)
+fn escape_cell(text: str) str in region {
+  b := strings.make_builder(text.len + 16)
   first := true
-  for line in strings.split(arena, text, "\n") {
+  for line in strings.split(text, "\n") {
     if !first { strings.push_byte(&b, '\n') }
     first = false
-    e := escapable(arena, line)
+    e := escapable(line)
     if !e.found {
       strings.push(&b, line)
       continue
@@ -251,14 +248,14 @@ fn escape_cell(arena: *mem.Arena, text: str) str {
 
 // A cell's lines `from`..`to` (exclusive) as read: escaped row lines taken
 // back, joined, without blank lines at the ends.
-fn cell_text(arena: *mem.Arena, lines: []const str, from: usize, to: usize) str {
+fn cell_text(lines: []const str, from: usize, to: usize) str in region {
   s := from
   e := to
   for s < e && is_blank(lines[s]) { s += 1 }
   for e > s && is_blank(lines[e - 1]) { e -= 1 }
-  out := mem.push_array<str>(arena, e - s)
-  for i in s..e { out[i - s] = unescape_cell_line(arena, lines[i]) }
-  return strings.join(arena, out, "\n")
+  out := #alloc([]str, e - s)
+  for i in s..e { out[i - s] = unescape_cell_line(lines[i]) }
+  return strings.join(out, "\n")
 }
 
 struct Cells {
@@ -269,8 +266,8 @@ struct Cells {
   sound: bool,
 }
 
-fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool, count: usize) Cells {
-  texts := array.make_borrowing<str>(arena)
+fn scan_cells(lines: []const str, from: usize, fences: bool, count: usize) Cells in region {
+  texts: [..]str
   start := from
   open := Fence{}
   // A fence ran past a row line.
@@ -281,7 +278,7 @@ fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool, 
     if open.found {
       if fence_closes(open, text) {
         open = Fence{}
-      } else if is_row_line(arena, text) {
+      } else if is_row_line(text) {
         crossed = true
       }
       k += 1
@@ -289,24 +286,24 @@ fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool, 
     }
     t := strings.trim(text)
     if t == RowClose {
-      array.push(&texts, cell_text(arena, lines, start, k))
-      return Cells{ texts: texts.items, end: k, sound: !crossed || texts.items.len >= count }
+      #push(&texts, cell_text(lines, start, k))
+      return Cells{ texts: texts[..], end: k, sound: !crossed || texts.len >= count }
     }
     if t == TextSeparator {
-      array.push(&texts, cell_text(arena, lines, start, k))
+      #push(&texts, cell_text(lines, start, k))
       start = k + 1
       k += 1
       continue
     }
-    if parse_header(arena, text).found {
-      array.push(&texts, cell_text(arena, lines, start, k))
-      return Cells{ texts: texts.items, end: k - 1, sound: !crossed }
+    if parse_header(text).found {
+      #push(&texts, cell_text(lines, start, k))
+      return Cells{ texts: texts[..], end: k - 1, sound: !crossed }
     }
     if fences { open = fence_opens(text) }
     k += 1
   }
-  array.push(&texts, cell_text(arena, lines, start, lines.len))
-  return Cells{ texts: texts.items, end: lines.len - 1, sound: !open.found && !crossed }
+  #push(&texts, cell_text(lines, start, lines.len))
+  return Cells{ texts: texts[..], end: lines.len - 1, sound: !open.found && !crossed }
 }
 
 // The cells of an open row whose text starts at line `from`: up to the
@@ -317,9 +314,9 @@ fn scan_cells(arena: *mem.Arena, lines: []const str, from: usize, fences: bool, 
 // closing line, or with fewer cells than the header's `count` text items, the
 // cells are read again with fences not counted (a fence left open in a cell
 // ends with the cell).
-fn read_cells(arena: *mem.Arena, lines: []const str, from: usize, count: usize) Cells {
-  r := scan_cells(arena, lines, from, true, count)
-  if !r.sound { r = scan_cells(arena, lines, from, false, count) }
+fn read_cells(lines: []const str, from: usize, count: usize) Cells in region {
+  r := scan_cells(lines, from, true, count)
+  if !r.sound { r = scan_cells(lines, from, false, count) }
   return r
 }
 
@@ -335,7 +332,7 @@ fn text_item_count(cols: []const RowColumn) usize {
 
 // Puts the cells' text in the header's text items in order; extra cells join
 // the last column.
-fn fill_texts(arena: *mem.Arena, cols: []RowColumn, texts: []const str) []RowColumn {
+fn fill_texts(cols: []RowColumn, texts: []const str) []RowColumn in region {
   k: usize = 0
   for ci in 0..cols.len {
     for s in 0..cols[ci].items.len {
@@ -344,21 +341,21 @@ fn fill_texts(arena: *mem.Arena, cols: []RowColumn, texts: []const str) []RowCol
       k += 1
     }
   }
-  extra := array.make_borrowing<RowItem>(arena)
+  extra: [..]RowItem
   for k < texts.len {
-    if texts[k].len > 0 { array.push(&extra, text_item(texts[k])) }
+    if texts[k].len > 0 { #push(&extra, text_item(texts[k])) }
     k += 1
   }
-  if extra.items.len == 0 { return cols }
-  out := array.make_borrowing<RowColumn>(arena)
-  for c in cols { array.push(&out, c) }
-  if out.items.len == 0 { array.push(&out, RowColumn{}) }
-  last := out.items.len - 1
-  items := array.make_borrowing<RowItem>(arena)
-  for x in out.items[last].items { array.push(&items, x) }
-  for x in extra.items { array.push(&items, x) }
-  out.items[last].items = items.items
-  return out.items
+  if extra.len == 0 { return cols }
+  out: [..]RowColumn
+  for c in cols { #push(&out, c) }
+  if out.len == 0 { #push(&out, RowColumn{}) }
+  last := out.len - 1
+  items: [..]RowItem
+  for x in out[last].items { #push(&items, x) }
+  for x in extra[..] { #push(&items, x) }
+  out[last].items = items[..]
+  return out[..]
 }
 
 // A piece of a body: a plain line, or a row from line `start` to line `end`
@@ -372,39 +369,39 @@ struct BodyPart {
 }
 
 // A body as its lines and rows, as written (no id checks).
-fn parse_body(arena: *mem.Arena, body: str) []BodyPart {
-  lines := strings.split(arena, body, "\n")
-  out := array.make_borrowing<BodyPart>(arena)
+fn parse_body(body: str) []BodyPart in region {
+  lines := strings.split(body, "\n")
+  out: [..]BodyPart
   fence := Fence{}
   i: usize = 0
   for i < lines.len {
     text := lines[i]
     if fence.found {
-      array.push(&out, BodyPart{ text: text, start: i, end: i })
+      #push(&out, BodyPart{ text: text, start: i, end: i })
       if fence_closes(fence, text) { fence = Fence{} }
       i += 1
       continue
     }
     fence = fence_opens(text)
     head := RowHeader{}
-    if !fence.found { head = parse_header(arena, text) }
+    if !fence.found { head = parse_header(text) }
     if !head.found {
-      array.push(&out, BodyPart{ text: text, start: i, end: i })
+      #push(&out, BodyPart{ text: text, start: i, end: i })
       i += 1
       continue
     }
     if !head.open {
-      array.push(&out, BodyPart{ is_row: true, text: text, cols: head.cols, start: i, end: i })
+      #push(&out, BodyPart{ is_row: true, text: text, cols: head.cols, start: i, end: i })
       i += 1
       continue
     }
-    cells := read_cells(arena, lines, i + 1, text_item_count(head.cols))
-    cols := fill_texts(arena, head.cols, cells.texts)
-    source := strings.join(arena, lines[i..cells.end + 1], "\n")
-    array.push(&out, BodyPart{ is_row: true, text: source, cols: cols, start: i, end: cells.end })
+    cells := read_cells(lines, i + 1, text_item_count(head.cols))
+    cols := fill_texts(head.cols, cells.texts)
+    source := strings.join(lines[i..cells.end + 1], "\n")
+    #push(&out, BodyPart{ is_row: true, text: source, cols: cols, start: i, end: cells.end })
     i = cells.end + 1
   }
-  return out.items
+  return out[..]
 }
 
 fn row_has_block(cols: []const RowColumn) bool {
@@ -451,30 +448,30 @@ fn settle_widths(cols: []RowColumn) {
 // kept ones; with `check` false every id is known), empty columns dropped,
 // columns past the fourth stacked into the fourth, widths settled. Empty
 // when no block is left (its text is then plain text).
-fn sanitize_row(arena: *mem.Arena, raw: []const RowColumn, valid: *const map.Map<i64, bool>, check: bool, seen: *map.Map<i64, bool>) []RowColumn {
-  cols := array.make_borrowing<RowColumn>(arena)
+fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool, seen: *map[i64]bool) []RowColumn in region {
+  cols: [..]RowColumn
   for c in raw {
-    items := array.make_borrowing<RowItem>(arena)
+    items: [..]RowItem
     for x in c.items {
       if x.is_text {
-        array.push(&items, x)
+        #push(&items, x)
         continue
       }
-      if (check && !map.contains(valid, x.block)) || map.contains(seen, x.block) { continue }
-      map.insert(seen, x.block, true)
-      array.push(&items, x)
+      if (check && !(x.block in valid)) || (x.block in seen) { continue }
+      seen[x.block] = true
+      #push(&items, x)
     }
-    if items.items.len > 0 { array.push(&cols, RowColumn{ w: c.w, items: items.items }) }
+    if items.len > 0 { #push(&cols, RowColumn{ w: c.w, items: items[..] }) }
   }
-  out := cols.items
+  out := cols[..]
   if !row_has_block(out) { return [] }
   if out.len > MaxRowColumns {
-    last := array.make_borrowing<RowItem>(arena)
+    last: [..]RowItem
     for i in MaxRowColumns - 1..out.len {
-      for x in out[i].items { array.push(&last, x) }
+      for x in out[i].items { #push(&last, x) }
     }
     out = out[..MaxRowColumns]
-    out[MaxRowColumns - 1].items = last.items
+    out[MaxRowColumns - 1].items = last[..]
     for i in 0..out.len { out[i].w = 0 }
   }
   settle_widths(out)
@@ -483,18 +480,18 @@ fn sanitize_row(arena: *mem.Arena, raw: []const RowColumn, valid: *const map.Map
 
 // The text a row with no block leaves behind: its non-empty cells as
 // paragraphs, or "".
-fn dissolved_text(arena: *mem.Arena, cols: []const RowColumn) str {
-  texts := array.make_borrowing<str>(arena)
+fn dissolved_text(cols: []const RowColumn) str in region {
+  texts: [..]str
   for c in cols {
     for x in c.items {
-      if x.is_text && !is_blank(x.text) { array.push(&texts, x.text) }
+      if x.is_text && !is_blank(x.text) { #push(&texts, x.text) }
     }
   }
-  return strings.join(arena, texts.items, "\n\n")
+  return strings.join(texts[..], "\n\n")
 }
 
-fn push_lines(arena: *mem.Arena, out: *array.Array<BodyPart>, text: str, at: usize) {
-  for line in strings.split(arena, text, "\n") { array.push(out, BodyPart{ text: line, start: at, end: at }) }
+fn push_lines(out: *[..]BodyPart, text: str, at: usize) in region {
+  for line in strings.split(text, "\n") { #push(out, BodyPart{ text: line, start: at, end: at }) }
 }
 
 fn last_is_blank_line(parts: []const BodyPart) bool {
@@ -506,38 +503,38 @@ fn last_is_blank_line(parts: []const BodyPart) bool {
 // A body as it reads, against `valid` ids (every id when `check` is false):
 // rows sanitized, and a row left with no block turned back into its text,
 // apart from the lines around it.
-fn read_body(arena: *mem.Arena, body: str, valid: *const map.Map<i64, bool>, check: bool) []BodyPart {
-  seen := map.make_in<i64, bool>(arena)
-  out := array.make_borrowing<BodyPart>(arena)
+fn read_body(body: str, valid: *const map[i64]bool, check: bool) []BodyPart in region {
+  seen: map[i64]bool
+  out: [..]BodyPart
   apart := false
-  for p in parse_body(arena, body) {
-    if apart && !(!p.is_row && is_blank(p.text)) { array.push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
+  for p in parse_body(body) {
+    if apart && !(!p.is_row && is_blank(p.text)) { #push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
     apart = false
     if !p.is_row {
-      array.push(&out, p)
+      #push(&out, p)
       continue
     }
-    row := sanitize_row(arena, p.cols, valid, check, &seen)
+    row := sanitize_row(p.cols, valid, check, &seen)
     if row.len > 0 {
-      array.push(&out, BodyPart{ is_row: true, text: p.text, cols: row, start: p.start, end: p.end })
+      #push(&out, BodyPart{ is_row: true, text: p.text, cols: row, start: p.start, end: p.end })
       continue
     }
-    text := dissolved_text(arena, p.cols)
+    text := dissolved_text(p.cols)
     if text.len == 0 { continue }
-    if out.items.len > 0 && !last_is_blank_line(out.items) { array.push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
-    push_lines(arena, &out, text, p.start)
+    if out.len > 0 && !last_is_blank_line(out[..]) { #push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
+    push_lines(&out, text, p.start)
     apart = true
   }
-  return out.items
+  return out[..]
 }
 
 // A row as Markdown: one line when it has no text (a single full-width block
 // keeps the embed form), else the open header, its cells and the closing line.
-fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
+fn format_block_row(cols: []const RowColumn) str in region {
   if cols.len == 1 && cols[0].items.len == 1 && !cols[0].items[0].is_text && cols[0].w == 12 {
-    return strings.format(arena, "{} {}{}", EmbedPrefix, cols[0].items[0].block, MarkerEnd)
+    return strings.format("{} {}{}", EmbedPrefix, cols[0].items[0].block, MarkerEnd)
   }
-  b := strings.make_builder(arena, 64)
+  b := strings.make_builder(64)
   strings.push(&b, RowPrefix)
   strings.push_byte(&b, ' ')
   has_text := false
@@ -571,7 +568,7 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
       strings.push(&b, "\n")
       if !is_blank(x.text) {
         strings.push_byte(&b, '\n')
-        strings.push(&b, escape_cell(arena, x.text))
+        strings.push(&b, escape_cell(x.text))
         strings.push_byte(&b, '\n')
       }
     }
@@ -582,19 +579,19 @@ fn format_block_row(arena: *mem.Arena, cols: []const RowColumn) str {
 }
 
 // A body's lines and rows written back, each row the clean way.
-fn write_body(arena: *mem.Arena, parts: []const BodyPart) str {
-  lines := mem.push_array<str>(arena, parts.len)
+fn write_body(parts: []const BodyPart) str in region {
+  lines := #alloc([]str, parts.len)
   for i in 0..parts.len {
     if parts[i].is_row {
-      lines[i] = format_block_row(arena, parts[i].cols)
+      lines[i] = format_block_row(parts[i].cols)
     } else {
       lines[i] = parts[i].text
     }
   }
-  return strings.join(arena, lines, "\n")
+  return strings.join(lines, "\n")
 }
 
-fn push_quoted(b: *strings.Builder, text: str) {
+fn push_quoted(b: *strings.Builder, text: str) in region {
   strings.push_byte(b, '"')
   for c in text {
     if c == '\\' {
@@ -612,8 +609,8 @@ fn push_quoted(b: *strings.Builder, text: str) {
 
 // A body's parts as plain lines (`| text` or `row W:ITEM,ITEM ...`), for the
 // shared test vectors.
-fn describe_body(arena: *mem.Arena, parts: []const BodyPart) str {
-  b := strings.make_builder(arena, 256)
+fn describe_body(parts: []const BodyPart) str in region {
+  b := strings.make_builder(256)
   for pi in 0..parts.len {
     if pi > 0 { strings.push_byte(&b, '\n') }
     p := parts[pi]
@@ -651,9 +648,8 @@ struct GridBlock {
   h: i64,
 }
 
-fn list_grid_blocks(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, page_id: i64) []GridBlock!io.IoErr {
+fn list_grid_blocks(eng: *const Engine, workspace_id: i64, page_id: i64) []GridBlock!io.IoErr in region {
   return try orm.query_sql<GridBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf, x, y, w, h FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND trashed = '' ORDER BY y, x, id",
     workspace_id,
@@ -670,53 +666,53 @@ fn grid_less(a: GridBlock, b: GridBlock) bool {
 
 // Rows for blocks the body doesn't name: their old grid rows (by y, columns by
 // x, each column's stack by h then id, widths from its first block's w).
-fn rows_from_grid(arena: *mem.Arena, blocks: []const GridBlock) [][]RowColumn {
-  sorted := mem.push_array<GridBlock>(arena, blocks.len)
+fn rows_from_grid(blocks: []const GridBlock) [][]RowColumn in region {
+  sorted := #alloc([]GridBlock, blocks.len)
   for i in 0..blocks.len { sorted[i] = blocks[i] }
   sorting.sort_by(sorted, grid_less)
-  all := map.make_in<i64, bool>(arena)
-  for b in sorted { map.insert(&all, b.id, true) }
-  seen := map.make_in<i64, bool>(arena)
-  rows := array.make_borrowing<[]RowColumn>(arena)
+  all: map[i64]bool
+  for b in sorted { all[b.id] = true }
+  seen: map[i64]bool
+  rows: [..][]RowColumn
   i: usize = 0
   for i < sorted.len {
     y := sorted[i].y
-    raw := array.make_borrowing<RowColumn>(arena)
+    raw: [..]RowColumn
     for i < sorted.len && sorted[i].y == y {
       x := sorted[i].x
       w := sorted[i].w
       if w < 0 { w = 0 }
-      items := array.make_borrowing<RowItem>(arena)
+      items: [..]RowItem
       for i < sorted.len && sorted[i].y == y && sorted[i].x == x {
-        array.push(&items, block_item(sorted[i].id))
+        #push(&items, block_item(sorted[i].id))
         i += 1
       }
-      array.push(&raw, RowColumn{ w: w, items: items.items })
+      #push(&raw, RowColumn{ w: w, items: items[..] })
     }
-    clean := sanitize_row(arena, raw.items, &all, true, &seen)
-    if clean.len > 0 { array.push(&rows, clean) }
+    clean := sanitize_row(raw[..], &all, true, &seen)
+    if clean.len > 0 { #push(&rows, clean) }
   }
-  return rows.items
+  return rows[..]
 }
 
 // The blocks a page's body placed when the sweeps below ran: every kind a
 // page drew in its rows, less the blocks inside one of its sections, which
 // the section drew.
-fn body_blocks(arena: *mem.Arena, blocks: []const GridBlock) []GridBlock {
-  sections := map.make_in<i64, bool>(arena)
+fn body_blocks(blocks: []const GridBlock) []GridBlock in region {
+  sections: map[i64]bool
   for b in blocks {
-    if b.kind == "section" { map.insert(&sections, b.id, true) }
+    if b.kind == "section" { sections[b.id] = true }
   }
-  out := array.make_borrowing<GridBlock>(arena)
+  out: [..]GridBlock
   for b in blocks {
     if !was_body_block_kind(b.kind) { continue }
     if b.kind != "section" {
       sid := config_int(b.config_dcf, "section_id")
-      if sid > 0 && map.contains(&sections, sid) { continue }
+      if sid > 0 && (sid in sections) { continue }
     }
-    array.push(&out, b)
+    #push(&out, b)
   }
-  return out.items
+  return out[..]
 }
 
 fn was_body_block_kind(kind: str) bool {
@@ -758,21 +754,21 @@ fn trim_trailing_newlines(text: str) str {
 // The body as plain Markdown, as a layout page showed its text: the rows'
 // marker lines go and their text cells stay, each a paragraph where its row
 // was; runs of blank lines squeezed to one and the ends trimmed.
-fn strip_block_markers(arena: *mem.Arena, body: str) str {
-  kept := array.make_borrowing<str>(arena)
-  for p in parse_body(arena, body) {
+fn strip_block_markers(body: str) str in region {
+  kept: [..]str
+  for p in parse_body(body) {
     if !p.is_row {
-      array.push(&kept, p.text)
+      #push(&kept, p.text)
       continue
     }
-    text := dissolved_text(arena, p.cols)
+    text := dissolved_text(p.cols)
     if text.len == 0 { continue }
-    array.push(&kept, "")
-    array.push(&kept, text)
-    array.push(&kept, "")
+    #push(&kept, "")
+    #push(&kept, text)
+    #push(&kept, "")
   }
-  joined := strings.join(arena, kept.items, "\n")
-  b := strings.make_builder(arena, joined.len)
+  joined := strings.join(kept[..], "\n")
+  b := strings.make_builder(joined.len)
   run: usize = 0
   for c in joined {
     if c == '\n' {
@@ -796,59 +792,59 @@ struct NormalizedBody {
 // doesn't name appended as rows from their old grid. A trailing row gets a
 // blank line below it, so there is always somewhere to type after the last
 // block.
-fn normalize_body_rows(arena: *mem.Arena, body: str, blocks: []const GridBlock) NormalizedBody {
-  valid := map.make_in<i64, bool>(arena)
-  for b in blocks { map.insert(&valid, b.id, true) }
-  parts := read_body(arena, body, &valid, true)
-  seen := map.make_in<i64, bool>(arena)
+fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in region {
+  valid: map[i64]bool
+  for b in blocks { valid[b.id] = true }
+  parts := read_body(body, &valid, true)
+  seen: map[i64]bool
   for p in parts {
     if !p.is_row { continue }
     for c in p.cols {
       for x in c.items {
-        if !x.is_text { map.insert(&seen, x.block, true) }
+        if !x.is_text { seen[x.block] = true }
       }
     }
   }
-  out := write_body(arena, parts)
-  missing := array.make_borrowing<GridBlock>(arena)
+  out := write_body(parts)
+  missing: [..]GridBlock
   for b in blocks {
-    if !map.contains(&seen, b.id) { array.push(&missing, b) }
+    if !(b.id in seen) { #push(&missing, b) }
   }
-  if missing.items.len > 0 {
+  if missing.len > 0 {
     trimmed := trim_trailing_newlines(out)
-    lines := array.make_borrowing<str>(arena)
-    for row in rows_from_grid(arena, missing.items) { array.push(&lines, format_block_row(arena, row)) }
-    markers := strings.join(arena, lines.items, "\n\n")
+    lines: [..]str
+    for row in rows_from_grid(missing[..]) { #push(&lines, format_block_row(row)) }
+    markers := strings.join(lines[..], "\n\n")
     if trimmed.len > 0 {
-      out = strings.format(arena, "{}\n\n{}\n", trimmed, markers)
+      out = strings.format("{}\n\n{}\n", trimmed, markers)
     } else {
-      out = strings.format(arena, "{}\n", markers)
+      out = strings.format("{}\n", markers)
     }
   } else if blocks.len > 0 && parts.len > 0 && parts[parts.len - 1].is_row {
-    out = strings.format(arena, "{}\n", out)
+    out = strings.format("{}\n", out)
   }
-  return NormalizedBody{ text: out, missing: missing.items.len }
+  return NormalizedBody{ text: out, missing: missing.len }
 }
 
 // A body's parts written back with the rows in `changed` written the clean
 // way and every other line as it was.
-fn rewrite_parts(arena: *mem.Arena, parts: []const BodyPart, changed: *const map.Map<usize, bool>) str {
-  lines := mem.push_array<str>(arena, parts.len)
+fn rewrite_parts(parts: []const BodyPart, changed: *const map[usize]bool) str in region {
+  lines := #alloc([]str, parts.len)
   for i in 0..parts.len {
-    if parts[i].is_row && map.contains(changed, i) {
-      lines[i] = format_block_row(arena, parts[i].cols)
+    if parts[i].is_row && (i in changed) {
+      lines[i] = format_block_row(parts[i].cols)
     } else {
       lines[i] = parts[i].text
     }
   }
-  return strings.join(arena, lines, "\n")
+  return strings.join(lines, "\n")
 }
 
 // The body with block `from` swapped for block `to` in its marker, or `to` on
 // its own row at the end when no marker names `from`.
-fn swap_block_marker(arena: *mem.Arena, body: str, from: i64, to: i64) str {
-  parts := parse_body(arena, body)
-  changed := map.make_in<usize, bool>(arena)
+fn swap_block_marker(body: str, from: i64, to: i64) str in region {
+  parts := parse_body(body)
+  changed: map[usize]bool
   for pi in 0..parts.len {
     if !parts[pi].is_row { continue }
     cols := parts[pi].cols
@@ -856,16 +852,16 @@ fn swap_block_marker(arena: *mem.Arena, body: str, from: i64, to: i64) str {
       for j in 0..cols[ci].items.len {
         if !cols[ci].items[j].is_text && cols[ci].items[j].block == from {
           cols[ci].items[j].block = to
-          map.insert(&changed, pi, true)
+          changed[pi] = true
         }
       }
     }
   }
-  if map.len(&changed) > 0 { return rewrite_parts(arena, parts, &changed) }
+  if changed.len > 0 { return rewrite_parts(parts, &changed) }
   trimmed := trim_trailing_newlines(body)
-  marker := strings.format(arena, "{} {}{}", EmbedPrefix, to, MarkerEnd)
-  if trimmed.len == 0 { return strings.format(arena, "{}\n", marker) }
-  return strings.format(arena, "{}\n\n{}\n", trimmed, marker)
+  marker := strings.format("{} {}{}", EmbedPrefix, to, MarkerEnd)
+  if trimmed.len == 0 { return strings.format("{}\n", marker) }
+  return strings.format("{}\n\n{}\n", trimmed, marker)
 }
 
 // A body being edited, as web/src/docEmbeds.ts edits one: a plain line, a
@@ -879,30 +875,30 @@ struct BodyEntry {
   cols: []RowColumn,
 }
 
-fn load_entries(arena: *mem.Arena, body: str) []BodyEntry {
-  out := array.make_borrowing<BodyEntry>(arena)
-  for p in parse_body(arena, body) {
+fn load_entries(body: str) []BodyEntry in region {
+  out: [..]BodyEntry
+  for p in parse_body(body) {
     if !p.is_row {
-      array.push(&out, BodyEntry{ kind: .Line, text: p.text })
+      #push(&out, BodyEntry{ kind: .Line, text: p.text })
       continue
     }
-    cols := array.make_borrowing<RowColumn>(arena)
+    cols: [..]RowColumn
     for c in p.cols {
-      if c.items.len > 0 { array.push(&cols, c) }
+      if c.items.len > 0 { #push(&cols, c) }
     }
-    if row_has_block(cols.items) {
-      array.push(&out, BodyEntry{ kind: .Row, cols: cols.items })
+    if row_has_block(cols[..]) {
+      #push(&out, BodyEntry{ kind: .Row, cols: cols[..] })
       continue
     }
-    text := dissolved_text(arena, p.cols)
-    if text.len > 0 { array.push(&out, BodyEntry{ kind: .Text, text: text }) }
+    text := dissolved_text(p.cols)
+    if text.len > 0 { #push(&out, BodyEntry{ kind: .Text, text: text }) }
   }
-  return out.items
+  return out[..]
 }
 
 // Takes block `id` out of the first row naming it: an emptied column goes
 // (the rest even out), an emptied row goes. False when no row names it.
-fn take_block(arena: *mem.Arena, entries: []BodyEntry, id: i64) bool {
+fn take_block(entries: []BodyEntry, id: i64) bool in region {
   for e in 0..entries.len {
     if entries[e].kind != .Row { continue }
     cols := entries[e].cols
@@ -910,25 +906,25 @@ fn take_block(arena: *mem.Arena, entries: []BodyEntry, id: i64) bool {
       for s in 0..cols[c].items.len {
         x := cols[c].items[s]
         if x.is_text || x.block != id { continue }
-        kept := array.make_borrowing<RowItem>(arena)
+        kept: [..]RowItem
         for k in 0..cols[c].items.len {
-          if k != s { array.push(&kept, cols[c].items[k]) }
+          if k != s { #push(&kept, cols[c].items[k]) }
         }
-        if kept.items.len > 0 {
-          cols[c].items = kept.items
+        if kept.len > 0 {
+          cols[c].items = kept[..]
           return true
         }
-        left := array.make_borrowing<RowColumn>(arena)
+        left: [..]RowColumn
         for k in 0..cols.len {
-          if k != c { array.push(&left, cols[k]) }
+          if k != c { #push(&left, cols[k]) }
         }
-        if left.items.len == 0 {
+        if left.len == 0 {
           entries[e].kind = .Gone
           return true
         }
-        w := even_width(left.items.len)
-        for k in 0..left.items.len { left.items[k].w = w }
-        entries[e].cols = left.items
+        w := even_width(left.len)
+        for k in 0..left.len { left[k].w = w }
+        entries[e].cols = left[..]
         return true
       }
     }
@@ -951,10 +947,10 @@ fn next_live_entry(entries: []const BodyEntry, i: usize) usize {
 // The entries written back: a row left with no block is its text, set apart
 // from the lines around it; a removed row takes one blank line around it
 // with it; leading newlines go unless `original` had them.
-fn write_entries(arena: *mem.Arena, entries: []BodyEntry, original: str) str {
+fn write_entries(entries: []BodyEntry, original: str) str in region {
   for i in 0..entries.len {
     if entries[i].kind == .Row && !row_has_block(entries[i].cols) {
-      text := dissolved_text(arena, entries[i].cols)
+      text := dissolved_text(entries[i].cols)
       if text.len == 0 {
         entries[i].kind = .Gone
       } else {
@@ -965,31 +961,31 @@ fn write_entries(arena: *mem.Arena, entries: []BodyEntry, original: str) str {
       entries[i].kind = .Gone
     }
   }
-  out := array.make_borrowing<str>(arena)
+  out: [..]str
   gone_before := false
   for i in 0..entries.len {
     e := entries[i]
     next := next_live_entry(entries, i)
     if e.kind == .Gone {
       gone_before = true
-      last_blank := out.items.len > 0 && is_blank(out.items[out.items.len - 1])
-      if last_blank && (next == entries.len || is_blank_line_entry(entries[next])) { array.truncate(&out, out.items.len - 1) }
+      last_blank := out.len > 0 && is_blank(out[out.len - 1])
+      if last_blank && (next == entries.len || is_blank_line_entry(entries[next])) { _ = #pop(&out) catch "" }
       continue
     }
     if e.kind == .Line {
-      if is_blank(e.text) && out.items.len == 0 && gone_before { continue }
-      array.push(&out, e.text)
+      if is_blank(e.text) && out.len == 0 && gone_before { continue }
+      #push(&out, e.text)
       continue
     }
     if e.kind == .Text {
-      if out.items.len > 0 && !is_blank(out.items[out.items.len - 1]) { array.push(&out, "") }
-      for line in strings.split(arena, e.text, "\n") { array.push(&out, line) }
-      if next < entries.len && !is_blank_line_entry(entries[next]) { array.push(&out, "") }
+      if out.len > 0 && !is_blank(out[out.len - 1]) { #push(&out, "") }
+      for line in strings.split(e.text, "\n") { #push(&out, line) }
+      if next < entries.len && !is_blank_line_entry(entries[next]) { #push(&out, "") }
       continue
     }
-    for line in strings.split(arena, format_block_row(arena, e.cols), "\n") { array.push(&out, line) }
+    for line in strings.split(format_block_row(e.cols), "\n") { #push(&out, line) }
   }
-  text := strings.join(arena, out.items, "\n")
+  text := strings.join(out[..], "\n")
   if !strings.starts_with(original, "\n") {
     start: usize = 0
     for start < text.len && text[start] == '\n' { start += 1 }
@@ -1002,10 +998,10 @@ fn write_entries(arena: *mem.Arena, entries: []BodyEntry, original: str) str {
 // removeBlockFromBody does: its column goes when it was the last item in it
 // (the others even out), its row when it was the last column, and a row left
 // with no block is its text again. Unchanged when no row names it.
-pub fn remove_block_from_body(arena: *mem.Arena, body: str, id: i64) str {
-  entries := load_entries(arena, body)
-  if !take_block(arena, entries, id) { return body }
-  return write_entries(arena, entries, body)
+pub fn remove_block_from_body(body: str, id: i64) str in region {
+  entries := load_entries(body)
+  if !take_block(entries, id) { return body }
+  return write_entries(entries, body)
 }
 
 struct FoldPage {
@@ -1021,33 +1017,31 @@ struct FoldPage {
 // showed: its body without the markers left from when it was a text page.
 // Runs once (unify.dyn), on the vault's home copy; a synced device gets the
 // result by sync.
-pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+pub fn fold_layout_pages(eng: *Engine) !io.IoErr in region {
   if eng.device != 0 { return }
   pages := try orm.query_sql<FoldPage>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, view_mode, body_md FROM nodes WHERE view_mode = 'layout' OR (view_mode NOT IN ('canvas', 'collection') AND id IN (SELECT container_id FROM container_blocks)) ORDER BY id",
   )
   if pages.len == 0 { return }
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   for p in pages {
     layout := p.view_mode == "layout"
-    blocks := body_blocks(arena, try list_grid_blocks(arena, eng, p.workspace_id, p.id))
+    blocks := body_blocks(try list_grid_blocks(eng, p.workspace_id, p.id))
     source := p.body_md
     if layout {
       has_row := false
-      for part in parse_body(arena, source) {
+      for part in parse_body(source) {
         if part.is_row { has_row = true }
       }
-      if has_row { source = strip_block_markers(arena, source) }
+      if has_row { source = strip_block_markers(source) }
     }
-    next := normalize_body_rows(arena, source, blocks)
+    next := normalize_body_rows(source, blocks)
     if !layout && next.missing == 0 { continue }
     view := p.view_mode
     if layout { view = "text" }
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "UPDATE nodes SET body_md = {}, view_mode = {} WHERE id = {}",
       next.text,
@@ -1055,7 +1049,7 @@ pub fn fold_layout_pages(arena: *mem.Arena, eng: *Engine) !io.IoErr {
       p.id,
     )
   }
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
 }
 
 struct ColumnsBlock {
@@ -1070,29 +1064,29 @@ struct ColumnText {
   body: str,
 }
 
-fn cols_json_of(arena: *mem.Arena, config_dcf: str) str {
-  cfg := dcf.parse_value(arena, config_dcf) catch { return "" }
+fn cols_json_of(config_dcf: str) str in region {
+  cfg := dcf.parse_value(config_dcf) catch { return "" }
   return dcf.text(dcf.get(cfg, "cols_json"))
 }
 
 // The columns a "columns" block kept in cols_json, each a title and notes; two
 // empty ones when it holds none, as the block showed.
-fn columns_of(arena: *mem.Arena, config_dcf: str) []ColumnText {
-  out := array.make_borrowing<ColumnText>(arena)
-  doc := json.parse_borrowed(arena, cols_json_of(arena, config_dcf)) catch &json.Nil
+fn columns_of(config_dcf: str) []ColumnText in region {
+  out: [..]ColumnText
+  doc := json.parse_borrowed(cols_json_of(config_dcf)) catch &json.Nil
   if json.is_array(doc) {
     for i in 0..json.count(doc) {
       col := json.at(doc, i)
       title := strings.trim(json.get<str>(col, "title") catch "")
-      if title.len == 0 { title = strings.format(arena, "Column {}", i + 1) }
-      array.push(&out, ColumnText{ title: title, body: json.get<str>(col, "body") catch "" })
+      if title.len == 0 { title = strings.format("Column {}", i + 1) }
+      #push(&out, ColumnText{ title: title, body: json.get<str>(col, "body") catch "" })
     }
   }
-  if out.items.len == 0 {
-    array.push(&out, ColumnText{ title: "Column 1" })
-    array.push(&out, ColumnText{ title: "Column 2" })
+  if out.len == 0 {
+    #push(&out, ColumnText{ title: "Column 1" })
+    #push(&out, ColumnText{ title: "Column 2" })
   }
-  return out.items
+  return out[..]
 }
 
 // Turns every "columns" block (text columns kept in one block) into text
@@ -1101,33 +1095,31 @@ fn columns_of(arena: *mem.Arena, config_dcf: str) []ColumnText {
 // sharing a row they are text cells stacked in its column. Runs when a vault
 // opens on its home copy, after the sections fold; a synced device gets the
 // result by sync.
-pub fn split_columns_blocks(arena: *mem.Arena, eng: *Engine) !io.IoErr {
+pub fn split_columns_blocks(eng: *Engine) !io.IoErr in region {
   if eng.device != 0 { return }
   found := try orm.query_sql<ColumnsBlock>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, container_id, config_dcf FROM container_blocks WHERE kind = 'columns' ORDER BY id",
   )
   if found.len == 0 { return }
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   for blk in found {
-    texts := columns_of(arena, blk.config_dcf)
-    pieces := mem.push_array<Folded>(arena, texts.len)
+    texts := columns_of(blk.config_dcf)
+    pieces := #alloc([]Folded, texts.len)
     for i in 0..texts.len { pieces[i] = Folded{ title: texts[i].title, notes: texts[i].body } }
-    host := try get_node(arena, eng, blk.workspace_id, blk.container_id)
+    host := try get_node(eng, blk.workspace_id, blk.container_id)
     if is_text_view(host.view_mode) {
       _ = try orm.exec_sql(
-        arena,
         &eng.db,
         "UPDATE nodes SET body_md = {} WHERE id = {}",
-        fold_block_into_body(arena, host.body_md, blk.id, pieces),
+        fold_block_into_body(host.body_md, blk.id, pieces),
         host.id,
       )
     } else {
-      for p in pieces { try notes_page(arena, eng, blk.workspace_id, host.id, p) }
+      for p in pieces { try notes_page(eng, blk.workspace_id, host.id, p) }
     }
-    _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
+    _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
   }
-  try orm.commit(arena, &tx)
+  try orm.commit(&tx)
 }

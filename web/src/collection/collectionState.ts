@@ -14,6 +14,8 @@ import {
   type TrackrNode,
 } from "../api";
 import { boardGrouping, collectColumns, fieldValueOf, matchesFilters } from "../collectionEngine";
+import { currentUser } from "../app/access";
+import { rowActionsForNode } from "./rowActions";
 import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { compileFilterScript } from "../formulas";
@@ -347,6 +349,7 @@ export function createCollectionState(props: CollectionProps) {
         effectiveRules.some((r) => fieldNeedsPool(r.field));
       const pool = needsPool ? poolNodes() : props.nodes;
       const cols = q ? allColumns() : [];
+      const activeUsername = currentUser()?.username ?? "";
 
       const filtered = props.nodes.filter((n) => {
         if (
@@ -359,6 +362,7 @@ export function createCollectionState(props: CollectionProps) {
             props.formsByModel,
             undefined,
             props.collectionNameByNodeId,
+            activeUsername,
           )
         ) {
           return false;
@@ -367,6 +371,7 @@ export function createCollectionState(props: CollectionProps) {
           hasScript &&
           !script.test(n, {
             allNodes: pool,
+            currentUser: activeUsername,
             resolveField: (nd, name) => resolveScriptField(nd, name, pool),
           })
         ) {
@@ -636,6 +641,18 @@ export function createCollectionState(props: CollectionProps) {
     activeRowGroups,
     navRows,
     highlightClassFor,
+    hasRowActions: () => Boolean(props.onRunRowAction && (props.rowActions?.length ?? 0) > 0),
+    rowActionsForItem: (node: TrackrNode) => {
+      const actions = props.rowActions ?? [];
+      if (actions.length === 0 || !props.onRunRowAction) return [];
+      return rowActionsForNode(actions, node, {
+        allNodes: poolNodes(),
+        form: props.modelForm,
+        formsByModel: props.formsByModel,
+        collectionNameByNodeId: props.collectionNameByNodeId,
+        currentUsername: currentUser()?.username ?? "",
+      });
+    },
   };
 }
 

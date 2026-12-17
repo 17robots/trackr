@@ -53,6 +53,8 @@ export interface ExprEnv {
   sources?: ExprSources;
   /** Symbol currency() prints; "$" by default. */
   currencySymbol?: string;
+  /** Signed-in username for me() / user(). */
+  currentUser?: string;
 }
 
 /* ---------------- Tokens ---------------- */
@@ -457,7 +459,7 @@ type ExprNode =
   | { t: "bin"; op: string; l: ExprNode; r: ExprNode };
 
 const FUNCTIONS = new Set([
-  "prop", "field", "today", "days", "days_between", "date_diff", "datediff",
+  "prop", "field", "today", "me", "user", "days", "days_between", "date_diff", "datediff",
   "hours", "hours_between", "minutes", "weeks", "months", "years",
   "add_days", "date_add", "start_date", "end_date",
   "days_until", "days_since", "is_today", "is_overdue", "this_week",
@@ -649,6 +651,7 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
   const a0 = args[0] ?? null;
   if (fn === "prop" || fn === "field") return env.resolveVar(isBlank(a0) ? "" : String(a0)) ?? null;
   if (fn === "today") return todayIso();
+  if (fn === "me" || fn === "user") return env.currentUser ?? "";
   if (fn === "days" || fn === "days_between") {
     return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "days");
   }
@@ -1261,6 +1264,8 @@ interface FilterScriptContext {
   /** Lets scripts read formula/rollup fields of the items' models. */
   formsByModel?: Record<string, ModelForm>;
   resolveField?: (node: TrackrNode, name: string) => FormulaVal;
+  /** Signed-in username for me() / user(). */
+  currentUser?: string;
 }
 
 type CompiledFilterScript =
@@ -1332,6 +1337,7 @@ export function compileFilterScript(rawScript: string): CompiledFilterScript {
           compiled.expr.run({
             node,
             allNodes: ctx?.allNodes,
+            currentUser: ctx?.currentUser,
             resolveVar: (name) => resolveFilterVar(node, name, ctx),
           }),
         );
@@ -1355,7 +1361,8 @@ export function filtersToScript(filters: BaseFilter[]): string {
     const numVal = Number(f.value);
     const isNum = f.value.trim() !== "" && Number.isFinite(numVal);
     const isTodayLit = f.value.trim().toLowerCase() === "today";
-    const cmpRhs = isNum ? numVal : isTodayLit ? "today()" : qVal;
+    const isUserLit = /^\{\{\s*user\s*\}\}$/i.test(f.value.trim());
+    const cmpRhs = isNum ? numVal : isTodayLit ? "today()" : isUserLit ? "me()" : qVal;
     if (f.op === "is_empty") parts.push(`empty(${ref})`);
     else if (f.op === "is_not_empty") parts.push(`filled(${ref})`);
     else if (f.op === "is_today") parts.push(`is_today(${ref})`);

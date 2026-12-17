@@ -13,6 +13,7 @@ import {
   TRIGGER_META,
   type Automation,
   type AutomationDraft,
+  type AutomationRunPerm,
   type AutomationStep,
   type AutomationTrigger,
   type InputType,
@@ -21,15 +22,18 @@ import {
   type StepKind,
   type TriggerKind,
 } from "./model";
+import { formatRunPermLabel, isVaultOwner, resolvePagePolicy } from "../app/access";
 import { writeClipboardText } from "../clipboardText";
 import { Select, TextField, type PickOption } from "./fields";
 import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
 import { StepFields } from "./StepFields";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
-import type { MatchPreview } from "../api";
+import type { MatchPreview, TrackrNode } from "../api";
 
 export interface AutomationEditorProps {
   initial: Automation | null;
+  hostContainerId?: number;
+  allNodes?: TrackrNode[];
   containers: PickOption[];
   collections: PickOption[];
   models: string[];
@@ -53,10 +57,22 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   const [s, setS] = createStore<EditorState>(toEditorState(props.initial ?? blankAutomation()));
   const [error, setError] = createSignal("");
   const [saving, setSaving] = createSignal(false);
+  const inheritedAutoPolicy = () =>
+    resolvePagePolicy(props.initial?.containerId ?? props.hostContainerId, props.allNodes);
+  const inheritedRunSummary = () => {
+    const pol = inheritedAutoPolicy();
+    if (pol.policy?.automation.enabled && pol.sourceNode) {
+      return `Inherit from ${pol.sourceNode.title} (${formatRunPermLabel(pol.policy.automation.run, pol.policy.automation.users)})`;
+    }
+    return "Inherit from page (Editors & owners)";
+  };
+  const [permOpen, setPermOpen] = createSignal(
+    s.runPerm !== "inherit" || Boolean(inheritedAutoPolicy().policy?.automation.enabled),
+  );
 
   const asksInputs = () => s.trigger.kind === "manual" || s.trigger.kind === "form" || s.trigger.kind === "webhook";
   /** A page starts every run (steps can act on it). */
-  const itemScoped = () => itemTrigger(s.trigger.kind);
+  const itemScoped = () => itemTrigger(s.trigger.kind) || (s.trigger.kind === "manual" && Boolean(s.trigger.pageContext));
   /** The trigger's own scope pickers (container, collection tag, model). */
   const eventScoped = () => s.trigger.kind === "item_created" || s.trigger.kind === "prop_changed";
   const [onlyIfOpen, setOnlyIfOpen] = createSignal((props.initial?.trigger.filters?.length ?? 0) > 0);
@@ -99,8 +115,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   function setTrigger(fn: (t: AutomationTrigger) => void) {
     setS((st) => {
       fn(st.trigger);
-      // Without an item trigger there is no "item that started the run".
-      if (!itemTrigger(st.trigger.kind)) {
+      // Without an item trigger (or manual page-button context) there is no "item that started the run".
+      if (!itemTrigger(st.trigger.kind) && !(st.trigger.kind === "manual" && st.trigger.pageContext)) {
         for (const step of st.steps) {
           const targeted = step.kind === "update_item" || step.kind === "trash_item" || step.kind === "move_item";
           if (targeted && (step.target ?? "item") === "item") step.target = "created";
@@ -218,6 +234,71 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             </For>
           </div>
           <div class="muted auto-hint">{TRIGGER_META[s.trigger.kind].hint}</div>
+
+          <Show when={s.trigger.kind === "manual"}>
+            <label class="req-toggle auto-direct-toggle">
+              <input
+                type="checkbox"
+                checked={Boolean(s.trigger.pageContext)}
+                onChange={(e) => setTrigger((t) => void (t.pageContext = e.currentTarget.checked || undefined))}
+              />
+              <span>Acts on the page its button lives on (enables “this page” and {"{{item.*}}"})</span>
+            </label>
+          </Show>
+
+          <Show when={s.trigger.kind === "manual" || s.trigger.kind === "form"}>
+            <div class="perm-inline-box" style="margin-top: 8px">
+              <div class="perm-collapsible-head">
+                <div class="row" style="gap: 6px; flex-wrap: wrap">
+                  <span style="font-size: 12px; font-weight: 500">🔒 Run permissions</span>
+                  <span class={s.runPerm !== "inherit" ? "npill npill-purple" : "subtle-tag"}>
+                    {s.runPerm === "inherit"
+                      ? inheritedRunSummary()
+                      : `Custom · ${formatRunPermLabel(s.runPerm, s.runUsersText.split(","))}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => setPermOpen(!permOpen())}
+                >
+                  {permOpen() ? "Hide" : "Customize…"}
+                </button>
+              </div>
+              <Show when={permOpen()}>
+                <div class="field-grid" style="margin-top: 8px">
+                  <Select
+                    label="Who can run this"
+                    hint={isVaultOwner() ? "enforced by server" : "vault owners only"}
+                    value={s.runPerm}
+                    options={[
+                      { value: "inherit", label: inheritedRunSummary() },
+                      { value: "editors", label: "Editors & owners (override)" },
+                      { value: "owners", label: "Owners only" },
+                      { value: "viewers", label: "Everyone (including viewers)" },
+                      { value: "users", label: "Specific users…" },
+                    ]}
+                    onChange={(v) => {
+                      if (!isVaultOwner()) return;
+                      setS((st) => void (st.runPerm = v as AutomationRunPerm));
+                    }}
+                  />
+                  <Show when={s.runPerm === "users"}>
+                    <TextField
+                      label="Allowed usernames"
+                      hint="comma-separated"
+                      value={s.runUsersText}
+                      placeholder="alice, bob"
+                      onInput={(v) => {
+                        if (!isVaultOwner()) return;
+                        setS((st) => void (st.runUsersText = v));
+                      }}
+                    />
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
 
           <Show when={eventScoped()}>
             <div class="field-grid">

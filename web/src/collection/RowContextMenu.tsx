@@ -1,7 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import type { Automation } from "../automations/model";
 import { isRow, pageIcon } from "../pageView";
+import { rowActionNeedsIcon } from "./rowActions";
 
 export interface RowContextMenuProps {
   node: TrackrNode;
@@ -17,6 +19,8 @@ export interface RowContextMenuProps {
   onDuplicateNode?: (node: TrackrNode) => void;
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onDeleteNode?: (node: TrackrNode) => void;
+  rowActions?: Automation[];
+  onRunRowAction?: (automation: Automation, node: TrackrNode) => void;
 }
 
 export function RowContextMenu(props: RowContextMenuProps) {
@@ -168,6 +172,25 @@ export function RowContextMenu(props: RowContextMenuProps) {
             </For>
           </div>
         </Show>
+      </Show>
+      <Show when={props.onRunRowAction && (props.rowActions?.length ?? 0) > 0}>
+        <div class="popover-divider" />
+        <For each={props.rowActions ?? []}>
+          {(a) => (
+            <button
+              type="button"
+              class="popover-item"
+              onClick={() => {
+                const n = props.node;
+                props.onClose();
+                props.onRunRowAction?.(a, n);
+              }}
+            >
+              <span>{rowActionNeedsIcon(a.name) ? "▶" : "⚡"}</span>
+              <span>{a.name}</span>
+            </button>
+          )}
+        </For>
       </Show>
       <Show when={props.onDeleteNode}>
         <div class="popover-divider" />

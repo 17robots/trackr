@@ -85,9 +85,7 @@
 
 use "core/io"
 use "core/parse"
-use "heap/container/array"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/sync"
 use "std/time"
@@ -102,29 +100,25 @@ pub const ImportLimitMax: i64 = 1000
 
 // --- Storage ---
 
-pub fn ensure_automation_tables(arena: *mem.Arena, db: *const orm.Db) !io.IoErr {
+pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
-    arena,
     db,
     "CREATE TABLE IF NOT EXISTS secrets (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, name))",
   )
   _ = try orm.exec_sql(
-    arena,
     db,
     "CREATE TABLE IF NOT EXISTS automation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, automation_id INTEGER NOT NULL, automation_name TEXT NOT NULL, trigger_kind TEXT NOT NULL, status TEXT NOT NULL, item_id INTEGER, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', steps_json TEXT NOT NULL DEFAULT '[]')",
   )
-  _ = orm.exec_sql(arena, db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch 0
   _ = try orm.exec_sql(
-    arena,
     db,
     "CREATE TABLE IF NOT EXISTS automation_cursor (workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL)",
   )
   _ = try orm.exec_sql(
-    arena,
     db,
     "CREATE TABLE IF NOT EXISTS automation_schedule (automation_id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL)",
   )
-  try ensure_match_tables(arena, db)
+  try ensure_match_tables(db)
 }
 
 // --- Secrets ---
@@ -150,54 +144,50 @@ pub fn valid_secret_name(name: str) bool {
 }
 
 // Secret names and when they changed. Values never leave the server.
-pub fn list_secrets(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []SecretInfo!io.IoErr {
+pub fn list_secrets(eng: *const Engine, workspace_id: i64) []SecretInfo!io.IoErr in region {
   return try orm.query_sql<SecretInfo>(
-    arena,
     &eng.db,
     "SELECT name, updated_at FROM secrets WHERE workspace_id = {} ORDER BY name",
     workspace_id,
   )
 }
 
-pub fn set_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str, value: str) !io.IoErr {
+pub fn set_secret(eng: *Engine, workspace_id: i64, name: str, value: str) !io.IoErr in region {
   if !valid_secret_name(name) { fail .InvalidInput }
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO secrets (workspace_id, name, value, updated_at) VALUES ({}, {}, {}, {}) ON CONFLICT(workspace_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
     workspace_id,
     name,
     value,
-    now_iso(arena),
+    now_iso(),
   )
 }
 
 // Sets a secret only when the name is free, or confirms it already holds this
 // value. False when it holds another value. The legacy-block sweep moves
 // tokens into secrets this way, so it never replaces one.
-pub fn claim_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str, value: str) bool!io.IoErr {
+pub fn claim_secret(eng: *Engine, workspace_id: i64, name: str, value: str) bool!io.IoErr in region {
   if !valid_secret_name(name) { fail .InvalidInput }
   row := orm.one_sql<SecretRow>(
-    arena,
     &eng.db,
     "SELECT name, value FROM secrets WHERE workspace_id = {} AND name = {}",
     workspace_id,
     name,
   ) catch {
-    try set_secret(arena, eng, workspace_id, name, value)
+    try set_secret(eng, workspace_id, name, value)
     return true
   }
   return constant_time_equal(row.value, value)
 }
 
-pub fn delete_secret(arena: *mem.Arena, eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
-  _ = try orm.exec_sql(arena, &eng.db, "DELETE FROM secrets WHERE workspace_id = {} AND name = {}", workspace_id, name)
+pub fn delete_secret(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM secrets WHERE workspace_id = {} AND name = {}", workspace_id, name)
 }
 
 // One secret's value, or "" when it is not set. Server-side use only.
-pub fn secret_value(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, name: str) str {
+pub fn secret_value(eng: *const Engine, workspace_id: i64, name: str) str in region {
   row := orm.one_sql<SecretRow>(
-    arena,
     &eng.db,
     "SELECT name, value FROM secrets WHERE workspace_id = {} AND name = {}",
     workspace_id,
@@ -206,9 +196,8 @@ pub fn secret_value(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, na
   return row.value
 }
 
-fn load_secrets(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []SecretRow {
+fn load_secrets(eng: *const Engine, workspace_id: i64) []SecretRow in region {
   return orm.query_sql<SecretRow>(
-    arena,
     &eng.db,
     "SELECT name, value FROM secrets WHERE workspace_id = {}",
     workspace_id,
@@ -234,12 +223,11 @@ pub struct AutomationRun {
 // since_id < 0: the newest runs, newest first. since_id >= 0: the oldest runs
 // after it, oldest first, so a poller can page forward without skipping any.
 // automation_id 0 lists every automation's runs.
-pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, automation_id: i64, since_id: i64, limit: i64) []AutomationRun!io.IoErr {
+pub fn list_automation_runs(eng: *const Engine, workspace_id: i64, automation_id: i64, since_id: i64, limit: i64) []AutomationRun!io.IoErr in region {
   cap := limit
   if cap <= 0 || cap > 200 { cap = 50 }
   if since_id >= 0 && automation_id > 0 {
     return try orm.query_sql<AutomationRun>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND automation_id = {} AND id > {} ORDER BY id ASC LIMIT {}",
       workspace_id,
@@ -250,7 +238,6 @@ pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id:
   }
   if since_id >= 0 {
     return try orm.query_sql<AutomationRun>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND id > {} ORDER BY id ASC LIMIT {}",
       workspace_id,
@@ -260,7 +247,6 @@ pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id:
   }
   if automation_id > 0 {
     return try orm.query_sql<AutomationRun>(
-      arena,
       &eng.db,
       "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND automation_id = {} AND id > {} ORDER BY id DESC LIMIT {}",
       workspace_id,
@@ -270,7 +256,6 @@ pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id:
     )
   }
   return try orm.query_sql<AutomationRun>(
-    arena,
     &eng.db,
     "SELECT id, workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json FROM automation_runs WHERE workspace_id = {} AND id > {} ORDER BY id DESC LIMIT {}",
     workspace_id,
@@ -279,10 +264,9 @@ pub fn list_automation_runs(arena: *mem.Arena, eng: *const Engine, workspace_id:
   )
 }
 
-fn insert_run(arena: *mem.Arena, eng: *Engine, run: AutomationRun) i64!io.IoErr {
+fn insert_run(eng: *Engine, run: AutomationRun) i64!io.IoErr in region {
   if run.item_id.valid {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO automation_runs (workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
       run.workspace_id,
@@ -298,7 +282,6 @@ fn insert_run(arena: *mem.Arena, eng: *Engine, run: AutomationRun) i64!io.IoErr 
     )
   } else {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "INSERT INTO automation_runs (workspace_id, automation_id, automation_name, trigger_kind, status, item_id, started_at, finished_at, summary, steps_json) VALUES ({}, {}, {}, {}, {}, NULL, {}, {}, {}, {})",
       run.workspace_id,
@@ -312,16 +295,15 @@ fn insert_run(arena: *mem.Arena, eng: *Engine, run: AutomationRun) i64!io.IoErr 
       run.steps_json,
     )
   }
-  id_row := try orm.one_sql<IdRow>(arena, &eng.db, "SELECT last_insert_rowid() AS id")
-  prune_runs(arena, eng, run.workspace_id)
+  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
+  prune_runs(eng, run.workspace_id)
   return id_row.id
 }
 
 // Keeps the RunHistoryLimit newest runs of one workspace. Run ids are shared by
 // every workspace, so the cut-off is that workspace's own Nth-newest run.
-pub fn prune_runs(arena: *mem.Arena, eng: *Engine, workspace_id: i64) {
+pub fn prune_runs(eng: *Engine, workspace_id: i64) in region {
   _ = orm.exec_sql(
-    arena,
     &eng.db,
     "DELETE FROM automation_runs WHERE workspace_id = {} AND id <= (SELECT id FROM automation_runs WHERE workspace_id = {} ORDER BY id DESC LIMIT 1 OFFSET {})",
     workspace_id,
@@ -342,28 +324,25 @@ struct LastRunRow {
 
 // The last event sequence automations have handled. A workspace seen for the
 // first time starts at its newest event, so history is never replayed.
-pub fn automation_cursor(arena: *mem.Arena, eng: *Engine, workspace_id: i64) i64 {
+pub fn automation_cursor(eng: *Engine, workspace_id: i64) i64 in region {
   row := orm.one_sql<SeqRow>(
-    arena,
     &eng.db,
     "SELECT last_seq FROM automation_cursor WHERE workspace_id = {}",
     workspace_id,
   ) catch {
     top := orm.one_sql<SeqRow>(
-      arena,
       &eng.db,
       "SELECT COALESCE(MAX(seq), 0) AS last_seq FROM events_log WHERE workspace_id = {}",
       workspace_id,
     ) catch { break SeqRow{ last_seq: 0 } }
-    set_automation_cursor(arena, eng, workspace_id, top.last_seq)
+    set_automation_cursor(eng, workspace_id, top.last_seq)
     break top
   }
   return row.last_seq
 }
 
-pub fn set_automation_cursor(arena: *mem.Arena, eng: *Engine, workspace_id: i64, seq: i64) {
+pub fn set_automation_cursor(eng: *Engine, workspace_id: i64, seq: i64) in region {
   _ = orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO automation_cursor (workspace_id, last_seq) VALUES ({}, {}) ON CONFLICT(workspace_id) DO UPDATE SET last_seq = excluded.last_seq",
     workspace_id,
@@ -372,9 +351,8 @@ pub fn set_automation_cursor(arena: *mem.Arena, eng: *Engine, workspace_id: i64,
 }
 
 // Unix seconds of an automation's last scheduled run, or -1 when never seen.
-pub fn schedule_last_run(arena: *mem.Arena, eng: *const Engine, automation_id: i64) i64 {
+pub fn schedule_last_run(eng: *const Engine, automation_id: i64) i64 in region {
   row := orm.one_sql<LastRunRow>(
-    arena,
     &eng.db,
     "SELECT last_run FROM automation_schedule WHERE automation_id = {}",
     automation_id,
@@ -382,9 +360,8 @@ pub fn schedule_last_run(arena: *mem.Arena, eng: *const Engine, automation_id: i
   return row.last_run
 }
 
-pub fn set_schedule_last_run(arena: *mem.Arena, eng: *Engine, automation_id: i64, unix: i64) {
+pub fn set_schedule_last_run(eng: *Engine, automation_id: i64, unix: i64) in region {
   _ = orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO automation_schedule (automation_id, last_run) VALUES ({}, {}) ON CONFLICT(automation_id) DO UPDATE SET last_run = excluded.last_run",
     automation_id,
@@ -403,19 +380,53 @@ pub struct AutomationDef {
   trigger: *const json.Value,
   inputs: *const json.Value,
   steps: *const json.Value,
+  // Explicit run permission override: "" (inherit from page policy),
+  // "editors", "owners", "viewers", or "users" (comma-separated run_users).
+  run_perm: str,
+  run_users: str,
+}
+
+pub fn parse_run_users(perms: *const json.Value) str in region {
+  u := json.object_get(perms, "users")
+  if json.is_string(u) { return strings.trim(u.text) }
+  if !json.is_array(u) { return "" }
+  b := strings.make_builder(64)
+  first := true
+  for i in 0..json.count(u) {
+    v := strings.trim(json_value_text(json.at(u, i)))
+    if v.len == 0 { continue }
+    if !first { strings.push_byte(&b, ',') }
+    first = false
+    strings.push(&b, v)
+  }
+  return strings.text(&b)
+}
+
+pub fn parse_explicit_run_perm(raw: str) str {
+  s := strings.trim(raw)
+  if s == "owners" || s == "viewers" || s == "users" || s == "editors" { return s }
+  return ""
+}
+
+fn normalize_run_perm(raw: str) str {
+  s := parse_explicit_run_perm(raw)
+  if s.len > 0 { return s }
+  return "editors"
 }
 
 // Parses a version-2 automation block. Older blocks fail with InvalidInput
 // until the web app migrates them.
-pub fn parse_automation(arena: *mem.Arena, blk: ContainerBlock) AutomationDef!io.IoErr {
+pub fn parse_automation(blk: ContainerBlock) AutomationDef!io.IoErr in region {
   if blk.kind != "automation" { fail .InvalidInput }
-  cfg := dcf.parse_value(arena, blk.config_dcf) catch { fail .InvalidInput }
+  cfg := dcf.parse_value(blk.config_dcf) catch { fail .InvalidInput }
   raw := dcf.text(dcf.get(cfg, "automation_json"))
-  doc := json.parse_borrowed(arena, raw) catch { fail .InvalidInput }
+  doc := json.parse_borrowed(raw) catch { fail .InvalidInput }
   version := json.get<i64>(doc, "version") catch 0
   if version != 2 { fail .InvalidInput }
   enabled := json.get<bool>(doc, "enabled") catch true
   trigger := json.object_get(doc, "trigger")
+  perms := json.object_get(doc, "permissions")
+  run_perm := parse_explicit_run_perm(json.get<str>(perms, "run") catch "")
   return AutomationDef{
     block_id: blk.id,
     container_id: blk.container_id,
@@ -425,28 +436,68 @@ pub fn parse_automation(arena: *mem.Arena, blk: ContainerBlock) AutomationDef!io
     trigger: trigger,
     inputs: json.object_get(doc, "inputs"),
     steps: json.object_get(doc, "steps"),
+    run_perm: run_perm,
+    run_users: parse_run_users(perms),
   }
 }
 
-// Every parseable automation in a workspace.
-pub fn list_automations(arena: *mem.Arena, eng: *const Engine, workspace_id: i64) []AutomationDef {
-  blocks := list_automation_blocks(arena, eng, workspace_id) catch { return [] }
-  if blocks.len == 0 { return [] }
-  out := array.make_borrowing<AutomationDef>(arena)
-  for blk in blocks {
-    def := parse_automation(arena, blk) catch { continue }
-    array.push(&out, def)
+pub fn csv_contains_ci(csv: str, needle: str) bool {
+  want := strings.trim(needle)
+  if want.len == 0 || csv.len == 0 { return false }
+  rest := csv
+  for rest.len > 0 {
+    comma := strings.find_byte(rest, ',') catch rest.len
+    part := strings.trim(rest[..comma])
+    if part.len > 0 && strings.equal_ascii_fold(part, want) { return true }
+    if comma >= rest.len { break }
+    rest = rest[comma + 1..]
   }
-  return out.items
+  return false
+}
+
+pub fn run_perm_allows_caller(perm_raw: str, users_csv: str, role: str, username: str, is_admin: bool) bool {
+  if role.len == 0 && !is_admin && username.len == 0 { return true }
+  perm := normalize_run_perm(perm_raw)
+  if perm == "users" {
+    if users_csv.len == 0 { return is_admin || role == "owner" }
+    return csv_contains_ci(users_csv, username)
+  }
+  if is_admin { return true }
+  if perm == "owners" { return role == "owner" }
+  if perm == "viewers" { return role == "owner" || role == "editor" || role == "viewer" }
+  return role == "owner" || role == "editor"
+}
+
+// Whether a caller with vault role/username may run this automation (ignoring page inheritance).
+// When accounts are not active (role == "" && !is_admin && username == ""),
+// single-user local mode allows running any automation.
+pub fn automation_allows_caller(def: *const AutomationDef, role: str, username: str, is_admin: bool) bool {
+  return run_perm_allows_caller(def.run_perm, def.run_users, role, username, is_admin)
+}
+
+pub fn automation_has_custom_perms(def: *const AutomationDef) bool {
+  return def.run_perm.len > 0 || def.run_users.len > 0
+}
+
+// Every parseable automation in a workspace.
+pub fn list_automations(eng: *const Engine, workspace_id: i64) []AutomationDef in region {
+  blocks := list_automation_blocks(eng, workspace_id) catch { return [] }
+  if blocks.len == 0 { return [] }
+  out: [..]AutomationDef
+  for blk in blocks {
+    def := parse_automation(blk) catch { continue }
+    #push(&out, def)
+  }
+  return out[..]
 }
 
 // Whether a caller may start this automation. Form and webhook triggers that
 // name a secret need its value as the token; everything else needs none.
-pub fn trigger_token_ok(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, def: *const AutomationDef, sent: str) bool {
+pub fn trigger_token_ok(eng: *const Engine, workspace_id: i64, def: *const AutomationDef, sent: str) bool in region {
   if def.trigger_kind != "webhook" && def.trigger_kind != "form" { return true }
   name := strings.trim(json.get<str>(def.trigger, "secret") catch "")
   if name.len == 0 { return true }
-  expected := secret_value(arena, eng, workspace_id, name)
+  expected := secret_value(eng, workspace_id, name)
   return expected.len > 0 && constant_time_equal(strings.trim(sent), expected)
 }
 
@@ -461,7 +512,7 @@ fn constant_time_equal(a: str, b: str) bool {
 
 // A JSON value as plain text: strings unquoted, numbers as written, objects
 // and arrays as compact JSON, null and missing as "".
-pub fn json_value_text(arena: *mem.Arena, v: *const json.Value) str {
+pub fn json_value_text(v: *const json.Value) str in region {
   case json.kind(v) {
     .String => { return json.as<str>(v) catch v.text }
     .Number => { return v.text }
@@ -469,7 +520,7 @@ pub fn json_value_text(arena: *mem.Arena, v: *const json.Value) str {
       if v.boolean { return "true" }
       return "false"
     }
-    .Array, .Object => { return json.encode(arena, v) }
+    .Array, .Object => { return json.encode(v) }
     _ => { return "" }
   }
 }
@@ -503,6 +554,7 @@ pub struct ItemView {
 
 pub struct TemplateScope {
   automation: str,
+  user: str,
   inputs: *const json.Value,
   item: ItemView,
   created: ItemView,
@@ -520,9 +572,9 @@ pub struct TemplateScope {
   allow_secrets: bool,
 }
 
-fn item_field(arena: *mem.Arena, item: *const ItemView, field: str) str {
+fn item_field(item: *const ItemView, field: str) str in region {
   if !item.valid { return "" }
-  if field == "id" { return strings.format(arena, "{}", item.id) }
+  if field == "id" { return strings.format("{}", item.id) }
   if field == "title" { return item.title }
   if field == "body" { return item.body }
   for p in item.props {
@@ -531,21 +583,22 @@ fn item_field(arena: *mem.Arena, item: *const ItemView, field: str) str {
   return ""
 }
 
-fn file_field(arena: *mem.Arena, file: *const FileView, field: str) str {
+fn file_field(file: *const FileView, field: str) str in region {
   if field == "file_url" { return file.url }
   if field == "filename" { return file.filename }
   if field == "text" { return file.text }
-  if field == "file_id" { return strings.format(arena, "{}", file.id) }
+  if field == "file_id" { return strings.format("{}", file.id) }
   return ""
 }
 
-fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str {
+fn template_value(scope: *const TemplateScope, expr: str) str in region {
   if expr == "automation" { return scope.automation }
+  if expr == "user" { return scope.user }
   if expr == "today" { return scope.today }
   if expr == "now" { return scope.now }
-  if strings.starts_with(expr, "input.") { return json_value_text(arena, json.object_get(scope.inputs, expr[6..])) }
-  if strings.starts_with(expr, "item.") { return item_field(arena, &scope.item, expr[5..]) }
-  if strings.starts_with(expr, "created.") { return item_field(arena, &scope.created, expr[8..]) }
+  if strings.starts_with(expr, "input.") { return json_value_text(json.object_get(scope.inputs, expr[6..])) }
+  if strings.starts_with(expr, "item.") { return item_field(&scope.item, expr[5..]) }
+  if strings.starts_with(expr, "created.") { return item_field(&scope.created, expr[8..]) }
   if expr == "change.key" { return scope.change_key }
   if expr == "change.from" { return scope.change_from }
   if expr == "change.to" { return scope.change_to }
@@ -556,10 +609,10 @@ fn template_value(arena: *mem.Arena, scope: *const TemplateScope, expr: str) str
     n := parse.value<usize>(rest[..dot]) catch 0
     field := rest[dot + 1..]
     if n > 0 && n <= scope.files.len && scope.files[n - 1].valid {
-      return file_field(arena, &scope.files[n - 1], field)
+      return file_field(&scope.files[n - 1], field)
     }
     if n == 0 || n > scope.steps.len { return "" }
-    return item_field(arena, &scope.steps[n - 1], field)
+    return item_field(&scope.steps[n - 1], field)
   }
   if strings.starts_with(expr, "secret.") && scope.allow_secrets {
     name := expr[7..]
@@ -584,9 +637,9 @@ pub fn has_secret_ref(tpl: str) bool {
 
 // Expands {{...}} in tpl. With json_escape, each inserted value is escaped
 // for use inside a JSON string ("title": "{{item.title}}").
-pub fn render_template(arena: *mem.Arena, tpl: str, scope: *const TemplateScope, json_escape: bool) str {
+pub fn render_template(tpl: str, scope: *const TemplateScope, json_escape: bool) str in region {
   if !strings.contains(tpl, "{{") { return tpl }
-  b := strings.make_builder(arena, tpl.len + 64)
+  b := strings.make_builder(tpl.len + 64)
   i: usize = 0
   for i < tpl.len {
     if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
@@ -600,9 +653,9 @@ pub fn render_template(arena: *mem.Arena, tpl: str, scope: *const TemplateScope,
         j += 1
       }
       if found {
-        value := template_value(arena, scope, strings.trim(tpl[i + 2..j]))
+        value := template_value(scope, strings.trim(tpl[i + 2..j]))
         if json_escape {
-          quoted := json.write_string(arena, value)
+          quoted := json.write_string(value)
           if quoted.len >= 2 { strings.push(&b, quoted[1..quoted.len - 1]) }
         } else {
           strings.push(&b, value)
@@ -657,10 +710,10 @@ fn looks_numeric(t: str) bool {
 
 // --- Item scope matching ---
 
-fn item_view(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, id: i64) ItemView {
+fn item_view(eng: *const Engine, workspace_id: i64, id: i64) ItemView in region {
   if id <= 0 { return ItemView{} }
-  node := get_node(arena, eng, workspace_id, id) catch { return ItemView{} }
-  props := list_props(arena, eng, id) catch []
+  node := get_node(eng, workspace_id, id) catch { return ItemView{} }
+  props := list_props(eng, id) catch []
   return ItemView{ valid: true, id: node.id, title: node.title, body: node.body_md, props: props }
 }
 
@@ -671,12 +724,12 @@ fn prop_text(props: []NodeProp, key: str) str {
   return ""
 }
 
-fn inside_container(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, node: Node, container_id: i64) bool {
+fn inside_container(eng: *const Engine, workspace_id: i64, node: Node, container_id: i64) bool in region {
   cur := node.parent_id
   hops := 0
   for cur.valid && hops < 64 {
     if cur.value == container_id { return true }
-    parent := get_node(arena, eng, workspace_id, cur.value) catch { return false }
+    parent := get_node(eng, workspace_id, cur.value) catch { return false }
     cur = parent.parent_id
     hops += 1
   }
@@ -686,25 +739,25 @@ fn inside_container(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, no
 // Whether a page event falls inside a trigger's scope (parent page,
 // collection, model). Every page counts the same; only saved templates are
 // left out, since they are patterns rather than pages anyone works on.
-pub fn item_in_scope(arena: *mem.Arena, eng: *const Engine, workspace_id: i64, trigger: *const json.Value, node_id: i64) bool {
-  node := get_node(arena, eng, workspace_id, node_id) catch { return false }
-  if is_template_page(arena, eng, node.id) { return false }
+pub fn item_in_scope(eng: *const Engine, workspace_id: i64, trigger: *const json.Value, node_id: i64) bool in region {
+  node := get_node(eng, workspace_id, node_id) catch { return false }
+  if is_template_page(eng, node.id) { return false }
   container_id := json.get<i64>(trigger, "containerId") catch 0
   if container_id > 0 {
     if json.get<bool>(trigger, "directChildren") catch false {
       if !node.parent_id.valid || node.parent_id.value != container_id { return false }
-    } else if !inside_container(arena, eng, workspace_id, node, container_id) {
+    } else if !inside_container(eng, workspace_id, node, container_id) {
       return false
     }
   }
   collection := strings.trim(json.get<str>(trigger, "collection") catch "")
   if collection.len > 0 {
-    props := list_props(arena, eng, node_id) catch []
+    props := list_props(eng, node_id) catch []
     if prop_text(props, "_collection") != collection { return false }
   }
   model := strings.trim(json.get<str>(trigger, "model") catch "")
   if model.len > 0 {
-    names := list_node_models(arena, eng, node_id) catch []
+    names := list_node_models(eng, node_id) catch []
     has := false
     for n in names {
       if n == model { has = true }
@@ -782,6 +835,7 @@ pub struct RunRequest {
   trigger_kind: str,
   item_id: i64,
   inputs: *const json.Value,
+  triggered_by: str,
   change_key: str,
   change_from: str,
   change_to: str,
@@ -800,19 +854,18 @@ struct StepLog {
 }
 
 struct Runner {
-  arena: *mem.Arena,
   eng: *Engine,
   lock: *sync.Mutex,
   req: RunRequest,
   actor: str,
   scope: TemplateScope,
-  logs: array.Array<StepLog>,
+  logs: [..]StepLog,
   failed: bool,
-  notices: array.Array<str>,
+  notices: [..]str,
   // The step running now (0-based) and the item each step created.
   step_index: usize,
-  step_items: array.Array<ItemView>,
-  step_files: array.Array<FileView>,
+  step_items: [..]ItemView,
+  step_files: [..]FileView,
   // Set when a template outside a URL or header named a secret.
   secret_blocked: bool,
   // Set when a step left out pages past its limit.
@@ -820,60 +873,60 @@ struct Runner {
   clock: Clock,
 }
 
-fn log_step(r: *Runner, kind: str, ok: bool, message: str) {
+fn log_step(r: *Runner, kind: str, ok: bool, message: str) in region {
   msg := message
   if r.secret_blocked {
-    msg = strings.format(r.arena, "{} (warning: secrets are only filled in webhook and import URLs and headers, so a {{secret...}} here was left empty)", message)
+    msg = strings.format("{} (warning: secrets are only filled in webhook and import URLs and headers, so a {{secret...}} here was left empty)", message)
     r.secret_blocked = false
   }
-  array.push(&r.logs, StepLog{ kind: kind, ok: ok, message: msg })
+  #push(&r.logs, StepLog{ kind: kind, ok: ok, message: msg })
   if !ok { r.failed = true }
 }
 
-fn log_items_step(r: *Runner, kind: str, ok: bool, message: str, items: []i64) {
+fn log_items_step(r: *Runner, kind: str, ok: bool, message: str, items: []i64) in region {
   log_step(r, kind, ok, message)
-  r.logs.items[r.logs.items.len - 1].items = items
+  r.logs[r.logs.len - 1].items = items
 }
 
-fn log_file_step(r: *Runner, kind: str, message: str, file: FileView) {
+fn log_file_step(r: *Runner, kind: str, message: str, file: FileView) in region {
   log_step(r, kind, true, message)
-  r.logs.items[r.logs.items.len - 1].file = file
+  r.logs[r.logs.len - 1].file = file
 }
 
 // Renders a template where secrets are not allowed.
-fn tpl(r: *Runner, text: str) str {
+fn tpl(r: *Runner, text: str) str in region {
   if has_secret_ref(text) { r.secret_blocked = true }
   r.scope.allow_secrets = false
-  return render_template(r.arena, text, &r.scope, false)
+  return render_template(text, &r.scope, false)
 }
 
 // Renders a request URL or header value, where secrets are filled in.
-fn tpl_secret(r: *Runner, text: str) str {
+fn tpl_secret(r: *Runner, text: str) str in region {
   r.scope.allow_secrets = true
-  out := render_template(r.arena, text, &r.scope, false)
+  out := render_template(text, &r.scope, false)
   r.scope.allow_secrets = false
   return out
 }
 
-fn tpl_json(r: *Runner, text: str) str {
+fn tpl_json(r: *Runner, text: str) str in region {
   if has_secret_ref(text) { r.secret_blocked = true }
   r.scope.allow_secrets = false
-  return render_template(r.arena, text, &r.scope, true)
+  return render_template(text, &r.scope, true)
 }
 
-fn rendered_props(r: *Runner, step: *const json.Value) []PropInput {
-  out := array.make_borrowing<PropInput>(r.arena)
+fn rendered_props(r: *Runner, step: *const json.Value) []PropInput in region {
+  out: [..]PropInput
   obj := json.object_get(step, "props")
-  if !json.is_object(obj) { return out.items }
+  if !json.is_object(obj) { return out[..] }
   ch := obj.first
   for ch != nil {
     key := strings.trim(ch.key)
     if key.len > 0 {
-      array.push(&out, prop_from_text(key, tpl(r, json_value_text(r.arena, ch))))
+      #push(&out, prop_from_text(key, tpl(r, json_value_text(ch))))
     }
     ch = ch.next
   }
-  return out.items
+  return out[..]
 }
 
 fn step_container(r: *Runner, step: *const json.Value) i64 {
@@ -884,18 +937,17 @@ fn step_container(r: *Runner, step: *const json.Value) i64 {
 
 // The collection block a step names: collectionBlock, else the first live
 // collection block whose tag is the step's collection; 0 when none.
-fn step_collection_block(r: *Runner, step: *const json.Value, tag: str) i64 {
+fn step_collection_block(r: *Runner, step: *const json.Value, tag: str) i64 in region {
   bid := json.get<i64>(step, "collectionBlock") catch 0
   if bid > 0 { return bid }
   if tag.len == 0 { return 0 }
   rows := orm.query_sql<ContainerBlock>(
-    r.arena,
     &r.eng.db,
     "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' ORDER BY id",
     r.req.workspace_id,
   ) catch []
   for b in rows {
-    if strings.trim(config_text(r.arena, b.config_dcf, "collection_tag")) == tag { return b.id }
+    if strings.trim(config_text(b.config_dcf, "collection_tag")) == tag { return b.id }
   }
   return 0
 }
@@ -904,7 +956,7 @@ fn step_collection_block(r: *Runner, step: *const json.Value, tag: str) i64 {
 // sets containerStep, its containerId, the collection's page (0 here: the
 // collection decides), else the automation's page. -1 with a logged failure
 // when that step made nothing.
-fn create_parent(r: *Runner, step: *const json.Value, has_collection: bool) i64 {
+fn create_parent(r: *Runner, step: *const json.Value, has_collection: bool) i64 in region {
   n := json.get<i64>(step, "containerStep") catch 0
   if n <= 0 {
     cid := json.get<i64>(step, "containerId") catch 0
@@ -913,36 +965,36 @@ fn create_parent(r: *Runner, step: *const json.Value, has_collection: bool) i64 
     return r.req.def.container_id
   }
   if n > #cast(i64, r.step_index) {
-    log_step(r, "create_item", false, strings.format(r.arena, "Step {} does not come before this one", n))
+    log_step(r, "create_item", false, strings.format("Step {} does not come before this one", n))
     return -1
   }
-  made := r.step_items.items[#cast(usize, n - 1)]
+  made := r.step_items[#cast(usize, n - 1)]
   if !made.valid {
-    log_step(r, "create_item", false, strings.format(r.arena, "Step {} did not create a page", n))
+    log_step(r, "create_item", false, strings.format("Step {} did not create a page", n))
     return -1
   }
   return made.id
 }
 
-fn step_create_item(r: *Runner, step: *const json.Value) {
+fn step_create_item(r: *Runner, step: *const json.Value) in region {
   title := strings.trim(tpl(r, json.get<str>(step, "title") catch ""))
   if title.len == 0 { title = "New item" }
   body := tpl(r, json.get<str>(step, "body") catch "")
   view := normalize_view(json.get<str>(step, "view") catch "")
-  props := array.make_borrowing<PropInput>(r.arena)
+  props: [..]PropInput
   for p in rendered_props(r, step) {
-    if p.val_text.len > 0 { array.push(&props, p) }
+    if p.val_text.len > 0 { #push(&props, p) }
   }
   collection := strings.trim(json.get<str>(step, "collection") catch "")
-  models := array.make_in<str>(r.arena)
+  models: [..]str
   model := strings.trim(json.get<str>(step, "model") catch "")
-  if model.len > 0 { array.push(&models, model) }
+  if model.len > 0 { #push(&models, model) }
 
   sync.lock(r.lock)
   block := step_collection_block(r, step, collection)
   sync.unlock(r.lock)
   if collection.len > 0 && block == 0 {
-    array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
+    #push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
   }
   parent := create_parent(r, step, block > 0)
   if parent < 0 { return }
@@ -950,28 +1002,28 @@ fn step_create_item(r: *Runner, step: *const json.Value) {
   if parent > 0 { parent_id = orm.some<i64>(parent) }
 
   sync.lock(r.lock)
-  made := create_page(r.arena, r.eng, NewPage{
+  made := create_page(r.eng, NewPage{
     workspace_id: r.req.workspace_id,
     parent_id: parent_id,
     title: title,
     body_md: body,
     view: view,
-    models: models.items,
-    props: props.items,
+    models: models[..],
+    props: props[..],
     actor: r.actor,
     collection_block: block,
   }) catch {
-    msg := strings.format(r.arena, "Could not create \"{}\": {}", title, last_error(r.eng))
+    msg := strings.format("Could not create \"{}\": {}", title, last_error(r.eng))
     sync.unlock(r.lock)
     log_step(r, "create_item", false, msg)
     return
   }
-  r.scope.created = item_view(r.arena, r.eng, r.req.workspace_id, made.node.id)
-  r.step_items.items[r.step_index] = r.scope.created
+  r.scope.created = item_view(r.eng, r.req.workspace_id, made.node.id)
+  r.step_items[r.step_index] = r.scope.created
   sync.unlock(r.lock)
-  ids := mem.push_array<i64>(r.arena, 1)
+  ids := #alloc([]i64, 1)
   ids[0] = made.node.id
-  log_items_step(r, "create_item", true, strings.format(r.arena, "Created \"{}\" (#{})", made.node.title, made.node.id), ids)
+  log_items_step(r, "create_item", true, strings.format("Created \"{}\" (#{})", made.node.title, made.node.id), ids)
 }
 
 // The pages a step acts on (see the top of this file). ok is false, with a
@@ -983,7 +1035,7 @@ struct Targets {
   single: str,
 }
 
-fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
+fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets in region {
   target := json.get<str>(step, "target") catch "item"
   if target.len == 0 { target = "item" }
   if target == "matches" {
@@ -991,16 +1043,16 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
     limit := json.get<i64>(spec, "limit") catch TargetLimitDefault
     if limit <= 0 { limit = TargetLimitDefault }
     if limit > TargetLimitMax { limit = TargetLimitMax }
-    rows := parse_filters(r.arena, json.object_get(spec, "filters"))
+    rows := parse_filters(json.object_get(spec, "filters"))
     for i in 0..rows.len { rows[i].value = tpl(r, rows[i].value) }
     sync.lock(r.lock)
-    g := load_graph(r.arena, r.eng, r.req.workspace_id) catch {
+    g := load_graph(r.eng, r.req.workspace_id) catch {
       sync.unlock(r.lock)
       log_step(r, kind, false, "Could not read the pages to match")
       return Targets{}
     }
-    scope := read_scope(r.arena, &g, spec)
-    picked := pick_items(r.arena, &g, &scope, rows, &r.clock, limit)
+    scope := read_scope(&g, spec)
+    picked := pick_items(&g, &scope, rows, &r.clock, limit)
     sync.unlock(r.lock)
     if picked.capped { r.capped = true }
     return Targets{ ok: true, ids: picked.ids }
@@ -1014,11 +1066,11 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
     }
   } else if target == "step" {
     n := json.get<i64>(step, "targetStep") catch 0
-    if n <= 0 || n > #cast(i64, r.step_index) || !r.step_items.items[#cast(usize, n - 1)].valid {
-      log_step(r, kind, false, strings.format(r.arena, "No page to act on: step {} did not create one before this step", n))
+    if n <= 0 || n > #cast(i64, r.step_index) || !r.step_items[#cast(usize, n - 1)].valid {
+      log_step(r, kind, false, strings.format("No page to act on: step {} did not create one before this step", n))
       return Targets{}
     }
-    view = r.step_items.items[#cast(usize, n - 1)]
+    view = r.step_items[#cast(usize, n - 1)]
   } else {
     view = r.scope.item
     if !view.valid {
@@ -1026,14 +1078,14 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets {
       return Targets{}
     }
   }
-  ids := mem.push_array<i64>(r.arena, 1)
+  ids := #alloc([]i64, 1)
   ids[0] = view.id
   return Targets{ ok: true, ids: ids, single: target }
 }
 
-fn plural_pages(r: *Runner, n: usize) str {
+fn plural_pages(r: *Runner, n: usize) str in region {
   if n == 1 { return "1 page" }
-  return strings.format(r.arena, "{} pages", n)
+  return strings.format("{} pages", n)
 }
 
 fn capped_note(r: *Runner, limit_hit: bool) str {
@@ -1041,13 +1093,13 @@ fn capped_note(r: *Runner, limit_hit: bool) str {
   return " (capped: more pages matched)"
 }
 
-fn step_update_item(r: *Runner, step: *const json.Value) {
+fn step_update_item(r: *Runner, step: *const json.Value) in region {
   targets := page_targets(r, step, "update_item")
   if !targets.ok { return }
   title_tpl := json.get<str>(step, "title") catch ""
   props := rendered_props(r, step)
   for i in 0..props.len {
-    resolved := resolve_date_value(r.arena, &r.clock, props[i].val_text)
+    resolved := resolve_date_value(&r.clock, props[i].val_text)
     if resolved != props[i].val_text { props[i] = prop_from_text(props[i].key, resolved) }
   }
   new_title := ""
@@ -1058,12 +1110,12 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
   failed_title: str = ""
   err := ""
   last_title: str = ""
-  touched := array.make_borrowing<i64>(r.arena)
+  touched: [..]i64
   for id in targets.ids {
     sync.lock(r.lock)
     if new_title.len > 0 {
       ok := true
-      _ = update_node(r.arena, r.eng, UpdateNode{
+      _ = update_node(r.eng, UpdateNode{
         workspace_id: r.req.workspace_id,
         id: id,
         title: orm.some<str>(new_title),
@@ -1077,9 +1129,9 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
     for p in props {
       ok := true
       if p.val_text.len == 0 {
-        delete_prop(r.arena, r.eng, r.req.workspace_id, id, p.key, r.actor) catch { ok = false }
+        delete_prop(r.eng, r.req.workspace_id, id, p.key, r.actor) catch { ok = false }
       } else {
-        set_prop(r.arena, r.eng, r.req.workspace_id, id, p, r.actor) catch { ok = false }
+        set_prop(r.eng, r.req.workspace_id, id, p, r.actor) catch { ok = false }
       }
       if ok {
         changed += 1
@@ -1088,31 +1140,31 @@ fn step_update_item(r: *Runner, step: *const json.Value) {
       }
     }
     if failed_what.len > 0 && err.len == 0 { err = last_error(r.eng) }
-    fresh := item_view(r.arena, r.eng, r.req.workspace_id, id)
+    fresh := item_view(r.eng, r.req.workspace_id, id)
     sync.unlock(r.lock)
     last_title = fresh.title
     if failed_what.len > 0 && failed_title.len == 0 { failed_title = fresh.title }
-    array.push(&touched, id)
+    #push(&touched, id)
     if targets.single == "created" { r.scope.created = fresh }
     if targets.single == "item" { r.scope.item = fresh }
     if failed_what.len > 0 { break }
   }
   if failed_what.len > 0 {
-    log_items_step(r, "update_item", false, strings.format(r.arena, "Could not update {} of \"{}\": {}", failed_what, failed_title, err), touched.items)
+    log_items_step(r, "update_item", false, strings.format("Could not update {} of \"{}\": {}", failed_what, failed_title, err), touched[..])
     return
   }
   if targets.ids.len == 0 {
-    log_items_step(r, "update_item", true, "No pages matched", touched.items)
+    log_items_step(r, "update_item", true, "No pages matched", touched[..])
     return
   }
   if targets.single.len > 0 {
-    log_items_step(r, "update_item", true, strings.format(r.arena, "Updated \"{}\" ({} field(s))", last_title, changed), touched.items)
+    log_items_step(r, "update_item", true, strings.format("Updated \"{}\" ({} field(s))", last_title, changed), touched[..])
     return
   }
-  log_items_step(r, "update_item", true, strings.format(r.arena, "Updated {}{}", plural_pages(r, targets.ids.len), capped_note(r, r.capped)), touched.items)
+  log_items_step(r, "update_item", true, strings.format("Updated {}{}", plural_pages(r, targets.ids.len), capped_note(r, r.capped)), touched[..])
 }
 
-fn step_trash_item(r: *Runner, step: *const json.Value) {
+fn step_trash_item(r: *Runner, step: *const json.Value) in region {
   targets := page_targets(r, step, "trash_item")
   if !targets.ok { return }
   if targets.ids.len == 0 {
@@ -1120,8 +1172,8 @@ fn step_trash_item(r: *Runner, step: *const json.Value) {
     return
   }
   sync.lock(r.lock)
-  done := trash_items(r.arena, r.eng, r.req.workspace_id, targets.ids, [], r.actor) catch {
-    msg := strings.format(r.arena, "Could not move to Trash: {}", last_error(r.eng))
+  done := trash_items(r.eng, r.req.workspace_id, targets.ids, [], r.actor) catch {
+    msg := strings.format("Could not move to Trash: {}", last_error(r.eng))
     sync.unlock(r.lock)
     log_items_step(r, "trash_item", false, msg, targets.ids)
     return
@@ -1131,10 +1183,10 @@ fn step_trash_item(r: *Runner, step: *const json.Value) {
     log_items_step(r, "trash_item", true, "Already in Trash", targets.ids)
     return
   }
-  log_items_step(r, "trash_item", true, strings.format(r.arena, "Moved {} to Trash{}", plural_pages(r, targets.ids.len), capped_note(r, r.capped)), targets.ids)
+  log_items_step(r, "trash_item", true, strings.format("Moved {} to Trash{}", plural_pages(r, targets.ids.len), capped_note(r, r.capped)), targets.ids)
 }
 
-fn step_move_item(r: *Runner, step: *const json.Value) {
+fn step_move_item(r: *Runner, step: *const json.Value) in region {
   to := MoveTarget{
     collection_block: json.get<i64>(step, "toCollection") catch 0,
     page: json.get<i64>(step, "toPage") catch 0,
@@ -1150,43 +1202,43 @@ fn step_move_item(r: *Runner, step: *const json.Value) {
     return
   }
   sync.lock(r.lock)
-  _ = move_pages(r.arena, r.eng, r.req.workspace_id, targets.ids, to, r.actor) catch {
-    msg := strings.format(r.arena, "Could not move: {}", last_error(r.eng))
+  _ = move_pages(r.eng, r.req.workspace_id, targets.ids, to, r.actor) catch {
+    msg := strings.format("Could not move: {}", last_error(r.eng))
     sync.unlock(r.lock)
     log_items_step(r, "move_item", false, msg, targets.ids)
     return
   }
   where: str = ""
   if to.collection_block > 0 {
-    blk := get_block(r.arena, r.eng, r.req.workspace_id, to.collection_block) catch { break ContainerBlock{} }
-    where = strings.trim(config_text(r.arena, blk.config_dcf, "title"))
+    blk := get_block(r.eng, r.req.workspace_id, to.collection_block) catch { break ContainerBlock{} }
+    where = strings.trim(config_text(blk.config_dcf, "title"))
     if where.len == 0 { where = "the collection" }
   } else {
-    n := get_node(r.arena, r.eng, r.req.workspace_id, to.page) catch { break Node{} }
+    n := get_node(r.eng, r.req.workspace_id, to.page) catch { break Node{} }
     where = n.title
   }
-  if targets.single == "item" { r.scope.item = item_view(r.arena, r.eng, r.req.workspace_id, targets.ids[0]) }
+  if targets.single == "item" { r.scope.item = item_view(r.eng, r.req.workspace_id, targets.ids[0]) }
   sync.unlock(r.lock)
-  log_items_step(r, "move_item", true, strings.format(r.arena, "Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
+  log_items_step(r, "move_item", true, strings.format("Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
 
-fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http.Header {
-  out := array.make_borrowing<http.Header>(r.arena)
-  if json_body { array.push(&out, http.Header{ name: "Content-Type", value: "application/json" }) }
-  array.push(&out, http.Header{ name: "User-Agent", value: "trackr" })
+fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http.Header in region {
+  out: [..]http.Header
+  if json_body { #push(&out, http.Header{ name: "Content-Type", value: "application/json" }) }
+  #push(&out, http.Header{ name: "User-Agent", value: "trackr" })
   hs := json.object_get(step, "headers")
   if json.is_array(hs) {
     for i in 0..json.count(hs) {
       h := json.at(hs, i)
       name := strings.trim(json.get<str>(h, "name") catch "")
       if name.len == 0 { continue }
-      array.push(&out, http.Header{ name: name, value: strings.trim(tpl_secret(r, json.get<str>(h, "value") catch "")) })
+      #push(&out, http.Header{ name: name, value: strings.trim(tpl_secret(r, json.get<str>(h, "value") catch "")) })
     }
   }
-  return out.items
+  return out[..]
 }
 
-fn step_send_webhook(r: *Runner, step: *const json.Value) {
+fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   url := strings.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
     log_step(r, "send_webhook", false, "No URL set")
@@ -1196,8 +1248,8 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) {
   body: str = ""
   if preset == "slack" || preset == "discord" {
     msg := tpl(r, json.get<str>(step, "message") catch "")
-    if strings.trim(msg).len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
-    w := json.writer(mem.push_bytes(r.arena, msg.len * 2 + 64))
+    if strings.trim(msg).len == 0 { msg = strings.format("{} ran", r.req.def.name) }
+    w := json.writer(#alloc([]u8, msg.len * 2 + 64))
     json.object_begin(&w)
     if preset == "slack" { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
     json.object_end(&w)
@@ -1214,15 +1266,15 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) {
     }
   }
   headers := rendered_headers(r, step, true)
-  resp := http.client_request(r.arena, url, "POST", headers, body) catch {
-    log_step(r, "send_webhook", false, strings.format(r.arena, "Could not reach {}", host_of(url)))
+  resp := http.client_request(url, "POST", headers, body) catch {
+    log_step(r, "send_webhook", false, strings.format("Could not reach {}", host_of(url)))
     return
   }
   if resp.status < 200 || resp.status >= 300 {
-    log_step(r, "send_webhook", false, strings.format(r.arena, "{} answered {}", host_of(url), resp.status))
+    log_step(r, "send_webhook", false, strings.format("{} answered {}", host_of(url), resp.status))
     return
   }
-  log_step(r, "send_webhook", true, strings.format(r.arena, "Sent to {} ({})", host_of(url), resp.status))
+  log_step(r, "send_webhook", true, strings.format("Sent to {} ({})", host_of(url), resp.status))
 }
 
 // "https://user:pass@hooks.slack.com/services/..." -> "hooks.slack.com", so
@@ -1246,9 +1298,8 @@ struct SourceRow {
   node_id: i64,
 }
 
-fn existing_imported(r: *Runner, container_id: i64, key: str) i64 {
+fn existing_imported(r: *Runner, container_id: i64, key: str) i64 in region {
   row := orm.one_sql<SourceRow>(
-    r.arena,
     &r.eng.db,
     "SELECT p.node_id AS node_id FROM node_props p JOIN nodes n ON n.id = p.node_id WHERE p.workspace_id = {} AND p.key = '_source_key' AND p.val_text = {} AND n.parent_id = {} LIMIT 1",
     r.req.workspace_id,
@@ -1258,22 +1309,22 @@ fn existing_imported(r: *Runner, container_id: i64, key: str) i64 {
   return row.node_id
 }
 
-fn step_import_url(r: *Runner, step: *const json.Value) {
+fn step_import_url(r: *Runner, step: *const json.Value) in region {
   url := strings.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
     log_step(r, "import_url", false, "No URL set")
     return
   }
   headers := rendered_headers(r, step, false)
-  resp := http.client_request(r.arena, url, "GET", headers, "") catch {
-    log_step(r, "import_url", false, strings.format(r.arena, "Could not reach {}", host_of(url)))
+  resp := http.client_request(url, "GET", headers, "") catch {
+    log_step(r, "import_url", false, strings.format("Could not reach {}", host_of(url)))
     return
   }
   if resp.status < 200 || resp.status >= 300 {
-    log_step(r, "import_url", false, strings.format(r.arena, "{} answered {}", host_of(url), resp.status))
+    log_step(r, "import_url", false, strings.format("{} answered {}", host_of(url), resp.status))
     return
   }
-  doc := json.parse_borrowed_bytes(r.arena, resp.body) catch {
+  doc := json.parse_borrowed_bytes(resp.body) catch {
     log_step(r, "import_url", false, "The response is not JSON")
     return
   }
@@ -1303,30 +1354,30 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
   for i in 0..n {
     if #cast(i64, i) >= limit { break }
     rec := json.at(items, i)
-    title := strings.trim(json_value_text(r.arena, json_path(rec, title_field)))
+    title := strings.trim(json_value_text(json_path(rec, title_field)))
     if title.len == 0 {
       skipped += 1
       continue
     }
-    key := strings.trim(json_value_text(r.arena, json_path(rec, key_field)))
-    props := array.make_borrowing<PropInput>(r.arena)
+    key := strings.trim(json_value_text(json_path(rec, key_field)))
+    props: [..]PropInput
     if json.is_object(mapping) {
       ch := mapping.first
       for ch != nil {
         prop := strings.trim(ch.key)
-        field := json_value_text(r.arena, ch)
+        field := json_value_text(ch)
         if prop.len > 0 && field.len > 0 {
-          val := json_value_text(r.arena, json_path(rec, field))
-          if val.len > 0 { array.push(&props, prop_from_text(prop, val)) }
+          val := json_value_text(json_path(rec, field))
+          if val.len > 0 { #push(&props, prop_from_text(prop, val)) }
         }
         ch = ch.next
       }
     }
     if collection.len > 0 {
-      array.push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
+      #push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
     }
     if key.len > 0 {
-      array.push(&props, PropInput{ key: "_source_key", val_type: .String, val_text: key, val_dcf: key })
+      #push(&props, PropInput{ key: "_source_key", val_type: .String, val_text: key, val_dcf: key })
     }
 
     sync.lock(r.lock)
@@ -1334,7 +1385,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
     if key.len > 0 { existing = existing_imported(r, container_id, key) }
     if existing > 0 {
       ok := true
-      _ = update_node(r.arena, r.eng, UpdateNode{
+      _ = update_node(r.eng, UpdateNode{
         workspace_id: r.req.workspace_id,
         id: existing,
         title: orm.some<str>(title),
@@ -1343,25 +1394,25 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
         ok = false
         break Node{}
       }
-      for p in props.items {
-        set_prop(r.arena, r.eng, r.req.workspace_id, existing, p, r.actor) catch { ok = false }
+      for p in props[..] {
+        set_prop(r.eng, r.req.workspace_id, existing, p, r.actor) catch { ok = false }
       }
       if ok {
         updated += 1
       } else {
         failed += 1
-        if first_error.len == 0 { first_error = strings.format(r.arena, "\"{}\": {}", title, last_error(r.eng)) }
+        if first_error.len == 0 { first_error = strings.format("\"{}\": {}", title, last_error(r.eng)) }
       }
     } else {
-      models := array.make_in<str>(r.arena)
-      if model.len > 0 { array.push(&models, model) }
+      models: [..]str
+      if model.len > 0 { #push(&models, model) }
       ok := true
-      _ = create_page(r.arena, r.eng, NewPage{
+      _ = create_page(r.eng, NewPage{
         workspace_id: r.req.workspace_id,
         parent_id: orm.some<i64>(container_id),
         title: title,
-        models: models.items,
-        props: props.items,
+        models: models[..],
+        props: props[..],
         actor: r.actor,
         collection_block: import_block,
       }) catch {
@@ -1372,35 +1423,35 @@ fn step_import_url(r: *Runner, step: *const json.Value) {
         created += 1
       } else {
         failed += 1
-        if first_error.len == 0 { first_error = strings.format(r.arena, "\"{}\": {}", title, last_error(r.eng)) }
+        if first_error.len == 0 { first_error = strings.format("\"{}\": {}", title, last_error(r.eng)) }
       }
     }
     sync.unlock(r.lock)
   }
   if failed > 0 {
-    log_step(r, "import_url", false, strings.format(r.arena, "Imported from {}: {} new, {} updated, {} skipped, {} failed (first: {})", host_of(url), created, updated, skipped, failed, first_error))
+    log_step(r, "import_url", false, strings.format("Imported from {}: {} new, {} updated, {} skipped, {} failed (first: {})", host_of(url), created, updated, skipped, failed, first_error))
     return
   }
-  log_step(r, "import_url", true, strings.format(r.arena, "Imported from {}: {} new, {} updated, {} skipped", host_of(url), created, updated, skipped))
+  log_step(r, "import_url", true, strings.format("Imported from {}: {} new, {} updated, {} skipped", host_of(url), created, updated, skipped))
 }
 
-fn step_notify(r: *Runner, step: *const json.Value) {
+fn step_notify(r: *Runner, step: *const json.Value) in region {
   msg := strings.trim(tpl(r, json.get<str>(step, "message") catch ""))
-  if msg.len == 0 { msg = strings.format(r.arena, "{} ran", r.req.def.name) }
-  array.push(&r.notices, msg)
+  if msg.len == 0 { msg = strings.format("{} ran", r.req.def.name) }
+  #push(&r.notices, msg)
   log_step(r, "notify", true, msg)
 }
 
-fn local_today_and_now(arena: *mem.Arena, clock: *const Clock) [2]str {
-  today := format_moment(arena, clock, Moment{ valid: true, date_only: true, day: today_of(clock) })
+fn local_today_and_now(clock: *const Clock) [2]str in region {
+  today := format_moment(clock, Moment{ valid: true, date_only: true, day: today_of(clock) })
   utc := time.date_time(time.Instant{ seconds: clock.now }, 0)
-  return [today, #cast(str, time.format_iso8601(arena, &utc))]
+  return [today, #cast(str, time.format_iso8601(&utc))]
 }
 
-fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
+fn encode_step_logs(logs: []StepLog) str in region {
   size: usize = 64
   for l in logs { size += l.message.len * 2 + l.file.url.len * 2 + l.file.filename.len * 6 + l.file.mime.len * 2 + l.items.len * 24 + 256 }
-  w := json.writer(mem.push_bytes(arena, size))
+  w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for l in logs {
     json.object_begin(&w)
@@ -1431,25 +1482,25 @@ fn encode_step_logs(arena: *mem.Arena, logs: []StepLog) str {
 
 // Runs every step of an automation and records the run. The caller must not
 // hold lock: steps take it around database work and release it for network calls.
-pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: RunRequest) AutomationRun {
-  run_clock := system_clock(arena)
+pub fn run_automation(eng: *Engine, lock: *sync.Mutex, req: RunRequest) AutomationRun in region {
+  run_clock := system_clock()
   if req.clock != nil { run_clock = req.clock.* }
-  clock := local_today_and_now(arena, &run_clock)
+  clock := local_today_and_now(&run_clock)
   sync.lock(lock)
-  secrets := load_secrets(arena, eng, req.workspace_id)
-  item := item_view(arena, eng, req.workspace_id, req.item_id)
+  secrets := load_secrets(eng, req.workspace_id)
+  item := item_view(eng, req.workspace_id, req.item_id)
   sync.unlock(lock)
 
   inputs := req.inputs
   if inputs == nil { inputs = &json.Nil }
   r := Runner{
-    arena: arena,
     eng: eng,
     lock: lock,
     req: req,
-    actor: strings.format(arena, "automation:{}", req.def.block_id),
+    actor: strings.format("automation:{}", req.def.block_id),
     scope: TemplateScope{
       automation: req.def.name,
+      user: req.triggered_by,
       inputs: inputs,
       item: item,
       change_key: req.change_key,
@@ -1459,21 +1510,17 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
       now: clock[1],
       secrets: secrets,
     },
-    logs: array.make_borrowing<StepLog>(arena),
-    notices: array.make_in<str>(arena),
-    step_items: array.make_borrowing<ItemView>(arena),
-    step_files: array.make_borrowing<FileView>(arena),
     clock: run_clock,
   }
 
   steps := req.def.steps
   if json.is_array(steps) {
     for _ in 0..json.count(steps) {
-      array.push(&r.step_items, ItemView{})
-      array.push(&r.step_files, FileView{})
+      #push(&r.step_items, ItemView{})
+      #push(&r.step_files, FileView{})
     }
-    r.scope.steps = r.step_items.items
-    r.scope.files = r.step_files.items
+    r.scope.steps = r.step_items[..]
+    r.scope.files = r.step_files[..]
     for i in 0..json.count(steps) {
       if r.failed { break }
       r.step_index = i
@@ -1488,7 +1535,7 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
         "import_url" => step_import_url(&r, step)
         "notify" => step_notify(&r, step)
         "generate_report" => step_generate_report(&r, step)
-        _ => log_step(&r, kind, false, strings.format(arena, "Unknown step \"{}\"", kind))
+        _ => log_step(&r, kind, false, strings.format("Unknown step \"{}\"", kind))
       }
     }
   }
@@ -1500,11 +1547,11 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
     status = "capped"
   }
   summary: str = ""
-  if r.notices.items.len > 0 {
-    summary = r.notices.items[r.notices.items.len - 1]
-  } else if r.logs.items.len > 0 {
-    summary = r.logs.items[r.logs.items.len - 1].message
-    for l in r.logs.items {
+  if r.notices.len > 0 {
+    summary = r.notices[r.notices.len - 1]
+  } else if r.logs.len > 0 {
+    summary = r.logs[r.logs.len - 1].message
+    for l in r.logs[..] {
       if !l.ok {
         summary = l.message
         break
@@ -1523,12 +1570,12 @@ pub fn run_automation(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, req: R
     status: status,
     item_id: item_id,
     started_at: clock[1],
-    finished_at: now_iso(arena),
+    finished_at: now_iso(),
     summary: summary,
-    steps_json: encode_step_logs(arena, r.logs.items),
+    steps_json: encode_step_logs(r.logs[..]),
   }
   sync.lock(lock)
-  run.id = insert_run(arena, eng, run) catch 0
+  run.id = insert_run(eng, run) catch 0
   sync.unlock(lock)
   return run
 }
@@ -1541,8 +1588,8 @@ struct ChangePayload {
   to: str,
 }
 
-fn parse_change(arena: *mem.Arena, payload: str) ChangePayload {
-  doc := json.parse_borrowed(arena, payload) catch { return ChangePayload{} }
+fn parse_change(payload: str) ChangePayload in region {
+  doc := json.parse_borrowed(payload) catch { return ChangePayload{} }
   return ChangePayload{
     key: json.get<str>(doc, "key") catch "",
     from: json.get<str>(doc, "from") catch "",
@@ -1554,18 +1601,18 @@ fn parse_change(arena: *mem.Arena, payload: str) ChangePayload {
 // item_created / prop_changed trigger matches (and whose Only if holds), then,
 // when a change came from anyone but an automation, an items_match pass.
 // Returns how many runs happened.
-pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 {
+pub fn dispatch_events(eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 in region {
   if !runs_automations(eng) { return 0 }
   sync.lock(lock)
-  since := automation_cursor(arena, eng, workspace_id)
-  events := list_events(arena, eng, workspace_id, since, 200) catch []
+  since := automation_cursor(eng, workspace_id)
+  events := list_events(eng, workspace_id, since, 200) catch []
   if events.len == 0 {
     sync.unlock(lock)
     return 0
   }
-  autos := list_automations(arena, eng, workspace_id)
+  autos := list_automations(eng, workspace_id)
   sync.unlock(lock)
-  clock := system_clock(arena)
+  clock := system_clock()
 
   runs: i64 = 0
   last := since
@@ -1578,7 +1625,7 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
     is_prop := ev.event_type == "prop.updated"
     if !is_created && !is_prop { continue }
     change := ChangePayload{}
-    if is_prop { change = parse_change(arena, ev.payload_json) }
+    if is_prop { change = parse_change(ev.payload_json) }
     for def in autos {
       if !def.enabled { continue }
       if is_created && def.trigger_kind != "item_created" { continue }
@@ -1590,15 +1637,20 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
         if want_to.len > 0 && !strings.equal_ascii_fold(want_to, strings.trim(change.to)) { continue }
         if change.from == change.to { continue }
       }
+      actor_user: str = ""
+      if ev.actor.len > 0 && ev.actor != "api" && !strings.starts_with(ev.actor, "automation") {
+        actor_user = ev.actor
+      }
       sync.lock(lock)
-      in_scope := item_in_scope(arena, eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds(arena, eng, workspace_id, &def, ev.node_id.value, &clock)
+      in_scope := item_in_scope(eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds_for_user(eng, workspace_id, &def, ev.node_id.value, &clock, actor_user)
       sync.unlock(lock)
       if !in_scope { continue }
-      _ = run_automation(arena, eng, lock, RunRequest{
+      _ = run_automation(eng, lock, RunRequest{
         workspace_id: workspace_id,
         def: def,
         trigger_kind: def.trigger_kind,
         item_id: ev.node_id.value,
+        triggered_by: actor_user,
         change_key: change.key,
         change_from: change.from,
         change_to: change.to,
@@ -1607,37 +1659,37 @@ pub fn dispatch_events(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, works
     }
   }
   sync.lock(lock)
-  set_automation_cursor(arena, eng, workspace_id, last)
+  set_automation_cursor(eng, workspace_id, last)
   sync.unlock(lock)
-  if changed { runs += dispatch_matches(arena, eng, lock, workspace_id, &clock) }
+  if changed { runs += dispatch_matches(eng, lock, workspace_id, &clock) }
   return runs
 }
 
 // Runs every enabled schedule trigger that is due. A schedule seen for the
 // first time starts counting from now instead of running at once.
-pub fn dispatch_schedules(arena: *mem.Arena, eng: *Engine, lock: *sync.Mutex, workspace_id: i64, now_unix: i64) i64 {
+pub fn dispatch_schedules(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, now_unix: i64) i64 in region {
   if !runs_automations(eng) { return 0 }
-  tz := zone.system(arena) catch zone.utc()
+  tz := zone.system() catch zone.utc()
   clock := Clock{ now: now_unix, tz: &tz }
   sync.lock(lock)
-  autos := list_automations(arena, eng, workspace_id)
+  autos := list_automations(eng, workspace_id)
   sync.unlock(lock)
   runs: i64 = 0
   for def in autos {
     if !def.enabled || def.trigger_kind != "schedule" { continue }
     sync.lock(lock)
-    last := schedule_last_run(arena, eng, def.block_id)
-    if last < 0 { set_schedule_last_run(arena, eng, def.block_id, now_unix) }
+    last := schedule_last_run(eng, def.block_id)
+    if last < 0 { set_schedule_last_run(eng, def.block_id, now_unix) }
     sync.unlock(lock)
     if last < 0 { continue }
     slot := latest_schedule_slot(def.trigger, &tz, now_unix, last)
     if slot <= last { continue }
     sync.lock(lock)
-    set_schedule_last_run(arena, eng, def.block_id, now_unix)
-    holds := only_if_holds(arena, eng, workspace_id, &def, 0, &clock)
+    set_schedule_last_run(eng, def.block_id, now_unix)
+    holds := only_if_holds(eng, workspace_id, &def, 0, &clock)
     sync.unlock(lock)
     if !holds { continue }
-    _ = run_automation(arena, eng, lock, RunRequest{
+    _ = run_automation(eng, lock, RunRequest{
       workspace_id: workspace_id,
       def: def,
       trigger_kind: "schedule",

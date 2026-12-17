@@ -45,6 +45,7 @@ import { createTriageKeyHandler } from "./collection/triageKeys";
 import { clearNodeDrag } from "./dragTransfer";
 import { evaluateComputedField } from "./formulas";
 import type { OpenDisplayMode } from "./NodePageView";
+import type { Automation } from "./automations/model";
 import { type PageView } from "./pageView";
 
 const CalendarView = lazy(() => import("./CalendarView"), { export: "CalendarView" });
@@ -138,6 +139,9 @@ export interface CollectionProps {
   sourceBlockId?: number;
   /** The collection's name, used for export file names. */
   exportName?: string;
+  /** Configured inline row action automations the current user can run. */
+  rowActions?: Automation[];
+  onRunRowAction?: (automation: Automation, node: TrackrNode) => void;
 }
 
 export function CollectionViews(rawProps: CollectionProps) {
@@ -405,6 +409,8 @@ export function CollectionViews(rawProps: CollectionProps) {
             renderEditableTitle={renderEditableTitle}
             renderEditablePropChip={renderEditablePropChip}
             highlightClassFor={highlightClassFor}
+            rowActionsForNode={ctx.rowActionsForItem}
+            onRunRowAction={props.onRunRowAction}
           />
         </Show>
 
@@ -446,6 +452,8 @@ export function CollectionViews(rawProps: CollectionProps) {
             renderEditableTitle={renderEditableTitle}
             renderEditablePropChip={renderEditablePropChip}
             highlightClassFor={highlightClassFor}
+            rowActionsForNode={ctx.rowActionsForItem}
+            onRunRowAction={props.onRunRowAction}
           />
         </Show>
 
@@ -497,6 +505,8 @@ export function CollectionViews(rawProps: CollectionProps) {
             renderEditableTitle={renderEditableTitle}
             renderEditablePropChip={renderEditablePropChip}
             highlightClassFor={highlightClassFor}
+            rowActionsForNode={ctx.rowActionsForItem}
+            onRunRowAction={props.onRunRowAction}
           />
         </Show>
 
@@ -518,7 +528,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               visibleCols={visibleColumns().filter(
                 (c) => c !== (activeView().dateField || defaultDateField()),
               )}
-              renderPropBadge={renderCompactPropBadge}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, true)}
               addLabel={props.addLabel}
               keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}

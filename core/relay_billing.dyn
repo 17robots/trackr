@@ -10,7 +10,6 @@ use "core/io"
 use "core/parse"
 use "heap/encoding/hex"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 
 pub const ProRelayQuotaBytes: i64 = 10 * 1024 * 1024 * 1024
@@ -23,28 +22,27 @@ pub struct StripeWebhookResult {
   updated: bool,
 }
 
-pub fn compute_stripe_v1_sig(arena: *mem.Arena, secret: str, timestamp_str: str, body: str) str {
-  signed_payload := strings.format(arena, "{}.{}", timestamp_str, body)
+pub fn compute_stripe_v1_sig(secret: str, timestamp_str: str, body: str) str in region {
+  signed_payload := strings.format("{}.{}", timestamp_str, body)
   mac: [32]u8
   _ = hmac.sha256(mac[..], secret, signed_payload)
-  return hex.encode_str(arena, mac[..])
+  return hex.encode_str(mac[..])
 }
 
 // Verifies Stripe-Signature header (`t=...,v1=...`) in constant time.
 pub fn verify_stripe_signature(
-  arena: *mem.Arena,
   secret: str,
   sig_header: str,
   body: str,
   now_seconds: i64,
-) bool {
+) bool in region {
   sec := strings.trim(secret)
   hdr := strings.trim(sig_header)
   if sec.len == 0 || hdr.len == 0 { return false }
 
   ts_str: str = ""
   v1_sig: str = ""
-  parts := strings.split(arena, hdr, ",")
+  parts := strings.split(hdr, ",")
   for part in parts {
     p := strings.trim(part)
     if strings.starts_with(p, "t=") {
@@ -59,7 +57,7 @@ pub fn verify_stripe_signature(
   if diff < 0 { diff = -diff }
   if diff > StripeToleranceSeconds { return false }
 
-  expected := compute_stripe_v1_sig(arena, sec, ts_str, body)
+  expected := compute_stripe_v1_sig(sec, ts_str, body)
   return crypto_core.equal_constant_time(expected, v1_sig)
 }
 
@@ -76,31 +74,30 @@ fn extract_stripe_email(obj: *const json.Value) str {
 }
 
 pub fn apply_stripe_webhook_event(
-  arena: *mem.Arena,
   st: *RelayStore,
   body: str,
-) StripeWebhookResult!io.IoErr {
-  doc := json.parse_borrowed(arena, body) catch { fail .InvalidInput }
+) StripeWebhookResult!io.IoErr in region {
+  doc := json.parse_borrowed(body) catch { fail .InvalidInput }
   ev_type := strings.trim(json.get<str>(doc, "type") catch "")
   data := json.object_get(doc, "data")
   obj := json.object_get(data, "object")
-  email := strings.ascii_lower(arena, extract_stripe_email(obj))
+  email := strings.ascii_lower(extract_stripe_email(obj))
 
   res := StripeWebhookResult{ event_type: ev_type, email: email }
   if email.len == 0 { return res }
 
   seats: i64 = 1
-  target_plan := extract_stripe_plan_and_seats(arena, obj, &seats)
+  target_plan := extract_stripe_plan_and_seats(obj, &seats)
   target_quota := plan_spec(target_plan).quota_bytes
 
   if ev_type == "checkout.session.completed" {
-    try relay_set_account_plan(arena, st, email, target_plan, target_quota)
+    try relay_set_account_plan(st, email, target_plan, target_quota)
     res.plan = target_plan
     res.updated = true
     return res
   }
   if ev_type == "customer.subscription.deleted" {
-    try relay_set_account_plan(arena, st, email, "free", DefaultRelayQuotaBytes)
+    try relay_set_account_plan(st, email, "free", DefaultRelayQuotaBytes)
     res.plan = "free"
     res.updated = true
     return res
@@ -108,11 +105,11 @@ pub fn apply_stripe_webhook_event(
   if ev_type == "customer.subscription.updated" {
     status := strings.trim(json.get<str>(obj, "status") catch "")
     if status == "active" || status == "trialing" {
-      try relay_set_account_plan(arena, st, email, target_plan, target_quota)
+      try relay_set_account_plan(st, email, target_plan, target_quota)
       res.plan = target_plan
       res.updated = true
     } else if status == "canceled" || status == "unpaid" || status == "past_due" {
-      try relay_set_account_plan(arena, st, email, "free", DefaultRelayQuotaBytes)
+      try relay_set_account_plan(st, email, "free", DefaultRelayQuotaBytes)
       res.plan = "free"
       res.updated = true
     }

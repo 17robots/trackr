@@ -8,15 +8,13 @@
 // (`display = page`).
 
 use "core/io"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
 // The config without its `display` line, one key per line as blocks store it.
-fn drop_display(arena: *mem.Arena, config_dcf: str) str {
-  b := strings.make_builder(arena, config_dcf.len)
+fn drop_display(config_dcf: str) str in region {
+  b := strings.make_builder(config_dcf.len)
   rest := config_dcf
   for rest.len > 0 {
     end := strings.find_byte(rest, '\n') catch rest.len
@@ -39,14 +37,14 @@ fn drop_display(arena: *mem.Arena, config_dcf: str) str {
 // collections, named containers, a subtree) are left alone, since moving
 // them would change what they show; so are blocks without a tag under local
 // scope, whose rows cannot be told apart from the host's other pages.
-pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i64, block_id: i64, actor: str) Node!io.IoErr {
+pub fn promote_collection_block(eng: *Engine, workspace_id: i64, block_id: i64, actor: str) Node!io.IoErr in region {
   clear_last_error(eng)
-  blk := try get_block(arena, eng, workspace_id, block_id)
+  blk := try get_block(eng, workspace_id, block_id)
   if blk.kind != "collection" {
     set_last_error(eng, "only collection blocks can become pages")
     fail .InvalidInput
   }
-  cfg := dcf.parse_value(arena, blk.config_dcf) catch {
+  cfg := dcf.parse_value(blk.config_dcf) catch {
     set_last_error(eng, "block config does not parse")
     fail .InvalidInput
   }
@@ -68,14 +66,13 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
   title := strings.trim(dcf.text(dcf.get(cfg, "title")))
   if title.len == 0 { title = "Collection" }
   host := blk.container_id
-  now := now_iso(arena)
+  now := now_iso()
 
-  tx := try orm.begin(arena, &eng.db)
-  defer orm.rollback_if_open(arena, &tx)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
 
-  page_id := try next_id(arena, eng, "nodes")
+  page_id := try next_id(eng, "nodes")
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, '', 'collection', {})",
     page_id,
@@ -85,11 +82,10 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
     title,
     now,
   )
-  try emit_event(arena, eng, workspace_id, "node.created", orm.some<i64>(page_id), actor, "{}")
+  try emit_event(eng, workspace_id, "node.created", orm.some<i64>(page_id), actor, "{}")
 
   if local {
     moved := try orm.query_sql<IdRow>(
-      arena,
       &eng.db,
       "SELECT n.id AS id FROM nodes n INNER JOIN node_props p ON p.node_id = n.id AND p.key = '_collection' WHERE n.workspace_id = {} AND n.parent_id = {} AND p.val_text = {} ORDER BY n.id",
       workspace_id,
@@ -98,7 +94,6 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
     )
     for row in moved {
       _ = try orm.exec_sql(
-        arena,
         &eng.db,
         "UPDATE nodes SET parent_id = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
         page_id,
@@ -106,23 +101,21 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
         workspace_id,
         row.id,
       )
-      try emit_event(arena, eng, workspace_id, "node.updated", orm.some<i64>(row.id), actor, "{}")
+      try emit_event(eng, workspace_id, "node.updated", orm.some<i64>(row.id), actor, "{}")
     }
   }
 
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "UPDATE container_blocks SET container_id = {}, config_dcf = {} WHERE workspace_id = {} AND id = {}",
     page_id,
-    drop_display(arena, blk.config_dcf),
+    drop_display(blk.config_dcf),
     workspace_id,
     block_id,
   )
-  tile_cfg := strings.format(arena, "title = {}\nnode_id = {}", dcf_str_lit(arena, title), page_id)
-  tile_id := try next_id(arena, eng, "container_blocks")
+  tile_cfg := strings.format("title = {}\nnode_id = {}", dcf_str_lit(title), page_id)
+  tile_id := try next_id(eng, "container_blocks")
   _ = try orm.exec_sql(
-    arena,
     &eng.db,
     "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 4)",
     tile_id,
@@ -132,21 +125,20 @@ pub fn promote_collection_block(arena: *mem.Arena, eng: *Engine, workspace_id: i
   )
   // The tile takes the block's place in the host's body (a canvas keeps its
   // diagram there, so it is left alone).
-  host_node := try get_node(arena, eng, workspace_id, host)
+  host_node := try get_node(eng, workspace_id, host)
   if host_node.view_mode != "canvas" {
     _ = try orm.exec_sql(
-      arena,
       &eng.db,
       "UPDATE nodes SET body_md = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
-      swap_block_marker(arena, host_node.body_md, block_id, tile_id),
+      swap_block_marker(host_node.body_md, block_id, tile_id),
       now,
       workspace_id,
       host,
     )
   }
-  try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(host), actor, "{}")
-  try emit_event(arena, eng, workspace_id, "block.updated", orm.some<i64>(page_id), actor, "{}")
-  try orm.commit(arena, &tx)
+  try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(host), actor, "{}")
+  try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(page_id), actor, "{}")
+  try orm.commit(&tx)
 
-  return try get_node(arena, eng, workspace_id, page_id)
+  return try get_node(eng, workspace_id, page_id)
 }

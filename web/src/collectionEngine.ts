@@ -212,6 +212,12 @@ export function isZeroArgFilterOp(op: BaseFilter["op"]): boolean {
   return NO_VALUE_OPS.has(op);
 }
 
+/** Resolves dynamic filter tokens such as `{{user}}`. */
+export function resolveFilterValue(value: string, currentUsername = ""): string {
+  if (!value || !value.includes("{{")) return value;
+  return value.replace(/\{\{\s*user\s*\}\}/gi, currentUsername);
+}
+
 /**
  * Whether a page passes every enabled filter row: the one evaluator
  * (filterEval.ts, as core/filters.dyn on the server) over the field's value
@@ -219,12 +225,13 @@ export function isZeroArgFilterOp(op: BaseFilter["op"]): boolean {
  */
 export function matchesFilters(
   node: TrackrNode,
-  filters: BaseFilter[],
+  filters: readonly (Pick<BaseFilter, "field" | "op" | "value" | "disabled"> & { id?: string })[],
   allNodes?: TrackrNode[],
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
   clock: FilterClock = systemClock(),
   collectionNameByNodeId?: ReadonlyMap<number, string>,
+  currentUsername = "",
 ): boolean {
   for (const f of filters) {
     if (f.disabled) continue;
@@ -235,7 +242,14 @@ export function matchesFilters(
       f.field === "updated_at" ||
       f.field === "page" ||
       f.field === "collection";
-    if (!rowHolds(raw, f, clock, node.updated_at, has)) return false;
+    const hasUserToken = /\{\{\s*user\s*\}\}/i.test(f.value);
+    const resolvedVal = resolveFilterValue(f.value, currentUsername);
+    // When filtering by `{{user}}` with no signed-in user, `is`/`contains` should not silently match everything.
+    if (hasUserToken && !resolvedVal.trim() && (f.op === "is" || f.op === "contains")) {
+      return false;
+    }
+    const resolvedRow = resolvedVal === f.value ? f : { ...f, value: resolvedVal };
+    if (!rowHolds(raw, resolvedRow, clock, node.updated_at, has)) return false;
   }
   return true;
 }

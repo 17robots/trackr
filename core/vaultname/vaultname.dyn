@@ -9,7 +9,6 @@
 // would be the same vault: the one already in lowercase is opened, else the
 // first in byte order, and the other is left alone with a message (wins).
 
-use "heap/mem"
 use "heap/strings"
 
 pub const MaxLength: usize = 48
@@ -27,9 +26,9 @@ pub fn valid(name: str) bool {
 
 // The vault name a file stem or a URL segment stands for ("Personal" ->
 // "personal"), or "" when it can't be one.
-pub fn canonical(arena: *mem.Arena, stem: str) str {
+pub fn canonical(stem: str) str in region {
   if stem.len == 0 || stem.len > MaxLength { return "" }
-  out := mem.push_bytes(arena, stem.len)
+  out := #alloc([]u8, stem.len)
   for i in 0..stem.len {
     c := stem[i]
     if c >= 'A' && c <= 'Z' { c = c + 32 }
@@ -48,8 +47,8 @@ pub fn stem_of(file_name: str) str {
 }
 
 // The vault a file name stands for, or "" when it isn't a vault file.
-pub fn of_file(arena: *mem.Arena, file_name: str) str {
-  return canonical(arena, stem_of(file_name))
+pub fn of_file(file_name: str) str in region {
+  return canonical(stem_of(file_name))
 }
 
 // Between two file stems with the same vault name, whether stem is the one
@@ -63,8 +62,8 @@ pub fn wins(stem: str, other: str) bool {
 // "My Work Notes" -> "my-work-notes": the name a new vault gets from its
 // title. Lowercase letters and digits; other runs of characters become one
 // '-'.
-pub fn from_title(arena: *mem.Arena, title: str) str {
-  out := mem.push_bytes(arena, MaxLength)
+pub fn from_title(title: str) str in region {
+  out := #alloc([]u8, MaxLength)
   n: usize = 0
   dash := false
   for ch in title {
@@ -91,15 +90,15 @@ pub fn from_title(arena: *mem.Arena, title: str) str {
 // For each vault file in names (directory entries), the vault name it opens
 // as, or "" when it is not a vault file or loses to another file with the
 // same name (see wins).
-pub fn pick_files(arena: *mem.Arena, names: []const str) []str {
-  out := mem.push_array<str>(arena, names.len)
+pub fn pick_files(names: []const str) []str in region {
+  out := #alloc([]str, names.len)
   for i in 0..names.len {
-    out[i] = of_file(arena, names[i])
+    out[i] = of_file(names[i])
   }
   for i in 0..names.len {
     if out[i].len == 0 { continue }
     for j in 0..names.len {
-      if i == j || of_file(arena, names[j]) != out[i] { continue }
+      if i == j || of_file(names[j]) != out[i] { continue }
       if !wins(stem_of(names[i]), stem_of(names[j])) {
         out[i] = ""
         break

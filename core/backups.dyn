@@ -5,8 +5,6 @@
 // without locking readers.
 
 use "core/io"
-use "heap/container/array"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/time"
@@ -47,40 +45,38 @@ fn backup_stamp(name: str) str {
   return name
 }
 
-fn format_two(arena: *mem.Arena, n: i64) str {
-  if n < 10 { return strings.format(arena, "0{}", n) }
-  return strings.format(arena, "{}", n)
+fn format_two(n: i64) str in region {
+  if n < 10 { return strings.format("0{}", n) }
+  return strings.format("{}", n)
 }
 
-fn backup_date_prefix(arena: *mem.Arena) str {
+fn backup_date_prefix() str in region {
   dt := time.date_time(time.realtime_now(), 0)
   return strings.format(
-    arena,
     "{}{}{}{}-",
     DailyPrefix,
     dt.year,
-    format_two(arena, dt.month),
-    format_two(arena, dt.day),
+    format_two(dt.month),
+    format_two(dt.day),
   )
 }
 
-fn backup_timestamp_name(arena: *mem.Arena, kind: BackupKind) str {
+fn backup_timestamp_name(kind: BackupKind) str in region {
   dt := time.date_time(time.realtime_now(), 0)
   return strings.format(
-    arena,
     "{}{}{}{}-{}{}{}.trackr",
     backup_prefix(kind),
     dt.year,
-    format_two(arena, dt.month),
-    format_two(arena, dt.day),
-    format_two(arena, dt.hour),
-    format_two(arena, dt.minute),
-    format_two(arena, dt.second),
+    format_two(dt.month),
+    format_two(dt.day),
+    format_two(dt.hour),
+    format_two(dt.minute),
+    format_two(dt.second),
   )
 }
 
-fn sql_escape_single(arena: *mem.Arena, s: str) str {
-  b := strings.make_builder(arena, s.len + 8)
+fn sql_escape_single(s: str) str in region {
+  b := strings.make_builder(s.len + 8)
   for i in 0..s.len {
     if s[i] == '\'' {
       strings.push(&b, "''")
@@ -100,11 +96,11 @@ fn compare_desc(a: str, b: str) bool {
   return a.len > b.len
 }
 
-pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr {
+pub fn list_backups(eng: *const Engine) []BackupInfo!io.IoErr in region {
   bdir := backups_dir(eng)
   if bdir.len == 0 || !fs.exists(bdir) { return [] }
-  entries := fs.list(arena, bdir) catch { return [] }
-  out := array.make_borrowing<BackupInfo>(arena)
+  entries := fs.list(bdir) catch { return [] }
+  out: [..]BackupInfo
   for entry in entries {
     name := entry.name
     kind: str = ""
@@ -116,12 +112,12 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
     if kind.len == 0 || !strings.ends_with(name, ".trackr") {
       continue
     }
-    full := strings.format(arena, "{}/{}", bdir, name)
+    full := strings.format("{}/{}", bdir, name)
     info := fs.metadata(full) catch { continue }
     if !fs.is_file(info) { continue }
     dt := time.date_time(time.Instant{ seconds: info.modified_seconds, nanoseconds: info.modified_nanoseconds }, 0)
-    ts := #cast(str, time.format_iso8601(arena, &dt))
-    array.push(&out, BackupInfo{
+    ts := #cast(str, time.format_iso8601(&dt))
+    #push(&out, BackupInfo{
       filename: name,
       path: full,
       kind: kind,
@@ -130,7 +126,7 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
     })
   }
   // Insertion sort newest-first by timestamp (YYYYMMDD-HHMMSS sorts lexicographically)
-  items := array.slice(&out)
+  items := out[..]
   i: usize = 1
   for i < items.len {
     key := items[i]
@@ -146,31 +142,31 @@ pub fn list_backups(arena: *mem.Arena, eng: *const Engine) []BackupInfo!io.IoErr
 }
 
 // A manual snapshot; keeps the newest max_keep manual ones.
-pub fn create_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) BackupInfo!io.IoErr {
-  return try create_backup_kind(arena, eng, .Manual, max_keep)
+pub fn create_backup(eng: *Engine, max_keep: usize) BackupInfo!io.IoErr in region {
+  return try create_backup_kind(eng, .Manual, max_keep)
 }
 
-pub fn create_backup_kind(arena: *mem.Arena, eng: *Engine, kind: BackupKind, max_keep: usize) BackupInfo!io.IoErr {
+pub fn create_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) BackupInfo!io.IoErr in region {
   bdir := backups_dir(eng)
   if bdir.len == 0 {
     set_last_error(eng, "backups unavailable for in-memory database")
     fail io.IoErr.InvalidInput
   }
   try fs.make_directory_all(bdir)
-  fname := backup_timestamp_name(arena, kind)
-  dest := strings.format(arena, "{}/{}", bdir, fname)
+  fname := backup_timestamp_name(kind)
+  dest := strings.format("{}/{}", bdir, fname)
   // Avoid collision if called twice in the same second
   if fs.exists(dest) {
     _ = fs.remove(dest) catch {}
   }
-  sql := strings.format(arena, "VACUUM INTO '{}'", sql_escape_single(arena, dest))
-  _ = try orm.exec_sql(arena, &eng.db, sql)
+  sql := strings.format("VACUUM INTO '{}'", sql_escape_single(dest))
+  _ = try orm.exec_sql(&eng.db, sql)
   info := try fs.metadata(dest)
 
   // Prune this kind's snapshots beyond max_keep (the list is newest-first)
   if max_keep > 0 {
     kind_name := backup_kind_name(kind)
-    existing := list_backups(arena, eng) catch []
+    existing := list_backups(eng) catch []
     kept: usize = 0
     for b in existing {
       if b.kind != kind_name { continue }
@@ -186,19 +182,19 @@ pub fn create_backup_kind(arena: *mem.Arena, eng: *Engine, kind: BackupKind, max
     path: dest,
     kind: backup_kind_name(kind),
     size_bytes: #cast(i64, info.size),
-    created_at: now_iso(arena),
+    created_at: now_iso(),
   }
 }
 
 // Takes today's automatic snapshot unless one exists. Returns whether it did.
-pub fn ensure_daily_backup(arena: *mem.Arena, eng: *Engine, max_keep: usize) bool {
+pub fn ensure_daily_backup(eng: *Engine, max_keep: usize) bool in region {
   bdir := backups_dir(eng)
   if bdir.len == 0 { return false }
-  prefix := backup_date_prefix(arena)
-  existing := list_backups(arena, eng) catch []
+  prefix := backup_date_prefix()
+  existing := list_backups(eng) catch []
   for b in existing {
     if strings.starts_with(b.filename, prefix) { return false }
   }
-  _ = create_backup_kind(arena, eng, .Daily, max_keep) catch { return false }
+  _ = create_backup_kind(eng, .Daily, max_keep) catch { return false }
   return true
 }

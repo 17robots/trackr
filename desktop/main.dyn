@@ -15,7 +15,6 @@
 
 use "core/io"
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/console"
 use "std/fs"
@@ -45,13 +44,21 @@ forwarded_names: [24]str = [
 ]
 
 // Why the local server couldn't start, for the window to show; set by tell.
-told: str = ""
+told_buf: [512]u8
+told_len: usize
+
+fn told_text() str {
+  return #cast(str, told_buf[..told_len])
+}
 
 // Says why the app can't go on, on the console and (through told) in the
 // window.
 fn tell(message: str) {
   console.eprintln("trackr-desktop: {}", message)
-  told = message
+  n := message.len
+  if n > told_buf.len { n = told_buf.len }
+  for i in 0..n { told_buf[i] = message[i] }
+  told_len = n
 }
 
 // running is false when no local server was started (a --url window).
@@ -71,63 +78,63 @@ fn usage() i32 {
 
 fn main() i32 {
   program := process.start()
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  args := program.args[1..]
+  region {
+    args := #clone(program.args[1..])
 
-  // Internal server mode: trackr-desktop spawns itself as the local vault server,
-  // so no separate `trackr` binary or external `web/dist` folder is required.
-  if args.len > 0 && args[0] == "--serve-internal" {
-    serve_args := mem.push_array<str>(arena, args.len + 1)
-    serve_args[0] = "trackr"
-    serve_args[1] = "serve"
-    for j in 1..args.len {
-      serve_args[j + 1] = args[j]
+    // Internal server mode: trackr-desktop spawns itself as the local vault server,
+    // so no separate `trackr` binary or external `web/dist` folder is required.
+    if args.len > 0 && args[0] == "--serve-internal" {
+      serve_args := #alloc([]str, args.len + 1)
+      serve_args[0] = "trackr"
+      serve_args[1] = "serve"
+      for j in 1..args.len {
+        serve_args[j + 1] = args[j]
+      }
+      return cli.run(serve_args)
     }
-    return cli.run(arena, serve_args)
-  }
 
-  url: str = ""
-  target: str = ""
-  i: usize = 0
-  for i < args.len {
-    a := args[i]
-    if a == "--help" || a == "-h" { return usage() }
-    if a == "--url" {
-      if i + 1 >= args.len { return usage() }
-      url = args[i + 1]
-      i += 2
-      continue
+    url: str = ""
+    target: str = ""
+    i: usize = 0
+    for i < args.len {
+      a := args[i]
+      if a == "--help" || a == "-h" { return usage() }
+      if a == "--url" {
+        if i + 1 >= args.len { return usage() }
+        url = args[i + 1]
+        i += 2
+        continue
+      }
+      if a.len > 0 && a[0] == '-' { return usage() }
+      if target.len > 0 { return usage() }
+      target = a
+      i += 1
     }
-    if a.len > 0 && a[0] == '-' { return usage() }
-    if target.len > 0 { return usage() }
-    target = a
-    i += 1
-  }
 
-  server: LocalServer
-  problem: str = ""
-  if url.len == 0 {
-    self_arg: str = ""
-    if program.args.len > 0 { self_arg = program.args[0] }
-    server = start_local_server(arena, self_arg, target) catch err {
-      if told.len == 0 { tell(strings.format(arena, "could not start the local server: {}", err)) }
-      problem = told
-      break LocalServer{}
+    server: LocalServer
+    problem: str = ""
+    if url.len == 0 {
+      self_arg: str = ""
+      if program.args.len > 0 { self_arg = #clone(program.args[0]) }
+      server = start_local_server(self_arg, target) catch err {
+        if told_len == 0 { tell(strings.format("could not start the local server: {}", err)) }
+        problem = told_text()
+        break LocalServer{}
+      }
+      url = server.url
     }
-    url = server.url
-  }
 
-  code := platform_run_window(arena, url, problem, &server)
-  if server.running {
-    stop_local_server(&server)
+    code := platform_run_window(url, problem, &server)
+    if server.running {
+      stop_local_server(&server)
+    }
+    if problem.len > 0 { return 1 }
+    return code
   }
-  if problem.len > 0 { return 1 }
-  return code
 }
 
-fn problem_page(arena: *mem.Arena, problem: str) str {
-  text := strings.make_builder(arena, problem.len + 64)
+fn problem_page(problem: str) str in region {
+  text := strings.make_builder(problem.len + 64)
   for ch in problem {
     if ch == '&' {
       strings.push(&text, "&amp;")
@@ -140,7 +147,6 @@ fn problem_page(arena: *mem.Arena, problem: str) str {
     }
   }
   return strings.format(
-    arena,
     "<!doctype html><html><head><meta charset=utf-8><title>Trackr</title><style>body{{background:#1b1b1b;color:#ddd;font:15px system-ui,sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:100vh}}main{{max-width:560px;padding:24px}}h1{{font-size:18px;margin:0 0 12px}}p{{line-height:1.5;color:#bbb}}</style></head><body><main class=problem><h1>Trackr can't open this</h1><p>{}</p></main></body></html>",
     strings.text(&text),
   )
@@ -159,10 +165,10 @@ struct SharingLaunch {
   port: u16,
 }
 
-fn read_sharing_launch(arena: *mem.Arena, folder: str) SharingLaunch {
+fn read_sharing_launch(folder: str) SharingLaunch in region {
   out := SharingLaunch{ enabled: false, host: "0.0.0.0", port: 8080 }
-  raw := fs.read_text_bounded(arena, strings.format(arena, "{}/.trackr-sharing.json", folder), 65536) catch { return out }
-  doc := json.parse_borrowed(arena, raw) catch &json.Nil
+  raw := fs.read_text_bounded(strings.format("{}/.trackr-sharing.json", folder), 65536) catch { return out }
+  doc := json.parse_borrowed(raw) catch &json.Nil
   if !json.is_object(doc) { return out }
   out.enabled = json.get<bool>(doc, "enabled") catch false
   h := strings.trim(json.get<str>(doc, "host") catch "")
@@ -172,23 +178,23 @@ fn read_sharing_launch(arena: *mem.Arena, folder: str) SharingLaunch {
   return out
 }
 
-fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io.IoErr {
-  opening := try resolve_opening(arena, target)
+fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
+  opening := try resolve_opening(target)
   try fs.make_directory_all(opening.folder)
 
-  sharing := read_sharing_launch(arena, opening.folder)
+  sharing := read_sharing_launch(opening.folder)
   if sharing.enabled && accepts_connections(sharing.port) {
     console.println("trackr-desktop: connecting to running Trackr server on port {}", sharing.port)
-    return LocalServer{ running: false, url: strings.format(arena, "http://127.0.0.1:{}/{}", sharing.port, opening.page) }
+    return LocalServer{ running: false, url: strings.format("http://127.0.0.1:{}/{}", sharing.port, opening.page) }
   }
 
-  self_exe := platform_self_exe(arena, argv0)
+  self_exe := platform_self_exe(argv0)
   if self_exe.len == 0 {
     tell("could not locate trackr-desktop executable")
     fail .NotFound
   }
   exe_dir := directory_of(self_exe)
-  ui := optional_ui_directory(arena, exe_dir)
+  ui := optional_ui_directory(exe_dir)
   port: u16 = 0
   if sharing.enabled {
     port = sharing.port
@@ -214,13 +220,13 @@ fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io
   }
   argv[argc] = "--port"
   argc += 1
-  argv[argc] = strings.format(arena, "{}", port)
+  argv[argc] = strings.format("{}", port)
   argc += 1
   argv[argc] = "--desktop"
   argc += 1
   argv[argc] = "--parent-pid"
   argc += 1
-  argv[argc] = strings.format(arena, "{}", process.process_id())
+  argv[argc] = strings.format("{}", process.process_id())
   argc += 1
   if ui.len > 0 {
     argv[argc] = "--ui"
@@ -229,15 +235,15 @@ fn start_local_server(arena: *mem.Arena, argv0: str, target: str) LocalServer!io
     argc += 1
   }
 
-  env := forwarded_environment(arena)
+  env := forwarded_environment()
   if sharing.enabled {
     console.println("trackr-desktop: opening {} (Sync & Sharing server on {}:{})", opening.folder, sharing.host, port)
   } else {
     console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
   }
-  child := try process.spawn(arena, self_exe, argv[..argc], process.Options{ environment: env, group: true })
-  try wait_until_listening(arena, child, port)
-  return LocalServer{ running: true, child: child, url: strings.format(arena, "http://127.0.0.1:{}/{}", port, opening.page) }
+  child := try process.spawn(self_exe, argv[..argc], process.Options{ environment: env, group: true })
+  try wait_until_listening(child, port)
+  return LocalServer{ running: true, child: child, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
 }
 
 fn stop_local_server(server: *LocalServer) {
@@ -258,46 +264,46 @@ fn server_has_exited(server: *LocalServer) bool {
 
 // The folder to serve: the default vaults folder when nothing is given,
 // FOLDER, or a vault file's folder (opening that vault).
-fn resolve_opening(arena: *mem.Arena, given: str) Opening!io.IoErr {
+fn resolve_opening(given: str) Opening!io.IoErr in region {
   if given.len == 0 {
-    return Opening{ folder: try platform_default_folder(arena), page: "" }
+    return Opening{ folder: try platform_default_folder(), page: "" }
   }
-  path := try absolute_path(arena, given)
+  path := try absolute_path(given)
   info := fs.metadata(path) catch fs.Metadata{}
   is_vault_file := strings.ends_with(path, vaultname.Extension) && !fs.is_directory(info)
   if !is_vault_file {
     if fs.exists(path) && !fs.is_directory(info) {
-      tell(strings.format(arena, "{} is neither a folder nor a .trackr vault.", path))
+      tell(strings.format("{} is neither a folder nor a .trackr vault.", path))
       fail .InvalidInput
     }
     return Opening{ folder: path, page: "" }
   }
   if !fs.exists(path) {
-    tell(strings.format(arena, "{} doesn't exist. Open its folder and make it with New vault.", path))
+    tell(strings.format("{} doesn't exist. Open its folder and make it with New vault.", path))
     fail .NotFound
   }
   folder := directory_of(path)
   file := path[folder.len + 1..]
   if folder.len == 0 { folder = "/" }
   // The vault the server opens this file as, by the same rule it uses.
-  entries := fs.list(arena, folder) catch []
-  files := mem.push_array<str>(arena, entries.len)
+  entries := fs.list(folder) catch []
+  files := #alloc([]str, entries.len)
   for i in 0..entries.len {
     files[i] = entries[i].name
   }
-  picked := vaultname.pick_files(arena, files)
-  name := vaultname.of_file(arena, file)
+  picked := vaultname.pick_files(files)
+  name := vaultname.of_file(file)
   if name.len == 0 {
-    tell(strings.format(arena, "{} can't be a vault: vault file names use letters, digits, - and _ (at most 48). Rename it to open it.", path))
+    tell(strings.format("{} can't be a vault: vault file names use letters, digits, - and _ (at most 48). Rename it to open it.", path))
     fail .InvalidInput
   }
   for i in 0..files.len {
     if files[i] == file && picked[i].len == 0 {
-      tell(strings.format(arena, "{} has the same vault name ({}) as another file in its folder, which opens instead. Rename one of them.", path, name))
+      tell(strings.format("{} has the same vault name ({}) as another file in its folder, which opens instead. Rename one of them.", path, name))
       fail .AlreadyExists
     }
   }
-  return Opening{ folder: folder, page: strings.format(arena, "v/{}/", name) }
+  return Opening{ folder: folder, page: strings.format("v/{}/", name) }
 }
 
 fn is_abs_path(p: str) bool {
@@ -307,10 +313,10 @@ fn is_abs_path(p: str) bool {
   return false
 }
 
-fn absolute_path(arena: *mem.Arena, given: str) str!io.IoErr {
+fn absolute_path(given: str) str!io.IoErr in region {
   if is_abs_path(given) { return trimmed_slashes(given) }
-  cwd := try process.current_directory(arena)
-  return trimmed_slashes(strings.format(arena, "{}/{}", trimmed_slashes(cwd), given))
+  cwd := try process.current_directory()
+  return trimmed_slashes(strings.format("{}/{}", trimmed_slashes(cwd), given))
 }
 
 // path without trailing slashes ("/" stays).
@@ -331,20 +337,20 @@ fn directory_of(path: str) str {
 
 // Explicit TRACKR_UI_DIR override, or disk fallback only when no embedded UI was
 // compiled into the binary.
-fn optional_ui_directory(arena: *mem.Arena, exe_dir: str) str {
-  env := process.environment_or(arena, "TRACKR_UI_DIR", "")
-  if env.len > 0 && fs.exists(strings.format(arena, "{}/index.html", env)) {
+fn optional_ui_directory(exe_dir: str) str in region {
+  env := process.environment_or("TRACKR_UI_DIR", "")
+  if env.len > 0 && fs.exists(strings.format("{}/index.html", env)) {
     return env
   }
   if srv.has_embedded_ui() {
     return ""
   }
   candidates: [2]str = [
-    strings.format(arena, "{}/../share/trackr/web", exe_dir),
-    strings.format(arena, "{}/../web/dist", exe_dir),
+    strings.format("{}/../share/trackr/web", exe_dir),
+    strings.format("{}/../web/dist", exe_dir),
   ]
   for dir in candidates {
-    if dir.len > 0 && fs.exists(strings.format(arena, "{}/index.html", dir)) { return dir }
+    if dir.len > 0 && fs.exists(strings.format("{}/index.html", dir)) { return dir }
   }
   return ""
 }
@@ -374,11 +380,11 @@ fn port_is_free(port: u16) bool {
 
 // Waits up to 15 seconds for the server to accept connections; fails early
 // if it exits (a vault it can't open, say).
-fn wait_until_listening(arena: *mem.Arena, child: *process.Child, port: u16) !io.IoErr {
+fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr in region {
   for _ in 0..1500 {
     status := try process.wait(child, true)
     if status.finished {
-      tell(strings.format(arena, "trackr serve exited (code {}, signal {}); see the console for why", status.code, status.signal))
+      tell(strings.format("trackr serve exited (code {}, signal {}); see the console for why", status.code, status.signal))
       fail .Unsupported
     }
     if accepts_connections(port) { return }
@@ -395,12 +401,12 @@ fn accepts_connections(port: u16) bool {
   return true
 }
 
-fn forwarded_environment(arena: *mem.Arena) []str {
-  out := mem.push_array<str>(arena, forwarded_names.len)
+fn forwarded_environment() []str in region {
+  out := #alloc([]str, forwarded_names.len)
   n: usize = 0
   for name in forwarded_names {
-    value := process.environment(arena, name) catch { continue }
-    out[n] = strings.format(arena, "{}={}", name, value)
+    value := process.environment(name) catch { continue }
+    out[n] = strings.format("{}={}", name, value)
     n += 1
   }
   return out[..n]

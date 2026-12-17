@@ -1,7 +1,6 @@
 // Syncing a device's vault with home: ids, merges, conflicts and deletes.
 
 use json "heap/encoding/json"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/testing"
@@ -11,11 +10,11 @@ struct TitleRow {
   title: str,
 }
 
-fn temp_vault(arena: *mem.Arena, dir: str, name: str) str {
+fn temp_vault(dir: str, name: str) str in region {
   fs.make_directory_all(dir) catch {}
-  path := strings.format(arena, "{}/{}.trackr", dir, name)
+  path := strings.format("{}/{}.trackr", dir, name)
   for suffix in vault_suffixes {
-    fs.remove(strings.format(arena, "{}{}", path, suffix)) catch {}
+    fs.remove(strings.format("{}{}", path, suffix)) catch {}
   }
   return path
 }
@@ -23,40 +22,40 @@ fn temp_vault(arena: *mem.Arena, dir: str, name: str) str {
 vault_suffixes: [3]str = ["", "-wal", "-shm"]
 
 // One sync round as the device's server runs it, without the network.
-fn sync_round(arena: *mem.Arena, home: *Engine, dev: *Engine) i64 {
-  batch := push_batch(arena, dev, 500) catch {
+fn sync_round(home: *Engine, dev: *Engine) i64 in region {
+  batch := push_batch(dev, 500) catch {
     testing.expect(false, "push_batch failed")
     return 0
   }
-  pushed := merge_push(arena, home, dev.device, batch.json) catch {
+  pushed := merge_push(home, dev.device, batch.json) catch {
     testing.expect(false, "merge_push failed")
     return 0
   }
-  answer := json.parse(arena, pushed.json) catch &json.Nil
-  apply_home_rows(arena, dev, json.object_get(answer, "results"), true) catch {
+  answer := json.parse(pushed.json) catch &json.Nil
+  apply_home_rows(dev, json.object_get(answer, "results"), true) catch {
     testing.expect(false, "applying the push answer failed")
   }
-  set_events_pushed(arena, dev, batch.last_event) catch {}
-  me := sync_self(arena, dev)
-  page := pull_page(arena, home, me.pulled_seq, 500) catch {
+  set_events_pushed(dev, batch.last_event) catch {}
+  me := sync_self(dev)
+  page := pull_page(home, me.pulled_seq, 500) catch {
     testing.expect(false, "pull_page failed")
     return 0
   }
-  pulled := json.parse(arena, page.json) catch &json.Nil
-  apply_home_rows(arena, dev, json.object_get(pulled, "changes"), false) catch {
+  pulled := json.parse(page.json) catch &json.Nil
+  apply_home_rows(dev, json.object_get(pulled, "changes"), false) catch {
     testing.expect(false, "applying the pull failed")
   }
-  set_pulled_seq(arena, dev, page.seq) catch {}
+  set_pulled_seq(dev, page.seq) catch {}
   return pushed.conflicts
 }
 
-fn body_of(arena: *mem.Arena, eng: *const Engine, ws: i64, id: i64) str {
-  n := get_node(arena, eng, ws, id) catch { return "<missing>" }
+fn body_of(eng: *const Engine, ws: i64, id: i64) str in region {
+  n := get_node(eng, ws, id) catch { return "<missing>" }
   return n.body_md
 }
 
-fn count_titled(arena: *mem.Arena, eng: *const Engine, prefix: str) i64 {
-  rows := orm.query_sql<TitleRow>(arena, &eng.db, "SELECT title FROM nodes") catch []
+fn count_titled(eng: *const Engine, prefix: str) i64 in region {
+  rows := orm.query_sql<TitleRow>(&eng.db, "SELECT title FROM nodes") catch []
   n: i64 = 0
   for r in rows {
     if strings.starts_with(r.title, prefix) { n += 1 }
@@ -64,115 +63,115 @@ fn count_titled(arena: *mem.Arena, eng: *const Engine, prefix: str) i64 {
   return n
 }
 
-fn edit_body(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64, body: str) {
-  _ = update_node(arena, eng, UpdateNode{ workspace_id: ws, id: id, body_md: orm.some<str>(body), actor: "test" }) catch {
+fn edit_body(eng: *Engine, ws: i64, id: i64, body: str) in region {
+  _ = update_node(eng, UpdateNode{ workspace_id: ws, id: id, body_md: orm.some<str>(body), actor: "test" }) catch {
     testing.expect(false, "update_node failed")
     break Node{}
   }
 }
 
 fn test_replica_device_syncs_with_home() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  dir := strings.format(arena, "/tmp/trackr-replica-test-{}", random_token(arena) catch "x")
-  defer fs.remove_tree_in(arena, dir) catch {}
-  home_path := temp_vault(arena, dir, "home")
-  dev_path := temp_vault(arena, dir, "device")
+  region {
+    dir := strings.format("/tmp/trackr-replica-test-{}", random_token() catch "x")
+    defer fs.remove_tree_in(dir) catch {}
+    home_path := temp_vault(dir, "home")
+    dev_path := temp_vault(dir, "device")
 
-  home := open_sqlite(arena, home_path) catch {
-    testing.expect(false, "open home failed")
-    return
-  }
-  defer close_engine(home)
-  ws := ensure_workspace(arena, home, "default", "Personal") catch {
-    testing.expect(false, "workspace failed")
-    return
-  }
-  doc := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\nb\nc\nd\ne\n", view_mode: "grid" }) catch {
-    testing.expect(false, "create doc failed")
-    return
-  }
-  gone := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "x", view_mode: "grid" }) catch {
-    testing.expect(false, "create doc failed")
-    return
-  }
+    home := open_sqlite(home_path) catch {
+      testing.expect(false, "open home failed")
+      return
+    }
+    defer close_engine(home)
+    ws := ensure_workspace(home, "default", "Personal") catch {
+      testing.expect(false, "workspace failed")
+      return
+    }
+    doc := create_node(home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\nb\nc\nd\ne\n", view_mode: "grid" }) catch {
+      testing.expect(false, "create doc failed")
+      return
+    }
+    gone := create_node(home, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "x", view_mode: "grid" }) catch {
+      testing.expect(false, "create doc failed")
+      return
+    }
 
-  joined := add_device(arena, home, "laptop", 0) catch {
-    testing.expect(false, "add_device failed")
-    return
-  }
-  testing.expect(joined.device == 1, "the first device is 1")
-  testing.expect(token_owner(arena, home, joined.token) == "device:1", "the device token is accepted")
-  testing.expect(token_owner(arena, home, "trk_nope").len == 0, "a wrong token is refused")
-  write_snapshot(arena, home, dev_path) catch {
-    testing.expect(false, "write_snapshot failed")
-    return
-  }
-  dev := open_sqlite(arena, dev_path) catch {
-    testing.expect(false, "open device failed")
-    return
-  }
-  defer close_engine(dev)
-  become_device(arena, dev, joined.device, "http://home", joined.token, "laptop", last_seq(arena, home), "") catch {
-    testing.expect(false, "become_device failed")
-    return
-  }
-  testing.expect(body_of(arena, dev, ws.id, doc.id) == "a\nb\nc\nd\ne\n", "the snapshot has the doc")
+    joined := add_device(home, "laptop", 0) catch {
+      testing.expect(false, "add_device failed")
+      return
+    }
+    testing.expect(joined.device == 1, "the first device is 1")
+    testing.expect(token_owner(home, joined.token) == "device:1", "the device token is accepted")
+    testing.expect(token_owner(home, "trk_nope").len == 0, "a wrong token is refused")
+    write_snapshot(home, dev_path) catch {
+      testing.expect(false, "write_snapshot failed")
+      return
+    }
+    dev := open_sqlite(dev_path) catch {
+      testing.expect(false, "open device failed")
+      return
+    }
+    defer close_engine(dev)
+    become_device(dev, joined.device, "http://home", joined.token, "laptop", last_seq(home), "") catch {
+      testing.expect(false, "become_device failed")
+      return
+    }
+    testing.expect(body_of(dev, ws.id, doc.id) == "a\nb\nc\nd\ne\n", "the snapshot has the doc")
 
-  // Apart: the device edits line 1 and makes a page; home edits line 5 and
-  // the title. The device deletes a page home left alone.
-  edit_body(arena, dev, ws.id, doc.id, "A\nb\nc\nd\ne\n")
-  fresh := create_node(arena, dev, CreateNode{ workspace_id: ws.id, title: "From laptop", body_md: "hi", view_mode: "grid" }) catch {
-    testing.expect(false, "create on device failed")
-    return
+    // Apart: the device edits line 1 and makes a page; home edits line 5 and
+    // the title. The device deletes a page home left alone.
+    edit_body(dev, ws.id, doc.id, "A\nb\nc\nd\ne\n")
+    fresh := create_node(dev, CreateNode{ workspace_id: ws.id, title: "From laptop", body_md: "hi", view_mode: "grid" }) catch {
+      testing.expect(false, "create on device failed")
+      return
+    }
+    testing.expect(fresh.id > DeviceSpan && fresh.id < 2 * DeviceSpan, "device pages get ids in its range")
+    testing.expect(delete_for_good(dev, ws.id, gone.id), "delete on device failed")
+    edit_body(home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
+    _ = update_node(home, UpdateNode{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch { break Node{} }
+    home_page := create_node(home, CreateNode{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch { break Node{} }
+    testing.expect(home_page.id > 0 && home_page.id < DeviceSpan, "home pages stay in home's range")
+
+    conflicts := sync_round(home, dev)
+    testing.expect(conflicts == 0, "edits to different lines do not conflict")
+    testing.expect(body_of(home, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "home merges both edits")
+    testing.expect(body_of(dev, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "the device gets the merge")
+    dev_doc := get_node(dev, ws.id, doc.id) catch { break Node{} }
+    testing.expect(dev_doc.title == "Plan v2", "the device gets home's title")
+    testing.expect(body_of(home, ws.id, fresh.id) == "hi", "home gets the device's page with its id")
+    testing.expect(body_of(dev, ws.id, home_page.id) == "", "the device gets home's page")
+    testing.expect(body_of(home, ws.id, gone.id) == "<missing>", "the device's delete reaches home")
+    testing.expect(pending_count(dev) == 0, "nothing is left to push")
+
+    // Both change the same line: the newer text wins, the other is kept as a
+    // conflicted copy that both sides get.
+    edit_body(home, ws.id, doc.id, "A\nhome\nc\nd\nE\n")
+    edit_body(dev, ws.id, doc.id, "A\nlaptop\nc\nd\nE\n")
+    conflicts = sync_round(home, dev)
+    testing.expect(conflicts == 1, "the same line changed two ways conflicts")
+    testing.expect(body_of(home, ws.id, doc.id) == "A\nlaptop\nc\nd\nE\n", "the newer edit wins")
+    testing.expect(count_titled(home, "Plan v2 (conflicted copy from home)") == 1, "home keeps its text as a copy")
+    testing.expect(count_titled(dev, "Plan v2 (conflicted copy from home)") == 1, "the device gets the copy")
+
+    // Home edits a page the device deleted: the edit wins on home, and the
+    // device gets the page back.
+    _ = delete_for_good(dev, ws.id, home_page.id)
+    edit_body(home, ws.id, home_page.id, "kept")
+    _ = sync_round(home, dev)
+    testing.expect(body_of(home, ws.id, home_page.id) == "kept", "an edit beats a delete")
+    testing.expect(body_of(dev, ws.id, home_page.id) == "kept", "the device gets the page back")
+    testing.expect(pending_count(dev) == 0, "nothing is left to push after the round")
   }
-  testing.expect(fresh.id > DeviceSpan && fresh.id < 2 * DeviceSpan, "device pages get ids in its range")
-  testing.expect(delete_for_good(arena, dev, ws.id, gone.id), "delete on device failed")
-  edit_body(arena, home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
-  _ = update_node(arena, home, UpdateNode{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch { break Node{} }
-  home_page := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch { break Node{} }
-  testing.expect(home_page.id > 0 && home_page.id < DeviceSpan, "home pages stay in home's range")
-
-  conflicts := sync_round(arena, home, dev)
-  testing.expect(conflicts == 0, "edits to different lines do not conflict")
-  testing.expect(body_of(arena, home, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "home merges both edits")
-  testing.expect(body_of(arena, dev, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "the device gets the merge")
-  dev_doc := get_node(arena, dev, ws.id, doc.id) catch { break Node{} }
-  testing.expect(dev_doc.title == "Plan v2", "the device gets home's title")
-  testing.expect(body_of(arena, home, ws.id, fresh.id) == "hi", "home gets the device's page with its id")
-  testing.expect(body_of(arena, dev, ws.id, home_page.id) == "", "the device gets home's page")
-  testing.expect(body_of(arena, home, ws.id, gone.id) == "<missing>", "the device's delete reaches home")
-  testing.expect(pending_count(arena, dev) == 0, "nothing is left to push")
-
-  // Both change the same line: the newer text wins, the other is kept as a
-  // conflicted copy that both sides get.
-  edit_body(arena, home, ws.id, doc.id, "A\nhome\nc\nd\nE\n")
-  edit_body(arena, dev, ws.id, doc.id, "A\nlaptop\nc\nd\nE\n")
-  conflicts = sync_round(arena, home, dev)
-  testing.expect(conflicts == 1, "the same line changed two ways conflicts")
-  testing.expect(body_of(arena, home, ws.id, doc.id) == "A\nlaptop\nc\nd\nE\n", "the newer edit wins")
-  testing.expect(count_titled(arena, home, "Plan v2 (conflicted copy from home)") == 1, "home keeps its text as a copy")
-  testing.expect(count_titled(arena, dev, "Plan v2 (conflicted copy from home)") == 1, "the device gets the copy")
-
-  // Home edits a page the device deleted: the edit wins on home, and the
-  // device gets the page back.
-  _ = delete_for_good(arena, dev, ws.id, home_page.id)
-  edit_body(arena, home, ws.id, home_page.id, "kept")
-  _ = sync_round(arena, home, dev)
-  testing.expect(body_of(arena, home, ws.id, home_page.id) == "kept", "an edit beats a delete")
-  testing.expect(body_of(arena, dev, ws.id, home_page.id) == "kept", "the device gets the page back")
-  testing.expect(pending_count(arena, dev) == 0, "nothing is left to push after the round")
 }
 
 // A page deleted for good the only way there is: to Trash, then out of it.
-fn delete_for_good(arena: *mem.Arena, eng: *Engine, ws: i64, id: i64) bool {
+fn delete_for_good(eng: *Engine, ws: i64, id: i64) bool in region {
   ids: [1]i64 = [id]
-  _ = trash_items(arena, eng, ws, ids[..], [], "test") catch { return false }
-  return (purge_trash(arena, eng, ws, ids[..], [], "test") catch 0) == 1
+  _ = trash_items(eng, ws, ids[..], [], "test") catch { return false }
+  return (purge_trash(eng, ws, ids[..], [], "test") catch 0) == 1
 }
 
-fn pulled_events(arena: *mem.Arena, eng: *const Engine) i64 {
-  rows := orm.query_sql<NumRow>(arena, &eng.db, "SELECT COUNT(*) AS seq FROM events_log WHERE event_type = {}", PulledEvent) catch []
+fn pulled_events(eng: *const Engine) i64 in region {
+  rows := orm.query_sql<NumRow>(&eng.db, "SELECT COUNT(*) AS seq FROM events_log WHERE event_type = {}", PulledEvent) catch []
   if rows.len == 0 { return -1 }
   return rows[0].seq
 }
@@ -180,63 +179,63 @@ fn pulled_events(arena: *mem.Arena, eng: *const Engine) i64 {
 // Rows from home that change the device leave an event in its log, which is
 // how pages open on the device learn of them; the event never goes home.
 fn test_replica_pulled_changes_are_events_on_the_device() {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  dir := strings.format(arena, "/tmp/trackr-replica-test-{}", random_token(arena) catch "x")
-  defer fs.remove_tree_in(arena, dir) catch {}
-  home := open_sqlite(arena, temp_vault(arena, dir, "home")) catch {
-    testing.expect(false, "open home failed")
-    return
-  }
-  defer close_engine(home)
-  ws := ensure_workspace(arena, home, "default", "Personal") catch {
-    testing.expect(false, "workspace failed")
-    return
-  }
-  doc := create_node(arena, home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\n", view_mode: "grid" }) catch {
-    testing.expect(false, "create doc failed")
-    return
-  }
-  joined := add_device(arena, home, "laptop", 0) catch {
-    testing.expect(false, "add_device failed")
-    return
-  }
-  dev_path := temp_vault(arena, dir, "device")
-  write_snapshot(arena, home, dev_path) catch {
-    testing.expect(false, "write_snapshot failed")
-    return
-  }
-  dev := open_sqlite(arena, dev_path) catch {
-    testing.expect(false, "open device failed")
-    return
-  }
-  defer close_engine(dev)
-  become_device(arena, dev, joined.device, "http://home", joined.token, "laptop", last_seq(arena, home), "") catch {
-    testing.expect(false, "become_device failed")
-    return
-  }
+  region {
+    dir := strings.format("/tmp/trackr-replica-test-{}", random_token() catch "x")
+    defer fs.remove_tree_in(dir) catch {}
+    home := open_sqlite(temp_vault(dir, "home")) catch {
+      testing.expect(false, "open home failed")
+      return
+    }
+    defer close_engine(home)
+    ws := ensure_workspace(home, "default", "Personal") catch {
+      testing.expect(false, "workspace failed")
+      return
+    }
+    doc := create_node(home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\n", view_mode: "grid" }) catch {
+      testing.expect(false, "create doc failed")
+      return
+    }
+    joined := add_device(home, "laptop", 0) catch {
+      testing.expect(false, "add_device failed")
+      return
+    }
+    dev_path := temp_vault(dir, "device")
+    write_snapshot(home, dev_path) catch {
+      testing.expect(false, "write_snapshot failed")
+      return
+    }
+    dev := open_sqlite(dev_path) catch {
+      testing.expect(false, "open device failed")
+      return
+    }
+    defer close_engine(dev)
+    become_device(dev, joined.device, "http://home", joined.token, "laptop", last_seq(home), "") catch {
+      testing.expect(false, "become_device failed")
+      return
+    }
 
-  // The device's own change comes back from home unchanged: no event.
-  edit_body(arena, dev, ws.id, doc.id, "a\nfrom laptop\n")
-  _ = sync_round(arena, home, dev)
-  testing.expect(body_of(arena, home, ws.id, doc.id) == "a\nfrom laptop\n", "home has the device's edit")
-  testing.expect(pulled_events(arena, dev) == 0, "a round that changes nothing here records no event")
+    // The device's own change comes back from home unchanged: no event.
+    edit_body(dev, ws.id, doc.id, "a\nfrom laptop\n")
+    _ = sync_round(home, dev)
+    testing.expect(body_of(home, ws.id, doc.id) == "a\nfrom laptop\n", "home has the device's edit")
+    testing.expect(pulled_events(dev) == 0, "a round that changes nothing here records no event")
 
-  // Home's change does.
-  edit_body(arena, home, ws.id, doc.id, "a\nfrom laptop\nfrom home\n")
-  _ = sync_round(arena, home, dev)
-  testing.expect(body_of(arena, dev, ws.id, doc.id) == "a\nfrom laptop\nfrom home\n", "the device has home's edit")
-  testing.expect(pulled_events(arena, dev) == 1, "the pull is one event in the workspace")
-  events := list_events(arena, dev, ws.id, 0, 500) catch []
-  testing.expect(events.len > 0 && events[events.len - 1].event_type == PulledEvent, "the open page's event poll sees it")
+    // Home's change does.
+    edit_body(home, ws.id, doc.id, "a\nfrom laptop\nfrom home\n")
+    _ = sync_round(home, dev)
+    testing.expect(body_of(dev, ws.id, doc.id) == "a\nfrom laptop\nfrom home\n", "the device has home's edit")
+    testing.expect(pulled_events(dev) == 1, "the pull is one event in the workspace")
+    events := list_events(dev, ws.id, 0, 500) catch []
+    testing.expect(events.len > 0 && events[events.len - 1].event_type == PulledEvent, "the open page's event poll sees it")
 
-  // It stays here: the next push doesn't carry it.
-  edit_body(arena, dev, ws.id, doc.id, "b\nfrom laptop\nfrom home\n")
-  batch := push_batch(arena, dev, 500) catch {
-    testing.expect(false, "push_batch failed")
-    return
+    // It stays here: the next push doesn't carry it.
+    edit_body(dev, ws.id, doc.id, "b\nfrom laptop\nfrom home\n")
+    batch := push_batch(dev, 500) catch {
+      testing.expect(false, "push_batch failed")
+      return
+    }
+    testing.expect(!strings.contains(batch.json, PulledEvent), "the event is not sent home")
+    _ = sync_round(home, dev)
+    testing.expect(pulled_events(home) == 0, "home never gets one")
   }
-  testing.expect(!strings.contains(batch.json, PulledEvent), "the event is not sent home")
-  _ = sync_round(arena, home, dev)
-  testing.expect(pulled_events(arena, home) == 0, "home never gets one")
 }

@@ -90,6 +90,7 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       get automations() { return automations(); },
       get runs() { return autoActions.runs(); },
       get secrets() { return autoActions.secrets(); },
+      get allNodes() { return nodes(); },
       get containerId() { return containerId(); },
       containerTitle: (id) => nodesById().get(id)?.title,
       hookUrl: automationHookUrl,

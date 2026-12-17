@@ -3,7 +3,6 @@
 
 use "core/io"
 use "heap/c"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/process"
@@ -18,27 +17,27 @@ extern fn trackr_macos_run_window(
   ctx: rawptr,
 ) c.int
 
-fn platform_self_exe(arena: *mem.Arena, argv0: str) str {
-  buf := mem.push_bytes(arena, 4096)
+fn platform_self_exe(argv0: str) str in region {
+  buf := #alloc([]u8, 4096)
   n := trackr_macos_self_exe(&buf[0], 4096)
   if n > 0 { return #cast(str, buf[..#cast(usize, n)]) }
   if argv0.len > 0 && fs.exists(argv0) { return argv0 }
-  found: str = process.find_executable(arena, "trackr-desktop") catch ""
+  found: str = process.find_executable("trackr-desktop") catch ""
   return found
 }
 
 // ~/Trackr when it holds any .trackr file, else ~/Library/Application Support/Trackr/vaults.
-fn platform_default_folder(arena: *mem.Arena) str!io.IoErr {
-  home := trimmed_slashes(try process.environment(arena, "HOME"))
-  earlier := strings.format(arena, "{}/Trackr", home)
-  if fs.exists(strings.format(arena, "{}/.trackr-linked.json", earlier)) ||
-    fs.exists(strings.format(arena, "{}/.trackr-server.db", earlier)) {
+fn platform_default_folder() str!io.IoErr in region {
+  home := trimmed_slashes(try process.environment("HOME"))
+  earlier := strings.format("{}/Trackr", home)
+  if fs.exists(strings.format("{}/.trackr-linked.json", earlier)) ||
+    fs.exists(strings.format("{}/.trackr-server.db", earlier)) {
     return earlier
   }
-  for e in fs.list(arena, earlier) catch [] {
+  for e in fs.list(earlier) catch [] {
     if strings.ends_with(e.name, vaultname.Extension) { return earlier }
   }
-  return strings.format(arena, "{}/Library/Application Support/Trackr/vaults", home)
+  return strings.format("{}/Library/Application Support/Trackr/vaults", home)
 }
 
 fn check_server_exit_cb(ctx: rawptr) c.int {
@@ -47,17 +46,17 @@ fn check_server_exit_cb(ctx: rawptr) c.int {
   return 0
 }
 
-fn platform_run_window(arena: *mem.Arena, url: str, problem: str, server: *LocalServer) i32 {
+fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in region {
   devtools: c.int = 0
-  if process.environment_or(arena, "TRACKR_DEVTOOLS", "").len > 0 {
+  if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
     devtools = 1
   }
   c_url: cstr = nil
   c_html: cstr = nil
   if problem.len > 0 {
-    c_html = c.cstr_from_str(arena, problem_page(arena, problem)) catch nil
+    c_html = c.cstr_from_str(problem_page(problem)) catch nil
   } else {
-    c_url = c.cstr_from_str(arena, url) catch nil
+    c_url = c.cstr_from_str(url) catch nil
   }
   return #cast(i32, trackr_macos_run_window(c_url, c_html, devtools, check_server_exit_cb, #cast(rawptr, server)))
 }
