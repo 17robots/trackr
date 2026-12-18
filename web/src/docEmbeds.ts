@@ -1423,9 +1423,11 @@ export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): 
  * Alt+← / Alt+→ (Alt+h / Alt+l) with the cursor in plain text: the chunk of text
  * at body line `line` (as a lone block steps past: a paragraph, a heading with its
  * lines, a tight list or a whole fenced code block) becomes a text cell in the
- * nearest row (see pairRow), a new column at its left or right end. On a blank
- * line the nearest row gets a new empty text cell there instead (the blank line
- * stays). Nothing moves with no row, or when the nearest row has 4 columns.
+ * nearest row (see pairRow), a new column at its left or right end. When the page
+ * has no row yet and the line is non-blank, it pairs side-by-side with the nearest
+ * neighboring text chunk (or splits into a 2-column row with an empty column beside
+ * it if it is the only text on the page). On a blank line the nearest row gets a
+ * new empty text cell there instead (the blank line stays).
  */
 export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): MoveResult {
   const loaded = loadEntries(bodyMd);
@@ -1436,7 +1438,56 @@ export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): Move
   const blank = isBlankEntry(entries[k]) && fences[k] < 0;
   const [s, e] = blank ? [k, k] : stepUnit(entries, fences, k);
   const target = pairRow(entries, s, e);
-  if (target < 0) return none;
+  if (target < 0) {
+    if (blank) return none;
+    const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
+    // No existing row yet: pair side-by-side with the nearest neighboring text chunk,
+    // or create a 2-column row with a fresh blank column beside this chunk.
+    let aboveIdx = -1;
+    for (let i = s - 1; i >= 0; i -= 1) {
+      if (!isBlankEntry(entries[i])) {
+        aboveIdx = i;
+        break;
+      }
+    }
+    let belowIdx = -1;
+    for (let i = e + 1; i < entries.length; i += 1) {
+      if (!isBlankEntry(entries[i])) {
+        belowIdx = i;
+        break;
+      }
+    }
+    let neighborIdx = -1;
+    if (aboveIdx >= 0 && belowIdx >= 0) {
+      neighborIdx = s - aboveIdx <= belowIdx - e ? aboveIdx : belowIdx;
+    } else if (aboveIdx >= 0) {
+      neighborIdx = aboveIdx;
+    } else if (belowIdx >= 0) {
+      neighborIdx = belowIdx;
+    }
+    let row: BlockRow;
+    let anchor = s;
+    for (let i = s; i <= e; i += 1) entries[i] = null;
+    if (neighborIdx >= 0 && typeof entries[neighborIdx] === "string") {
+      const [ns, ne] = stepUnit(entries, fences, neighborIdx);
+      const neighborCell: RowText = { text: (entries.slice(ns, ne + 1) as string[]).join("\n") };
+      for (let i = ns; i <= ne; i += 1) entries[i] = null;
+      row =
+        dir < 0
+          ? [{ w: 6, items: [cell] }, { w: 6, items: [neighborCell] }]
+          : [{ w: 6, items: [neighborCell] }, { w: 6, items: [cell] }];
+      anchor = Math.min(s, ns);
+    } else {
+      const emptyCell: RowText = { text: "" };
+      row =
+        dir < 0
+          ? [{ w: 6, items: [cell] }, { w: 6, items: [emptyCell] }]
+          : [{ w: 6, items: [emptyCell] }, { w: 6, items: [cell] }];
+    }
+    entries[anchor] = row;
+    const written = serializeEntries(entries, new Set([row]), bodyMd);
+    return { body: written.text, item: itemIdOf(entries, cell), line: null, cellLine: line - starts[s] };
+  }
   const row = entries[target] as BlockRow;
   if (row.length >= MAX_COLUMNS) return none;
   const cell: RowText = { text: blank ? "" : (entries.slice(s, e + 1) as string[]).join("\n") };

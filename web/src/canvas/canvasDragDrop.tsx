@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { parseFlatDcf, type PageBlock } from "../api";
 import {
@@ -9,6 +9,9 @@ import {
   clearProseDrag,
   readDraggedNodeIds,
   readDraggedProseLine,
+  registerLayoutDropHandler,
+  startLayoutPointerDrag,
+  type LayoutDragPayload,
 } from "../dragTransfer";
 import type { DropZone } from "../gridLayout";
 import { isPageTile, pageTileTargetId } from "../pageTile";
@@ -110,10 +113,32 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     return ov !== undefined ? ov : Math.max(1, col.w);
   }
 
+  function blockDragLabel(blockId: number): string {
+    if (blockId < 0) return "Text";
+    const blk = blocksByIdMap().get(blockId);
+    if (!blk) return "Block";
+    const cfg = parseFlatDcf(blk.config_dcf);
+    const title = (cfg.title || cfg.label || "").trim();
+    if (title) return title;
+    return blk.kind === "collection" ? "Collection" : blk.kind;
+  }
+
   function beginBlockDrag(blockId: number, e: DragEvent) {
     setDraggingBlockId(blockId);
     e.dataTransfer?.setData(BLOCK_DRAG_TYPE, String(blockId));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+  }
+
+  function beginBlockPointerDrag(blockId: number, e: PointerEvent, label?: string) {
+    if (!props.editMode) return;
+    startLayoutPointerDrag(
+      e,
+      { kind: "block", blockId, label: label ?? blockDragLabel(blockId) },
+      {
+        onStart: () => setDraggingBlockId(blockId),
+        onEnd: () => clearDragState(),
+      },
+    );
   }
 
   function renderGutterGrip(blockId: number) {
@@ -121,12 +146,13 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       <Show when={props.editMode}>
         <span
           class="notion-gutter-grip"
-          draggable="true"
           title="Drag to move or drop beside another block for columns"
           onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-          onDragStart={(e) => beginBlockDrag(blockId, e)}
-          onDragEnd={() => clearDragState()}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onPointerDown={(e) => beginBlockPointerDrag(blockId, e)}
         >
           ⋮⋮
         </span>
@@ -150,13 +176,95 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     let rowEl: HTMLDivElement | undefined;
     const colKeys = createMemo(() => columns().map((c) => c.ids[0] ?? 0));
     // A fifth column can't be made, unless the dragged block is a column of its own here.
-    const canSplitRow = () => {
-      const srcId = draggingBlockId();
+    const canSplitRow = (srcId: number | null = draggingBlockId()) => {
       const r = columns();
       if (r.length < 4) return true;
       return srcId !== null && r.some((col) => col.ids.length === 1 && col.ids[0] === srcId);
     };
     const hasProseDrag = () => activeProseDrag() !== null && Boolean(ops.dropProseOnBlock);
+
+    const resolveRowPointerTarget = (payload: LayoutDragPayload, x: number, y: number) => {
+      if (!rowEl || !props.editMode) return null;
+      const rr = rowEl.getBoundingClientRect();
+      if (x < rr.left - 16 || x > rr.right + 16 || y < rr.top - 6 || y > rr.bottom + 6) return null;
+      const srcId = payload.kind === "block" ? payload.blockId : null;
+      const blockEls = rowEl.querySelectorAll<HTMLElement>(":scope > .notion-col > .notion-block[data-block-id]");
+      for (const el of Array.from(blockEls)) {
+        const rect = el.getBoundingClientRect();
+        if (x >= rect.left - 12 && x <= rect.right + 12 && y >= rect.top - 4 && y <= rect.bottom + 4) {
+          const blockId = Number(el.dataset.blockId);
+          if (!Number.isFinite(blockId) || blockId === 0) continue;
+          if (srcId !== null && srcId === blockId) return { kind: "self" as const };
+          if (payload.kind === "prose" && !ops.dropProseOnBlock) return null;
+          const relX = (x - rect.left) / Math.max(1, rect.width);
+          const relY = (y - rect.top) / Math.max(1, rect.height);
+          const split = canSplitRow(srcId);
+          let zone: DropZone;
+          if (split && relX < 0.22) zone = "left";
+          else if (split && relX > 0.78) zone = "right";
+          else if (relY < 0.5) zone = "above";
+          else zone = "below";
+          return { kind: "block" as const, blockId, zone };
+        }
+      }
+      if (columns().length > 1) {
+        if (payload.kind === "prose" && !ops.dropProseAtColumnEnd) return null;
+        const colEls = rowEl.querySelectorAll<HTMLElement>(":scope > .notion-col[data-col-idx]");
+        for (const colEl of Array.from(colEls)) {
+          const rect = colEl.getBoundingClientRect();
+          if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+            const c = Number(colEl.dataset.colIdx);
+            const colKey = colKeys()[c];
+            if (Number.isInteger(c) && colKey !== undefined) {
+              return { kind: "tail" as const, colIdx: c, colKey };
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    const unregisterRowDrop = registerLayoutDropHandler({
+      priority: "row",
+      onMove(payload, x, y) {
+        const hit = resolveRowPointerTarget(payload, x, y);
+        if (!hit) return false;
+        if (hit.kind === "self") {
+          setDropHint(null);
+          setColTailHint(null);
+          return true;
+        }
+        if (hit.kind === "block") {
+          setColTailHint(null);
+          const cur = dropHint();
+          if (!cur || cur.targetId !== hit.blockId || cur.zone !== hit.zone) {
+            setDropHint({ targetId: hit.blockId, zone: hit.zone });
+          }
+          return true;
+        }
+        setDropHint(null);
+        if (colTailHint() !== hit.colKey) setColTailHint(hit.colKey);
+        return true;
+      },
+      onDrop(payload, x, y) {
+        const hit = resolveRowPointerTarget(payload, x, y);
+        if (!hit || hit.kind === "self") return false;
+        clearDragState();
+        if (hit.kind === "block") {
+          if (payload.kind === "block") ops.dropOnBlock(payload.blockId, hit.blockId, hit.zone);
+          else ops.dropProseOnBlock?.(payload.line, hit.blockId, hit.zone);
+          return true;
+        }
+        if (payload.kind === "block") ops.dropAtColumnEnd(payload.blockId, hit.colIdx);
+        else ops.dropProseAtColumnEnd?.(payload.line, hit.colIdx);
+        return true;
+      },
+      onClear() {
+        if (dropHint() !== null) setDropHint(null);
+        if (colTailHint() !== null) setColTailHint(null);
+      },
+    });
+    onCleanup(unregisterRowDrop);
 
     return (
       <div ref={rowEl} class={columns().length > 1 ? "notion-row multi-col" : "notion-row"}>
@@ -169,6 +277,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
             return (
               <>
                 <div
+                  data-col-idx={colIdx()}
                   class={isTailHovered() ? "notion-col tail-drop" : "notion-col"}
                   style={columns().length > 1 ? { flex: `${widthForCol(col())} 1 0%` } : { flex: "1 1 100%" }}
                   onDragOver={(e) => {
@@ -324,7 +433,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     );
   }
 
-  return { draggingBlockId, clearDragState, beginBlockDrag, renderGutterGrip, renderRow };
+  return { draggingBlockId, clearDragState, beginBlockDrag, beginBlockPointerDrag, renderGutterGrip, renderRow };
 }
 
 interface CanvasDragDropDeps {

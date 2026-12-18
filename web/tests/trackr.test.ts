@@ -952,8 +952,14 @@ describe("Text cells in rows (docEmbeds)", () => {
       line: null,
       cellLine: 0,
     });
-    // No row at all, or a full nearest row: nothing moves.
-    expect(into("just text", 0, 1).body).toBe("just text");
+    // With no existing row, a non-blank paragraph splits into a 2-column text row;
+    // a blank line with no rows still does nothing, and a full 4-column nearest row stays unchanged.
+    expect(into("just text", 0, 1)).toEqual({
+      body: ":::trackr-row 6:text 6:text\n\n:::trackr-text:::\n\njust text\n\n:::",
+      item: -2,
+      line: null,
+      cellLine: 0,
+    });
     expect(into("just text\n", 1, 1).body).toBe("just text\n");
     const full = "P\n\n:::trackr-row 3:1 3:2 3:3 3:4:::";
     expect(into(full, 0, 1).body).toBe(full);

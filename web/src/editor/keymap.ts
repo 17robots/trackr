@@ -60,9 +60,9 @@ export function createEditorKeymap(
   const leadAt = (view: EditorView, ln: number) => rowAtLine(rowsIn(view), ln)?.lead ?? null;
   // A row moved past as one piece by Alt+↑ / Alt+↓ on plain lines.
   const rowSpan = (view: EditorView) => (ln: number) => rowAtLine(rowsIn(view), ln);
-  function moveTextSideways(view: EditorView, dir: -1 | 1): boolean {
+  function moveTextSideways(view: EditorView, dir: -1 | 1, requireNormal = false): boolean {
     if (!props.onMoveTextSideways || props.mode === "preview") return false;
-    if (props.vimMode && vimStatus() === "INSERT") return false;
+    if (requireNormal && props.vimMode && vimStatus() === "INSERT") return false;
     const head = view.state.selection.main.head;
     const at = view.state.doc.lineAt(head);
     const moved = props.onMoveTextSideways(view.state.doc.toString(), at.number - 1, dir, head - at.from);
@@ -72,7 +72,6 @@ export function createEditorKeymap(
     if (requireNormal && props.vimMode && vimStatus() === "INSERT") return false;
     if (moveLinesVertically(view, dir, rowSpan(view))) return true;
     if (!props.onMoveTextVertically || props.mode === "preview") return false;
-    if (props.vimMode && vimStatus() === "INSERT") return false;
     const head = view.state.selection.main.head;
     const at = view.state.doc.lineAt(head);
     const moved = props.onMoveTextVertically(view.state.doc.toString(), at.number - 1, dir, head - at.from);
@@ -111,14 +110,14 @@ export function createEditorKeymap(
         run: (view) => moveTextVertically(view, -1, true),
       },
       {
-        // Alt+h / Alt+l (and Alt+← / Alt+→) on a paragraph: it becomes a text cell
-        // in the nearest row (not while typing in Vim's insert mode).
+        // Alt+h / Alt+l (Normal mode in Vim) and Alt+← / Alt+→ (always) on a paragraph:
+        // moves it into a column beside the nearest row or neighboring text.
         key: "Alt-h",
-        run: (view) => moveTextSideways(view, -1),
+        run: (view) => moveTextSideways(view, -1, true),
       },
       {
         key: "Alt-l",
-        run: (view) => moveTextSideways(view, 1),
+        run: (view) => moveTextSideways(view, 1, true),
       },
       {
         key: "Alt-ArrowLeft",

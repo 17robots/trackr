@@ -94,7 +94,7 @@
   opacity: 0;
   user-select: none;
   -webkit-user-select: none;
-  -webkit-user-drag: element;
+  touch-action: none;
   transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
   z-index: 6;
 }
@@ -133,7 +133,7 @@
   opacity: 0.35;
   user-select: none;
   -webkit-user-select: none;
-  -webkit-user-drag: element;
+  touch-action: none;
   flex-shrink: 0;
   transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
 }

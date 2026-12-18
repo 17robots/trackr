@@ -1153,9 +1153,9 @@
 /* Hover drag grip in the left margin beside top-level headings & paragraphs */
 .prose-gutter-grip {
   position: absolute;
-  left: -24px;
-  width: 22px;
-  height: 24px;
+  left: -26px;
+  width: 24px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1164,16 +1164,16 @@
   font-size: 13px;
   letter-spacing: -1px;
   cursor: grab;
-  opacity: 0.55;
+  opacity: 0.6;
   user-select: none;
   -webkit-user-select: none;
-  -webkit-user-drag: element;
+  touch-action: none;
   z-index: 12;
   transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
 }
 
 .prose-gutter-grip.is-heading {
-  left: -36px;
+  left: -40px;
 }
 
 .prose-gutter-grip:hover {
@@ -1184,6 +1184,29 @@
 
 .prose-gutter-grip:active {
   cursor: grabbing;
+}
+
+body.trackr-dragging-layout,
+body.trackr-dragging-layout * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
+
+.layout-drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--surface, #1c1e24);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0.94;
 }
 
 .obsidian-tail-pad.block-drop-tail {

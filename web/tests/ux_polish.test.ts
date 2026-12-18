@@ -184,4 +184,35 @@ describe("Multi-row & multi-column text layouts mixed with blocks", () => {
     const tailed = dropTextLineAtColumnEnd(aboveRow, 0, 7, 1);
     expect(tailed.body).toBe(":::trackr-row 6:7 6:8,text\n\n# Summary\n\n:::");
   });
+
+  test("Alt+Left / Alt+Right on plain headings and paragraphs creates a 2-column row even with no existing row", () => {
+    const doc = "# This Is Me Typing\n\nHello World";
+
+    // Alt+Left on heading puts heading on the left, Hello World on the right
+    const leftPair = moveTextIntoRow(doc, 0, -1);
+    expect(leftPair).toEqual({
+      body: ":::trackr-row 6:text 6:text\n\n# This Is Me Typing\n\n:::trackr-text:::\n\nHello World\n\n:::",
+      item: -1,
+      line: null,
+      cellLine: 0,
+    });
+    expect(bodyRows(leftPair.body)).toHaveLength(1);
+
+    // Alt+Right on heading puts Hello World on the left, heading on the right
+    const rightPair = moveTextIntoRow(doc, 0, 1);
+    expect(rightPair).toEqual({
+      body: ":::trackr-row 6:text 6:text\n\nHello World\n\n:::trackr-text:::\n\n# This Is Me Typing\n\n:::",
+      item: -2,
+      line: null,
+      cellLine: 0,
+    });
+
+    // Solo heading with no neighbor splits into 2 columns with a fresh blank column beside it
+    const solo = moveTextIntoRow("# Solo Heading", 0, -1);
+    expect(solo.item).toBe(-1);
+    const soloRows = bodyRows(solo.body);
+    expect(soloRows).toHaveLength(1);
+    expect(soloRows[0].texts.get(-1)).toBe("# Solo Heading");
+    expect(soloRows[0].texts.get(-2)).toBe("");
+  });
 });

@@ -1031,15 +1031,16 @@ export function createPageBody(props: PageBodyProps) {
             <Show when={surface}>
               <span
                 class="block-inline-grip"
-                draggable="true"
                 title="Drag text cell to reorder or drop beside another block"
                 onClick={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                onDragStart={(e) => {
+                onMouseDown={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
-                  surface!.beginBlockDrag(id, e);
                 }}
-                onDragEnd={() => surface!.endBlockDrag()}
+                onPointerDown={(e) => {
+                  const firstLine = text().split("\n").find((l) => l.trim()) ?? "Text";
+                  surface!.beginBlockPointerDrag(id, e, firstLine);
+                }}
               >
                 ⋮⋮
               </span>

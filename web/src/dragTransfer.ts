@@ -15,7 +15,154 @@ interface DraggedItemsPayload {
 const [activeNodeDrag, setActiveNodeDrag] = createSignal<DraggedItemsPayload | null>(null);
 const [activeProseDrag, setActiveProseDrag] = createSignal<number | null>(null);
 
-export { activeNodeDrag, activeProseDrag };
+export type LayoutDragPayload =
+  | { kind: "prose"; line: number; label: string }
+  | { kind: "block"; blockId: number; label: string };
+
+export interface LayoutDropHandler {
+  priority: "row" | "editor";
+  onMove: (payload: LayoutDragPayload, x: number, y: number) => boolean;
+  onDrop: (payload: LayoutDragPayload, x: number, y: number) => boolean;
+  onClear: () => void;
+}
+
+const [activeLayoutDrag, setActiveLayoutDrag] = createSignal<LayoutDragPayload | null>(null);
+const layoutDropHandlers = new Set<LayoutDropHandler>();
+
+export { activeNodeDrag, activeProseDrag, activeLayoutDrag };
+
+export function registerLayoutDropHandler(handler: LayoutDropHandler): () => void {
+  layoutDropHandlers.add(handler);
+  return () => {
+    layoutDropHandlers.delete(handler);
+  };
+}
+
+/**
+ * Pointer-event drag-and-drop for layout grips (headings, paragraphs, blocks,
+ * collections, text cells). Avoids HTML5 draggable="true" bugs in WebKitGTK on
+ * Wayland where dragging beside contenteditable highlights text instead of dragging.
+ */
+export function startLayoutPointerDrag(
+  e: PointerEvent,
+  payload: LayoutDragPayload,
+  opts?: { onStart?: () => void; onEnd?: () => void },
+): void {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const startX = e.clientX;
+  const startY = e.clientY;
+  let dragging = false;
+  let ghostEl: HTMLDivElement | null = null;
+  let activeOwner: LayoutDropHandler | null = null;
+
+  const sortedHandlers = () => {
+    const rows: LayoutDropHandler[] = [];
+    const editors: LayoutDropHandler[] = [];
+    for (const h of layoutDropHandlers) {
+      if (h.priority === "row") rows.push(h);
+      else editors.push(h);
+    }
+    return [...rows, ...editors];
+  };
+
+  const clearAllHandlers = (except?: LayoutDropHandler | null) => {
+    for (const h of layoutDropHandlers) {
+      if (h !== except) h.onClear();
+    }
+  };
+
+  const positionGhost = (x: number, y: number) => {
+    if (!ghostEl) return;
+    ghostEl.style.left = `${Math.round(x + 14)}px`;
+    ghostEl.style.top = `${Math.round(y + 10)}px`;
+  };
+
+  const activate = (x: number, y: number) => {
+    dragging = true;
+    window.getSelection()?.removeAllRanges();
+    document.body.classList.add("trackr-dragging-layout");
+    setActiveLayoutDrag(payload);
+    if (payload.kind === "prose") setActiveProseDrag(payload.line);
+    opts?.onStart?.();
+    const el = document.createElement("div");
+    el.className = "layout-drag-ghost";
+    const text = payload.label.trim().replace(/\s+/g, " ");
+    el.textContent = `⋮⋮ ${text.length > 36 ? `${text.slice(0, 35)}…` : text || "Block"}`;
+    document.body.appendChild(el);
+    ghostEl = el;
+    positionGhost(x, y);
+  };
+
+  const finish = (commit: boolean, x: number, y: number) => {
+    window.removeEventListener("pointermove", onMove, true);
+    window.removeEventListener("pointerup", onUp, true);
+    window.removeEventListener("pointercancel", onCancel, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("blur", onCancel);
+    if (ghostEl) {
+      ghostEl.remove();
+      ghostEl = null;
+    }
+    document.body.classList.remove("trackr-dragging-layout");
+    const owner = activeOwner;
+    activeOwner = null;
+    if (dragging) {
+      if (commit && owner) {
+        try {
+          owner.onDrop(payload, x, y);
+        } finally {
+          clearAllHandlers();
+        }
+      } else {
+        clearAllHandlers();
+      }
+      setActiveLayoutDrag(null);
+      if (payload.kind === "prose") setActiveProseDrag(null);
+      opts?.onEnd?.();
+    }
+  };
+
+  const onMove = (ev: PointerEvent) => {
+    if (!dragging) {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+      activate(ev.clientX, ev.clientY);
+    }
+    ev.preventDefault();
+    positionGhost(ev.clientX, ev.clientY);
+    let nextOwner: LayoutDropHandler | null = null;
+    for (const h of sortedHandlers()) {
+      if (h.onMove(payload, ev.clientX, ev.clientY)) {
+        nextOwner = h;
+        break;
+      }
+    }
+    activeOwner = nextOwner;
+    clearAllHandlers(nextOwner);
+  };
+
+  const onUp = (ev: PointerEvent) => {
+    if (dragging) ev.preventDefault();
+    finish(true, ev.clientX, ev.clientY);
+  };
+
+  const onCancel = () => finish(false, 0, 0);
+
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      finish(false, 0, 0);
+    }
+  };
+
+  window.addEventListener("pointermove", onMove, true);
+  window.addEventListener("pointerup", onUp, true);
+  window.addEventListener("pointercancel", onCancel, true);
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("blur", onCancel);
+}
 
 let cleanupInstalled = false;
 function ensureGlobalDragCleanup() {
