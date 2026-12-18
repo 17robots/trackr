@@ -5,6 +5,10 @@ import {
   bodyRows,
   dropBlockAtColumnEnd,
   dropBlockOnBlock,
+  dropBlockOnTextLine,
+  dropTextLineAtColumnEnd,
+  dropTextLineOnBlock,
+  dropTextLineOnTextLine,
   equalizeRow,
   insertTextRow,
   landingAfterDelete,
@@ -147,5 +151,37 @@ describe("Multi-row & multi-column text layouts mixed with blocks", () => {
     const afterOne = removeBlockFromBody(afterTwo, -2);
     expect(afterOne).toBe("A");
     expect(landingAfterDelete(afterTwo, afterOne, -2)).toEqual({ line: 0 });
+  });
+
+  test("dragging headings and paragraphs onto collections or other text creates columns cleanly", () => {
+    const doc = "# My Heading\n\n:::trackr-embed 7:::";
+
+    // 1. Drag heading (line 0) onto the left or right of collection 7
+    const headingLeft = dropTextLineOnBlock(doc, 0, 7, "left");
+    expect(headingLeft.body).toBe(":::trackr-row 6:text 6:7\n\n# My Heading\n\n:::");
+    expect(headingLeft.item).toBe(-1);
+
+    const headingRight = dropTextLineOnBlock(doc, 0, 7, "right");
+    expect(headingRight.body).toBe(":::trackr-row 6:7 6:text\n\n# My Heading\n\n:::");
+
+    // 2. Drag collection 7 onto the left or right edge of the heading (line 0)
+    const blockRightOfHeading = dropBlockOnTextLine(doc, 7, 0, "right");
+    expect(blockRightOfHeading.body).toBe(":::trackr-row 6:text 6:7\n\n# My Heading\n\n:::");
+    expect(blockRightOfHeading.item).toBe(7);
+
+    const blockLeftOfHeading = dropBlockOnTextLine(doc, 7, 0, "left");
+    expect(blockLeftOfHeading.body).toBe(":::trackr-row 6:7 6:text\n\n# My Heading\n\n:::");
+
+    // 3. Drag one heading beside another heading/paragraph to create 2 text columns
+    const twoHeadings = "# Left Heading\n\n## Right Heading";
+    const paired = dropTextLineOnTextLine(twoHeadings, 0, 2, "left");
+    expect(paired.body).toBe(
+      ":::trackr-row 6:text 6:text\n\n# Left Heading\n\n:::trackr-text:::\n\n## Right Heading\n\n:::",
+    );
+
+    // 4. Drag a heading to the bottom of an existing column in a multi-column row
+    const aboveRow = "# Summary\n\n:::trackr-row 6:7 6:8:::";
+    const tailed = dropTextLineAtColumnEnd(aboveRow, 0, 7, 1);
+    expect(tailed.body).toBe(":::trackr-row 6:7 6:8,text\n\n# Summary\n\n:::");
   });
 });

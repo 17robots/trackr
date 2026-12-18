@@ -35,6 +35,10 @@ import {
   dropBlockAtColumnEnd,
   dropBlockAtLine,
   dropBlockOnBlock,
+  dropBlockOnTextLine,
+  dropTextLineAtColumnEnd,
+  dropTextLineOnBlock,
+  dropTextLineOnTextLine,
   equalizeRow,
   insertTextRow,
   landingAfterDelete,
@@ -1165,6 +1169,14 @@ export function createPageBody(props: PageBodyProps) {
           {surface!.renderRow(columns, {
             dropOnBlock: arrangement.dropOnBlock,
             dropAtColumnEnd: (src, col) => save(dropBlockAtColumnEnd(editorText(), src, lead, col)),
+            dropProseOnBlock: (srcLine, targetId, zone) => {
+              const cur = editorText();
+              applyMove(cur, dropTextLineOnBlock(cur, srcLine, targetId, zone));
+            },
+            dropProseAtColumnEnd: (srcLine, col) => {
+              const cur = editorText();
+              applyMove(cur, dropTextLineAtColumnEnd(cur, srcLine, lead, col));
+            },
             resize: (col, leftW, rightW) => save(resizeRowColumns(editorText(), lead, col, leftW, rightW)),
             equalize: () => save(equalizeRow(editorText(), lead)),
             renderText: renderTextCell,
@@ -1423,7 +1435,21 @@ export function createPageBody(props: PageBodyProps) {
               onRowSelect={onRowSelect}
               rowCell={rowCell}
               onDropBlockAtLine={
-                surface && !proseOnly() ? (id, line) => save(dropBlockAtLine(editorText(), id, line)) : undefined
+                surface && !proseOnly()
+                  ? (id, line, side) => {
+                      const cur = editorText();
+                      if (side) applyMove(cur, dropBlockOnTextLine(cur, id, line, side));
+                      else save(dropBlockAtLine(cur, id, line));
+                    }
+                  : undefined
+              }
+              onDropProseAtLine={
+                surface && !proseOnly()
+                  ? (srcLine, targetLine, zone) => {
+                      const cur = editorText();
+                      applyMove(cur, dropTextLineOnTextLine(cur, srcLine, targetLine, zone));
+                    }
+                  : undefined
               }
               onUploadFile={props.onUploadFile ? (file) => uploadFile(file) : undefined}
               onFinishUploadInNode={finishUploadInNode}

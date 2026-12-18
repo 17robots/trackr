@@ -93,6 +93,8 @@
   cursor: grab;
   opacity: 0;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
   transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
   z-index: 6;
 }
@@ -130,6 +132,8 @@
   cursor: grab;
   opacity: 0.35;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
   flex-shrink: 0;
   transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
 }

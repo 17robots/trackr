@@ -41,8 +41,22 @@ export interface ObsidianEditorProps {
   onRowSelect?: (leadId: number, edge: "start" | "end", cellId?: number) => void;
   /** The block in a selected row that Enter, Space and z act on. */
   rowCell?: (leadId: number) => number | null;
-  /** A block dragged onto the text goes on its own full-width row before body line `line` (0-based). */
-  onDropBlockAtLine?: (blockId: number, line: number) => void;
+  /**
+   * A block dragged onto the text: with `side` ("left" | "right"), pairs the block
+   * beside the prose chunk at 0-based `line`; without `side`, puts the block on its
+   * own full-width row before 0-based `line`.
+   */
+  onDropBlockAtLine?: (blockId: number, line: number, side?: "left" | "right") => void;
+  /**
+   * A plain-text chunk (heading/paragraph) dragged by its hover gutter grip onto
+   * another text line (0-based): "left"/"right" pairs both into 2 columns;
+   * "above"/"below" moves the chunk before `targetLine`.
+   */
+  onDropProseAtLine?: (
+    srcLine: number,
+    targetLine: number,
+    zone: "above" | "below" | "left" | "right",
+  ) => void;
   // Adding a block from the `/` menu: the server places it at `place`
   // (core add_block) and the text comes back with its marker.
   onEmbedCollection?: (

@@ -794,7 +794,7 @@
 .node-page-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 28px 40px;
+  padding: 16px 38px 40px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1130,6 +1130,60 @@
   pointer-events: none;
   z-index: 25;
   transform: translateY(-1px);
+}
+
+.editor-block-drop-col {
+  position: absolute;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-soft);
+  pointer-events: none;
+  z-index: 25;
+}
+
+.editor-block-drop-col.left {
+  left: -6px;
+}
+
+.editor-block-drop-col.right {
+  right: -6px;
+}
+
+/* Hover drag grip in the left margin beside top-level headings & paragraphs */
+.prose-gutter-grip {
+  position: absolute;
+  left: -24px;
+  width: 22px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: -1px;
+  cursor: grab;
+  opacity: 0.55;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
+  z-index: 12;
+  transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
+}
+
+.prose-gutter-grip.is-heading {
+  left: -36px;
+}
+
+.prose-gutter-grip:hover {
+  opacity: 1;
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.prose-gutter-grip:active {
+  cursor: grabbing;
 }
 
 .obsidian-tail-pad.block-drop-tail {

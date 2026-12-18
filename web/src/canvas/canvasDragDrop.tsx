@@ -1,7 +1,15 @@
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { parseFlatDcf, type PageBlock } from "../api";
-import { activeNodeDrag, BLOCK_DRAG_TYPE, clearNodeDrag, readDraggedNodeIds } from "../dragTransfer";
+import {
+  activeNodeDrag,
+  activeProseDrag,
+  BLOCK_DRAG_TYPE,
+  clearNodeDrag,
+  clearProseDrag,
+  readDraggedNodeIds,
+  readDraggedProseLine,
+} from "../dragTransfer";
 import type { DropZone } from "../gridLayout";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { createKeySelector } from "../reactive";
@@ -17,6 +25,10 @@ export interface RowColumnSpec {
 export interface RowOps {
   dropOnBlock: (srcId: number, targetId: number, zone: DropZone) => void;
   dropAtColumnEnd: (srcId: number, colIdx: number) => void;
+  /** Drops a plain-text chunk (0-based body line) onto an edge of a block or text cell. */
+  dropProseOnBlock?: (srcLine: number, targetId: number, zone: DropZone) => void;
+  /** Drops a plain-text chunk (0-based body line) at the bottom of column `colIdx`. */
+  dropProseAtColumnEnd?: (srcLine: number, colIdx: number) => void;
   /** Sets the widths of columns colIdx and colIdx + 1. */
   resize: (colIdx: number, leftW: number, rightW: number) => void;
   equalize: () => void;
@@ -144,6 +156,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       if (r.length < 4) return true;
       return srcId !== null && r.some((col) => col.ids.length === 1 && col.ids[0] === srcId);
     };
+    const hasProseDrag = () => activeProseDrag() !== null && Boolean(ops.dropProseOnBlock);
 
     return (
       <div ref={rowEl} class={columns().length > 1 ? "notion-row multi-col" : "notion-row"}>
@@ -161,7 +174,10 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                   onDragOver={(e) => {
                     // Empty space below a column's blocks drops at the end of that column.
                     const srcId = draggingBlockId();
-                    if (srcId === null || columns().length <= 1) return;
+                    const proseLine = activeProseDrag();
+                    const canTail =
+                      srcId !== null || (proseLine !== null && Boolean(ops.dropProseAtColumnEnd));
+                    if (!canTail || columns().length <= 1) return;
                     if (e.target !== e.currentTarget) return;
                     e.preventDefault();
                     e.stopPropagation();
@@ -175,12 +191,23 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                   }}
                   onDrop={(e) => {
                     const srcId = draggingBlockId();
-                    if (srcId === null || !isTailHovered()) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const c = colIdx();
-                    clearDragState();
-                    ops.dropAtColumnEnd(srcId, c);
+                    if (srcId !== null && isTailHovered()) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const c = colIdx();
+                      clearDragState();
+                      ops.dropAtColumnEnd(srcId, c);
+                      return;
+                    }
+                    const proseLine = readDraggedProseLine(e);
+                    if (proseLine !== null && isTailHovered() && ops.dropProseAtColumnEnd) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const c = colIdx();
+                      clearDragState();
+                      clearProseDrag();
+                      ops.dropProseAtColumnEnd(proseLine, c);
+                    }
                   }}
                 >
                   <For each={colBlockIds()}>
@@ -205,7 +232,8 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                 return;
                               }
                               const srcId = draggingBlockId();
-                              if (srcId === null || srcId === blockId) return;
+                              const isProse = hasProseDrag();
+                              if ((srcId === null || srcId === blockId) && !isProse) return;
                               e.preventDefault();
                               e.stopPropagation();
                               if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
@@ -245,13 +273,24 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                                 }
                                 return;
                               }
-                              const srcId = draggingBlockId();
                               const hint = dropHint();
-                              if (srcId === null || !hint || hint.targetId !== blockId) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              clearDragState();
-                              ops.dropOnBlock(srcId, blockId, hint.zone);
+                              if (!hint || hint.targetId !== blockId) return;
+                              const srcId = draggingBlockId();
+                              if (srcId !== null) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                clearDragState();
+                                ops.dropOnBlock(srcId, blockId, hint.zone);
+                                return;
+                              }
+                              const proseLine = readDraggedProseLine(e);
+                              if (proseLine !== null && ops.dropProseOnBlock) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                clearDragState();
+                                clearProseDrag();
+                                ops.dropProseOnBlock(proseLine, blockId, hint.zone);
+                              }
                             }}
                           >
                             {renderGutterGrip(blockId)}
