@@ -506,6 +506,30 @@ export function TableView(p: { ctx: CollectionCtx }) {
               const isPillGroup = () =>
                 groupLabel !== UNASSIGNED_GROUP &&
                 isStatusLikeCol(grpCol(), fieldByCol(grpCol()));
+              const groupSummaries = () => {
+                const summaries = activeView().colSummaries;
+                if (!summaries) return [];
+                const groupRows =
+                  activeRowGroups()?.find(([lbl]) => lbl === groupLabel)?.[1] ?? [];
+                if (groupRows.length === 0) return [];
+                const out: { col: string; text: string }[] = [];
+                for (const col of visibleColumns()) {
+                  const agg = summaries[col];
+                  if (!agg || agg === "none") continue;
+                  const text = summarizeColumn(groupRows, col, agg, (n) =>
+                    fieldValueOf(
+                      n,
+                      col,
+                      poolNodes(),
+                      props.modelForm,
+                      props.formsByModel,
+                      props.collectionNameByNodeId,
+                    ),
+                  );
+                  if (text && text !== "—") out.push({ col, text });
+                }
+                return out;
+              };
               return (
                 <tr
                   class="table-group-row"
@@ -533,6 +557,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         })()}
                       </Show>
                       <span class="group-header-count">{count}</span>
+                      <For each={groupSummaries()}>
+                        {(gs) => (
+                          <span class="group-header-summary" title={`${gs.col}: ${gs.text}`}>
+                            {gs.col}: <strong>{gs.text}</strong>
+                          </span>
+                        )}
+                      </For>
                       <Show when={props.onQuickCreate && groupLabel !== UNASSIGNED_GROUP}>
                         <button
                           type="button"

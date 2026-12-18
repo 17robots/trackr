@@ -242,7 +242,7 @@
   height: 26px;
   border-radius: 7px;
   border: 1px solid var(--border-strong);
-  background: var(--input-bg);
+  background: var(--surface-raised);
   color: transparent;
   font-size: 13px;
   font-weight: 700;
@@ -463,8 +463,8 @@
   min-width: 0;
   padding: 4px 7px;
   border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--input-bg);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
   color: var(--text);
   font: inherit;
   font-size: 12px;
@@ -672,8 +672,8 @@
   gap: 5px;
   padding: 2px 7px;
   border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--input-bg);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
   max-width: 170px;
 }
 

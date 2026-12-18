@@ -1,13 +1,16 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
   notionColorForValue,
   parseCheckboxValue,
   parseDateRange,
+  type CalendarSpan,
+  type ColumnSummaryAgg,
   type NotionColor,
   type PropValue,
   type TrackrNode,
 } from "./api";
+import { summarizeColumn } from "./collection/collectionHelpers";
 import {
   hasActiveTextSelection,
   hasOpenOverlayBackdrop,
@@ -47,6 +50,19 @@ export interface CalendarViewProps {
   onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
   onFocusDateChange?: (iso: string | null) => void;
+  /** Persisted Month / Week / Day span for this calendar view. */
+  defaultSpan?: CalendarSpan;
+  onChangeSpan?: (span: CalendarSpan) => void;
+  /** Right-click context menu (including accessible row automations). */
+  onOpenRowContextMenu?: (node: TrackrNode, e: MouseEvent) => void;
+  /** Reports deduplicated events in the currently visible Week/Month/Day window (for live labels). */
+  onPeriodNodesChange?: (nodes: TrackrNode[]) => void;
+  /** Bottom summary footer (e.g. weekly Hours sum). */
+  summaryCol?: string;
+  summaryAgg?: ColumnSummaryAgg;
+  summaryFieldOptions?: string[];
+  readFieldValue?: (node: TrackrNode, col: string) => string;
+  onChangeSummary?: (col: string, agg: ColumnSummaryAgg) => void;
   onExitUp?: () => void;
   onExitDown?: () => void;
   /** Optional live /calendar.ics subscription URL for Apple/Google Calendar. */
@@ -136,7 +152,21 @@ export function CalendarView(props: CalendarViewProps) {
 
   const [viewYear, setViewYear] = createSignal(initialMem?.year ?? now.getFullYear());
   const [viewMonth, setViewMonth] = createSignal(initialMem?.month ?? now.getMonth());
-  const [calSpan, setCalSpan] = createSignal<"month" | "week" | "day">("month");
+  const [calSpan, setCalSpanSignal] = createSignal<CalendarSpan>(props.defaultSpan ?? "month");
+
+  function setCalSpan(next: CalendarSpan) {
+    setCalSpanSignal(next);
+    props.onChangeSpan?.(next);
+  }
+
+  createEffect(
+    () => props.defaultSpan,
+    (span, prev) => {
+      if (span && span !== prev && span !== calSpan()) {
+        setCalSpanSignal(span);
+      }
+    },
+  );
   const [icsCopied, setIcsCopied] = createSignal(false);
   const [draggingId, setDraggingId] = createSignal<number | null>(null);
   const [dragOverDate, setDragOverDate] = createSignal<string | null>(null);
@@ -432,8 +462,13 @@ export function CalendarView(props: CalendarViewProps) {
     const unscheduled: TrackrNode[] = [];
     const endField = props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
     const gridCells = cells();
-    const rangeStart = gridCells[0]?.iso ?? "";
-    const rangeEnd = gridCells[gridCells.length - 1]?.iso ?? "";
+    const pDays = periodDays();
+    const gridStart = gridCells[0]?.iso ?? "";
+    const gridEnd = gridCells[gridCells.length - 1]?.iso ?? "";
+    const pStart = pDays[0]?.iso ?? "";
+    const pEnd = pDays[pDays.length - 1]?.iso ?? "";
+    const rangeStart = pStart && (!gridStart || pStart < gridStart) ? pStart : gridStart;
+    const rangeEnd = pEnd && (!gridEnd || pEnd > gridEnd) ? pEnd : gridEnd;
     for (const n of props.nodes) {
       const span = extractDateSpan(n, props.dateField, endField);
       if (!span) {
@@ -979,6 +1014,59 @@ export function CalendarView(props: CalendarViewProps) {
     return `${label} · N add · ⇧N modal · [ ] month`;
   };
 
+  const visiblePeriodNodes = createMemo((): TrackrNode[] => {
+    const map = nodesByDate().map;
+    const isos =
+      calSpan() === "month"
+        ? cells()
+            .filter((c) => c.inMonth)
+            .map((c) => c.iso)
+        : periodDays().map((d) => d.iso);
+    const seen = new Set<number>();
+    const out: TrackrNode[] = [];
+    for (const iso of isos) {
+      for (const n of map.get(iso) ?? []) {
+        if (!seen.has(n.id)) {
+          seen.add(n.id);
+          out.push(n);
+        }
+      }
+    }
+    return out;
+  });
+
+  createEffect(
+    () => visiblePeriodNodes(),
+    (nodes) => {
+      props.onPeriodNodesChange?.(nodes);
+    },
+  );
+  onCleanup(() => {
+    props.onPeriodNodesChange?.([]);
+  });
+
+  const effectiveSummaryCol = createMemo(() => {
+    if (props.summaryCol) return props.summaryCol;
+    const opts = props.summaryFieldOptions ?? [];
+    if (opts.length === 0) return "";
+    const preferred = opts.find((c) => /(hour|hrs|duration|time|amount|total|points|cost)/i.test(c));
+    return preferred ?? opts[0] ?? "";
+  });
+
+  const effectiveSummaryAgg = createMemo((): ColumnSummaryAgg => {
+    if (props.summaryAgg) return props.summaryAgg;
+    return effectiveSummaryCol() ? "sum" : "none";
+  });
+
+  const periodSummaryText = createMemo(() => {
+    const col = effectiveSummaryCol();
+    const agg = effectiveSummaryAgg();
+    if (!col || agg === "none") return "";
+    const rows = visiblePeriodNodes();
+    const read = props.readFieldValue ?? ((n: TrackrNode, c: string) => String(n.props[c] ?? ""));
+    return summarizeColumn(rows, col, agg, (n) => read(n, col));
+  });
+
   return (
     <div ref={calRootEl} class="calendar-view" data-cal-focus={focusStateAttr()}>
       {/* Month / Week / Day Controls */}
@@ -1191,6 +1279,7 @@ export function CalendarView(props: CalendarViewProps) {
                                   e.stopPropagation();
                                   openCalendarNode(n, e.metaKey || e.ctrlKey);
                                 }}
+                                onContextMenu={(e) => props.onOpenRowContextMenu?.(n, e)}
                               >
                                 <div class="calendar-event-head">
                                   <Show when={icon()}>
@@ -1313,6 +1402,7 @@ export function CalendarView(props: CalendarViewProps) {
                                         e.stopPropagation();
                                         openCalendarNode(n, e.metaKey || e.ctrlKey);
                                       }}
+                                      onContextMenu={(e) => props.onOpenRowContextMenu?.(n, e)}
                                     >
                                       <div class="calendar-event-head">
                                         <Show when={icon()}>
@@ -1483,6 +1573,7 @@ export function CalendarView(props: CalendarViewProps) {
                             e.stopPropagation();
                             openCalendarNode(n, true);
                           }}
+                          onContextMenu={(e) => props.onOpenRowContextMenu?.(n, e)}
                           title={`${n.title || "Untitled"}${timeInfo().label ? ` · ${timeInfo().label}` : ""} · click or ↵ to open`}
                         >
                           <div class="calendar-event-head">
@@ -1743,6 +1834,64 @@ export function CalendarView(props: CalendarViewProps) {
       })()}
       </Show>
 
+      {/* Calendar Period Summary Footer (e.g., weekly Hours sum!) */}
+      <div class="calendar-summary-footer">
+        <span class="calendar-summary-count">
+          <strong>{headerPeriodTitle()}</strong>
+          <span class="muted">
+            {" · "}
+            {visiblePeriodNodes().length}{" "}
+            {visiblePeriodNodes().length === 1 ? "entry" : "entries"}
+          </span>
+        </span>
+        <Show when={(props.summaryFieldOptions?.length ?? 0) > 0}>
+          <div class="calendar-summary-controls" onPointerDown={(e) => e.stopPropagation()}>
+            <Show when={periodSummaryText()}>
+              <span class="calendar-summary-total">
+                {effectiveSummaryCol()}: <strong>{periodSummaryText()}</strong>
+              </span>
+            </Show>
+            <Show when={props.onChangeSummary}>
+              <select
+                class="input compact calendar-summary-select"
+                aria-label="Summary column"
+                title="Column to summarize for this period"
+                value={effectiveSummaryCol()}
+                onChange={(e) =>
+                  props.onChangeSummary?.(
+                    e.currentTarget.value,
+                    effectiveSummaryAgg() === "none" ? "sum" : effectiveSummaryAgg(),
+                  )
+                }
+              >
+                <For each={props.summaryFieldOptions ?? []}>
+                  {(c) => <option value={c}>{c}</option>}
+                </For>
+              </select>
+              <select
+                class="input compact calendar-summary-select"
+                aria-label="Summary calculation"
+                title="Summary calculation"
+                value={effectiveSummaryAgg()}
+                onChange={(e) =>
+                  props.onChangeSummary?.(
+                    effectiveSummaryCol(),
+                    e.currentTarget.value as ColumnSummaryAgg,
+                  )
+                }
+              >
+                <option value="sum">Sum</option>
+                <option value="avg">Avg</option>
+                <option value="min">Min</option>
+                <option value="max">Max</option>
+                <option value="count">Count</option>
+                <option value="none">Hide</option>
+              </select>
+            </Show>
+          </div>
+        </Show>
+      </div>
+
       {/* Unscheduled Drawer (drag onto any day to schedule!) */}
       <Show when={nodesByDate().unscheduled.length > 0}>
         <div class="calendar-unscheduled">
@@ -1777,6 +1926,7 @@ export function CalendarView(props: CalendarViewProps) {
                         setDragOverDate(null);
                       }}
                       onClick={() => props.onOpenNode(n)}
+                      onContextMenu={(e) => props.onOpenRowContextMenu?.(n, e)}
                     >
                       <span class={`status-mini-dot ndot-${col()}`} />
                       <span>{n.title}</span>

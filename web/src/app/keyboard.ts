@@ -134,7 +134,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
     openDailyNote,
     nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
-    setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
+    runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
@@ -418,68 +418,83 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         setEditBlockModal(null);
         return;
       }
-      if (splitTabId() && activePane() === "split") {
-        const st = focusedTab();
-        if (st) {
-          const shownId = st.containerId;
-          if (nodeSettingsId() === shownId) {
-            setNodeSettingsId(null);
-          } else {
-            setSettingsSection("general");
-            setNodeSettingsId(shownId);
-          }
-        }
-        return;
-      }
       if (nodeSettingsId() !== null) {
         setNodeSettingsId(null);
         return;
       }
 
-      // 2. Open Peek card or open Document/Item in Page view -> its page settings
+      // 2. Expanded full-page Collection / Block -> its Block Settings (when not peeking another page)
+      if (peekNode() === null) {
+        const expId = expandedBlockId();
+        if (expId !== null) {
+          const blk = allBlocks().find((b) => b.id === expId);
+          if (blk) {
+            setEditBlockModal(blk);
+            return;
+          }
+        }
+      }
+
+      // 3. Focused inline Collection or keyboard-focused block (in peek, split pane, or primary pane)
+      const focusScope: ParentNode | null =
+        peekNode() !== null
+          ? document.querySelector(".peek-panel")
+          : (document.querySelector(".canvas-primary-pane.pane-active, .canvas-split-pane.pane-active") ?? document);
+      if (focusScope) {
+        const activeEl =
+          document.activeElement instanceof HTMLElement && focusScope.contains(document.activeElement)
+            ? document.activeElement
+            : null;
+        // Direct focus inside an inline collection (either a collection block or a linked collection page card)
+        const activeColWrap = activeEl?.closest(".base-wrap[data-collection-block-id]");
+        if (
+          activeColWrap instanceof HTMLElement &&
+          !activeColWrap.closest(".notion-db-block.fullpage")
+        ) {
+          const cid = Number(activeColWrap.dataset.collectionBlockId || 0);
+          const colBlk = cid > 0 ? allBlocks().find((b) => b.id === cid) : undefined;
+          if (colBlk) {
+            setEditBlockModal(colBlk);
+            return;
+          }
+        }
+        // Focus on or inside a block or its outer embed slot (Level 1 selection)
+        const slotEl = activeEl?.closest(".cm-embed-slot");
+        const kbdEl = kbdFocusedBlockEl();
+        const focusedBlockEl =
+          activeEl?.closest("[data-block-id]") ??
+          (slotEl instanceof HTMLElement
+            ? (slotEl.querySelector(".notion-block.kbd-focused[data-block-id]") ??
+                slotEl.querySelector("[data-block-id]"))
+            : null) ??
+          (kbdEl && focusScope.contains(kbdEl) ? kbdEl : null);
+        if (focusedBlockEl instanceof HTMLElement) {
+          const innerCol = focusedBlockEl.querySelector(".base-wrap[data-collection-block-id]");
+          if (innerCol instanceof HTMLElement && !innerCol.closest(".notion-db-block.fullpage")) {
+            const cid = Number(innerCol.dataset.collectionBlockId || 0);
+            const colBlk = cid > 0 ? allBlocks().find((b) => b.id === cid) : undefined;
+            if (colBlk) {
+              setEditBlockModal(colBlk);
+              return;
+            }
+          }
+          const bid = Number(focusedBlockEl.dataset.blockId || 0);
+          const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
+          if (blk) {
+            setEditBlockModal(blk);
+            return;
+          }
+        }
+      }
+
+      // 4. Fallback -> the page on screen (peek, split pane, or primary pane) opens its Page settings
       const targetPage = peekNode() ?? currentPage();
-      if (targetPage && (peekNode() !== null || !isCollectionPage(targetPage))) {
+      if (targetPage) {
+        if (peekNode() === null && !(splitTabId() && activePane() === "split") && !isCollectionPage(targetPage)) {
+          setContainerTab("page");
+        }
         setSettingsSection("general");
         setNodeSettingsId(targetPage.id);
-        return;
-      }
-
-      // 3. Expanded full-page Collection -> Collection Settings
-      const expId = expandedBlockId();
-      if (expId !== null) {
-        const blk = allBlocks().find((b) => b.id === expId);
-        if (blk) {
-          setEditBlockModal(blk);
-          return;
-        }
-      }
-
-      // 4. Focused inline Collection or keyboard-focused block
-      const activeEl =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const focusedBlockEl =
-        activeEl?.closest("[data-block-id]") ??
-        kbdFocusedBlockEl();
-      if (focusedBlockEl instanceof HTMLElement) {
-        const bid = Number(focusedBlockEl.dataset.blockId || 0);
-        const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
-        if (blk) {
-          setEditBlockModal(blk);
-          return;
-        }
-      }
-
-      // 5. Fallback -> the page on screen opens its settings in place
-      if (targetPage && isCollectionPage(targetPage)) {
-        setSettingsSection("general");
-        setNodeSettingsId(targetPage.id);
-        return;
-      }
-      const cur = currentPage();
-      if (cur) {
-        setContainerTab("page");
-        setSettingsSection("general");
-        setNodeSettingsId(cur.id);
       }
       return;
     }
@@ -539,7 +554,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (newPageModal()) setNewPageModal(null);
       else if (createModal()) setCreateModal(null);
       else if (modelModal()) setModelModal(null);
-      else if (autoModal()) setAutoModal(null);
+      else if (autoModal()) return;
       else if (runAutoPrompt()) setRunAutoPrompt(null);
       else if (runReportModal()) setRunReportModal(null);
       else if (blueprintModal() !== null) setBlueprintModal(null);

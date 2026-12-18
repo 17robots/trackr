@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { Model, PageTemplate } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { focusInput } from "./dcfFields";
+import { backdropCloser } from "./backdropCloser";
 import { templatesInContext } from "../api";
 import { TemplatePicker } from "./TemplatePicker";
 
@@ -61,7 +62,7 @@ export function NewPageModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form
         class="modal new-page-modal"
         style="max-width: 450px"

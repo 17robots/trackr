@@ -2,6 +2,7 @@ import type {
   Attachment,
   AutomationRun,
   BackupInfo,
+  ConnectionInfo,
   RelayConnectInput,
   RelayDeviceInfo,
   RelaySyncStatus,
@@ -13,6 +14,7 @@ import type {
   PropValue,
   SecretInfo,
   TrackrNode,
+  UpsertConnectionInput,
   Workspace,
   WorkspaceBootstrapResponse,
 } from "./types";
@@ -777,6 +779,35 @@ export class TrackrClient {
     return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`, {
       method: "DELETE",
     });
+  }
+
+  /** Managed external service connections (tokens and secrets never leave the home server). */
+  listConnections(wsId: number) {
+    return this.request<{ connections: ConnectionInfo[] }>(`/api/v1/workspaces/${wsId}/connections`);
+  }
+
+  upsertConnection(wsId: number, name: string, input: UpsertConnectionInput) {
+    return this.request<ConnectionInfo>(`/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteConnection(wsId: number, name: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+  }
+
+  refreshConnection(wsId: number, name: string) {
+    return this.request<ConnectionInfo>(`/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/refresh`, {
+      method: "POST",
+    });
+  }
+
+  connectionOAuthStartUrl(wsId: number, name: string, returnTo = "/") {
+    const q = new URLSearchParams({ return_to: returnTo });
+    return `${this.baseUrl}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/oauth/start?${q}`;
   }
 
   async uploadBlob(

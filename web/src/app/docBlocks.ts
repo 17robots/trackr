@@ -260,12 +260,16 @@ export function createDocBlockActions(deps: DocBlockDeps) {
   ): Promise<PageBlock | null> {
     if (!workspace()) return null;
     const viewType: BaseViewStyle = opts?.viewType ?? "table";
-    const viewName =
-      viewType === "board"
-        ? "Board"
-        : viewType === "calendar"
-          ? "Calendar"
-          : "Table";
+    const VIEW_TITLES: Partial<Record<BaseViewStyle, string>> = {
+      table: "Table",
+      board: "Board",
+      calendar: "Calendar",
+      list: "List",
+      cards: "Cards",
+      timeline: "Timeline",
+      chart: "Chart",
+    };
+    const viewName = VIEW_TITLES[viewType] ?? "Table";
     const defaultView: SavedBaseView = {
       id: "default",
       name: viewName,
@@ -273,16 +277,32 @@ export function createDocBlockActions(deps: DocBlockDeps) {
       filters: [],
       sortField: "title",
       sortDir: "asc",
+      ...(viewType === "board" ? { groupBy: "Status" } : {}),
+      ...(viewType === "calendar" || viewType === "timeline" ? { dateField: "Date" } : {}),
+      ...(viewType === "calendar" ? { calendarSpan: "month" as const } : {}),
     };
     const scope = opts?.scope ?? "local";
     const cfg: Record<string, string> = {
-      title: opts?.title || (opts?.model ? opts.model : "Collection"),
+      title: opts?.title || (opts?.model ? opts.model : viewType === "table" ? "Collection" : viewName),
       views_json: JSON.stringify([defaultView]),
       active_view: "default",
       scope,
     };
     if (scope === "local") cfg.collection_tag = `doccol_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    if (opts?.model) cfg.model = opts.model;
+    if (opts?.model) {
+      cfg.model = opts.model;
+    } else if (viewType === "board") {
+      cfg.fields_json = JSON.stringify([
+        {
+          name: "Status",
+          type: "select",
+          choices: ["To Do", "Doing", "Done"],
+          choiceColors: { "To Do": "gray", Doing: "blue", Done: "green" },
+        },
+      ]);
+    } else if (viewType === "calendar" || viewType === "timeline") {
+      cfg.fields_json = JSON.stringify([{ name: "Date", type: "date" }]);
+    }
     try {
       const created = await addBlock(hostNode, "collection", cfg, place);
       showToast(`Embedded "${cfg.title}" in ${hostNode.title}`);

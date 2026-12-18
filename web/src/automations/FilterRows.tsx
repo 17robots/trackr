@@ -253,9 +253,14 @@ export function PreviewMatches(props: { spec: () => Record<string, unknown>; pre
             </span>
             <For each={r().items}>
               {(it) => (
-                <button type="button" class="auto-var" title="Open" onClick={() => props.onOpen?.(it.id)}>
-                  {it.title || `#${it.id}`}
-                </button>
+                <Show
+                  when={props.onOpen}
+                  fallback={<span class="auto-var static">{it.title || `#${it.id}`}</span>}
+                >
+                  <button type="button" class="auto-var" title="Open" onClick={() => props.onOpen?.(it.id)}>
+                    {it.title || `#${it.id}`}
+                  </button>
+                </Show>
               )}
             </For>
             <Show when={r().templated > 0}>

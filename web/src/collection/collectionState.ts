@@ -20,7 +20,8 @@ import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { compileFilterScript } from "../formulas";
 import type { CollectionProps } from "../CollectionViews";
-import { groupNodesByValue, sortByManualOrder, sortByRules } from "./collectionHelpers";
+import { groupNodesByValue, isDateLikeColumn, sortByManualOrder, sortByRules } from "./collectionHelpers";
+import { activeCollectionLabels } from "./collectionLabels";
 import { createTableVirtualization } from "./tableVirtualization";
 
 export interface CollectionRefs {
@@ -37,7 +38,7 @@ export function createCollectionState(props: CollectionProps) {
   const refs: CollectionRefs = {};
 
   const [openMenu, setOpenMenu] = createSignal<
-    "views" | "newView" | "viewOptions" | "filter" | "sort" | "group" | "properties" | "limit" | null
+    "views" | "newView" | "viewOptions" | "filter" | "sort" | "group" | "properties" | "limit" | "labels" | null
   >(null);
 
   const [collapsedGroups, setCollapsedGroups] = createSignal<Record<string, boolean>>({});
@@ -46,6 +47,7 @@ export function createCollectionState(props: CollectionProps) {
   }
 
   const [calendarFocusedDate, setCalendarFocusedDate] = createSignal<string | null>(null);
+  const [calendarPeriodNodes, setCalendarPeriodNodes] = createSignal<TrackrNode[] | null>(null);
   const [extraShown, setExtraShown] = createSignal(0);
   const [customLimitDraft, setCustomLimitDraft] = createSignal("");
   const [filterTab, setFilterTab] = createSignal<"rules" | "script">("rules");
@@ -449,8 +451,12 @@ export function createCollectionState(props: CollectionProps) {
     if (!grpCol) return null;
     const f = fieldByCol(grpCol);
     const pool = poolNodes();
-    return groupNodesByValue(displayedNodes(), f?.choices, (n) =>
-      fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+    const bucket = isDateLikeColumn(grpCol, f) ? v.groupByDateBucket : undefined;
+    return groupNodesByValue(
+      displayedNodes(),
+      bucket && bucket !== "day" ? undefined : f?.choices,
+      (n) => fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+      bucket,
     );
   });
 
@@ -462,7 +468,7 @@ export function createCollectionState(props: CollectionProps) {
     collapsedGroups,
   });
 
-  const board = createMemo(() => {
+    const board = createMemo(() => {
     if (activeView().type !== "board") {
       return {
         groupKey: "",
@@ -471,10 +477,28 @@ export function createCollectionState(props: CollectionProps) {
         columns: [] as [string, TrackrNode[]][],
       };
     }
+    const v = activeView();
+    const grpCol = (v.groupBy ?? "").trim();
+    const f = grpCol ? fieldByCol(grpCol) : undefined;
+    if (grpCol && isDateLikeColumn(grpCol, f) && v.groupByDateBucket && v.groupByDateBucket !== "day") {
+      const pool = poolNodes();
+      const columns = groupNodesByValue(
+        displayedNodes(),
+        undefined,
+        (n) => fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+        v.groupByDateBucket,
+      );
+      return {
+        groupKey: grpCol,
+        choices: columns.map(([name]) => name),
+        isEditableProp: false,
+        columns,
+      };
+    }
     return boardGrouping(
       displayedNodes(),
       props.modelForm,
-      activeView().groupBy,
+      v.groupBy,
       poolNodes(),
       props.collectionNameByNodeId,
     );
@@ -536,6 +560,8 @@ export function createCollectionState(props: CollectionProps) {
     toggleGroupCollapsed,
     calendarFocusedDate,
     setCalendarFocusedDate,
+    calendarPeriodNodes,
+    setCalendarPeriodNodes,
     setTableEl,
     extraShown,
     setExtraShown,
@@ -656,6 +682,39 @@ export function createCollectionState(props: CollectionProps) {
         currentUsername: currentUser()?.username ?? "",
       });
     },
+    contextRowActionsForItem: (node: TrackrNode) => {
+      const actions = props.contextRowActions ?? props.rowActions ?? [];
+      if (actions.length === 0 || (!props.onRunRowAction && !props.onRunRowActionBulk)) return [];
+      return rowActionsForNode(actions, node, {
+        allNodes: poolNodes(),
+        form: props.modelForm,
+        formsByModel: props.formsByModel,
+        collectionNameByNodeId: props.collectionNameByNodeId,
+        currentUsername: currentUser()?.username ?? "",
+      });
+    },
+    /** Rows evaluated for collection status labels (currently viewed period on Calendar, else visible rows). */
+    labelEvalRows: () => {
+      if (activeView().type === "calendar") {
+        const period = calendarPeriodNodes();
+        if (period !== null) return period;
+      }
+      return visibleNodes();
+    },
+    activeLabels: createMemo(() => {
+      const specs = props.collectionLabels ?? [];
+      if (specs.length === 0) return [];
+      const rows = activeView().type === "calendar" && calendarPeriodNodes() !== null
+        ? calendarPeriodNodes()!
+        : visibleNodes();
+      return activeCollectionLabels(specs, rows, {
+        allNodes: poolNodes(),
+        form: props.modelForm,
+        formsByModel: props.formsByModel,
+        collectionNameByNodeId: props.collectionNameByNodeId,
+        currentUsername: currentUser()?.username ?? "",
+      });
+    }),
   };
 }
 

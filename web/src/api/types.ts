@@ -206,10 +206,36 @@ export type ChartKind = "bar" | "hbar" | "line" | "donut";
 export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
 export type ChartStackMode = "stacked" | "grouped";
 export type TimelineZoom = "week" | "month" | "quarter";
+export type CalendarSpan = "month" | "week" | "day";
+export type DateGroupBucket = "day" | "week" | "month";
 export type ChronicleOrientation = "horizontal" | "vertical";
 export type ChronicleScale = "proportional" | "even";
 export type MatrixMode = "cards" | "pivot";
 export type GraphLayoutMode = "force" | "hierarchy";
+
+export type CollectionLabelCondition =
+  | "always"
+  | "all_match"
+  | "any_match"
+  | "none_match"
+  | "count_eq"
+  | "count_lt"
+  | "count_gte"
+  | "sum_lt"
+  | "sum_gte";
+
+export interface CollectionLabelSpec {
+  id: string;
+  text: string;
+  color: ViewHighlightColor;
+  condition: CollectionLabelCondition;
+  /** Property name for *_match and sum_* conditions. */
+  field?: string;
+  /** Filter op for *_match conditions. */
+  op?: BaseFilterOp;
+  /** Filter value or numeric threshold. */
+  value?: string;
+}
 
 /** A filter row's op (core/filters.dyn and web/src/filterEval.ts read them the same). */
 export type BaseFilterOp =
@@ -283,6 +309,8 @@ export interface SavedBaseView {
   colSummaries?: Record<string, ColumnSummaryAgg>;
   manualOrder?: number[];
   groupBy?: string;
+  /** When grouping by a date field, bucket by day, week, or month. */
+  groupByDateBucket?: DateGroupBucket;
   cardSize?: "md" | "lg";
   showExcerpt?: boolean;
   /** Max items to render before showing a "Show more" button (0 or omitted = show all). */
@@ -290,6 +318,11 @@ export interface SavedBaseView {
   dateField?: string;
   startDateField?: string;
   endDateField?: string;
+  /** Calendar view: persisted Month / Week / Day mode. */
+  calendarSpan?: CalendarSpan;
+  /** Calendar view: bottom summary footer column & aggregation (e.g. sum Hours for the week). */
+  calendarSummaryCol?: string;
+  calendarSummaryAgg?: ColumnSummaryAgg;
   timelineZoom?: TimelineZoom;
   chronicleOrientation?: ChronicleOrientation;
   chronicleScale?: ChronicleScale;
@@ -397,4 +430,40 @@ export interface AutomationRun {
 export interface SecretInfo {
   name: string;
   updated_at: string;
+}
+
+export type ConnectionProvider = "outlook" | "google" | "github" | "slack" | "custom";
+export type ConnectionAuthKind = "oauth2" | "bearer" | "api_key";
+
+export interface ConnectionInfo {
+  id: number;
+  name: string;
+  provider: ConnectionProvider | string;
+  auth_kind: ConnectionAuthKind | string;
+  client_id: string;
+  authorize_url: string;
+  token_url: string;
+  scopes: string;
+  account_label: string;
+  status: "connected" | "disconnected" | "error" | string;
+  last_error: string;
+  has_client_secret: boolean;
+  has_token: boolean;
+  has_refresh_token: boolean;
+  expires_at: number;
+  updated_at: string;
+}
+
+export interface UpsertConnectionInput {
+  provider: ConnectionProvider | string;
+  auth_kind: ConnectionAuthKind | string;
+  client_id?: string;
+  client_secret?: string;
+  authorize_url?: string;
+  token_url?: string;
+  scopes?: string;
+  access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
+  account_label?: string;
 }

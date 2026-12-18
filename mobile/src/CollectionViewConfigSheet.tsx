@@ -1,0 +1,3949 @@
+import * as Haptics from "expo-haptics";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { BottomSheet } from "./BottomSheet";
+import { AMOUNT_OPS, NO_VALUE_OPS } from "./filterEval";
+import {
+  HIGHLIGHT_COLOR_META,
+  type ColumnSummaryAgg,
+  type ViewHighlightColor,
+  type ViewHighlightRule,
+} from "./formulas";
+import {
+  IconArrowUpDown,
+  IconCalendar,
+  IconChart,
+  IconCheck,
+  IconCheckSquare,
+  IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChronicle,
+  IconColumns,
+  IconCopy,
+  IconEdit,
+  IconExternalLink,
+  IconEye,
+  IconFeed,
+  IconFileText,
+  IconFilter,
+  IconGraph,
+  IconHeatmap,
+  IconImage,
+  IconLayout,
+  IconLayoutGrid,
+  IconLink,
+  IconList,
+  IconMapPin,
+  IconMatrix,
+  IconPlus,
+  IconSearch,
+  IconSliders,
+  IconSplit,
+  IconSquare,
+  IconStar,
+  IconTable,
+  IconTag,
+  IconTimeline,
+  IconTracker,
+  IconTrash,
+  IconTree,
+  IconX,
+} from "./Icons";
+import { useTheme } from "./theme";
+import {
+  isTemplateNode,
+  isTrashedNode,
+  parseCheckboxValue,
+  parseCsvIds,
+  todayIso,
+  type BaseFilter,
+  type BaseFilterOp,
+  type BaseSortRule,
+  type BaseViewStyle,
+  type ChartKind,
+  type ChartMetric,
+  type CollectionFieldSpec,
+  type CollectionFieldType,
+  type PropValue,
+  type SavedBaseView,
+  type TrackrNode,
+} from "./types";
+
+export type { ColumnSummaryAgg, ViewHighlightColor, ViewHighlightRule };
+
+export interface ExtendedSavedBaseView extends SavedBaseView {
+  colSummaries?: Record<string, ColumnSummaryAgg>;
+  highlightRules?: ViewHighlightRule[];
+  cardSize?: "md" | "lg";
+  showExcerpt?: boolean;
+  chronicleOrientation?: "horizontal" | "vertical";
+  chronicleScale?: "proportional" | "even";
+  chartSplitBy?: string;
+  chartStackMode?: "stacked" | "grouped";
+}
+
+export type ConfigTabId = "filters" | "sort" | "columns" | "highlights";
+
+const VIEW_TYPE_DEFS: Array<{
+  type: BaseViewStyle;
+  label: string;
+  Icon: React.ComponentType<{ size?: number; color?: string }>;
+}> = [
+  { type: "table", label: "Table", Icon: IconTable },
+  { type: "cards", label: "Cards", Icon: IconLayoutGrid },
+  { type: "board", label: "Board", Icon: IconColumns },
+  { type: "list", label: "List", Icon: IconList },
+  { type: "split", label: "Split", Icon: IconSplit },
+  { type: "feed", label: "Feed", Icon: IconFeed },
+  { type: "calendar", label: "Calendar", Icon: IconCalendar },
+  { type: "timeline", label: "Timeline", Icon: IconTimeline },
+  { type: "chronicle", label: "Chronicle", Icon: IconChronicle },
+  { type: "atlas", label: "Atlas", Icon: IconMapPin },
+  { type: "matrix", label: "Matrix", Icon: IconMatrix },
+  { type: "tree", label: "Tree", Icon: IconTree },
+  { type: "graph", label: "Graph", Icon: IconGraph },
+  { type: "heatmap", label: "Heatmap", Icon: IconHeatmap },
+  { type: "lightbox", label: "Lightbox", Icon: IconImage },
+  { type: "tracker", label: "Tracker", Icon: IconTracker },
+  { type: "chart", label: "Chart", Icon: IconChart },
+];
+
+const FILTER_OP_DEFS: Array<{ op: BaseFilterOp; label: string; shortLabel: string }> = [
+  { op: "is", label: "is", shortLabel: "=" },
+  { op: "is_not", label: "is not", shortLabel: "!=" },
+  { op: "contains", label: "contains", shortLabel: "has" },
+  { op: "gt", label: "greater than", shortLabel: ">" },
+  { op: "lt", label: "less than", shortLabel: "<" },
+  { op: "is_today", label: "is today", shortLabel: "today" },
+  { op: "is_overdue", label: "is overdue", shortLabel: "overdue" },
+  { op: "this_week", label: "this week", shortLabel: "7d" },
+  { op: "is_empty", label: "is empty", shortLabel: "empty" },
+  { op: "is_not_empty", label: "is not empty", shortLabel: "filled" },
+  { op: "ago_more", label: "more than X ago", shortLabel: "ago >" },
+  { op: "within_last", label: "within last X", shortLabel: "last X" },
+  { op: "within_next", label: "within next X", shortLabel: "next X" },
+  { op: "unchanged_for", label: "unchanged for X", shortLabel: "stale X" },
+  { op: "before", label: "before date", shortLabel: "before" },
+  { op: "after", label: "after date", shortLabel: "after" },
+];
+
+const SUMMARY_AGG_DEFS: Array<{ agg: ColumnSummaryAgg; label: string }> = [
+  { agg: "none", label: "None" },
+  { agg: "count", label: "Count" },
+  { agg: "filled", label: "Filled" },
+  { agg: "empty", label: "Empty" },
+  { agg: "pct_filled", label: "% Filled" },
+  { agg: "unique", label: "Unique" },
+  { agg: "sum", label: "Sum" },
+  { agg: "avg", label: "Avg" },
+  { agg: "min", label: "Min" },
+  { agg: "max", label: "Max" },
+  { agg: "checked", label: "Checked" },
+  { agg: "pct_checked", label: "% Checked" },
+];
+
+const HIGHLIGHT_COLORS: ViewHighlightColor[] = ["red", "amber", "green", "blue", "purple", "gray"];
+
+const CHART_KIND_DEFS: Array<{ kind: ChartKind; label: string }> = [
+  { kind: "bar", label: "Bar" },
+  { kind: "hbar", label: "H-Bar" },
+  { kind: "line", label: "Line" },
+  { kind: "donut", label: "Donut" },
+];
+
+const CHART_METRIC_DEFS: Array<{ metric: ChartMetric; label: string }> = [
+  { metric: "count", label: "Count" },
+  { metric: "sum", label: "Sum" },
+  { metric: "avg", label: "Avg" },
+  { metric: "min", label: "Min" },
+  { metric: "max", label: "Max" },
+];
+
+const PAGE_LIMIT_PRESETS = [0, 5, 10, 25, 50, 100];
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function viewIconOf(type: string): React.ComponentType<{ size?: number; color?: string }> {
+  const hit = VIEW_TYPE_DEFS.find((d) => d.type === type);
+  return hit ? hit.Icon : IconTable;
+}
+
+function cloneView(v: SavedBaseView): ExtendedSavedBaseView {
+  const ext = v as ExtendedSavedBaseView;
+  return {
+    ...ext,
+    filters: Array.isArray(ext.filters) ? ext.filters.map((f) => ({ ...f })) : [],
+    sorts: Array.isArray(ext.sorts) ? ext.sorts.map((s) => ({ ...s })) : undefined,
+    hiddenCols: Array.isArray(ext.hiddenCols) ? [...ext.hiddenCols] : undefined,
+    colOrder: Array.isArray(ext.colOrder) ? [...ext.colOrder] : undefined,
+    colSummaries: ext.colSummaries ? { ...ext.colSummaries } : undefined,
+    highlightRules: Array.isArray(ext.highlightRules)
+      ? ext.highlightRules.map((r) => ({ ...r }))
+      : undefined,
+  };
+}
+
+function normalizeSorts(view: ExtendedSavedBaseView): BaseSortRule[] {
+  if (Array.isArray(view.sorts) && view.sorts.length > 0) {
+    return view.sorts.map((s) => ({
+      field: s.field || "title",
+      dir: s.dir === "desc" ? "desc" : "asc",
+    }));
+  }
+  if (view.sortField && view.sortField !== "manual") {
+    return [{ field: view.sortField, dir: view.sortDir === "desc" ? "desc" : "asc" }];
+  }
+  return [];
+}
+
+function shiftIsoDate(daysOffset: number): string {
+  const now = new Date();
+  now.setDate(now.getDate() + daysOffset);
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/* ---------------- Compact Inline Picker Helper ---------------- */
+
+interface OptionItem {
+  value: string;
+  label: string;
+}
+
+function OptionPickerModal({
+  visible,
+  title,
+  options,
+  selectedValue,
+  onSelect,
+  onClose,
+}: {
+  visible: boolean;
+  title: string;
+  options: OptionItem[];
+  selectedValue: string;
+  onSelect: (value: string) => void;
+  onClose: () => void;
+}) {
+  const { theme } = useTheme();
+  return (
+    <BottomSheet visible={visible} onClose={onClose} title={title} maxHeightFraction={0.68}>
+      <ScrollView contentContainerStyle={styles.pickerList} keyboardShouldPersistTaps="handled">
+        {options.map((opt) => {
+          const active = opt.value === selectedValue;
+          return (
+            <Pressable
+              key={`${opt.value}::${opt.label}`}
+              style={({ pressed }) => [
+                styles.pickerRow,
+                {
+                  backgroundColor: active ? theme.accentBg : pressed ? theme.surfaceHover : "transparent",
+                  borderColor: active ? theme.accentBorder : theme.border,
+                },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onSelect(opt.value);
+                onClose();
+              }}
+            >
+              <Text
+                style={[
+                  styles.pickerRowLabel,
+                  { color: active ? theme.accent : theme.text, fontWeight: active ? "600" : "400" },
+                ]}
+                numberOfLines={1}
+              >
+                {opt.label}
+              </Text>
+              {active && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </BottomSheet>
+  );
+}
+
+/* ============================================================================
+   0a. Shared LayoutSubSettingsPanel (per-layout sub-settings for all 17 views)
+   ============================================================================ */
+
+interface LayoutSubSettingsPanelProps {
+  view: ExtendedSavedBaseView;
+  allColumns: string[];
+  numericColumns?: string[];
+  fieldSpecs?: CollectionFieldSpec[];
+  defaultChronicleAxis?: string;
+  showLoadLimit?: boolean;
+  onPatch: (patch: Partial<ExtendedSavedBaseView>) => void;
+  openPicker: (
+    title: string,
+    options: OptionItem[],
+    selectedValue: string,
+    onSelect: (value: string) => void,
+  ) => void;
+}
+
+function LayoutSubSettingsPanel({
+  view,
+  allColumns,
+  numericColumns,
+  fieldSpecs,
+  defaultChronicleAxis,
+  showLoadLimit = true,
+  onPatch,
+  openPicker,
+}: LayoutSubSettingsPanelProps) {
+  const { theme } = useTheme();
+
+  const nonPageCols = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of allColumns) {
+      const t = c.trim();
+      if (t && t !== "page" && !seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    }
+    if (fieldSpecs) {
+      for (const fs of fieldSpecs) {
+        const t = fs.name?.trim();
+        if (t && t !== "page" && !seen.has(t)) {
+          seen.add(t);
+          out.push(t);
+        }
+      }
+    }
+    return out;
+  }, [allColumns, fieldSpecs]);
+
+  const derivedNumericCols = useMemo(() => {
+    if (numericColumns && numericColumns.length > 0) return numericColumns;
+    if (fieldSpecs) {
+      const nums = fieldSpecs
+        .filter(
+          (f) =>
+            f.type === "number" ||
+            f.type === "currency" ||
+            f.type === "rating" ||
+            f.type === "progress",
+        )
+        .map((f) => f.name);
+      if (nums.length > 0) return nums;
+    }
+    return nonPageCols;
+  }, [numericColumns, fieldSpecs, nonPageCols]);
+
+  const fieldOptsWithEmpty = (emptyLabel: string, extra?: string[]): OptionItem[] => {
+    const out: OptionItem[] = [{ value: "", label: emptyLabel }];
+    const seen = new Set<string>([""]);
+    for (const c of nonPageCols) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        out.push({ value: c, label: c });
+      }
+    }
+    if (extra) {
+      for (const e of extra) {
+        if (!seen.has(e)) {
+          seen.add(e);
+          out.push({ value: e, label: e });
+        }
+      }
+    }
+    return out;
+  };
+
+  const renderSelectButton = (
+    label: string,
+    valueLabel: string,
+    onPress: () => void,
+  ) => (
+    <View style={styles.fieldGroup}>
+      {label ? <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>{label}</Text> : null}
+      <Pressable
+        style={({ pressed }) => [
+          styles.selectTrigger,
+          {
+            backgroundColor: theme.bgInput,
+            borderColor: theme.borderStrong,
+            opacity: pressed ? 0.78 : 1,
+          },
+        ]}
+        onPress={onPress}
+      >
+        <Text style={[styles.selectTriggerText, { color: theme.text }]} numberOfLines={1}>
+          {valueLabel}
+        </Text>
+        <IconChevronDown size={14} color={theme.textMuted} />
+      </Pressable>
+    </View>
+  );
+
+  const renderSegmented = <T extends string>(
+    label: string,
+    options: Array<{ value: T; label: string }>,
+    current: T,
+    onChange: (v: T) => void,
+  ) => (
+    <View style={styles.fieldGroup}>
+      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>{label}</Text>
+      <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+        {options.map((opt) => {
+          const active = opt.value === current;
+          return (
+            <Pressable
+              key={opt.value}
+              style={[
+                styles.segBtn,
+                active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onChange(opt.value);
+              }}
+            >
+              <Text
+                style={[
+                  styles.segBtnText,
+                  { color: active ? theme.accent : theme.textSoft, fontWeight: active ? "600" : "500" },
+                ]}
+              >
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  const supportsLimit =
+    showLoadLimit &&
+    (view.type === "table" ||
+      view.type === "list" ||
+      view.type === "cards" ||
+      view.type === "board");
+
+  return (
+    <View style={{ gap: 2 }}>
+      {/* Board */}
+      {view.type === "board" &&
+        renderSelectButton(
+          "Group Columns By",
+          view.groupBy || "Auto (status / stage)",
+          () =>
+            openPicker(
+              "Board Group Field",
+              fieldOptsWithEmpty("Auto", ["page", "view"]),
+              view.groupBy || "",
+              (val) => onPatch({ groupBy: val || undefined }),
+            ),
+        )}
+
+      {/* Calendar */}
+      {view.type === "calendar" && (
+        <>
+          {renderSelectButton(
+            "Date Field",
+            view.dateField || "Auto (due / date)",
+            () =>
+              openPicker(
+                "Calendar Date Field",
+                fieldOptsWithEmpty("Auto", ["updated_at"]),
+                view.dateField || "",
+                (val) => onPatch({ dateField: val || undefined }),
+              ),
+          )}
+          {renderSegmented(
+            "Default Range",
+            [
+              { value: "month", label: "Month" },
+              { value: "week", label: "Week" },
+              { value: "day", label: "Day" },
+            ],
+            view.calendarSpan ?? "month",
+            (val) => onPatch({ calendarSpan: val as "month" | "week" | "day" }),
+          )}
+          {renderSelectButton(
+            "Period Summary Column",
+            view.calendarSummaryCol || "Auto (numeric)",
+            () =>
+              openPicker(
+                "Calendar Summary Column",
+                fieldOptsWithEmpty("Auto (numeric)"),
+                view.calendarSummaryCol || "",
+                (val) => onPatch({ calendarSummaryCol: val || undefined }),
+              ),
+          )}
+        </>
+      )}
+
+      {/* Timeline */}
+      {view.type === "timeline" && (
+        <>
+          {renderSegmented(
+            "Zoom",
+            [
+              { value: "week", label: "Week" },
+              { value: "month", label: "Month" },
+              { value: "quarter", label: "Quarter" },
+            ],
+            view.timelineZoom ?? "month",
+            (val) => onPatch({ timelineZoom: val }),
+          )}
+          {renderSelectButton(
+            "Start Date Field",
+            view.startDateField || "Auto",
+            () =>
+              openPicker(
+                "Timeline Start Date",
+                fieldOptsWithEmpty("Auto", ["updated_at"]),
+                view.startDateField || "",
+                (val) => onPatch({ startDateField: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "End Date Field",
+            view.endDateField || "None (1-day / inline range)",
+            () =>
+              openPicker(
+                "Timeline End Date",
+                fieldOptsWithEmpty("None (1-day / inline range)"),
+                view.endDateField || "",
+                (val) => onPatch({ endDateField: val || undefined }),
+              ),
+          )}
+        </>
+      )}
+
+      {/* Chronicle */}
+      {view.type === "chronicle" && (
+        <>
+          {renderSegmented(
+            "Layout Orientation",
+            [
+              { value: "horizontal", label: "Horizontal" },
+              { value: "vertical", label: "Vertical" },
+            ],
+            view.chronicleOrientation ?? "horizontal",
+            (val) => onPatch({ chronicleOrientation: val }),
+          )}
+          {renderSegmented(
+            "Spacing",
+            [
+              { value: "proportional", label: "Proportional" },
+              { value: "even", label: "Even" },
+            ],
+            view.chronicleScale ?? "proportional",
+            (val) => onPatch({ chronicleScale: val }),
+          )}
+          {(() => {
+            const resolvedAxis =
+              view.chronicleDateField !== undefined
+                ? view.chronicleDateField
+                : (defaultChronicleAxis ?? "");
+            return renderSelectButton(
+              "Axis / Date Field",
+              resolvedAxis || "Collection order",
+              () =>
+                openPicker(
+                  "Chronicle Axis Field",
+                  fieldOptsWithEmpty("Collection order", ["updated_at"]),
+                  resolvedAxis,
+                  (val) => onPatch({ chronicleDateField: val }),
+                ),
+            );
+          })()}
+          {renderSelectButton(
+            "Label Field",
+            view.chronicleLabelField || "Same as axis",
+            () =>
+              openPicker(
+                "Chronicle Label Field",
+                fieldOptsWithEmpty("Same as axis"),
+                view.chronicleLabelField || "",
+                (val) => onPatch({ chronicleLabelField: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "Era Field",
+            view.chronicleEraField || "Auto / None",
+            () =>
+              openPicker(
+                "Chronicle Era Field",
+                fieldOptsWithEmpty("Auto / None"),
+                view.chronicleEraField || "",
+                (val) => onPatch({ chronicleEraField: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "Summary Field",
+            view.chronicleSummaryField || "Page excerpt",
+            () =>
+              openPicker(
+                "Chronicle Summary Field",
+                fieldOptsWithEmpty("Page excerpt"),
+                view.chronicleSummaryField || "",
+                (val) => onPatch({ chronicleSummaryField: val || undefined }),
+              ),
+          )}
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: theme.text }]}>
+              Show description excerpt
+            </Text>
+            <Switch
+              value={view.showExcerpt !== false}
+              onValueChange={(val) => onPatch({ showExcerpt: val })}
+              trackColor={{ false: theme.borderStrong, true: theme.accent }}
+            />
+          </View>
+        </>
+      )}
+
+      {/* Chart */}
+      {view.type === "chart" && (
+        <>
+          {renderSegmented(
+            "Chart Style",
+            CHART_KIND_DEFS.map((k) => ({ value: k.kind, label: k.label })),
+            view.chartKind ?? "bar",
+            (val) => onPatch({ chartKind: val }),
+          )}
+          {renderSelectButton(
+            "Group By (X-Axis / Slices)",
+            view.chartGroupBy || "Auto",
+            () =>
+              openPicker(
+                "Chart Group By",
+                fieldOptsWithEmpty("Auto", ["collection", "page", "view"]),
+                view.chartGroupBy || "",
+                (val) => onPatch({ chartGroupBy: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "Split By (Series)",
+            view.chartSplitBy || "None (single series)",
+            () =>
+              openPicker(
+                "Chart Split By",
+                fieldOptsWithEmpty("None (single series)", ["collection", "page", "view"]),
+                view.chartSplitBy || "",
+                (val) => onPatch({ chartSplitBy: val || undefined }),
+              ),
+          )}
+          {Boolean(view.chartSplitBy) &&
+            ((view.chartKind ?? "bar") === "bar" || view.chartKind === "hbar") &&
+            renderSegmented(
+              "Bar Stack Mode",
+              [
+                { value: "stacked", label: "Stacked" },
+                { value: "grouped", label: "Grouped" },
+              ],
+              view.chartStackMode ?? "stacked",
+              (val) => onPatch({ chartStackMode: val }),
+            )}
+          {renderSegmented(
+            "Metric",
+            CHART_METRIC_DEFS.map((m) => ({ value: m.metric, label: m.label })),
+            view.chartMetric ?? "count",
+            (val) => onPatch({ chartMetric: val }),
+          )}
+          {(view.chartMetric ?? "count") !== "count" &&
+            renderSelectButton(
+              "Value Field",
+              view.chartValueField || derivedNumericCols[0] || "Select field",
+              () =>
+                openPicker(
+                  "Chart Value Field",
+                  (derivedNumericCols.length > 0 ? derivedNumericCols : nonPageCols).map((c) => ({
+                    value: c,
+                    label: c,
+                  })),
+                  view.chartValueField || "",
+                  (val) => onPatch({ chartValueField: val }),
+                ),
+            )}
+        </>
+      )}
+
+      {/* Matrix */}
+      {view.type === "matrix" && (
+        <>
+          {renderSegmented(
+            "Display Mode",
+            [
+              { value: "cards", label: "Cards" },
+              { value: "pivot", label: "Pivot" },
+            ],
+            view.matrixMode ?? "cards",
+            (val) => onPatch({ matrixMode: val }),
+          )}
+          {renderSelectButton(
+            "Row Field",
+            view.matrixRowField || "Auto",
+            () =>
+              openPicker(
+                "Matrix Row Field",
+                fieldOptsWithEmpty("Auto", ["view"]),
+                view.matrixRowField || "",
+                (val) => onPatch({ matrixRowField: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "Column Field",
+            view.matrixColField || "Auto",
+            () =>
+              openPicker(
+                "Matrix Column Field",
+                fieldOptsWithEmpty("Auto", ["view"]),
+                view.matrixColField || "",
+                (val) => onPatch({ matrixColField: val || undefined }),
+              ),
+          )}
+          {view.matrixMode === "pivot" && (
+            <>
+              {renderSegmented(
+                "Pivot Metric",
+                CHART_METRIC_DEFS.map((m) => ({ value: m.metric, label: m.label })),
+                view.matrixMetric ?? "count",
+                (val) => onPatch({ matrixMetric: val }),
+              )}
+              {(view.matrixMetric ?? "count") !== "count" &&
+                renderSelectButton(
+                  "Pivot Value Field",
+                  view.matrixValueField || derivedNumericCols[0] || "Select field",
+                  () =>
+                    openPicker(
+                      "Matrix Value Field",
+                      (derivedNumericCols.length > 0 ? derivedNumericCols : nonPageCols).map(
+                        (c) => ({ value: c, label: c }),
+                      ),
+                      view.matrixValueField || "",
+                      (val) => onPatch({ matrixValueField: val }),
+                    ),
+                )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* Atlas */}
+      {view.type === "atlas" && (
+        <>
+          <View style={styles.fieldGroup}>
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Map Image URL</Text>
+            <TextInput
+              style={[
+                styles.textInput,
+                { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+              ]}
+              value={view.atlasMapUrl || ""}
+              onChangeText={(txt) => onPatch({ atlasMapUrl: txt.trim() || undefined })}
+              placeholder="https://... or /attachments/..."
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+          <View style={styles.twoColRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>X Field</Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                ]}
+                value={view.atlasXField || "map_x"}
+                onChangeText={(txt) => onPatch({ atlasXField: txt.trim() || "map_x" })}
+                autoCapitalize="none"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Y Field</Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                ]}
+                value={view.atlasYField || "map_y"}
+                onChangeText={(txt) => onPatch({ atlasYField: txt.trim() || "map_y" })}
+                autoCapitalize="none"
+              />
+            </View>
+          </View>
+          {renderSelectButton(
+            "Pin Color Field",
+            view.atlasColorField || "Auto",
+            () =>
+              openPicker(
+                "Atlas Pin Color Field",
+                fieldOptsWithEmpty("Auto"),
+                view.atlasColorField || "",
+                (val) => onPatch({ atlasColorField: val || undefined }),
+              ),
+          )}
+        </>
+      )}
+
+      {/* Tree */}
+      {view.type === "tree" &&
+        renderSelectButton(
+          "Parent / Nesting Field",
+          view.treeParentField || "Parent page (hierarchy)",
+          () =>
+            openPicker(
+              "Tree Parent Field",
+              fieldOptsWithEmpty("Parent page (hierarchy)"),
+              view.treeParentField || "",
+              (val) => onPatch({ treeParentField: val || undefined }),
+            ),
+        )}
+
+      {/* Graph */}
+      {view.type === "graph" && (
+        <>
+          {renderSegmented(
+            "Graph Layout",
+            [
+              { value: "force", label: "Force" },
+              { value: "hierarchy", label: "Hierarchy" },
+            ],
+            view.graphLayout ?? "force",
+            (val) => onPatch({ graphLayout: val }),
+          )}
+          {renderSelectButton(
+            "Edge Relation Field",
+            view.graphEdgeField || "Relations + [[wikilinks]]",
+            () =>
+              openPicker(
+                "Graph Edge Field",
+                fieldOptsWithEmpty("Relations + [[wikilinks]]"),
+                view.graphEdgeField || "",
+                (val) => onPatch({ graphEdgeField: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "Node Color Field",
+            view.graphColorField || "Auto",
+            () =>
+              openPicker(
+                "Graph Color Field",
+                fieldOptsWithEmpty("Auto"),
+                view.graphColorField || "",
+                (val) => onPatch({ graphColorField: val || undefined }),
+              ),
+          )}
+        </>
+      )}
+
+      {/* Heatmap */}
+      {view.type === "heatmap" && (
+        <>
+          {renderSelectButton(
+            "Heatmap Date Field",
+            view.heatmapDateField || "Auto",
+            () =>
+              openPicker(
+                "Heatmap Date Field",
+                fieldOptsWithEmpty("Auto", ["completed_dates", "updated_at"]),
+                view.heatmapDateField || "",
+                (val) => onPatch({ heatmapDateField: val || undefined }),
+              ),
+          )}
+          {renderSegmented(
+            "Intensity Metric",
+            [
+              { value: "count", label: "Count" },
+              { value: "sum", label: "Sum Field" },
+            ],
+            view.heatmapMetric ?? "count",
+            (val) => onPatch({ heatmapMetric: val }),
+          )}
+          {view.heatmapMetric === "sum" &&
+            renderSelectButton(
+              "Heatmap Value Field",
+              view.heatmapValueField || derivedNumericCols[0] || "Select field",
+              () =>
+                openPicker(
+                  "Heatmap Value Field",
+                  (derivedNumericCols.length > 0 ? derivedNumericCols : nonPageCols).map((c) => ({
+                    value: c,
+                    label: c,
+                  })),
+                  view.heatmapValueField || "",
+                  (val) => onPatch({ heatmapValueField: val }),
+                ),
+            )}
+        </>
+      )}
+
+      {/* Lightbox */}
+      {view.type === "lightbox" &&
+        renderSelectButton(
+          "Image Field",
+          view.lightboxImageField || "Auto (cover / first image)",
+          () =>
+            openPicker(
+              "Lightbox Image Field",
+              fieldOptsWithEmpty("Auto (cover / first image)"),
+              view.lightboxImageField || "",
+              (val) => onPatch({ lightboxImageField: val || undefined }),
+            ),
+        )}
+
+      {/* Cards */}
+      {view.type === "cards" && (
+        <>
+          {renderSegmented(
+            "Card Size",
+            [
+              { value: "md", label: "Medium" },
+              { value: "lg", label: "Large" },
+            ],
+            view.cardSize ?? "md",
+            (val) => onPatch({ cardSize: val }),
+          )}
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: theme.text }]}>Show notes excerpt</Text>
+            <Switch
+              value={view.showExcerpt !== false}
+              onValueChange={(val) => onPatch({ showExcerpt: val })}
+              trackColor={{ false: theme.borderStrong, true: theme.accent }}
+            />
+          </View>
+        </>
+      )}
+
+      {/* Feed */}
+      {view.type === "feed" && (
+        <View style={styles.switchRow}>
+          <Text style={[styles.switchLabel, { color: theme.text }]}>Expand full page bodies</Text>
+          <Switch
+            value={Boolean(view.feedShowFull)}
+            onValueChange={(val) => onPatch({ feedShowFull: val })}
+            trackColor={{ false: theme.borderStrong, true: theme.accent }}
+          />
+        </View>
+      )}
+
+      {/* Table / List / Split / Tracker */}
+      {![
+        "board",
+        "calendar",
+        "timeline",
+        "chronicle",
+        "chart",
+        "matrix",
+        "atlas",
+        "tree",
+        "graph",
+        "heatmap",
+        "lightbox",
+        "cards",
+        "feed",
+      ].includes(view.type) &&
+        renderSelectButton(
+          "Group Rows By",
+          view.groupBy || "None",
+          () =>
+            openPicker(
+              "Group By Field",
+              fieldOptsWithEmpty("None", ["page", "view"]),
+              view.groupBy || "",
+              (val) => onPatch({ groupBy: val || undefined }),
+            ),
+        )}
+
+      {/* Load Limit (Table, List, Cards, Board) */}
+      {supportsLimit && (
+        <View style={styles.fieldGroup}>
+          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Load Limit</Text>
+          <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+            {PAGE_LIMIT_PRESETS.map((lim) => {
+              const active = (view.pageLimit ?? 0) === lim;
+              return (
+                <Pressable
+                  key={lim}
+                  style={[
+                    styles.segBtn,
+                    active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onPatch({ pageLimit: lim > 0 ? lim : undefined });
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.segBtnText,
+                      {
+                        color: active ? theme.accent : theme.textSoft,
+                        fontWeight: active ? "600" : "500",
+                      },
+                    ]}
+                  >
+                    {lim === 0 ? "All" : String(lim)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
+/* ============================================================================
+   0b. CollectionViewsSheet (Left View Switcher & Manager — matches desktop ViewsPopover)
+   ============================================================================ */
+
+export interface CollectionViewsSheetProps {
+  visible: boolean;
+  views: SavedBaseView[];
+  activeViewId: string;
+  activeViewMode: BaseViewStyle;
+  allColumns: string[];
+  numericColumns?: string[];
+  fieldSpecs?: CollectionFieldSpec[];
+  defaultChronicleAxis?: string;
+  canManageViews: boolean;
+  onClose: () => void;
+  onSelectLayout?: (mode: BaseViewStyle) => void;
+  onPatchActiveView?: (patch: Partial<SavedBaseView>) => void;
+  onSaveViews: (nextViews: SavedBaseView[], nextActiveId: string) => void;
+}
+
+export function CollectionViewsSheet({
+  visible,
+  views,
+  activeViewId,
+  activeViewMode,
+  allColumns,
+  numericColumns,
+  fieldSpecs,
+  defaultChronicleAxis,
+  canManageViews,
+  onClose,
+  onSelectLayout,
+  onPatchActiveView,
+  onSaveViews,
+}: CollectionViewsSheetProps) {
+  const { theme } = useTheme();
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [newViewName, setNewViewName] = useState("");
+  const [newViewType, setNewViewType] = useState<BaseViewStyle>("table");
+  const [newViewDraft, setNewViewDraft] = useState<Partial<ExtendedSavedBaseView>>({});
+  const [editingView, setEditingView] = useState<ExtendedSavedBaseView | null>(null);
+  const [editLayoutGridOpen, setEditLayoutGridOpen] = useState(false);
+  const [pickerState, setPickerState] = useState<{
+    title: string;
+    options: OptionItem[];
+    selectedValue: string;
+    onSelect: (value: string) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    setCreatingNew(false);
+    setEditingView(null);
+    setEditLayoutGridOpen(false);
+    setNewViewName("");
+    setNewViewType("table");
+    setNewViewDraft({});
+  }, [visible]);
+
+  const effectiveViews = useMemo<ExtendedSavedBaseView[]>(() => {
+    if (views.length > 0) return views.map(cloneView);
+    return [
+      {
+        id: "default",
+        name: VIEW_TYPE_DEFS.find((d) => d.type === activeViewMode)?.label ?? "Table",
+        type: activeViewMode,
+        filters: [],
+        sortField: "title",
+        sortDir: "asc",
+      },
+    ];
+  }, [views, activeViewMode]);
+
+  const currentId = effectiveViews.some((v) => v.id === activeViewId)
+    ? activeViewId
+    : effectiveViews[0].id;
+
+  const activeViewObj = useMemo<ExtendedSavedBaseView>(
+    () => effectiveViews.find((v) => v.id === currentId) ?? effectiveViews[0],
+    [effectiveViews, currentId],
+  );
+
+  const openPicker = (
+    title: string,
+    options: OptionItem[],
+    selectedValue: string,
+    onSelect: (value: string) => void,
+  ) => {
+    setPickerState({ title, options, selectedValue, onSelect });
+  };
+
+  const handleSelectSavedView = (viewId: string) => {
+    void Haptics.selectionAsync();
+    onSaveViews(effectiveViews, viewId);
+    onClose();
+  };
+
+  const handlePatchActiveInline = (patch: Partial<ExtendedSavedBaseView>) => {
+    if (!canManageViews) {
+      onPatchActiveView?.(patch);
+      return;
+    }
+    const next = effectiveViews.map((v) =>
+      v.id === activeViewObj.id ? { ...v, ...patch } : v,
+    );
+    onSaveViews(next, currentId);
+  };
+
+  const handleCreateView = () => {
+    const typeMeta = VIEW_TYPE_DEFS.find((d) => d.type === newViewType);
+    const created: ExtendedSavedBaseView = {
+      ...newViewDraft,
+      id: makeId("view"),
+      name: newViewName.trim() || typeMeta?.label || "View",
+      type: newViewType,
+      filters: [],
+      sortField: "title",
+      sortDir: "asc",
+    };
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    onSaveViews([...effectiveViews, created], created.id);
+    setCreatingNew(false);
+    setNewViewName("");
+    setNewViewType("table");
+    setNewViewDraft({});
+    onClose();
+  };
+
+  const handleSaveEditedView = () => {
+    if (!editingView) return;
+    if (!canManageViews) {
+      const { id: _id, ...rest } = editingView;
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onPatchActiveView?.(rest);
+      setEditingView(null);
+      setEditLayoutGridOpen(false);
+      return;
+    }
+    const typeMeta = VIEW_TYPE_DEFS.find((d) => d.type === editingView.type);
+    const cleaned: ExtendedSavedBaseView = {
+      ...editingView,
+      name: editingView.name.trim() || typeMeta?.label || "View",
+    };
+    const next = effectiveViews.map((v) => (v.id === cleaned.id ? cleaned : v));
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    onSaveViews(next, currentId);
+    setEditingView(null);
+    setEditLayoutGridOpen(false);
+  };
+
+  const handleMoveView = (id: string, delta: -1 | 1) => {
+    const idx = effectiveViews.findIndex((v) => v.id === id);
+    if (idx < 0) return;
+    const target = idx + delta;
+    if (target < 0 || target >= effectiveViews.length) return;
+    const copy = [...effectiveViews];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(target, 0, item);
+    void Haptics.selectionAsync();
+    onSaveViews(copy, currentId);
+  };
+
+  const handleDuplicateView = (v: ExtendedSavedBaseView) => {
+    const copy: ExtendedSavedBaseView = {
+      ...cloneView(v),
+      id: makeId("view"),
+      name: `${v.name} copy`,
+    };
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    onSaveViews([...effectiveViews, copy], copy.id);
+    setEditingView(copy);
+  };
+
+  const handleDeleteView = (id: string) => {
+    if (effectiveViews.length <= 1) return;
+    const remaining = effectiveViews.filter((v) => v.id !== id);
+    const nextActive = currentId === id ? remaining[0].id : currentId;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    onSaveViews(remaining, nextActive);
+    if (editingView?.id === id) setEditingView(null);
+  };
+
+  const inSubPanel = creatingNew || editingView !== null;
+  const activeTypeLabel =
+    VIEW_TYPE_DEFS.find((d) => d.type === activeViewObj.type)?.label ?? activeViewObj.type;
+  const EditLayoutIcon = editingView ? viewIconOf(editingView.type) : IconTable;
+  const editTypeLabel = editingView
+    ? VIEW_TYPE_DEFS.find((d) => d.type === editingView.type)?.label ?? editingView.type
+    : "";
+
+  return (
+    <>
+      <BottomSheet
+        visible={visible}
+        onClose={onClose}
+        title={
+          editingView
+            ? `Edit View`
+            : creatingNew
+              ? "New View"
+              : "Views"
+        }
+        maxHeightFraction={0.88}
+        headerLeft={
+          inSubPanel ? (
+            <Pressable
+              hitSlop={8}
+              style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 6 }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setCreatingNew(false);
+                setEditingView(null);
+                setEditLayoutGridOpen(false);
+              }}
+            >
+              <IconChevronLeft size={16} color={theme.textSoft} />
+              <Text style={{ fontSize: 13, fontWeight: "500", color: theme.textSoft }}>Views</Text>
+            </Pressable>
+          ) : undefined
+        }
+        headerRight={
+          <View style={styles.headerActions}>
+            {canManageViews && !inSubPanel && (
+              <Pressable
+                style={[
+                  styles.smallPrimaryBtn,
+                  { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setCreatingNew(true);
+                }}
+              >
+                <IconPlus size={13} color={theme.accent} strokeWidth={2.4} />
+                <Text style={[styles.smallPrimaryBtnText, { color: theme.accent }]}>New</Text>
+              </Pressable>
+            )}
+            {editingView && (
+              <Pressable
+                style={[styles.saveBtn, { backgroundColor: theme.accent }]}
+                onPress={handleSaveEditedView}
+              >
+                <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
+                <Text style={[styles.saveBtnText, { color: theme.accentText }]}>Save</Text>
+              </Pressable>
+            )}
+            <Pressable style={styles.iconCloseBtn} onPress={onClose} hitSlop={8}>
+              <IconX size={18} color={theme.textMuted} />
+            </Pressable>
+          </View>
+        }
+      >
+        <ScrollView
+          contentContainerStyle={[styles.bodyContent, { paddingTop: 8 }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          {editingView ? (
+            /* Edit View Panel (Name + Layout + Full Per-Layout Sub-Settings + Duplicate/Delete) */
+            <View style={styles.sectionStack}>
+              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                {canManageViews ? (
+                  <View style={styles.twoColRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>View Name</Text>
+                      <TextInput
+                        style={[
+                          styles.textInput,
+                          { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                        ]}
+                        value={editingView.name}
+                        onChangeText={(txt) =>
+                          setEditingView((cur) => (cur ? { ...cur, name: txt } : cur))
+                        }
+                        placeholder="View name"
+                        placeholderTextColor={theme.textDim}
+                      />
+                    </View>
+                    <View style={{ width: 132 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Layout</Text>
+                      <Pressable
+                        style={[
+                          styles.selectTrigger,
+                          {
+                            backgroundColor: editLayoutGridOpen ? theme.accentBg : theme.bgInput,
+                            borderColor: editLayoutGridOpen ? theme.accentBorder : theme.borderStrong,
+                          },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setEditLayoutGridOpen((v) => !v);
+                        }}
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                          <EditLayoutIcon
+                            size={13}
+                            color={editLayoutGridOpen ? theme.accent : theme.textSoft}
+                          />
+                          <Text
+                            style={[
+                              styles.selectTriggerText,
+                              { color: editLayoutGridOpen ? theme.accent : theme.text },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {editTypeLabel}
+                          </Text>
+                        </View>
+                        <IconChevronDown size={13} color={theme.textMuted} />
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+
+                {canManageViews && editLayoutGridOpen && (
+                  <View style={[styles.viewGrid, { marginTop: 10 }]}>
+                    {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
+                      const sel = editingView.type === type;
+                      return (
+                        <Pressable
+                          key={type}
+                          style={[
+                            styles.viewGridPill,
+                            {
+                              backgroundColor: sel ? theme.accentBg : theme.bgInput,
+                              borderColor: sel ? theme.accentBorder : theme.border,
+                            },
+                          ]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setEditingView((cur) => (cur ? { ...cur, type } : cur));
+                            setEditLayoutGridOpen(false);
+                          }}
+                        >
+                          <Icon size={13} color={sel ? theme.accent : theme.textSoft} />
+                          <Text
+                            style={[
+                              styles.viewGridPillText,
+                              { color: sel ? theme.accent : theme.textSoft },
+                            ]}
+                          >
+                            {label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {/* Per-layout Sub-Settings (Chronicle, Timeline, Board, Chart, Matrix, Atlas, etc.) */}
+                <View
+                  style={
+                    canManageViews
+                      ? {
+                          marginTop: 12,
+                          paddingTop: 12,
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: theme.border,
+                        }
+                      : undefined
+                  }
+                >
+                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
+                    {editTypeLabel} Settings
+                  </Text>
+                  <LayoutSubSettingsPanel
+                    view={editingView}
+                    allColumns={allColumns}
+                    numericColumns={numericColumns}
+                    fieldSpecs={fieldSpecs}
+                    defaultChronicleAxis={defaultChronicleAxis}
+                    onPatch={(patch) =>
+                      setEditingView((cur) => (cur ? { ...cur, ...patch } : cur))
+                    }
+                    openPicker={openPicker}
+                  />
+                </View>
+
+                {canManageViews && (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      marginTop: 14,
+                      paddingTop: 12,
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: theme.border,
+                    }}
+                  >
+                    <Pressable
+                      style={[
+                        styles.smallPrimaryBtn,
+                        {
+                          flex: 1,
+                          justifyContent: "center",
+                          backgroundColor: theme.bgInput,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                      onPress={() => handleDuplicateView(editingView)}
+                    >
+                      <IconCopy size={13} color={theme.textSoft} />
+                      <Text style={[styles.smallPrimaryBtnText, { color: theme.textSoft }]}>
+                        Duplicate
+                      </Text>
+                    </Pressable>
+                    {effectiveViews.length > 1 && (
+                      <Pressable
+                        style={[
+                          styles.smallPrimaryBtn,
+                          {
+                            flex: 1,
+                            justifyContent: "center",
+                            backgroundColor: "transparent",
+                            borderColor: theme.err,
+                          },
+                        ]}
+                        onPress={() => handleDeleteView(editingView.id)}
+                      >
+                        <IconTrash size={13} color={theme.err} />
+                        <Text style={[styles.smallPrimaryBtnText, { color: theme.err }]}>Delete</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                )}
+              </View>
+            </View>
+          ) : !canManageViews ? (
+            /* Clean layout selector list for child-page collections without a backing block */
+            <View style={styles.sectionStack}>
+              {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
+                const active = activeViewMode === type;
+                return (
+                  <View
+                    key={type}
+                    style={[
+                      styles.viewRowCard,
+                      {
+                        backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      style={styles.viewRowMain}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onSelectLayout?.(type);
+                        onClose();
+                      }}
+                    >
+                      <Icon size={15} color={active ? theme.accent : theme.textSoft} />
+                      <Text
+                        style={[
+                          styles.viewRowTitle,
+                          { flex: 1, color: active ? theme.accent : theme.text },
+                        ]}
+                      >
+                        {label}
+                      </Text>
+                      {active && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
+                    </Pressable>
+                    {active && (
+                      <View style={styles.rowIconActions}>
+                        <Pressable
+                          accessibilityLabel={`Edit ${label} settings`}
+                          style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setEditingView(cloneView(activeViewObj));
+                            setEditLayoutGridOpen(false);
+                          }}
+                        >
+                          <IconEdit size={13} color={theme.textSoft} />
+                        </Pressable>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          ) : creatingNew ? (
+            /* Create New Saved View Panel (Name + 17 layouts + Layout Sub-Settings) */
+            <View style={styles.sectionStack}>
+              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>View Name</Text>
+                <TextInput
+                  style={[
+                    styles.textInput,
+                    { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                  ]}
+                  value={newViewName}
+                  onChangeText={setNewViewName}
+                  placeholder={VIEW_TYPE_DEFS.find((d) => d.type === newViewType)?.label ?? "View name"}
+                  placeholderTextColor={theme.textDim}
+                />
+                <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 12 }]}>
+                  Layout (17 types)
+                </Text>
+                <View style={styles.viewGrid}>
+                  {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
+                    const sel = newViewType === type;
+                    return (
+                      <Pressable
+                        key={type}
+                        style={[
+                          styles.viewGridPill,
+                          {
+                            backgroundColor: sel ? theme.accentBg : theme.bgInput,
+                            borderColor: sel ? theme.accentBorder : theme.border,
+                          },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setNewViewType(type);
+                          setNewViewDraft({});
+                        }}
+                      >
+                        <Icon size={13} color={sel ? theme.accent : theme.textSoft} />
+                        <Text
+                          style={[
+                            styles.viewGridPillText,
+                            { color: sel ? theme.accent : theme.textSoft },
+                          ]}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View
+                  style={{
+                    marginTop: 14,
+                    paddingTop: 12,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.border,
+                  }}
+                >
+                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
+                    {VIEW_TYPE_DEFS.find((d) => d.type === newViewType)?.label ?? newViewType} Settings
+                  </Text>
+                  <LayoutSubSettingsPanel
+                    view={{
+                      id: "__new__",
+                      name: newViewName,
+                      type: newViewType,
+                      ...newViewDraft,
+                    }}
+                    allColumns={allColumns}
+                    numericColumns={numericColumns}
+                    fieldSpecs={fieldSpecs}
+                    defaultChronicleAxis={defaultChronicleAxis}
+                    onPatch={(patch) => setNewViewDraft((prev) => ({ ...prev, ...patch }))}
+                    openPicker={openPicker}
+                  />
+                </View>
+
+                <Pressable
+                  style={[styles.fullActionBtn, { backgroundColor: theme.accent, marginTop: 14 }]}
+                  onPress={handleCreateView}
+                >
+                  <IconPlus size={14} color={theme.accentText} strokeWidth={2.4} />
+                  <Text style={[styles.fullActionBtnText, { color: theme.accentText }]}>
+                    Create View
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            /* Clean Saved Views Selector List (tap to switch, pencil to edit settings) */
+            <View style={styles.sectionStack}>
+              {effectiveViews.map((v, idx) => {
+                const isActive = v.id === currentId;
+                const VIcon = viewIconOf(v.type);
+                const filterCount = (v.filters ?? []).filter((f) => !f.disabled).length;
+                return (
+                  <View
+                    key={v.id}
+                    style={[
+                      styles.viewRowCard,
+                      {
+                        backgroundColor: isActive ? theme.accentBg : theme.bgElevated,
+                        borderColor: isActive ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      style={styles.viewRowMain}
+                      onPress={() => handleSelectSavedView(v.id)}
+                    >
+                      <VIcon size={15} color={isActive ? theme.accent : theme.textSoft} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={[
+                            styles.viewRowTitle,
+                            { color: isActive ? theme.accent : theme.text },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {v.name}
+                        </Text>
+                        <Text style={[styles.viewRowSub, { color: theme.textMuted }]}>
+                          {VIEW_TYPE_DEFS.find((d) => d.type === v.type)?.label ?? v.type}
+                          {filterCount > 0 ? ` · ${filterCount} filter${filterCount === 1 ? "" : "s"}` : ""}
+                        </Text>
+                      </View>
+                      {isActive && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
+                    </Pressable>
+
+                    <View style={styles.rowIconActions}>
+                      {effectiveViews.length > 1 && (
+                        <>
+                          <Pressable
+                            disabled={idx === 0}
+                            accessibilityLabel="Move view up"
+                            style={[
+                              styles.miniIconBtn,
+                              { opacity: idx === 0 ? 0.3 : 1, borderColor: theme.border },
+                            ]}
+                            onPress={() => handleMoveView(v.id, -1)}
+                          >
+                            <View style={{ transform: [{ rotate: "180deg" }] }}>
+                              <IconChevronDown size={13} color={theme.textSoft} />
+                            </View>
+                          </Pressable>
+                          <Pressable
+                            disabled={idx === effectiveViews.length - 1}
+                            accessibilityLabel="Move view down"
+                            style={[
+                              styles.miniIconBtn,
+                              {
+                                opacity: idx === effectiveViews.length - 1 ? 0.3 : 1,
+                                borderColor: theme.border,
+                              },
+                            ]}
+                            onPress={() => handleMoveView(v.id, 1)}
+                          >
+                            <IconChevronDown size={13} color={theme.textSoft} />
+                          </Pressable>
+                        </>
+                      )}
+                      <Pressable
+                        accessibilityLabel={`Edit ${v.name}`}
+                        style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setEditingView(cloneView(v));
+                          setEditLayoutGridOpen(false);
+                        }}
+                      >
+                        <IconEdit size={13} color={theme.textSoft} />
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
+
+              <Pressable
+                style={[
+                  styles.fullActionBtn,
+                  {
+                    backgroundColor: theme.bgElevated,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    marginTop: 2,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setCreatingNew(true);
+                }}
+              >
+                <IconPlus size={14} color={theme.accent} strokeWidth={2.3} />
+                <Text style={[styles.fullActionBtnText, { color: theme.accent }]}>Add view</Text>
+              </Pressable>
+            </View>
+          )}
+        </ScrollView>
+      </BottomSheet>
+
+      <OptionPickerModal
+        visible={pickerState !== null}
+        title={pickerState?.title ?? ""}
+        options={pickerState?.options ?? []}
+        selectedValue={pickerState?.selectedValue ?? ""}
+        onSelect={(val) => pickerState?.onSelect(val)}
+        onClose={() => setPickerState(null)}
+      />
+    </>
+  );
+}
+
+/* ============================================================================
+   1. CollectionViewConfigSheet
+   ============================================================================ */
+
+export interface CollectionViewConfigSheetProps {
+  visible: boolean;
+  views: SavedBaseView[];
+  activeViewId: string;
+  allColumns: string[];
+  numericColumns?: string[];
+  fieldSpecs?: CollectionFieldSpec[];
+  initialTab?: ConfigTabId;
+  onClose: () => void;
+  onSaveViews: (nextViews: SavedBaseView[], nextActiveId: string) => void;
+}
+
+export function CollectionViewConfigSheet({
+  visible,
+  views,
+  activeViewId,
+  allColumns,
+  numericColumns,
+  fieldSpecs,
+  initialTab = "filters",
+  onClose,
+  onSaveViews,
+}: CollectionViewConfigSheetProps) {
+  const { theme } = useTheme();
+  const [tab, setTab] = useState<ConfigTabId>(initialTab);
+  const [draftViews, setDraftViews] = useState<ExtendedSavedBaseView[]>([]);
+  const [draftActiveId, setDraftActiveId] = useState<string>("");
+
+  const [pickerState, setPickerState] = useState<{
+    title: string;
+    options: OptionItem[];
+    selectedValue: string;
+    onSelect: (value: string) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    const baseViews: ExtendedSavedBaseView[] =
+      views.length > 0
+        ? views.map(cloneView)
+        : [
+            {
+              id: "default",
+              name: "Table",
+              type: "table",
+              filters: [],
+              sortField: "title",
+              sortDir: "asc",
+            },
+          ];
+    setDraftViews(baseViews);
+    const hasActive = baseViews.some((v) => v.id === activeViewId);
+    setDraftActiveId(hasActive ? activeViewId : baseViews[0].id);
+    setTab(initialTab);
+  }, [visible, views, activeViewId, initialTab]);
+
+  const activeView = useMemo<ExtendedSavedBaseView>(() => {
+    return (
+      draftViews.find((v) => v.id === draftActiveId) ??
+      draftViews[0] ?? {
+        id: "default",
+        name: "Table",
+        type: "table",
+        filters: [],
+      }
+    );
+  }, [draftViews, draftActiveId]);
+
+  const cleanCols = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of allColumns) {
+      const t = c.trim();
+      if (t && !seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    }
+    if (fieldSpecs) {
+      for (const fs of fieldSpecs) {
+        if (fs.name && !seen.has(fs.name)) {
+          seen.add(fs.name);
+          out.push(fs.name);
+        }
+      }
+    }
+    return out;
+  }, [allColumns, fieldSpecs]);
+
+  const nonPageCols = useMemo(() => cleanCols.filter((c) => c !== "page"), [cleanCols]);
+
+  const derivedNumericCols = useMemo(() => {
+    if (numericColumns && numericColumns.length > 0) return numericColumns;
+    if (fieldSpecs) {
+      const nums = fieldSpecs
+        .filter((f) => f.type === "number" || f.type === "currency" || f.type === "rating" || f.type === "progress")
+        .map((f) => f.name);
+      if (nums.length > 0) return nums;
+    }
+    return nonPageCols;
+  }, [numericColumns, fieldSpecs, nonPageCols]);
+
+  const filterFieldOptions = useMemo<OptionItem[]>(() => {
+    const opts: OptionItem[] = [
+      { value: "title", label: "title" },
+      { value: "updated_at", label: "updated_at" },
+    ];
+    for (const c of cleanCols) {
+      if (c !== "title" && c !== "updated_at") opts.push({ value: c, label: c });
+    }
+    if (!cleanCols.includes("page")) opts.push({ value: "page", label: "page" });
+    return opts;
+  }, [cleanCols]);
+
+  const orderedColumns = useMemo(() => {
+    const order = activeView.colOrder ?? [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of order) {
+      if (cleanCols.includes(c) && !seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    for (const c of cleanCols) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    return out;
+  }, [activeView.colOrder, cleanCols]);
+
+  const patchActiveView = (patch: Partial<ExtendedSavedBaseView>) => {
+    setDraftViews((prev) =>
+      prev.map((v) => (v.id === activeView.id ? { ...v, ...patch } : v)),
+    );
+  };
+
+  const openPicker = (
+    title: string,
+    options: OptionItem[],
+    selectedValue: string,
+    onSelect: (value: string) => void,
+  ) => {
+    setPickerState({ title, options, selectedValue, onSelect });
+  };
+
+  /* ---- Filters tab actions ---- */
+
+  const filters = activeView.filters ?? [];
+
+  const handleAddFilter = () => {
+    const defaultField =
+      nonPageCols.find((c) => /^status$|^priority$|^assignee$|^due/i.test(c)) ??
+      nonPageCols[0] ??
+      "title";
+    const next: BaseFilter = {
+      id: makeId("flt"),
+      field: defaultField,
+      op: "is",
+      value: "",
+      disabled: false,
+    };
+    patchActiveView({ filters: [...filters, next] });
+    void Haptics.selectionAsync();
+  };
+
+  const handleUpdateFilter = (idx: number, patch: Partial<BaseFilter>) => {
+    const next = filters.map((f, i) => (i === idx ? { ...f, ...patch } : f));
+    patchActiveView({ filters: next });
+  };
+
+  const handleRemoveFilter = (idx: number) => {
+    patchActiveView({ filters: filters.filter((_, i) => i !== idx) });
+    void Haptics.selectionAsync();
+  };
+
+  /* ---- Sorts tab actions ---- */
+
+  const sorts = useMemo(() => normalizeSorts(activeView), [activeView]);
+
+  const setSorts = (nextSorts: BaseSortRule[]) => {
+    patchActiveView({
+      sorts: nextSorts,
+      sortField: nextSorts[0]?.field ?? "manual",
+      sortDir: nextSorts[0]?.dir ?? "asc",
+    });
+  };
+
+  const handleAddSort = () => {
+    const used = new Set(sorts.map((s) => s.field));
+    const candidate =
+      filterFieldOptions.find((o) => !used.has(o.value))?.value ?? "title";
+    setSorts([...sorts, { field: candidate, dir: "asc" }]);
+    void Haptics.selectionAsync();
+  };
+
+  const handleMoveSort = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= sorts.length) return;
+    const copy = [...sorts];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(target, 0, item);
+    setSorts(copy);
+    void Haptics.selectionAsync();
+  };
+
+  /* ---- Columns & Summaries tab actions ---- */
+
+  const hiddenSet = useMemo(() => new Set(activeView.hiddenCols ?? []), [activeView.hiddenCols]);
+
+  const toggleColumnVisibility = (col: string) => {
+    const next = new Set(hiddenSet);
+    if (next.has(col)) next.delete(col);
+    else next.add(col);
+    patchActiveView({ hiddenCols: Array.from(next) });
+    void Haptics.selectionAsync();
+  };
+
+  const moveColumn = (col: string, delta: -1 | 1) => {
+    const list = [...orderedColumns];
+    const idx = list.indexOf(col);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= list.length) return;
+    const [item] = list.splice(idx, 1);
+    list.splice(target, 0, item);
+    patchActiveView({ colOrder: list });
+    void Haptics.selectionAsync();
+  };
+
+  const setColumnSummary = (col: string, agg: ColumnSummaryAgg) => {
+    const next: Record<string, ColumnSummaryAgg> = { ...(activeView.colSummaries ?? {}) };
+    if (agg === "none") delete next[col];
+    else next[col] = agg;
+    patchActiveView({ colSummaries: Object.keys(next).length > 0 ? next : undefined });
+  };
+
+  /* ---- Highlights tab actions ---- */
+
+  const highlightRules = activeView.highlightRules ?? [];
+
+  const handleAddHighlight = () => {
+    const defaultField =
+      nonPageCols.find((c) => /^status$|^priority$|^due/i.test(c)) ??
+      nonPageCols[0] ??
+      "title";
+    const rule: ViewHighlightRule = {
+      id: makeId("hl"),
+      field: defaultField,
+      op: "is",
+      value: "",
+      color: "red",
+    };
+    patchActiveView({ highlightRules: [...highlightRules, rule] });
+    void Haptics.selectionAsync();
+  };
+
+  const handleUpdateHighlight = (id: string, patch: Partial<ViewHighlightRule>) => {
+    patchActiveView({
+      highlightRules: highlightRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    });
+  };
+
+  const handleDeleteHighlight = (id: string) => {
+    const next = highlightRules.filter((r) => r.id !== id);
+    patchActiveView({ highlightRules: next.length > 0 ? next : undefined });
+    void Haptics.selectionAsync();
+  };
+
+  /* ---- Save ---- */
+
+  const handleSave = () => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    onSaveViews(draftViews, draftActiveId);
+    onClose();
+  };
+
+  const tabs: Array<{
+    id: ConfigTabId;
+    label: string;
+    badge?: number;
+    Icon: React.ComponentType<{ size?: number; color?: string }>;
+  }> = [
+    { id: "filters", label: "Filters", badge: filters.filter((f) => !f.disabled).length, Icon: IconFilter },
+    { id: "sort", label: "Sort", badge: sorts.length, Icon: IconArrowUpDown },
+    { id: "columns", label: "Columns", Icon: IconColumns },
+    { id: "highlights", label: "Highlights", badge: highlightRules.length, Icon: IconTag },
+  ];
+
+  const renderSelectButton = (
+    label: string,
+    valueLabel: string,
+    onPress: () => void,
+    compact = false,
+  ) => (
+    <View style={compact ? styles.fieldGroupCompact : styles.fieldGroup}>
+      {label ? <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>{label}</Text> : null}
+      <Pressable
+        style={({ pressed }) => [
+          styles.selectTrigger,
+          {
+            backgroundColor: theme.bgInput,
+            borderColor: theme.borderStrong,
+            opacity: pressed ? 0.78 : 1,
+          },
+        ]}
+        onPress={onPress}
+      >
+        <Text style={[styles.selectTriggerText, { color: theme.text }]} numberOfLines={1}>
+          {valueLabel}
+        </Text>
+        <IconChevronDown size={14} color={theme.textMuted} />
+      </Pressable>
+    </View>
+  );
+
+  const renderSegmented = <T extends string>(
+    label: string,
+    options: Array<{ value: T; label: string }>,
+    current: T,
+    onChange: (v: T) => void,
+  ) => (
+    <View style={styles.fieldGroup}>
+      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>{label}</Text>
+      <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+        {options.map((opt) => {
+          const active = opt.value === current;
+          return (
+            <Pressable
+              key={opt.value}
+              style={[
+                styles.segBtn,
+                active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onChange(opt.value);
+              }}
+            >
+              <Text
+                style={[
+                  styles.segBtnText,
+                  { color: active ? theme.accent : theme.textSoft, fontWeight: active ? "600" : "500" },
+                ]}
+              >
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  const fieldOptsWithEmpty = (emptyLabel: string, extra?: string[]): OptionItem[] => {
+    const out: OptionItem[] = [{ value: "", label: emptyLabel }];
+    const seen = new Set<string>([""]);
+    for (const c of nonPageCols) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        out.push({ value: c, label: c });
+      }
+    }
+    if (extra) {
+      for (const e of extra) {
+        if (!seen.has(e)) {
+          seen.add(e);
+          out.push({ value: e, label: e });
+        }
+      }
+    }
+    return out;
+  };
+
+  return (
+    <>
+      <BottomSheet
+        visible={visible}
+        onClose={onClose}
+        title={`View Settings: ${activeView.name}`}
+        heightFraction={0.9}
+        headerRight={
+          <View style={styles.headerActions}>
+            <Pressable
+              style={[styles.saveBtn, { backgroundColor: theme.accent }]}
+              onPress={handleSave}
+            >
+              <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
+              <Text style={[styles.saveBtnText, { color: theme.accentText }]}>Save</Text>
+            </Pressable>
+            <Pressable style={styles.iconCloseBtn} onPress={onClose} hitSlop={8}>
+              <IconX size={18} color={theme.textMuted} />
+            </Pressable>
+          </View>
+        }
+      >
+        {/* Tab Strip */}
+        <View style={[styles.tabBarWrap, { borderBottomColor: theme.border }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabBarContent}
+          >
+            {tabs.map(({ id, label, badge, Icon }) => {
+              const active = tab === id;
+              return (
+                <Pressable
+                  key={id}
+                  style={[
+                    styles.tabChip,
+                    {
+                      backgroundColor: active ? theme.accentBg : "transparent",
+                      borderColor: active ? theme.accentBorder : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setTab(id);
+                  }}
+                >
+                  <Icon size={13} color={active ? theme.accent : theme.textMuted} />
+                  <Text
+                    style={[
+                      styles.tabChipText,
+                      { color: active ? theme.accent : theme.textSoft },
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                  {badge !== undefined && badge > 0 && (
+                    <View
+                      style={[
+                        styles.tabBadge,
+                        { backgroundColor: active ? theme.accent : theme.pillBg },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.tabBadgeText,
+                          { color: active ? theme.accentText : theme.textSoft },
+                        ]}
+                      >
+                        {badge}
+                      </Text>
+                    </View>
+                  )}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* Tab Body */}
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={styles.bodyContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* ---------------- FILTERS TAB ---------------- */}
+          {tab === "filters" && (
+            <View style={styles.sectionStack}>
+              <View style={styles.sectionHeadRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>Filters</Text>
+                  <Text style={[styles.helperText, { color: theme.textMuted }]}>
+                    All active filters must match. Use {"{{user}}"} or me() to match the signed-in user.
+                  </Text>
+                </View>
+                <Pressable
+                  style={[styles.smallPrimaryBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+                  onPress={handleAddFilter}
+                >
+                  <IconPlus size={13} color={theme.accent} strokeWidth={2.4} />
+                  <Text style={[styles.smallPrimaryBtnText, { color: theme.accent }]}>Add Filter</Text>
+                </Pressable>
+              </View>
+
+              {filters.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+                  <IconFilter size={20} color={theme.textDim} />
+                  <Text style={[styles.emptyCardText, { color: theme.textMuted }]}>
+                    No filters on this view. Tap "Add Filter" to narrow down items.
+                  </Text>
+                </View>
+              ) : (
+                filters.map((f, idx) => {
+                  const needsVal = !NO_VALUE_OPS.has(f.op);
+                  const isAmount = AMOUNT_OPS.has(f.op);
+                  const opMeta = FILTER_OP_DEFS.find((d) => d.op === f.op);
+                  return (
+                    <View
+                      key={f.id ?? `flt-${idx}`}
+                      style={[
+                        styles.card,
+                        {
+                          backgroundColor: theme.bgElevated,
+                          borderColor: f.disabled ? theme.border : theme.borderStrong,
+                          opacity: f.disabled ? 0.62 : 1,
+                        },
+                      ]}
+                    >
+                      <View style={styles.ruleTopRow}>
+                        <Pressable
+                          style={styles.toggleRowBtn}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            handleUpdateFilter(idx, { disabled: !f.disabled });
+                          }}
+                        >
+                          {f.disabled ? (
+                            <IconSquare size={16} color={theme.textDim} />
+                          ) : (
+                            <IconCheckSquare size={16} color={theme.accent} />
+                          )}
+                          <Text style={[styles.ruleIndexLabel, { color: theme.textSoft }]}>
+                            {f.disabled ? "Paused" : `Filter ${idx + 1}`}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                          onPress={() => handleRemoveFilter(idx)}
+                        >
+                          <IconTrash size={13} color={theme.err} />
+                        </Pressable>
+                      </View>
+
+                      <View style={styles.twoColRow}>
+                        <View style={{ flex: 1 }}>
+                          {renderSelectButton(
+                            "Field",
+                            f.field || "Select field",
+                            () =>
+                              openPicker("Filter Field", filterFieldOptions, f.field, (val) =>
+                                handleUpdateFilter(idx, { field: val }),
+                              ),
+                            true,
+                          )}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          {renderSelectButton(
+                            "Operator",
+                            opMeta ? opMeta.label : f.op,
+                            () =>
+                              openPicker(
+                                "Filter Operator",
+                                FILTER_OP_DEFS.map((o) => ({ value: o.op, label: `${o.label} (${o.shortLabel})` })),
+                                f.op,
+                                (val) => handleUpdateFilter(idx, { op: val as BaseFilterOp }),
+                              ),
+                            true,
+                          )}
+                        </View>
+                      </View>
+
+                      {needsVal && (
+                        <View style={styles.fieldGroupCompact}>
+                          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                            {isAmount ? "Duration (e.g. 7d, 2w, 30m)" : "Value"}
+                          </Text>
+                          <TextInput
+                            style={[
+                              styles.textInput,
+                              { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                            ]}
+                            value={f.value}
+                            onChangeText={(val) => handleUpdateFilter(idx, { value: val })}
+                            placeholder={isAmount ? "7d" : "Value, {{user}}, me(), or today"}
+                            placeholderTextColor={theme.textDim}
+                          />
+                          <View style={styles.hintChipRow}>
+                            {(isAmount
+                              ? ["24h", "7d", "30d", "90d"]
+                              : ["{{user}}", "me()", "today", "true"]
+                            ).map((tok) => (
+                              <Pressable
+                                key={tok}
+                                style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                                onPress={() => {
+                                  void Haptics.selectionAsync();
+                                  handleUpdateFilter(idx, { value: tok });
+                                }}
+                              >
+                                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>{tok}</Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          )}
+
+          {/* ---------------- SORT & GROUP TAB ---------------- */}
+          {tab === "sort" && (
+            <View style={styles.sectionStack}>
+              <View style={styles.sectionHeadRow}>
+                <Text style={[styles.sectionTitle, { color: theme.text }]}>Sort Rules</Text>
+                <Pressable
+                  style={[styles.smallPrimaryBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+                  onPress={handleAddSort}
+                >
+                  <IconPlus size={13} color={theme.accent} strokeWidth={2.4} />
+                  <Text style={[styles.smallPrimaryBtnText, { color: theme.accent }]}>Add Sort</Text>
+                </Pressable>
+              </View>
+
+              {sorts.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+                  <IconArrowUpDown size={20} color={theme.textDim} />
+                  <Text style={[styles.emptyCardText, { color: theme.textMuted }]}>
+                    Manual order. Add one or more sort rules to order rows automatically.
+                  </Text>
+                </View>
+              ) : (
+                sorts.map((s, idx) => (
+                  <View
+                    key={`${s.field}-${idx}`}
+                    style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}
+                  >
+                    <View style={styles.ruleTopRow}>
+                      <Text style={[styles.ruleIndexLabel, { color: theme.textMuted }]}>
+                        {idx === 0 ? "Primary Sort" : `Then by #${idx + 1}`}
+                      </Text>
+                      <View style={styles.rowIconActions}>
+                        <Pressable
+                          disabled={idx === 0}
+                          style={[styles.miniIconBtn, { opacity: idx === 0 ? 0.3 : 1, borderColor: theme.border }]}
+                          onPress={() => handleMoveSort(idx, -1)}
+                        >
+                          <View style={{ transform: [{ rotate: "180deg" }] }}>
+                            <IconChevronDown size={13} color={theme.textSoft} />
+                          </View>
+                        </Pressable>
+                        <Pressable
+                          disabled={idx === sorts.length - 1}
+                          style={[
+                            styles.miniIconBtn,
+                            { opacity: idx === sorts.length - 1 ? 0.3 : 1, borderColor: theme.border },
+                          ]}
+                          onPress={() => handleMoveSort(idx, 1)}
+                        >
+                          <IconChevronDown size={13} color={theme.textSoft} />
+                        </Pressable>
+                        <Pressable
+                          style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                          onPress={() => setSorts(sorts.filter((_, i) => i !== idx))}
+                        >
+                          <IconTrash size={13} color={theme.err} />
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    <View style={styles.twoColRow}>
+                      <View style={{ flex: 1.3 }}>
+                        {renderSelectButton(
+                          "Field",
+                          s.field,
+                          () =>
+                            openPicker("Sort Field", filterFieldOptions, s.field, (val) =>
+                              setSorts(sorts.map((r, i) => (i === idx ? { ...r, field: val } : r))),
+                            ),
+                          true,
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Direction</Text>
+                        <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                          {(["asc", "desc"] as const).map((dir) => {
+                            const active = s.dir === dir;
+                            return (
+                              <Pressable
+                                key={dir}
+                                style={[
+                                  styles.segBtn,
+                                  active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                                ]}
+                                onPress={() => {
+                                  void Haptics.selectionAsync();
+                                  setSorts(sorts.map((r, i) => (i === idx ? { ...r, dir } : r)));
+                                }}
+                              >
+                                <Text
+                                  style={[
+                                    styles.segBtnText,
+                                    { color: active ? theme.accent : theme.textSoft },
+                                  ]}
+                                >
+                                  {dir === "asc" ? "Asc" : "Desc"}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+                ))
+              )}
+
+              {/* Group By */}
+              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                <Text style={[styles.sectionSubTitle, { color: theme.text }]}>Grouping & Pagination</Text>
+                {renderSelectButton(
+                  "Group By Field",
+                  activeView.groupBy || "None",
+                  () =>
+                    openPicker(
+                      "Group By Field",
+                      fieldOptsWithEmpty("None", ["page", "view"]),
+                      activeView.groupBy || "",
+                      (val) => patchActiveView({ groupBy: val || undefined }),
+                    ),
+                )}
+
+                {/* Page Limit Stepper */}
+                <View style={styles.fieldGroup}>
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    Page Limit (0 = show all)
+                  </Text>
+                  <View style={styles.stepperRow}>
+                    <Pressable
+                      style={[styles.stepperBtn, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        const cur = activeView.pageLimit ?? 0;
+                        const next = Math.max(0, cur - 5);
+                        patchActiveView({ pageLimit: next > 0 ? next : undefined });
+                      }}
+                    >
+                      <Text style={[styles.stepperBtnText, { color: theme.text }]}>-5</Text>
+                    </Pressable>
+                    <View style={[styles.stepperValueBox, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                      <Text style={[styles.stepperValueText, { color: theme.text }]}>
+                        {activeView.pageLimit && activeView.pageLimit > 0
+                          ? `${activeView.pageLimit} rows`
+                          : "All rows"}
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={[styles.stepperBtn, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        const cur = activeView.pageLimit ?? 0;
+                        patchActiveView({ pageLimit: Math.min(500, cur + 5) });
+                      }}
+                    >
+                      <Text style={[styles.stepperBtnText, { color: theme.text }]}>+5</Text>
+                    </Pressable>
+                  </View>
+                  <View style={styles.hintChipRow}>
+                    {PAGE_LIMIT_PRESETS.map((lim) => {
+                      const active = (activeView.pageLimit ?? 0) === lim;
+                      return (
+                        <Pressable
+                          key={lim}
+                          style={[
+                            styles.hintChip,
+                            {
+                              backgroundColor: active ? theme.accentBg : theme.pillBg,
+                              borderColor: active ? theme.accentBorder : theme.border,
+                            },
+                          ]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            patchActiveView({ pageLimit: lim > 0 ? lim : undefined });
+                          }}
+                        >
+                          <Text style={[styles.hintChipText, { color: active ? theme.accent : theme.textSoft }]}>
+                            {lim === 0 ? "All" : String(lim)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              </View>
+            </View>
+          )}
+
+          {/* ---------------- COLUMNS & SUMMARIES TAB ---------------- */}
+          {tab === "columns" && (
+            <View style={styles.sectionStack}>
+              <View style={styles.sectionHeadRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>Columns & Summaries</Text>
+                  <Text style={[styles.helperText, { color: theme.textMuted }]}>
+                    Toggle visibility, reorder columns, and set footer summary calculations.
+                  </Text>
+                </View>
+              </View>
+
+              {orderedColumns.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+                  <IconColumns size={20} color={theme.textDim} />
+                  <Text style={[styles.emptyCardText, { color: theme.textMuted }]}>
+                    No property columns detected yet.
+                  </Text>
+                </View>
+              ) : (
+                orderedColumns.map((col, idx) => {
+                  const isHidden = hiddenSet.has(col);
+                  const curAgg: ColumnSummaryAgg = activeView.colSummaries?.[col] ?? "none";
+                  const aggLabel = SUMMARY_AGG_DEFS.find((d) => d.agg === curAgg)?.label ?? "None";
+                  return (
+                    <View
+                      key={col}
+                      style={[
+                        styles.colCard,
+                        {
+                          backgroundColor: theme.bgElevated,
+                          borderColor: theme.border,
+                          opacity: isHidden ? 0.58 : 1,
+                        },
+                      ]}
+                    >
+                      <View style={styles.colCardTop}>
+                        <Pressable
+                          style={styles.colToggleMain}
+                          onPress={() => toggleColumnVisibility(col)}
+                        >
+                          {isHidden ? (
+                            <IconSquare size={16} color={theme.textDim} />
+                          ) : (
+                            <IconEye size={16} color={theme.accent} />
+                          )}
+                          <Text style={[styles.colNameText, { color: theme.text }]} numberOfLines={1}>
+                            {col}
+                          </Text>
+                        </Pressable>
+
+                        <View style={styles.rowIconActions}>
+                          <Pressable
+                            disabled={idx === 0}
+                            style={[styles.miniIconBtn, { opacity: idx === 0 ? 0.3 : 1, borderColor: theme.border }]}
+                            onPress={() => moveColumn(col, -1)}
+                          >
+                            <View style={{ transform: [{ rotate: "180deg" }] }}>
+                              <IconChevronDown size={13} color={theme.textSoft} />
+                            </View>
+                          </Pressable>
+                          <Pressable
+                            disabled={idx === orderedColumns.length - 1}
+                            style={[
+                              styles.miniIconBtn,
+                              { opacity: idx === orderedColumns.length - 1 ? 0.3 : 1, borderColor: theme.border },
+                            ]}
+                            onPress={() => moveColumn(col, 1)}
+                          >
+                            <IconChevronDown size={13} color={theme.textSoft} />
+                          </Pressable>
+                          <Pressable
+                            style={[
+                              styles.summaryPillBtn,
+                              {
+                                backgroundColor: curAgg !== "none" ? theme.accentBg : theme.bgInput,
+                                borderColor: curAgg !== "none" ? theme.accentBorder : theme.border,
+                              },
+                            ]}
+                            onPress={() =>
+                              openPicker(
+                                `Summary for "${col}"`,
+                                SUMMARY_AGG_DEFS.map((d) => ({ value: d.agg, label: d.label })),
+                                curAgg,
+                                (val) => setColumnSummary(col, val as ColumnSummaryAgg),
+                              )
+                            }
+                          >
+                            <Text
+                              style={[
+                                styles.summaryPillText,
+                                { color: curAgg !== "none" ? theme.accent : theme.textMuted },
+                              ]}
+                            >
+                              {aggLabel}
+                            </Text>
+                            <IconChevronDown size={11} color={curAgg !== "none" ? theme.accent : theme.textMuted} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          )}
+
+          {/* ---------------- HIGHLIGHTS TAB ---------------- */}
+          {tab === "highlights" && (
+            <View style={styles.sectionStack}>
+              <View style={styles.sectionHeadRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.sectionTitle, { color: theme.text }]}>Conditional Highlights</Text>
+                  <Text style={[styles.helperText, { color: theme.textMuted }]}>
+                    Tint rows and cards when a rule matches. First matching rule wins.
+                  </Text>
+                </View>
+                <Pressable
+                  style={[styles.smallPrimaryBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+                  onPress={handleAddHighlight}
+                >
+                  <IconPlus size={13} color={theme.accent} strokeWidth={2.4} />
+                  <Text style={[styles.smallPrimaryBtnText, { color: theme.accent }]}>Add Rule</Text>
+                </Pressable>
+              </View>
+
+              {highlightRules.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+                  <IconTag size={20} color={theme.textDim} />
+                  <Text style={[styles.emptyCardText, { color: theme.textMuted }]}>
+                    No highlight rules yet. Add one to color overdue or urgent items.
+                  </Text>
+                </View>
+              ) : (
+                highlightRules.map((rule, idx) => {
+                  const needsVal = !NO_VALUE_OPS.has(rule.op);
+                  const opMeta = FILTER_OP_DEFS.find((d) => d.op === rule.op);
+                  const cMeta = HIGHLIGHT_COLOR_META[rule.color] ?? HIGHLIGHT_COLOR_META.red;
+                  return (
+                    <View
+                      key={rule.id}
+                      style={[
+                        styles.card,
+                        {
+                          backgroundColor: theme.bgElevated,
+                          borderColor: theme.mode === "light" ? cMeta.lightBorder : cMeta.darkBorder,
+                        },
+                      ]}
+                    >
+                      <View style={styles.ruleTopRow}>
+                        <View style={styles.colorRow}>
+                          {HIGHLIGHT_COLORS.map((col) => {
+                            const cm = HIGHLIGHT_COLOR_META[col];
+                            const selected = rule.color === col;
+                            return (
+                              <Pressable
+                                key={col}
+                                style={[
+                                  styles.colorDotWrap,
+                                  {
+                                    borderColor: selected ? theme.text : "transparent",
+                                  },
+                                ]}
+                                onPress={() => {
+                                  void Haptics.selectionAsync();
+                                  handleUpdateHighlight(rule.id, { color: col });
+                                }}
+                              >
+                                <View style={[styles.colorDot, { backgroundColor: cm.dot }]} />
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                        <Pressable
+                          style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                          onPress={() => handleDeleteHighlight(rule.id)}
+                        >
+                          <IconTrash size={13} color={theme.err} />
+                        </Pressable>
+                      </View>
+
+                      <Text style={[styles.ruleIndexLabel, { color: theme.textDim, marginBottom: 6 }]}>
+                        Rule #{idx + 1} · {cMeta.label}
+                      </Text>
+
+                      <View style={styles.twoColRow}>
+                        <View style={{ flex: 1 }}>
+                          {renderSelectButton(
+                            "Field",
+                            rule.field || "Select field",
+                            () =>
+                              openPicker("Highlight Field", filterFieldOptions, rule.field, (val) =>
+                                handleUpdateHighlight(rule.id, { field: val }),
+                              ),
+                            true,
+                          )}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          {renderSelectButton(
+                            "Condition",
+                            opMeta ? opMeta.label : rule.op,
+                            () =>
+                              openPicker(
+                                "Highlight Condition",
+                                FILTER_OP_DEFS.map((o) => ({ value: o.op, label: `${o.label} (${o.shortLabel})` })),
+                                rule.op,
+                                (val) => handleUpdateHighlight(rule.id, { op: val as BaseFilterOp }),
+                              ),
+                            true,
+                          )}
+                        </View>
+                      </View>
+
+                      {needsVal && (
+                        <View style={styles.fieldGroupCompact}>
+                          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Value</Text>
+                          <TextInput
+                            style={[
+                              styles.textInput,
+                              { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                            ]}
+                            value={rule.value}
+                            onChangeText={(val) => handleUpdateHighlight(rule.id, { value: val })}
+                            placeholder="e.g. High, Blocked, {{user}}"
+                            placeholderTextColor={theme.textDim}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          )}
+
+        </ScrollView>
+      </BottomSheet>
+
+      <OptionPickerModal
+        visible={pickerState !== null}
+        title={pickerState?.title ?? ""}
+        options={pickerState?.options ?? []}
+        selectedValue={pickerState?.selectedValue ?? ""}
+        onSelect={(val) => pickerState?.onSelect(val)}
+        onClose={() => setPickerState(null)}
+      />
+    </>
+  );
+}
+
+/* ============================================================================
+   2. RelationPickerSheet
+   ============================================================================ */
+
+export interface RelationPickerSheetProps {
+  visible: boolean;
+  title?: string;
+  allNodes: TrackrNode[];
+  selectedIds: number[];
+  relationModel?: string;
+  excludeNodeId?: number;
+  multi?: boolean;
+  onClose: () => void;
+  onConfirm: (ids: number[]) => void;
+}
+
+export function RelationPickerSheet({
+  visible,
+  title = "Link Pages",
+  allNodes,
+  selectedIds,
+  relationModel,
+  excludeNodeId,
+  multi = true,
+  onClose,
+  onConfirm,
+}: RelationPickerSheetProps) {
+  const { theme } = useTheme();
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<number[]>(selectedIds);
+
+  useEffect(() => {
+    if (visible) {
+      setPicked(selectedIds);
+      setQuery("");
+    }
+  }, [visible, selectedIds]);
+
+  const candidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const targetModel = (relationModel || "").trim().toLowerCase();
+    const list = allNodes.filter((n) => {
+      if (isTrashedNode(n) || isTemplateNode(n)) return false;
+      if (excludeNodeId !== undefined && n.id === excludeNodeId) return false;
+      if (q) {
+        const hitTitle = (n.title || "").toLowerCase().includes(q);
+        const hitId = String(n.id) === q;
+        const hitModel = n.models.some((m) => m.toLowerCase().includes(q));
+        if (!hitTitle && !hitId && !hitModel) return false;
+      }
+      return true;
+    });
+    // Sort matching relationModel first, then selected, then alphabetical
+    const pickedSet = new Set(picked);
+    return list.sort((a, b) => {
+      if (targetModel) {
+        const am = a.models.some((m) => m.toLowerCase() === targetModel) ? 0 : 1;
+        const bm = b.models.some((m) => m.toLowerCase() === targetModel) ? 0 : 1;
+        if (am !== bm) return am - bm;
+      }
+      const as = pickedSet.has(a.id) ? 0 : 1;
+      const bs = pickedSet.has(b.id) ? 0 : 1;
+      if (as !== bs) return as - bs;
+      return (a.title || "").localeCompare(b.title || "");
+    });
+  }, [allNodes, query, relationModel, excludeNodeId, picked]);
+
+  const toggleId = (id: number) => {
+    void Haptics.selectionAsync();
+    if (!multi) {
+      const next = picked.includes(id) ? [] : [id];
+      setPicked(next);
+      onConfirm(next);
+      onClose();
+      return;
+    }
+    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title={relationModel ? `${title} (${relationModel})` : title}
+      heightFraction={0.8}
+      headerRight={
+        <View style={styles.headerActions}>
+          {picked.length > 0 && (
+            <Pressable
+              style={[styles.ghostHeaderBtn, { borderColor: theme.border }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setPicked([]);
+              }}
+            >
+              <Text style={[styles.ghostHeaderBtnText, { color: theme.textMuted }]}>Clear</Text>
+            </Pressable>
+          )}
+          <Pressable
+            style={[styles.saveBtn, { backgroundColor: theme.accent }]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onConfirm(picked);
+              onClose();
+            }}
+          >
+            <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
+            <Text style={[styles.saveBtnText, { color: theme.accentText }]}>
+              Done{picked.length > 0 ? ` (${picked.length})` : ""}
+            </Text>
+          </Pressable>
+        </View>
+      }
+    >
+      <View style={[styles.searchBoxWrap, { borderBottomColor: theme.border }]}>
+        <View style={[styles.searchBox, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}>
+          <IconSearch size={15} color={theme.textMuted} />
+          <TextInput
+            style={[styles.searchInput, { color: theme.text }]}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search pages by title, model, or ID..."
+            placeholderTextColor={theme.textDim}
+          />
+          {query.length > 0 && (
+            <Pressable onPress={() => setQuery("")} hitSlop={8}>
+              <IconX size={14} color={theme.textMuted} />
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      <ScrollView contentContainerStyle={styles.pickerList} keyboardShouldPersistTaps="handled">
+        {candidates.length === 0 ? (
+          <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+            <IconFileText size={20} color={theme.textDim} />
+            <Text style={[styles.emptyCardText, { color: theme.textMuted }]}>No matching pages found.</Text>
+          </View>
+        ) : (
+          candidates.slice(0, 150).map((n) => {
+            const active = picked.includes(n.id);
+            return (
+              <Pressable
+                key={n.id}
+                style={({ pressed }) => [
+                  styles.relRow,
+                  {
+                    backgroundColor: active ? theme.accentBg : pressed ? theme.surfaceHover : theme.bgElevated,
+                    borderColor: active ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={() => toggleId(n.id)}
+              >
+                {active ? (
+                  <IconCheckSquare size={16} color={theme.accent} />
+                ) : (
+                  <IconSquare size={16} color={theme.textDim} />
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.relRowTitle, { color: theme.text }]} numberOfLines={1}>
+                    {n.title || `Untitled #${n.id}`}
+                  </Text>
+                  <Text style={[styles.relRowMeta, { color: theme.textMuted }]} numberOfLines={1}>
+                    #{n.id}
+                    {n.models.length > 0 ? ` · ${n.models.join(", ")}` : ""}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })
+        )}
+      </ScrollView>
+    </BottomSheet>
+  );
+}
+
+/* ============================================================================
+   3. RichPropertyWidget
+   ============================================================================ */
+
+export interface RichPropertyWidgetProps {
+  field:
+    | CollectionFieldSpec
+    | {
+        name: string;
+        type: CollectionFieldType;
+        currencySymbol?: string;
+        relationTarget?: string;
+        choices?: string[];
+      };
+  value: PropValue | undefined;
+  allNodes?: TrackrNode[];
+  excludeNodeId?: number;
+  readonly?: boolean;
+  onChange: (next: PropValue | null) => void;
+  onOpenNode?: (node: TrackrNode) => void;
+}
+
+export function RichPropertyWidget({
+  field,
+  value,
+  allNodes = [],
+  excludeNodeId,
+  readonly = false,
+  onChange,
+  onOpenNode,
+}: RichPropertyWidgetProps) {
+  const { theme } = useTheme();
+  const [editingLink, setEditingLink] = useState(false);
+  const [relPickerOpen, setRelPickerOpen] = useState(false);
+
+  const strVal = value === undefined || value === null ? "" : String(value);
+
+  // 1. Rating (1-5 tappable stars)
+  if (field.type === "rating") {
+    const rawNum = Number(strVal);
+    const rating = Number.isFinite(rawNum) ? Math.max(0, Math.min(5, Math.round(rawNum))) : 0;
+    return (
+      <View style={styles.richRow}>
+        {[1, 2, 3, 4, 5].map((star) => {
+          const filled = star <= rating;
+          return (
+            <Pressable
+              key={star}
+              disabled={readonly}
+              hitSlop={4}
+              style={styles.starBtn}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onChange(star === rating ? 0 : star);
+              }}
+            >
+              <IconStar
+                size={22}
+                filled={filled}
+                color={filled ? "#e5b567" : theme.textDim}
+              />
+            </Pressable>
+          );
+        })}
+        <Text style={[styles.richMetaText, { color: theme.textMuted }]}>{rating}/5</Text>
+      </View>
+    );
+  }
+
+  // 2. Progress (bar + -10/+10% & 0/50/100% quick taps)
+  if (field.type === "progress") {
+    const cleaned = Number(strVal.replace(/%/g, "").trim());
+    const pct = Number.isFinite(cleaned) ? Math.max(0, Math.min(100, Math.round(cleaned))) : 0;
+    const setPct = (next: number) => {
+      if (readonly) return;
+      void Haptics.selectionAsync();
+      onChange(Math.max(0, Math.min(100, Math.round(next))));
+    };
+    return (
+      <View style={styles.richCol}>
+        <View style={styles.progressHeader}>
+          <View style={[styles.progressTrack, { backgroundColor: theme.pillBg }]}>
+            <View
+              style={[
+                styles.progressFill,
+                {
+                  width: `${pct}%`,
+                  backgroundColor: pct >= 100 ? theme.ok : theme.accent,
+                },
+              ]}
+            />
+          </View>
+          <Text style={[styles.progressPctText, { color: theme.text }]}>{pct}%</Text>
+        </View>
+        {!readonly && (
+          <View style={styles.hintChipRow}>
+            <Pressable
+              style={[styles.hintChip, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}
+              onPress={() => setPct(pct - 10)}
+            >
+              <Text style={[styles.hintChipText, { color: theme.text }]}>-10%</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.hintChip, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}
+              onPress={() => setPct(pct + 10)}
+            >
+              <Text style={[styles.hintChipText, { color: theme.text }]}>+10%</Text>
+            </Pressable>
+            {[0, 50, 100].map((preset) => (
+              <Pressable
+                key={preset}
+                style={[
+                  styles.hintChip,
+                  {
+                    backgroundColor: pct === preset ? theme.accentBg : theme.pillBg,
+                    borderColor: pct === preset ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={() => setPct(preset)}
+              >
+                <Text
+                  style={[
+                    styles.hintChipText,
+                    { color: pct === preset ? theme.accent : theme.textSoft },
+                  ]}
+                >
+                  {preset}%
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // 3. Currency (formatted with symbol + numeric input)
+  if (field.type === "currency") {
+    const sym = field.currencySymbol || "$";
+    const numCleaned = strVal.replace(/^[^\d.-]+/, "").replace(/,/g, "");
+    const parsed = Number(numCleaned);
+    const formatted =
+      strVal.trim() !== "" && Number.isFinite(parsed)
+        ? `${parsed < 0 ? "-" : ""}${sym}${Math.abs(parsed).toLocaleString(undefined, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`
+        : "";
+    return (
+      <View style={styles.richCol}>
+        <View style={[styles.currencyInputWrap, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}>
+          <Text style={[styles.currencySymbol, { color: theme.textMuted }]}>{sym}</Text>
+          <TextInput
+            style={[styles.currencyInput, { color: theme.text }]}
+            editable={!readonly}
+            keyboardType="decimal-pad"
+            value={numCleaned}
+            onChangeText={(txt) => {
+              const t = txt.trim();
+              if (!t) onChange(null);
+              else {
+                const n = Number(t);
+                onChange(Number.isFinite(n) ? n : t);
+              }
+            }}
+            placeholder="0.00"
+            placeholderTextColor={theme.textDim}
+          />
+          {formatted ? (
+            <Text style={[styles.currencyFormatted, { color: theme.ok }]}>{formatted}</Text>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
+  // 4. URL (tappable Linking.openURL + edit)
+  if (field.type === "url") {
+    const trimmed = strVal.trim();
+    const openUrl = () => {
+      if (!trimmed) return;
+      const target = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      void Linking.openURL(target).catch(() => {});
+    };
+    return (
+      <View style={styles.richCol}>
+        {trimmed && !editingLink ? (
+          <View style={styles.linkDisplayRow}>
+            <Pressable
+              style={[styles.linkPill, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+              onPress={openUrl}
+            >
+              <IconExternalLink size={13} color={theme.accent} />
+              <Text style={[styles.linkPillText, { color: theme.accent }]} numberOfLines={1}>
+                {trimmed}
+              </Text>
+            </Pressable>
+            {!readonly && (
+              <Pressable
+                style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                onPress={() => setEditingLink(true)}
+              >
+                <IconEdit size={13} color={theme.textSoft} />
+              </Pressable>
+            )}
+          </View>
+        ) : (
+          <View style={styles.linkDisplayRow}>
+            <TextInput
+              style={[
+                styles.textInput,
+                { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+              ]}
+              editable={!readonly}
+              value={strVal}
+              onChangeText={(txt) => onChange(txt.trim() ? txt : null)}
+              placeholder="https://example.com"
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              onBlur={() => setEditingLink(false)}
+            />
+            {editingLink && (
+              <Pressable
+                style={[styles.miniIconBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+                onPress={() => setEditingLink(false)}
+              >
+                <IconCheck size={13} color={theme.accent} />
+              </Pressable>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // 5. Email (mailto: + edit)
+  if (field.type === "email") {
+    const trimmed = strVal.trim();
+    const openMail = () => {
+      if (!trimmed) return;
+      void Linking.openURL(`mailto:${trimmed}`).catch(() => {});
+    };
+    return (
+      <View style={styles.richCol}>
+        {trimmed && !editingLink ? (
+          <View style={styles.linkDisplayRow}>
+            <Pressable
+              style={[styles.linkPill, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+              onPress={openMail}
+            >
+              <IconLink size={13} color={theme.accent} />
+              <Text style={[styles.linkPillText, { color: theme.accent }]} numberOfLines={1}>
+                {trimmed}
+              </Text>
+            </Pressable>
+            {!readonly && (
+              <Pressable
+                style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                onPress={() => setEditingLink(true)}
+              >
+                <IconEdit size={13} color={theme.textSoft} />
+              </Pressable>
+            )}
+          </View>
+        ) : (
+          <View style={styles.linkDisplayRow}>
+            <TextInput
+              style={[
+                styles.textInput,
+                { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+              ]}
+              editable={!readonly}
+              value={strVal}
+              onChangeText={(txt) => onChange(txt.trim() ? txt : null)}
+              placeholder="name@example.com"
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              onBlur={() => setEditingLink(false)}
+            />
+            {editingLink && (
+              <Pressable
+                style={[styles.miniIconBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+                onPress={() => setEditingLink(false)}
+              >
+                <IconCheck size={13} color={theme.accent} />
+              </Pressable>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // 6. Date (inline input + Today / Tomorrow / +7d / Clear chips)
+  if (field.type === "date") {
+    const pickDate = (val: string | null) => {
+      if (readonly) return;
+      void Haptics.selectionAsync();
+      onChange(val);
+    };
+    return (
+      <View style={styles.richCol}>
+        <View style={[styles.currencyInputWrap, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}>
+          <IconCalendar size={14} color={theme.textMuted} />
+          <TextInput
+            style={[styles.currencyInput, { color: theme.text }]}
+            editable={!readonly}
+            value={strVal}
+            onChangeText={(txt) => onChange(txt.trim() ? txt : null)}
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={theme.textDim}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+        </View>
+        {!readonly && (
+          <View style={styles.hintChipRow}>
+            <Pressable
+              style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              onPress={() => pickDate(todayIso())}
+            >
+              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Today</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              onPress={() => pickDate(shiftIsoDate(1))}
+            >
+              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Tomorrow</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              onPress={() => pickDate(shiftIsoDate(7))}
+            >
+              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>+7d</Text>
+            </Pressable>
+            {strVal.trim().length > 0 && (
+              <Pressable
+                style={[styles.hintChip, { backgroundColor: theme.errBg, borderColor: theme.err }]}
+                onPress={() => pickDate(null)}
+              >
+                <Text style={[styles.hintChipText, { color: theme.err }]}>Clear</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // 7. Relation (linked page chips + RelationPickerSheet)
+  if (field.type === "relation") {
+    const selectedIds = parseCsvIds(strVal);
+    const byId = new Map<number, TrackrNode>();
+    for (const n of allNodes) byId.set(n.id, n);
+
+    const removeRelId = (id: number) => {
+      if (readonly) return;
+      void Haptics.selectionAsync();
+      const next = selectedIds.filter((x) => x !== id);
+      onChange(next.length > 0 ? next.join(",") : null);
+    };
+
+    return (
+      <View style={styles.richCol}>
+        <View style={styles.relChipWrap}>
+          {selectedIds.map((id) => {
+            const target = byId.get(id);
+            return (
+              <View
+                key={id}
+                style={[styles.relChip, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+              >
+                <Pressable
+                  style={styles.relChipLabelBtn}
+                  onPress={() => {
+                    if (target && onOpenNode) onOpenNode(target);
+                  }}
+                >
+                  <IconFileText size={12} color={theme.accent} />
+                  <Text style={[styles.relChipText, { color: theme.accent }]} numberOfLines={1}>
+                    {target ? target.title : `#${id}`}
+                  </Text>
+                  {target && onOpenNode && <IconChevronRight size={11} color={theme.accent} />}
+                </Pressable>
+                {!readonly && (
+                  <Pressable onPress={() => removeRelId(id)} hitSlop={6}>
+                    <IconX size={12} color={theme.accent} />
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+          {!readonly && (
+            <Pressable
+              style={[styles.relAddChip, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setRelPickerOpen(true);
+              }}
+            >
+              <IconPlus size={12} color={theme.textSoft} strokeWidth={2.2} />
+              <Text style={[styles.relAddChipText, { color: theme.textSoft }]}>
+                {selectedIds.length > 0 ? "Edit links" : "Link page"}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        <RelationPickerSheet
+          visible={relPickerOpen}
+          title={`Link ${field.name}`}
+          allNodes={allNodes}
+          selectedIds={selectedIds}
+          relationModel={field.relationTarget}
+          excludeNodeId={excludeNodeId}
+          multi
+          onClose={() => setRelPickerOpen(false)}
+          onConfirm={(ids) => {
+            onChange(ids.length > 0 ? ids.join(",") : null);
+          }}
+        />
+      </View>
+    );
+  }
+
+  // Fallback for checkbox / number / text
+  if (field.type === "checkbox") {
+    const checked = parseCheckboxValue(value);
+    return (
+      <Pressable
+        disabled={readonly}
+        style={styles.toggleRowBtn}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onChange(!checked);
+        }}
+      >
+        {checked ? (
+          <IconCheckSquare size={18} color={theme.accent} />
+        ) : (
+          <IconSquare size={18} color={theme.textDim} />
+        )}
+        <Text style={[styles.richMetaText, { color: theme.text }]}>
+          {checked ? "Checked" : "Unchecked"}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  return (
+    <TextInput
+      style={[
+        styles.textInput,
+        { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+      ]}
+      editable={!readonly}
+      keyboardType={field.type === "number" ? "numeric" : "default"}
+      value={strVal}
+      onChangeText={(txt) => {
+        if (!txt.trim()) onChange(null);
+        else if (field.type === "number") {
+          const n = Number(txt);
+          onChange(Number.isFinite(n) ? n : txt);
+        } else {
+          onChange(txt);
+        }
+      }}
+      placeholder={`Enter ${field.name}...`}
+      placeholderTextColor={theme.textDim}
+    />
+  );
+}
+
+/* ---------------- Styles ---------------- */
+
+const styles = StyleSheet.create({
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  saveBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  saveBtnText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  ghostHeaderBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  ghostHeaderBtnText: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  iconCloseBtn: {
+    padding: 4,
+  },
+  tabBarWrap: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  tabBarContent: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  tabChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  tabChipText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  tabBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 5,
+  },
+  tabBadgeText: {
+    fontSize: 10.5,
+    fontWeight: "700",
+  },
+  bodyScroll: {
+    flex: 1,
+  },
+  bodyContent: {
+    padding: 16,
+    paddingBottom: 32,
+  },
+  sectionStack: {
+    gap: 12,
+  },
+  sectionHeadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  sectionSubTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+    marginBottom: 8,
+  },
+  helperText: {
+    fontSize: 12,
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  smallPrimaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  smallPrimaryBtnText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  card: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
+  emptyCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    padding: 20,
+    alignItems: "center",
+    gap: 8,
+  },
+  emptyCardText: {
+    fontSize: 12.5,
+    textAlign: "center",
+    lineHeight: 18,
+  },
+  viewRowCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  viewRowMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  viewRowTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  viewRowSub: {
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+  rowIconActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  miniIconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  viewGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 4,
+  },
+  viewGridPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  viewGridPillText: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  fullActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 9,
+    marginTop: 8,
+  },
+  fullActionBtnText: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  fieldGroup: {
+    gap: 5,
+    marginTop: 4,
+  },
+  fieldGroupCompact: {
+    gap: 4,
+  },
+  fieldLabel: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 0.3,
+  },
+  textInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13.5,
+  },
+  selectTrigger: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  selectTriggerText: {
+    flex: 1,
+    fontSize: 13.5,
+  },
+  twoColRow: {
+    flexDirection: "row",
+    gap: 8,
+    alignItems: "flex-end",
+  },
+  ruleTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  toggleRowBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+  },
+  ruleIndexLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  hintChipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 4,
+  },
+  hintChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  hintChipText: {
+    fontSize: 11.5,
+    fontWeight: "500",
+  },
+  segRow: {
+    flexDirection: "row",
+    borderRadius: 8,
+    borderWidth: 1,
+    padding: 2,
+    gap: 2,
+  },
+  segBtn: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 7,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  segBtnText: {
+    fontSize: 12,
+  },
+  stepperRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  stepperBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  stepperBtnText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  stepperValueBox: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  stepperValueText: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  colCard: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  colCardTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  colToggleMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  colNameText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "500",
+  },
+  summaryPillBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  summaryPillText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+  },
+  colorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  colorDotWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  colorDot: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+  },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 4,
+    marginTop: 4,
+  },
+  switchLabel: {
+    fontSize: 13.5,
+    fontWeight: "500",
+    flex: 1,
+  },
+  pickerList: {
+    padding: 14,
+    gap: 6,
+    paddingBottom: 24,
+  },
+  pickerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  pickerRowLabel: {
+    fontSize: 14,
+    flex: 1,
+  },
+  searchBoxWrap: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  searchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 14,
+    padding: 0,
+  },
+  relRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  relRowTitle: {
+    fontSize: 14,
+    fontWeight: "500",
+  },
+  relRowMeta: {
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+  richRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  richCol: {
+    gap: 6,
+  },
+  starBtn: {
+    padding: 2,
+  },
+  richMetaText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    marginLeft: 4,
+  },
+  progressHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  progressTrack: {
+    flex: 1,
+    height: 10,
+    borderRadius: 999,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: 999,
+  },
+  progressPctText: {
+    fontSize: 13,
+    fontWeight: "700",
+    minWidth: 38,
+    textAlign: "right",
+  },
+  currencyInputWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  currencySymbol: {
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  currencyInput: {
+    flex: 1,
+    fontSize: 14,
+    padding: 0,
+  },
+  currencyFormatted: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  linkDisplayRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  linkPill: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  linkPillText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "500",
+  },
+  relChipWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    alignItems: "center",
+  },
+  relChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: "100%",
+  },
+  relChipLabelBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    maxWidth: 220,
+  },
+  relChipText: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  relAddChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  relAddChipText: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
+});

@@ -36,6 +36,7 @@ export function createEditorKeymap(
     | "onSave"
     | "onEscape"
     | "onMoveTextSideways"
+    | "onMoveTextVertically"
   >,
   deps: {
     vimStatus: () => string;
@@ -64,8 +65,18 @@ export function createEditorKeymap(
     if (props.vimMode && vimStatus() === "INSERT") return false;
     const head = view.state.selection.main.head;
     const at = view.state.doc.lineAt(head);
-    props.onMoveTextSideways(view.state.doc.toString(), at.number - 1, dir, head - at.from);
-    return true;
+    const moved = props.onMoveTextSideways(view.state.doc.toString(), at.number - 1, dir, head - at.from);
+    return moved !== false;
+  }
+  function moveTextVertically(view: EditorView, dir: -1 | 1, requireNormal = false): boolean {
+    if (requireNormal && props.vimMode && vimStatus() === "INSERT") return false;
+    if (moveLinesVertically(view, dir, rowSpan(view))) return true;
+    if (!props.onMoveTextVertically || props.mode === "preview") return false;
+    if (props.vimMode && vimStatus() === "INSERT") return false;
+    const head = view.state.selection.main.head;
+    const at = view.state.doc.lineAt(head);
+    const moved = props.onMoveTextVertically(view.state.doc.toString(), at.number - 1, dir, head - at.from);
+    return moved !== false;
   }
   const { enterEmbedSlot, focusAtBottomOfEditor } = deps.embeds;
   const {
@@ -89,16 +100,32 @@ export function createEditorKeymap(
     keymap.of([
       {
         key: "Alt-ArrowDown",
-        run: (view) => moveLinesVertically(view, 1, rowSpan(view)),
+        run: (view) => moveTextVertically(view, 1),
       },
       {
-        // Alt+h / Alt+l on a paragraph: it becomes a text cell in the nearest row
-        // (not while typing in Vim's insert mode).
+        key: "Alt-j",
+        run: (view) => moveTextVertically(view, 1, true),
+      },
+      {
+        key: "Alt-k",
+        run: (view) => moveTextVertically(view, -1, true),
+      },
+      {
+        // Alt+h / Alt+l (and Alt+← / Alt+→) on a paragraph: it becomes a text cell
+        // in the nearest row (not while typing in Vim's insert mode).
         key: "Alt-h",
         run: (view) => moveTextSideways(view, -1),
       },
       {
         key: "Alt-l",
+        run: (view) => moveTextSideways(view, 1),
+      },
+      {
+        key: "Alt-ArrowLeft",
+        run: (view) => moveTextSideways(view, -1),
+      },
+      {
+        key: "Alt-ArrowRight",
         run: (view) => moveTextSideways(view, 1),
       },
       {
@@ -368,7 +395,7 @@ export function createEditorKeymap(
       },
       {
         key: "Alt-ArrowUp",
-        run: (view) => moveLinesVertically(view, -1, rowSpan(view)),
+        run: (view) => moveTextVertically(view, -1),
       },
       {
         key: "Mod-Shift-d",

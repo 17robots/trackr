@@ -8,7 +8,7 @@ import type {
   PropValue,
   TrackrNode,
 } from "../api";
-import type { Automation } from "../automations/model";
+import type { Automation, AutomationDraft } from "../automations/model";
 import { type PageView } from "../pageView";
 
 /** Blocks the add-block form makes; "page" is a page tile, new or linking an existing page. */
@@ -49,6 +49,8 @@ export interface ModelModalState {
 export interface AutoModalState {
   open: true;
   initial: Automation | null;
+  /** Optional pre-filled draft (e.g. from a recipe) when creating a new automation. */
+  initialDraft?: AutomationDraft | null;
   /** Where a new automation is saved; default the active container. */
   containerId?: number;
 }

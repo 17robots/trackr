@@ -35,6 +35,29 @@ export function resolveRowActionAutomations(
 }
 
 /**
+ * Resolves all enabled manual automations the current user can run in a row
+ * context menu or bulk selection bar: configured `row_actions` first, followed
+ * by any other enabled manual automations with `pageContext: true`.
+ */
+export function resolveContextRowAutomations(
+  configuredIds: readonly number[],
+  automations: readonly Automation[],
+  override?: { role?: string; username?: string; isAdmin?: boolean },
+  allNodes?: readonly TrackrNode[],
+): Automation[] {
+  const out = resolveRowActionAutomations(configuredIds, automations, override, allNodes);
+  const seen = new Set(out.map((a) => a.id));
+  for (const a of automations) {
+    if (seen.has(a.id)) continue;
+    if (!a.enabled || a.trigger.kind !== "manual" || !a.trigger.pageContext) continue;
+    if (!canRunAutomation(a, override, allNodes)) continue;
+    seen.add(a.id);
+    out.push(a);
+  }
+  return out;
+}
+
+/**
  * Returns the subset of row actions whose "Only if" trigger filters hold for
  * `node` (automations without trigger filters always apply).
  */

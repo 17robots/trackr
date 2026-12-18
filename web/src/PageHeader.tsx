@@ -7,6 +7,7 @@ import { PageViewPicker } from "./PageMenu";
 import { canEdit } from "./app/access";
 import { COVER_GRADIENTS, resolveCoverValue } from "./pageCovers";
 import { VIEW_NAMES, viewIcon, type PageView } from "./pageView";
+import { QUICK_MODEL_PRESETS } from "./app/modelGraduation";
 
 /** The icons the icon picker offers. */
 export const CURATED_ICONS = ["▣", "⊞", "¶", "◈", "◇", "◉", "◎", "✦", "★", "❖", "◷", "⇄", "↗", "≡", "▤", "◫", "✓", "ƒ", "Σ", "#"];
@@ -43,6 +44,8 @@ export interface PageHeaderProps {
   /** Models: tags with edit and detach, and "+ Model" to attach one. */
   availableModels?: Model[];
   onEditModel?: (modelName: string) => void;
+  onNewModel?: () => void;
+  onCreatePresetModel?: (presetId: string, node: TrackrNode) => Promise<void> | void;
   onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
   onModelAttached?: () => void;
   /** Bumped to open or close the model picker (m). */
@@ -178,8 +181,24 @@ export function PageHeader(props: PageHeaderProps) {
     }
   }
 
+  const isQuietPlainPage = () =>
+    props.view === "text" &&
+    !props.isPeek &&
+    props.node.models.length === 0 &&
+    !icon() &&
+    !resolvedCover();
+
   return (
-    <header class={props.isPeek ? "page-header in-peek" : "page-header"} data-view={props.view}>
+    <header
+      class={
+        props.isPeek
+          ? "page-header in-peek"
+          : isQuietPlainPage()
+            ? "page-header is-quiet"
+            : "page-header"
+      }
+      data-view={props.view}
+    >
       <div class="page-header-bar">
         <div class="page-header-bar-left">
           <Show when={props.isPeek && props.onExpandPeek}>
@@ -235,48 +254,90 @@ export function PageHeader(props: PageHeaderProps) {
               </span>
             )}
           </For>
-          <Show when={props.onUpdateModels && (props.availableModels?.length ?? 0) > 0}>
+          <Show when={props.onUpdateModels}>
             <div class="popover-anchor model-picker-anchor">
               <button
                 type="button"
                 class="ghost-tool"
                 style="font-size: 12px"
-                title="Attach a model (M)"
+                title="Attach or create a Model (M)"
                 onClick={() => setModelPickerOpen(!modelPickerOpen())}
               >
                 + Model
               </button>
               <Show when={modelPickerOpen()}>
                 <MobileSheetPortal onClose={() => setModelPickerOpen(false)}>
-                  <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 190px">
+                  <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 240px; max-width: 290px">
                     <div class="popover-label">Attach Model</div>
-                    <div class="popover-list">
-                      <For each={props.availableModels ?? []}>
-                        {(m) => {
-                          const attached = () => props.node.models.includes(m.name);
-                          return (
+                    <div class="muted" style="font-size: 11px; padding: 0 6px 4px; line-height: 1.4">
+                      Live fields shared across pages — edit once, updates everywhere.
+                    </div>
+                    <Show when={(props.availableModels?.length ?? 0) > 0}>
+                      <div class="popover-list">
+                        <For each={props.availableModels ?? []}>
+                          {(m) => {
+                            const attached = () => props.node.models.includes(m.name);
+                            return (
+                              <button
+                                type="button"
+                                class={attached() ? "popover-item active" : "popover-item"}
+                                onClick={() => {
+                                  const next = attached()
+                                    ? props.node.models.filter((x) => x !== m.name)
+                                    : [...props.node.models, m.name];
+                                  props.onUpdateModels?.(props.node, next);
+                                  props.onModelAttached?.();
+                                  setModelPickerOpen(false);
+                                }}
+                              >
+                                <span class="base-view-icon">❖</span>
+                                <span class="popover-item-label">{m.name}</span>
+                                <Show when={attached()}>
+                                  <span class="popover-check">✓</span>
+                                </Show>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={props.onCreatePresetModel && (props.availableModels?.length ?? 0) === 0}>
+                      <div class="popover-divider" />
+                      <div class="popover-label">Quick-start a Model</div>
+                      <div class="popover-list">
+                        <For each={QUICK_MODEL_PRESETS}>
+                          {(preset) => (
                             <button
                               type="button"
-                              class={attached() ? "popover-item active" : "popover-item"}
+                              class="popover-item"
                               onClick={() => {
-                                const next = attached()
-                                  ? props.node.models.filter((x) => x !== m.name)
-                                  : [...props.node.models, m.name];
-                                props.onUpdateModels?.(props.node, next);
-                                props.onModelAttached?.();
                                 setModelPickerOpen(false);
+                                void props.onCreatePresetModel?.(preset.id, props.node);
+                                props.onModelAttached?.();
                               }}
                             >
-                              <span class="base-view-icon">❖</span>
-                              <span class="popover-item-label">{m.name}</span>
-                              <Show when={attached()}>
-                                <span class="popover-check">✓</span>
-                              </Show>
+                              <span class="base-view-icon">{preset.icon}</span>
+                              <span class="popover-item-label">{preset.label}</span>
+                              <span class="popover-item-meta">preset</span>
                             </button>
-                          );
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={props.onNewModel}>
+                      <div class="popover-divider" />
+                      <button
+                        type="button"
+                        class="popover-item add-view-btn"
+                        onClick={() => {
+                          setModelPickerOpen(false);
+                          props.onNewModel?.();
                         }}
-                      </For>
-                    </div>
+                      >
+                        <span>+</span>
+                        <span>Create new Model…</span>
+                      </button>
+                    </Show>
                   </div>
                 </MobileSheetPortal>
               </Show>

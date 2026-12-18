@@ -1,0 +1,143 @@
+use "std/testing"
+use "std/sync"
+use json "heap/encoding/json"
+
+fn test_connections_crud_defaults_and_redaction() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    lock := sync.mutex()
+    ws := ensure_workspace(eng, "conn_ws", "Conn WS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    // Upsert an Outlook connection with client credentials + access token.
+    info := upsert_connection(eng, ws.id, UpsertConnection{
+      name: "Outlook",
+      provider: "outlook",
+      auth_kind: "oauth2",
+      client_id: "ms-client-123",
+      client_secret: "super-secret-value",
+      access_token: "live-access-token",
+      refresh_token: "live-refresh-token",
+      expires_at: 2000000000,
+      account_label: "alice@contoso.com",
+    }) catch {
+      testing.expect(false, "upsert_connection failed")
+      return
+    }
+
+    testing.expect(info.name == "Outlook", "connection name preserved")
+    testing.expect(info.provider == "outlook", "provider preserved")
+    testing.expect(info.authorize_url == "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "outlook default authorize_url applied")
+    testing.expect(info.token_url == "https://login.microsoftonline.com/common/oauth2/v2.0/token", "outlook default token_url applied")
+    testing.expect(info.has_client_secret, "reports has_client_secret")
+    testing.expect(info.has_token, "reports has_token")
+    testing.expect(info.has_refresh_token, "reports has_refresh_token")
+    testing.expect(info.status == "connected", "status is connected when access_token present")
+
+    // Resolving a non-expired token returns it without hitting the network.
+    tok := resolve_connection_token(eng, &lock, ws.id, "Outlook", 1900000000)
+    testing.expect(tok.ok && tok.token == "live-access-token", "valid token returned directly")
+
+    // Updating metadata without re-sending secrets preserves existing secrets/tokens.
+    updated := upsert_connection(eng, ws.id, UpsertConnection{
+      name: "Outlook",
+      provider: "outlook",
+      auth_kind: "oauth2",
+      client_id: "ms-client-123",
+      scopes: "offline_access Mail.Read",
+    }) catch {
+      testing.expect(false, "upsert_connection update failed")
+      return
+    }
+    testing.expect(updated.has_client_secret && updated.has_token, "existing credentials preserved on partial update")
+
+    // Missing connection returns clear error.
+    miss := resolve_connection_token(eng, &lock, ws.id, "DoesNotExist", 1900000000)
+    testing.expect(!miss.ok, "missing connection fails cleanly")
+
+    // Delete removes it.
+    delete_connection(eng, ws.id, "Outlook") catch {
+      testing.expect(false, "delete_connection failed")
+      return
+    }
+    listed := list_connections(eng, ws.id) catch []
+    testing.expect(listed.len == 0, "connection deleted")
+  }
+}
+
+fn test_delta_payload_microsoft_graph_seed_and_incremental() {
+  region {
+    trig := json.parse("{\"kind\": \"connection_event\", \"providerEvent\": \"outlook_calendar\"}") catch &json.Nil
+    spec := delta_poll_spec(trig)
+    testing.expect(spec.items_path == "value", "outlook_calendar uses value items_path")
+    testing.expect(spec.cursor_path == "@odata.deltaLink", "outlook_calendar tracks @odata.deltaLink")
+
+    // First poll: seeds existing events and stores deltaLink without flooding runs.
+    first_body := "{\"value\": [{\"id\": \"evt-1\", \"subject\": \"Standup\"}, {\"id\": \"evt-2\", \"subject\": \"1:1\"}], \"@odata.deltaLink\": \"https://graph.microsoft.com/v1.0/me/events/delta?$deltatoken=tok1\"}"
+    res1 := process_delta_payload(first_body, spec, "[]", true, false, false) catch {
+      testing.expect(false, "first delta payload failed")
+      return
+    }
+    testing.expect(res1.seeded, "first poll seeds without emitting")
+    testing.expect(res1.items.len == 0, "zero items emitted on seed poll")
+    testing.expect(res1.next_cursor == "https://graph.microsoft.com/v1.0/me/events/delta?$deltatoken=tok1", "captured deltaLink cursor")
+
+    // Second poll using deltaLink: emits updated evt-1 AND new evt-3, advances cursor.
+    second_body := "{\"value\": [{\"id\": \"evt-1\", \"subject\": \"Standup (Moved)\"}, {\"id\": \"evt-3\", \"subject\": \"Design Review\"}], \"@odata.deltaLink\": \"https://graph.microsoft.com/v1.0/me/events/delta?$deltatoken=tok2\"}"
+    res2 := process_delta_payload(second_body, spec, res1.next_seen_json, false, false, true) catch {
+      testing.expect(false, "second delta payload failed")
+      return
+    }
+    testing.expect(!res2.seeded, "subsequent poll is not seeded")
+    testing.expect(res2.items.len == 2, "delta poll emits both updated and new events")
+    testing.expect(res2.next_cursor == "https://graph.microsoft.com/v1.0/me/events/delta?$deltatoken=tok2", "deltaLink advanced")
+
+    // Non-cursor polling (like GitHub issues): deduplicates already-seen IDs.
+    gh_trig := json.parse("{\"kind\": \"connection_event\", \"providerEvent\": \"github_issues\"}") catch &json.Nil
+    gh_spec := delta_poll_spec(gh_trig)
+    gh_body1 := "[{\"id\": 101, \"title\": \"Fix bug\"}]"
+    gh1 := process_delta_payload(gh_body1, gh_spec, "[]", true, false, false) catch {
+      testing.expect(false, "gh seed failed")
+      return
+    }
+    gh_body2 := "[{\"id\": 101, \"title\": \"Fix bug\"}, {\"id\": 102, \"title\": \"Add Outlook\"}]"
+    gh2 := process_delta_payload(gh_body2, gh_spec, gh1.next_seen_json, false, false, false) catch {
+      testing.expect(false, "gh second poll failed")
+      return
+    }
+    testing.expect(gh2.items.len == 1, "non-cursor poll emits only the brand-new issue")
+  }
+}
+
+fn test_nested_input_and_step_http_response_templates() {
+  region {
+    inputs := json.parse("{\"subject\": \"Weekly Sync\", \"from\": {\"emailAddress\": {\"address\": \"boss@example.com\"}}, \"start\": {\"dateTime\": \"2026-12-18T14:00:00\"}}") catch &json.Nil
+    resp_doc := json.parse("{\"id\": \"AAMk123\", \"webLink\": \"https://outlook.office.com/cal/123\"}") catch &json.Nil
+    resps: [1]HttpResponseView = [HttpResponseView{
+      valid: true,
+      status: 201,
+      body: "{\"id\":\"AAMk123\"}",
+      doc: resp_doc,
+    }]
+    scope := TemplateScope{
+      automation: "Sync Outlook",
+      inputs: inputs,
+      responses: resps[..],
+    }
+    rendered := render_template(
+      "From {{input.from.emailAddress.address}} ({{input.subject}} at {{input.start.dateTime}}) -> {{steps.1.status}} / {{steps.1.response.id}} / {{steps.1.response.webLink}}",
+      &scope,
+      false,
+    )
+    testing.expect(
+      rendered == "From boss@example.com (Weekly Sync at 2026-12-18T14:00:00) -> 201 / AAMk123 / https://outlook.office.com/cal/123",
+      "nested input.* and steps.N.response.* templates render accurately",
+    )
+  }
+}

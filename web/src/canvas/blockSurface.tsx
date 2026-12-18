@@ -70,6 +70,7 @@ export interface BlockSurfaceProps {
   onRunButtonBlock: (block: PageBlock) => void;
   automations?: Automation[];
   onRunRowAutomation?: (automationId: number, nodeId: number) => void;
+  onRunRowAutomationBulk?: (automationId: number, nodeIds: number[]) => void;
   onCreateChild: (opts: {
     parentId?: number;
     parentLabel?: string;
@@ -129,7 +130,11 @@ export interface BlockSurfaceProps {
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
   onQuickInsertBlock?: (preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily") => void;
-  onPromoteCollectionToModel?: (block: PageBlock) => void;
+  onPromoteCollectionToModel?: (
+    block: PageBlock,
+    customName?: string,
+    extraFieldsOverride?: { fields?: import("../api").FormField[]; extraCols?: string[] },
+  ) => Promise<void> | void;
   onMoveCollectionBlock?: (block: PageBlock) => void;
   /** Turns a collection block into its own collection page. */
   onPromoteCollectionBlock?: (block: PageBlock) => void;
@@ -186,10 +191,14 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
   );
 
   function openBlockMenuAt(block: PageBlock, left: number, top: number) {
+    const estHeight = block.kind === "collection" ? 560 : 360;
+    const clampedLeft = Math.max(12, Math.min(left, window.innerWidth - 256));
+    const maxTop = Math.max(12, window.innerHeight - Math.min(estHeight, window.innerHeight - 24) - 12);
+    const clampedTop = Math.max(12, Math.min(top, maxTop));
     setBlockMenu({
       block,
-      left: Math.max(12, Math.min(left, window.innerWidth - 225)),
-      top: Math.max(12, Math.min(top, window.innerHeight - 230)),
+      left: clampedLeft,
+      top: clampedTop,
     });
   }
 
@@ -214,8 +223,19 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
       const t = e.target as HTMLElement | null;
       if (blockMenu() !== null && (!t || !t.closest(".block-context-menu, .block-dots-btn"))) setBlockMenu(null);
     };
+    const closeOnEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && blockMenu() !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        setBlockMenu(null);
+      }
+    };
     window.addEventListener("pointerdown", closeOnPointer);
-    return () => window.removeEventListener("pointerdown", closeOnPointer);
+    window.addEventListener("keydown", closeOnEscape, true);
+    return () => {
+      window.removeEventListener("pointerdown", closeOnPointer);
+      window.removeEventListener("keydown", closeOnEscape, true);
+    };
   });
 
   const rows = createCanvasDragDrop({
@@ -233,6 +253,8 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     isFullPageDb,
     openBlockMenuAt,
     openBlockMenuFromButton,
+    beginBlockDrag: rows.beginBlockDrag,
+    endBlockDrag: rows.clearDragState,
     collections,
     blockExit: deps.blockExit,
     pageKeys: deps.pageKeys,
@@ -294,6 +316,8 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     renderExpandedBlock,
     renderRow: rows.renderRow,
     draggingBlockId: rows.draggingBlockId,
+    beginBlockDrag: rows.beginBlockDrag,
+    endBlockDrag: rows.clearDragState,
     Menu,
   };
 }

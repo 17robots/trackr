@@ -667,22 +667,35 @@ export function createPageBody(props: PageBodyProps) {
   }
 
   /**
-   * Alt+h / Alt+l in the text: the paragraph at the cursor goes into the nearest
-   * row as a text cell, and the cursor with it, in the mode it was in. On a blank
-   * line the row gets a new empty cell, ready to type in (Vim: Insert mode).
+   * Alt+h / Alt+l (and Alt+← / Alt+→) in the text: the paragraph at the cursor goes
+   * into the nearest row as a text cell, and the cursor with it, in the mode it was in.
+   * On a blank line the row gets a new empty cell, ready to type in (Vim: Insert mode).
    */
-  function moveParagraphIntoRow(text: string, line: number, dir: -1 | 1, col: number) {
-    if (proseOnly()) return;
+  function moveParagraphIntoRow(text: string, line: number, dir: -1 | 1, col: number): boolean {
+    if (proseOnly()) return false;
     const res = moveTextIntoRow(text, line, dir);
-    if (res.item === null) return;
+    if (res.item === null) return false;
     const empty = bodyRows(res.body).some((r) => r.texts.get(res.item!) === "");
     applyMove(text, res, empty ? "insert" : { line: res.cellLine ?? 0, col });
+    return true;
   }
 
-  /** Alt+h / Alt+l with the cursor in text cell `id`: the cell moves, and the cursor stays in its text. */
-  function moveCellSideways(id: number, line: number, dir: -1 | 1, col: number) {
+  /** Alt+h / Alt+l (and Alt+← / Alt+→) with the cursor in text cell `id`: the cell moves, and the cursor stays in its text. */
+  function moveCellSideways(id: number, line: number, dir: -1 | 1, col: number): boolean {
     const cur = editorText();
-    applyMove(cur, moveItemHorizontally(cur, id, dir), { line, col });
+    const res = moveItemHorizontally(cur, id, dir);
+    if (res.body === cur) return false;
+    applyMove(cur, res, { line, col });
+    return true;
+  }
+
+  /** Alt+↑ / Alt+↓ (and Alt+k / Alt+j) at the top/bottom edge of text cell `id`: moves the cell vertically. */
+  function moveCellVertically(id: number, line: number, dir: -1 | 1, col: number): boolean {
+    const cur = editorText();
+    const res = moveItemVertically(cur, id, dir);
+    if (res.body === cur) return false;
+    applyMove(cur, res, { line, col });
+    return true;
   }
 
   /** Adds an empty text cell beside item `id` and puts the cursor in it, ready to type (Vim: Insert mode). */
@@ -885,7 +898,7 @@ export function createPageBody(props: PageBodyProps) {
     const t = e.target instanceof Element ? e.target : null;
     if (!t || !bodyEl) return;
     if (bodyEl.querySelector(".obsidian-wrap")?.contains(t)) return;
-    if (t.closest(".embed-menu-popover, .note-mode-popover")) return;
+    if (t.closest(".embed-menu-popover, .note-mode-popover, .block-context-menu, .text-cell-menu")) return;
     const page = bodyEl.closest(".node-page-shell");
     if (e.type === "pointerdown" ? t.closest(".modal-backdrop") : !page?.contains(t)) return;
     addAt = null;
@@ -948,15 +961,33 @@ export function createPageBody(props: PageBodyProps) {
     return (
       <div class="row-text-body">
         <Show when={canEdit()}>
-          <button
-            type="button"
-            class="row-text-dots"
-            title="Text cell actions"
-            aria-label="Text cell actions"
-            onClick={(e) => openTextMenu(id, e)}
-          >
-            ⋯
-          </button>
+          <div class="row-text-controls">
+            <Show when={surface}>
+              <span
+                class="block-inline-grip"
+                draggable="true"
+                title="Drag text cell to reorder or drop beside another block"
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDragStart={(e) => {
+                  e.stopPropagation();
+                  surface!.beginBlockDrag(id, e);
+                }}
+                onDragEnd={() => surface!.endBlockDrag()}
+              >
+                ⋮⋮
+              </span>
+            </Show>
+            <button
+              type="button"
+              class="row-text-dots"
+              title="Text cell actions"
+              aria-label="Text cell actions"
+              onClick={(e) => openTextMenu(id, e)}
+            >
+              ⋯
+            </button>
+          </div>
         </Show>
         <Loading fallback={<div class="muted">Loading editor…</div>}>
           <ObsidianEditor
@@ -980,6 +1011,7 @@ export function createPageBody(props: PageBodyProps) {
             onExitDown={() => selectBlock(id, "start")}
             onEscape={() => selectBlock(id, "start")}
             onMoveTextSideways={(_text, line, dir, col) => moveCellSideways(id, line, dir, col)}
+            onMoveTextVertically={(_text, line, dir, col) => moveCellVertically(id, line, dir, col)}
             undoTarget={{ pageId: props.node.id, label: `Edit "${props.node.title}"`, bodyFor: (doc) => withText(doc) }}
             onChange={(next) => setDraft(withText(next))}
             onSave={(next) => save(withText(next))}
@@ -1338,6 +1370,56 @@ export function createPageBody(props: PageBodyProps) {
               onSave={(next) => save(next, undefined, proseOnly(), "typed")}
             />
           </Loading>
+          <Show
+            when={
+              !proseOnly() &&
+              !isTemplate() &&
+              noteMode() === "live" &&
+              !hasProse() &&
+              docBlocks().length === 0 &&
+              canEdit()
+            }
+          >
+            <div class="blank-page-ghost" aria-label="Quick starting blocks">
+              <span class="blank-page-ghost-hint">
+                Just write, or press <kbd class="kbd">/</kbd> to add structure
+              </span>
+              <div class="blank-page-ghost-chips">
+                <Show when={props.onAddDocCollection}>
+                  <button
+                    type="button"
+                    class="blank-page-ghost-chip"
+                    onClick={() => void embedCollection({ viewType: "table" })}
+                  >
+                    <span>⊞</span> Table
+                  </button>
+                  <button
+                    type="button"
+                    class="blank-page-ghost-chip"
+                    onClick={() => void embedCollection({ viewType: "board" })}
+                  >
+                    <span>◫</span> Board
+                  </button>
+                  <button
+                    type="button"
+                    class="blank-page-ghost-chip"
+                    onClick={() => void embedCollection({ viewType: "calendar" })}
+                  >
+                    <span>◷</span> Calendar
+                  </button>
+                </Show>
+                <Show when={props.onAddDocCanvas}>
+                  <button
+                    type="button"
+                    class="blank-page-ghost-chip"
+                    onClick={() => void embedCanvas()}
+                  >
+                    <span>◇</span> Canvas
+                  </button>
+                </Show>
+              </div>
+            </div>
+          </Show>
         </div>
       </div>
     );
@@ -1632,7 +1714,7 @@ export function createPageBody(props: PageBodyProps) {
               </Show>
               <Show when={props.onAddDocCollection && (props.availableModels?.length ?? 0) > 0}>
                 <div class="popover-divider" />
-                <div class="popover-label">Linked Model Base</div>
+                <div class="popover-label">Linked Model Collection</div>
                 <div class="popover-list">
                   <For each={props.availableModels ?? []}>
                     {(m) => (
@@ -1757,10 +1839,12 @@ export function createPageBody(props: PageBodyProps) {
     renderExpandedBlock: (id: Accessor<number>) => surface?.renderExpandedBlock(id),
     noteMode,
     setNoteMode,
-    menusOpen: () => embedMenuOpen() || noteModeMenuOpen(),
+    menusOpen: () => embedMenuOpen() || noteModeMenuOpen() || textMenu() !== null || Boolean(surface?.blockMenu()),
     closeMenus: () => {
       setEmbedMenuOpen(false);
       setNoteModeMenuOpen(false);
+      setTextMenu(null);
+      surface?.setBlockMenu(null);
     },
     openHistory: () => setHistoryOpen(true),
     canAttach: () => Boolean(props.onUploadFile) && !isTemplate(),

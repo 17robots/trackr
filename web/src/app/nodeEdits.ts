@@ -9,10 +9,13 @@ import {
   getWikilinkBacklinkIndex,
   isTrashedNode,
   parseCollectionFields,
+  parseCsvStrings,
   parseFlatDcf,
   parseMultiValue,
   quoteDcfString,
+  resolveCollectionNodes,
   resolveDefaultProps,
+  type FormField,
   type PageBlock,
   type Model,
   type ModelForm,
@@ -28,6 +31,7 @@ import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
 import type { HistoryEntry } from "./modalState";
 import { computeRecurringCompletionPatch } from "../calendarRecurrence";
+import { buildModelSchemaFromFields, buildPresetModelSchema } from "./modelGraduation";
 import { isNetworkLikeError, queueOfflinePropEdit, queueOfflineTitleEdit } from "./offlineEdits";
 import type { NodesUpdate } from "./workspaceHelpers";
 
@@ -84,80 +88,100 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     return client().updateNode(wsId, nodeId, patch);
   }
 
-  async function handlePromoteCollectionToModel(block: PageBlock) {
+  async function handlePromoteCollectionToModel(
+    block: PageBlock,
+    customName?: string,
+    extraFieldsOverride?: { fields?: FormField[]; extraCols?: string[] },
+  ) {
     const ws = workspace();
     if (!ws) return;
     const cfg = parseFlatDcf(block.config_dcf);
     const localFields = parseCollectionFields(cfg);
-    if (localFields.length === 0) return;
-    const baseSlug = (cfg.title || "collection")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "collection";
-    let modelName = baseSlug;
+    const extraCsv = parseCsvStrings(cfg.extra_fields);
+    const extraCols = extraFieldsOverride?.extraCols ?? extraCsv;
+    if (localFields.length === 0 && (extraFieldsOverride?.fields?.length ?? 0) === 0 && extraCols.length === 0) {
+      return;
+    }
+    const rawName = (customName ?? "").trim();
+    const baseName = rawName
+      ? rawName.replace(/[^A-Za-z0-9 _-]+/g, "").trim() || "Item"
+      : (cfg.title || "collection")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "collection";
+    let modelName = baseName;
     let suffix = 2;
-    while (models().some((m) => m.name === modelName)) {
-      modelName = `${baseSlug}_${suffix}`;
+    while (models().some((m) => m.name.toLowerCase() === modelName.toLowerCase())) {
+      modelName = `${baseName}_${suffix}`;
       suffix += 1;
     }
-    const lines: string[] = [];
-    for (const f of localFields) {
-      const cleanName = f.name.trim().replace(/[^A-Za-z0-9_]/g, "_").toLowerCase();
-      if (!cleanName) continue;
-      const ann: string[] = [];
-      const choices = (f.choices ?? []).map((c) => c.trim()).filter(Boolean);
-      if (f.type === "relation") ann.push(`@relation(${f.relationTarget || "any"})`);
-      if (f.type === "multiselect") ann.push(`@multiselect(${choices.join(",")})`);
-      if ((f.type === "select" || f.type === "multiselect") && f.choiceColors) {
-        const cp = choices.filter((c) => f.choiceColors?.[c]).map((c) => `${c}:${f.choiceColors![c]}`);
-        if (cp.length > 0) ann.push(`@colors(${cp.join(",")})`);
-      }
-      const defRaw = (f.defaultValue ?? "").trim();
-      if (f.type === "date" && defRaw.toLowerCase() === "today") ann.push("@default(today)");
-      if (ann.length > 0) lines.push(`/// ${ann.join(" ")}`);
-      let baseType = "string";
-      let formatSuffix = "";
-      let defExpr = "";
-      if (f.type === "select") {
-        baseType =
-          choices.length > 0
-            ? choices.map((c) => (/^[A-Za-z0-9_.-]+$/.test(c) ? c : quoteDcfString(c))).join(" | ")
-            : "string";
-        if (defRaw && (choices.length === 0 || choices.includes(defRaw))) {
+
+    let schemaDcf = "";
+    if (extraFieldsOverride?.fields && extraFieldsOverride.fields.length > 0) {
+      schemaDcf = buildModelSchemaFromFields(extraFieldsOverride.fields, extraCols);
+    } else if (localFields.length > 0) {
+      const lines: string[] = [];
+      for (const f of localFields) {
+        const cleanName = f.name.trim().replace(/[^A-Za-z0-9_]/g, "_").toLowerCase();
+        if (!cleanName) continue;
+        const ann: string[] = [];
+        const choices = (f.choices ?? []).map((c) => c.trim()).filter(Boolean);
+        if (f.type === "relation") ann.push(`@relation(${f.relationTarget || "any"})`);
+        if (f.type === "multiselect") ann.push(`@multiselect(${choices.join(",")})`);
+        if ((f.type === "select" || f.type === "multiselect") && f.choiceColors) {
+          const cp = choices.filter((c) => f.choiceColors?.[c]).map((c) => `${c}:${f.choiceColors![c]}`);
+          if (cp.length > 0) ann.push(`@colors(${cp.join(",")})`);
+        }
+        const defRaw = (f.defaultValue ?? "").trim();
+        if (f.type === "date" && defRaw.toLowerCase() === "today") ann.push("@default(today)");
+        if (ann.length > 0) lines.push(`/// ${ann.join(" ")}`);
+        let baseType = "string";
+        let formatSuffix = "";
+        let defExpr = "";
+        if (f.type === "select") {
+          baseType =
+            choices.length > 0
+              ? choices.map((c) => (/^[A-Za-z0-9_.-]+$/.test(c) ? c : quoteDcfString(c))).join(" | ")
+              : "string";
+          if (defRaw && (choices.length === 0 || choices.includes(defRaw))) {
+            defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : quoteDcfString(defRaw);
+          }
+        } else if (f.type === "multiselect") {
+          baseType = "[string]";
+          const items = parseMultiValue(defRaw);
+          if (items.length > 0) defExpr = `[${items.map(quoteDcfString).join(", ")}]`;
+        } else if (f.type === "number" || f.type === "currency") {
+          baseType = "f64";
+          if (/^-?\d+(\.\d+)?$/.test(defRaw)) defExpr = defRaw;
+        } else if (f.type === "checkbox") {
+          baseType = "bool";
+          if (defRaw === "true") defExpr = "true";
+        } else if (f.type === "date") {
+          formatSuffix = " format date";
+          if (/^\d{4}-\d{2}-\d{2}$/.test(defRaw)) defExpr = quoteDcfString(defRaw);
+        } else if (f.type === "url") {
+          formatSuffix = " format url";
+          if (defRaw) defExpr = quoteDcfString(defRaw);
+        } else if (f.type === "email") {
+          formatSuffix = " format email";
+          if (defRaw) defExpr = quoteDcfString(defRaw);
+        } else if (f.type === "relation") {
+          baseType = "i64";
+          if (/^\d+$/.test(defRaw)) defExpr = defRaw;
+        } else if (defRaw) {
           defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : quoteDcfString(defRaw);
         }
-      } else if (f.type === "multiselect") {
-        baseType = "[string]";
-        const items = parseMultiValue(defRaw);
-        if (items.length > 0) defExpr = `[${items.map(quoteDcfString).join(", ")}]`;
-      } else if (f.type === "number") {
-        baseType = "f64";
-        if (/^-?\d+(\.\d+)?$/.test(defRaw)) defExpr = defRaw;
-      } else if (f.type === "checkbox") {
-        baseType = "bool";
-        if (defRaw === "true") defExpr = "true";
-      } else if (f.type === "date") {
-        formatSuffix = " format date";
-        if (/^\d{4}-\d{2}-\d{2}$/.test(defRaw)) defExpr = quoteDcfString(defRaw);
-      } else if (f.type === "url") {
-        formatSuffix = " format url";
-        if (defRaw) defExpr = quoteDcfString(defRaw);
-      } else if (f.type === "email") {
-        formatSuffix = " format email";
-        if (defRaw) defExpr = quoteDcfString(defRaw);
-      } else if (f.type === "relation") {
-        baseType = "i64";
-        if (/^\d+$/.test(defRaw)) defExpr = defRaw;
-      } else if (defRaw) {
-        defExpr = /^[A-Za-z0-9_.-]+$/.test(defRaw) ? defRaw : quoteDcfString(defRaw);
+        const optMark = defExpr ? "" : "?";
+        lines.push(`${cleanName}${optMark}: ${baseType}${defExpr ? ` = ${defExpr}` : ""}${formatSuffix}`);
       }
-      const optMark = defExpr ? "" : "?";
-      lines.push(`${cleanName}${optMark}: ${baseType}${defExpr ? ` = ${defExpr}` : ""}${formatSuffix}`);
+      schemaDcf = lines.join("\n") || "notes?: string";
+    } else {
+      schemaDcf = buildModelSchemaFromFields([], extraCols);
     }
-    const schemaDcf = lines.join("\n") || "notes?: string";
+
     try {
-      const scopeId = block.container_id || null;
-      const saved = await client().upsertModel(ws.id, modelName, schemaDcf, scopeId);
+      // Save globally so the graduated Model can immediately be reused across collections & pages.
+      const saved = await client().upsertModel(ws.id, modelName, schemaDcf, null);
       setModels((prev) =>
         [...prev.filter((m) => m.id !== saved.id), saved].sort((a, b) =>
           a.name.localeCompare(b.name),
@@ -165,10 +189,62 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       );
       const form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
       setFormsByModelId((prev) => ({ ...prev, [saved.id]: form }));
-      const nextCfg: Record<string, string> = { ...cfg, model: saved.name };
+
+      // Attach the newly created Model to all existing rows in this collection so none disappear.
+      const localNodes = deps.nodes ? deps.nodes() : Array.from(nodesById().values());
+      const existingRows = resolveCollectionNodes(block, localNodes, allBlocks());
+      const updatedIds = new Set<number>();
+      for (const row of existingRows) {
+        if (!row.models.includes(saved.name)) {
+          const nextModels = [...row.models, saved.name];
+          await client().updateNode(ws.id, row.id, { models: nextModels });
+          updatedIds.add(row.id);
+        }
+      }
+      if (updatedIds.size > 0) {
+        setNodes((prev) =>
+          prev.map((n) =>
+            updatedIds.has(n.id) && !n.models.includes(saved.name)
+              ? { ...n, models: [...n.models, saved.name] }
+              : n,
+          ),
+        );
+      }
+
+      const nextCfg: Record<string, string> = { ...cfg, model: saved.name, models: saved.name };
       delete nextCfg.fields_json;
+      delete nextCfg.extra_fields;
       await commitBlock({ ...block, config_dcf: encodeFlatDcf(nextCfg) });
-      showToast(`Promoted to model "${saved.name}"`);
+      showToast(
+        updatedIds.size > 0
+          ? `Saved "${saved.name}" Model and attached it to ${updatedIds.size} ${updatedIds.size === 1 ? "page" : "pages"}`
+          : `Saved "${saved.name}" Model`,
+      );
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleCreatePresetModel(presetId: string, node: TrackrNode) {
+    const ws = workspace();
+    if (!ws) return;
+    const built = buildPresetModelSchema(presetId);
+    if (!built) return;
+    try {
+      const saved = await client().upsertModel(ws.id, built.name, built.schemaDcf, null);
+      setModels((prev) =>
+        [...prev.filter((m) => m.id !== saved.id), saved].sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
+      );
+      const form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
+      setFormsByModelId((prev) => ({ ...prev, [saved.id]: form }));
+      if (!node.models.includes(saved.name)) {
+        const nextModels = [...node.models, saved.name];
+        const updated = await client().updateNode(ws.id, node.id, { models: nextModels });
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      }
+      showToast(`Created & attached "${saved.name}" Model`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -568,7 +644,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
   }
 
   return {
-    updateNodeClearProps, handlePromoteCollectionToModel, handlePromoteChecklistLine,
+    updateNodeClearProps, handlePromoteCollectionToModel, handleCreatePresetModel, handlePromoteChecklistLine,
     handleSwitchView, handleQuickPropChange, handleQuickRename,
   };
 }

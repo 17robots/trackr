@@ -23,6 +23,7 @@ import {
   type CollectionPermMode,
 } from "../app/access";
 import { focusInput } from "./dcfFields";
+import { backdropCloser } from "./backdropCloser";
 import { IconLock, IconZap } from "../Icons";
 
 export function BlockSettingsModal(props: {
@@ -240,7 +241,7 @@ export function BlockSettingsModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form
         class="modal"
         onClick={(e) => e.stopPropagation()}

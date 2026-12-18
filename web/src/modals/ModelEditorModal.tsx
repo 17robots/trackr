@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { backdropCloser } from "./backdropCloser";
 import {
   parseCsvStrings,
   parseMultiValue,
@@ -236,7 +237,7 @@ export function ModelEditorModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form
         class="modal model-editor-modal streamlined"
         onClick={(e) => e.stopPropagation()}

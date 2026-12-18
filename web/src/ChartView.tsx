@@ -83,6 +83,21 @@ export function ChartView(props: ChartViewProps) {
   const maxSegmentVal = () => chartData().maxSegmentVal;
   const totalVal = () => chartData().totalVal;
 
+  // Clear stale selections when chart data/grouping changes so the chart never gets stuck.
+  createEffect(
+    () => [buckets(), seriesList()] as const,
+    ([curBuckets, curSeries]) => {
+      const lbl = selectedLabel();
+      if (lbl !== null && !curBuckets.some((b) => b.label === lbl)) {
+        setSelectedLabel(null);
+      }
+      const ser = selectedSeries();
+      if (ser !== null && !curSeries.some((s) => s.key === ser)) {
+        setSelectedSeries(null);
+      }
+    },
+  );
+
   const selectedBucket = () => {
     const lbl = selectedLabel();
     return lbl ? (buckets().find((b) => b.label === lbl) ?? null) : null;
@@ -147,17 +162,12 @@ export function ChartView(props: ChartViewProps) {
     const curIdx = selectedLabel()
       ? list.findIndex((b) => b.label === selectedLabel())
       : -1;
-    const isVerticalList = props.chartKind === "hbar";
 
     if (e.key === "ArrowRight" || e.key === "ArrowDown" || low === "l" || low === "j") {
       e.preventDefault();
       e.stopPropagation();
       const isDown = e.key === "ArrowDown" || low === "j";
-      if (
-        isDown &&
-        (list.length === 0 || !isVerticalList || curIdx >= list.length - 1) &&
-        leaveCollection(1)
-      ) {
+      if (isDown && (list.length === 0 || curIdx >= list.length - 1) && leaveCollection(1)) {
         return;
       }
       if (list.length === 0) return;
@@ -169,7 +179,7 @@ export function ChartView(props: ChartViewProps) {
       e.preventDefault();
       e.stopPropagation();
       const isUp = e.key === "ArrowUp" || low === "k";
-      if (isUp && (list.length === 0 || !isVerticalList || curIdx <= 0) && leaveCollection(-1)) {
+      if (isUp && (list.length === 0 || curIdx <= 0) && leaveCollection(-1)) {
         return;
       }
       if (list.length === 0) return;
@@ -179,6 +189,8 @@ export function ChartView(props: ChartViewProps) {
     }
     if (list.length === 0) return;
     if (e.key === "Escape" && (selectedLabel() !== null || selectedSeries() !== null)) {
+      e.preventDefault();
+      e.stopPropagation();
       setSelectedLabel(null);
       setSelectedSeries(null);
       return;

@@ -3,9 +3,6 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -13,7 +10,15 @@ import {
   View,
 } from "react-native";
 import { trackrApi } from "./api";
-import { IconChevronRight, IconDatabase, IconFileText, IconSearch, IconX } from "./Icons";
+import { BottomSheet } from "./BottomSheet";
+import {
+  IconChevronRight,
+  IconDatabase,
+  IconExternalLink,
+  IconFileText,
+  IconSearch,
+  IconX,
+} from "./Icons";
 import { useTheme } from "./theme";
 import {
   formatRelativeDate,
@@ -25,13 +30,14 @@ import {
   type TrackrNode,
 } from "./types";
 
-interface SearchModalProps {
+export interface SearchModalProps {
   visible: boolean;
   server: SavedServer | null;
   workspaceId: number;
   nodes: TrackrNode[];
   onClose: () => void;
   onSelectNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
 }
 
 type FilterTab = "all" | "pages" | "collections";
@@ -57,6 +63,7 @@ export function SearchModal({
   nodes,
   onClose,
   onSelectNode,
+  onOpenNodeNewTab,
 }: SearchModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
@@ -93,7 +100,7 @@ export function SearchModal({
         .finally(() => {
           if (!cancelled) setSearching(false);
         });
-    }, 240);
+    }, 220);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -122,7 +129,6 @@ export function SearchModal({
     const seen = new Set<number>();
     const out: TrackrNode[] = [];
 
-    // 1. Instant local title / property matches first
     for (const n of active) {
       if (!matchTab(n)) continue;
       const inTitle = (n.title || "").toLowerCase().includes(q);
@@ -143,7 +149,6 @@ export function SearchModal({
       }
     }
 
-    // 2. Append server FTS5 hits not already matched locally
     for (const r of remoteResults) {
       if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r)) continue;
       if (!matchTab(r)) continue;
@@ -155,16 +160,9 @@ export function SearchModal({
   }, [nodes, remoteResults, query, tab]);
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        style={[styles.wrap, { backgroundColor: theme.bg }]}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
+    <BottomSheet visible={visible} onClose={onClose} heightFraction={0.84}>
+      <View style={styles.wrap}>
+        {/* Quick Open Input Header */}
         <View style={[styles.searchHead, { borderBottomColor: theme.border }]}>
           <View
             style={[
@@ -172,11 +170,11 @@ export function SearchModal({
               { backgroundColor: theme.bgInput, borderColor: theme.border },
             ]}
           >
-            <IconSearch size={16} color={theme.textMuted} />
+            <IconSearch size={15} color={theme.textMuted} />
             <TextInput
               style={[styles.input, { color: theme.text }]}
-              placeholder="Search titles, properties, and notes..."
-              placeholderTextColor={theme.textDim}
+              placeholder="Jump to page, property, or text..."
+              placeholderTextColor={theme.textMuted}
               value={query}
               onChangeText={setQuery}
               autoFocus
@@ -191,11 +189,11 @@ export function SearchModal({
             ) : null}
           </View>
           <Pressable onPress={onClose} hitSlop={10}>
-            <Text style={[styles.cancelTxt, { color: theme.accent }]}>Cancel</Text>
+            <Text style={[styles.cancelTxt, { color: theme.textSoft }]}>Done</Text>
           </Pressable>
         </View>
 
-        {/* Filter chips */}
+        {/* Filter Chips */}
         <View style={[styles.tabsRow, { borderBottomColor: theme.border }]}>
           {(
             [
@@ -211,8 +209,8 @@ export function SearchModal({
                 style={[
                   styles.tabChip,
                   {
-                    borderColor: active ? theme.accent : theme.border,
-                    backgroundColor: active ? theme.accentBg : theme.bgCard,
+                    borderColor: active ? theme.accentBorder : theme.border,
+                    backgroundColor: active ? theme.accentBg : theme.bg,
                   },
                 ]}
                 onPress={() => {
@@ -249,45 +247,61 @@ export function SearchModal({
             const parent = item.parent_id ? nodesById.get(item.parent_id) : null;
             const snippet = query.trim() ? extractSnippet(item.body_md, query.trim()) : "";
             return (
-              <Pressable
-                style={[styles.resultRow, { borderBottomColor: theme.border }]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  onSelectNode(item);
-                  onClose();
-                }}
-              >
-                <View style={styles.resultIcon}>
-                  {isCollectionPage(item) ? (
-                    <IconDatabase size={16} color={theme.accent} />
-                  ) : (
-                    <IconFileText size={16} color={theme.textMuted} />
-                  )}
-                </View>
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text style={[styles.resultTitle, { color: theme.text }]} numberOfLines={1}>
-                    {item.title || "Untitled"}
-                  </Text>
-                  {snippet ? (
-                    <Text
-                      style={[styles.resultSnippet, { color: theme.textSoft }]}
-                      numberOfLines={2}
-                    >
-                      {snippet}
+              <View style={[styles.resultRow, { borderBottomColor: theme.rowSep }]}>
+                <Pressable
+                  style={styles.resultMain}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onSelectNode(item);
+                    onClose();
+                  }}
+                >
+                  <View style={styles.resultIcon}>
+                    {isCollectionPage(item) ? (
+                      <IconDatabase size={15} color={theme.accent} />
+                    ) : (
+                      <IconFileText size={15} color={theme.textMuted} />
+                    )}
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text style={[styles.resultTitle, { color: theme.text }]} numberOfLines={1}>
+                      {item.title || "Untitled"}
                     </Text>
-                  ) : null}
-                  <Text style={[styles.resultMeta, { color: theme.textDim }]} numberOfLines={1}>
-                    {parent ? `${parent.title} · ` : ""}
-                    {formatRelativeDate(item.updated_at)}
-                  </Text>
-                </View>
-                <IconChevronRight size={15} color={theme.textDim} />
-              </Pressable>
+                    {snippet ? (
+                      <Text
+                        style={[styles.resultSnippet, { color: theme.textSoft }]}
+                        numberOfLines={2}
+                      >
+                        {snippet}
+                      </Text>
+                    ) : null}
+                    <Text style={[styles.resultMeta, { color: theme.textMuted }]} numberOfLines={1}>
+                      {parent ? `${parent.title} · ` : ""}
+                      {formatRelativeDate(item.updated_at)}
+                    </Text>
+                  </View>
+                </Pressable>
+                {onOpenNodeNewTab ? (
+                  <Pressable
+                    hitSlop={8}
+                    style={styles.newTabIcon}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onOpenNodeNewTab(item);
+                      onClose();
+                    }}
+                  >
+                    <IconExternalLink size={15} color={theme.textMuted} />
+                  </Pressable>
+                ) : (
+                  <IconChevronRight size={15} color={theme.textDim} />
+                )}
+              </View>
             );
           }}
         />
-      </KeyboardAvoidingView>
-    </Modal>
+      </View>
+    </BottomSheet>
   );
 }
 
@@ -298,7 +312,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingTop: 4,
+    paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   inputWrap: {
@@ -306,40 +321,53 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    height: 40,
-    paddingHorizontal: 11,
-    borderRadius: 10,
+    height: 38,
+    paddingHorizontal: 10,
+    borderRadius: 8,
     borderWidth: 1,
   },
-  input: { flex: 1, fontSize: 14.5, paddingVertical: 0 },
-  cancelTxt: { fontSize: 14.5, fontWeight: "600" },
+  input: { flex: 1, fontSize: 15, paddingVertical: 0 },
+  cancelTxt: { fontSize: 14, fontWeight: "600" },
   tabsRow: {
     flexDirection: "row",
-    gap: 8,
+    gap: 6,
     paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tabChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
   },
-  tabChipTxt: { fontSize: 12.5, fontWeight: "600" },
-  listContent: { paddingBottom: 32 },
+  tabChipTxt: { fontSize: 12, fontWeight: "600" },
+  listContent: { paddingBottom: 20 },
   resultRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  resultIcon: { width: 22, alignItems: "center" },
-  resultTitle: { fontSize: 15, fontWeight: "600" },
+  resultMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 11,
+    minWidth: 0,
+  },
+  resultIcon: { width: 20, alignItems: "center" },
+  resultTitle: { fontSize: 14.5, fontWeight: "500" },
   resultSnippet: { fontSize: 12.5, lineHeight: 17 },
   resultMeta: { fontSize: 11.5 },
+  newTabIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 7,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   emptyWrap: { padding: 36, alignItems: "center" },
   emptyTxt: { fontSize: 13.5 },
 });

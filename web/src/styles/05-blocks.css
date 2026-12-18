@@ -74,12 +74,14 @@
   opacity: 0.32;
 }
 
-/* Classic Notion Left-Gutter ⋮⋮ Drag Handle */
+/* Classic Notion Left-Gutter ⋮⋮ Drag Handle (flush with .notion-block: no hover gap) */
 .notion-gutter-grip {
   position: absolute;
   left: -24px;
   top: 7px;
-  width: 20px;
+  width: 24px;
+  padding-right: 4px;
+  box-sizing: border-box;
   height: 24px;
   display: inline-flex;
   align-items: center;
@@ -99,6 +101,11 @@
   opacity: 0.65;
 }
 
+.notion-block:focus-within > .notion-gutter-grip,
+.notion-block.kbd-focused > .notion-gutter-grip {
+  opacity: 0.45;
+}
+
 .notion-gutter-grip:hover {
   opacity: 1 !important;
   background: var(--subtle-hover);
@@ -106,6 +113,42 @@
 }
 
 .notion-gutter-grip:active {
+  cursor: grabbing;
+}
+
+/* Inline drag grip inside collection headers and text cells */
+.block-inline-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: -1px;
+  cursor: grab;
+  opacity: 0.35;
+  user-select: none;
+  flex-shrink: 0;
+  transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
+}
+
+.notion-db-block:hover .block-inline-grip,
+.notion-db-block:focus-within .block-inline-grip,
+.row-text-cell:hover .block-inline-grip,
+.row-text-cell:focus-within .block-inline-grip,
+.row-text-cell.kbd-focused .block-inline-grip {
+  opacity: 0.72;
+}
+
+.block-inline-grip:hover {
+  opacity: 1 !important;
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.block-inline-grip:active {
   cursor: grabbing;
 }
 
@@ -641,11 +684,17 @@
   border-color: var(--border-strong);
 }
 
-.row-text-dots {
+.row-text-controls {
   position: absolute;
   top: 2px;
   right: 2px;
   z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.row-text-dots {
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -659,6 +708,7 @@
 }
 
 .row-text-cell:hover .row-text-dots,
+.row-text-cell:focus-within .row-text-dots,
 .row-text-cell.kbd-focused .row-text-dots,
 .row-text-dots:focus-visible {
   opacity: 0.75;

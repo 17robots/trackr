@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { backdropCloser } from "./backdropCloser";
 import {
   cleanFieldDoc,
   collectionFieldToFormField,
@@ -294,7 +295,7 @@ export function CreateNodeModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form
         class="modal"
         onClick={(e) => e.stopPropagation()}

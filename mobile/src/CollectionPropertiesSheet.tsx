@@ -1,0 +1,1821 @@
+import * as Haptics from "expo-haptics";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { BottomSheet } from "./BottomSheet";
+import {
+  IconArrowLeft,
+  IconCheck,
+  IconCheckSquare,
+  IconChevronDown,
+  IconEdit,
+  IconEye,
+  IconPlus,
+  IconSquare,
+  IconTag,
+  IconTrash,
+  IconX,
+} from "./Icons";
+import { useTheme } from "./theme";
+import {
+  pillColorsForValue,
+  todayIso,
+  type CollectionFieldSpec,
+  type CollectionFieldType,
+  type Model,
+  type ModelForm,
+  type NotionColor,
+  type SavedBaseView,
+  type TrackrNode,
+} from "./types";
+
+/* ============================================================================
+   Shared Property Types, Colors & Schema Helpers
+   ============================================================================ */
+
+export interface PropertyTypeDef {
+  type: CollectionFieldType;
+  label: string;
+  glyph: string;
+}
+
+export const ALL_PROPERTY_TYPES: PropertyTypeDef[] = [
+  { type: "text", label: "Text", glyph: "Aa" },
+  { type: "number", label: "Number", glyph: "#" },
+  { type: "select", label: "Select", glyph: "v" },
+  { type: "multiselect", label: "Multi", glyph: "[]" },
+  { type: "date", label: "Date", glyph: "D" },
+  { type: "checkbox", label: "Check", glyph: "[x]" },
+  { type: "currency", label: "Money", glyph: "$" },
+  { type: "rating", label: "Rating", glyph: "5*" },
+  { type: "progress", label: "Progress", glyph: "%" },
+  { type: "url", label: "URL", glyph: "://" },
+  { type: "email", label: "Email", glyph: "@" },
+  { type: "relation", label: "Relation", glyph: "<>" },
+];
+
+export const ALL_NOTION_COLORS: NotionColor[] = [
+  "gray",
+  "brown",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+  "pink",
+  "red",
+];
+
+const NOTION_COLOR_HEX: Record<NotionColor, { dot: string; darkBg: string; darkFg: string; darkBorder: string; lightBg: string; lightFg: string; lightBorder: string }> = {
+  gray: {
+    dot: "#94a3b8",
+    darkBg: "rgba(148, 163, 184, 0.14)",
+    darkFg: "#cbd5e1",
+    darkBorder: "rgba(148, 163, 184, 0.28)",
+    lightBg: "rgba(100, 116, 139, 0.10)",
+    lightFg: "#334155",
+    lightBorder: "rgba(100, 116, 139, 0.24)",
+  },
+  brown: {
+    dot: "#b48a64",
+    darkBg: "rgba(180, 138, 100, 0.16)",
+    darkFg: "#deb892",
+    darkBorder: "rgba(180, 138, 100, 0.30)",
+    lightBg: "rgba(146, 102, 66, 0.12)",
+    lightFg: "#784924",
+    lightBorder: "rgba(146, 102, 66, 0.26)",
+  },
+  orange: {
+    dot: "#fb923c",
+    darkBg: "rgba(251, 146, 60, 0.15)",
+    darkFg: "#fdba74",
+    darkBorder: "rgba(251, 146, 60, 0.30)",
+    lightBg: "rgba(234, 88, 12, 0.11)",
+    lightFg: "#c2410c",
+    lightBorder: "rgba(234, 88, 12, 0.26)",
+  },
+  yellow: {
+    dot: "#fbbf24",
+    darkBg: "rgba(251, 191, 36, 0.15)",
+    darkFg: "#fde047",
+    darkBorder: "rgba(251, 191, 36, 0.30)",
+    lightBg: "rgba(202, 138, 4, 0.12)",
+    lightFg: "#a16207",
+    lightBorder: "rgba(202, 138, 4, 0.28)",
+  },
+  green: {
+    dot: "#34d399",
+    darkBg: "rgba(52, 211, 153, 0.15)",
+    darkFg: "#6ee7b7",
+    darkBorder: "rgba(52, 211, 153, 0.30)",
+    lightBg: "rgba(5, 150, 105, 0.11)",
+    lightFg: "#047857",
+    lightBorder: "rgba(5, 150, 105, 0.26)",
+  },
+  blue: {
+    dot: "#60a5fa",
+    darkBg: "rgba(96, 165, 250, 0.16)",
+    darkFg: "#93c5fd",
+    darkBorder: "rgba(96, 165, 250, 0.32)",
+    lightBg: "rgba(37, 99, 235, 0.10)",
+    lightFg: "#1d4ed8",
+    lightBorder: "rgba(37, 99, 235, 0.26)",
+  },
+  purple: {
+    dot: "#c084fc",
+    darkBg: "rgba(192, 132, 252, 0.16)",
+    darkFg: "#d8b4fe",
+    darkBorder: "rgba(192, 132, 252, 0.32)",
+    lightBg: "rgba(124, 58, 237, 0.10)",
+    lightFg: "#6d28d9",
+    lightBorder: "rgba(124, 58, 237, 0.26)",
+  },
+  pink: {
+    dot: "#f472b6",
+    darkBg: "rgba(244, 114, 182, 0.16)",
+    darkFg: "#f9a8d4",
+    darkBorder: "rgba(244, 114, 182, 0.32)",
+    lightBg: "rgba(219, 39, 119, 0.10)",
+    lightFg: "#be185d",
+    lightBorder: "rgba(219, 39, 119, 0.26)",
+  },
+  red: {
+    dot: "#f87171",
+    darkBg: "rgba(248, 113, 113, 0.16)",
+    darkFg: "#fca5a5",
+    darkBorder: "rgba(248, 113, 113, 0.32)",
+    lightBg: "rgba(220, 38, 38, 0.10)",
+    lightFg: "#b91c1c",
+    lightBorder: "rgba(220, 38, 38, 0.26)",
+  },
+};
+
+export function notionDotHex(color: NotionColor): string {
+  return NOTION_COLOR_HEX[color]?.dot ?? "#94a3b8";
+}
+
+export function pillColorsForOption(
+  val: string,
+  mode: "dark" | "light",
+  choiceColors?: Record<string, NotionColor>,
+): { bg: string; fg: string; border: string } {
+  const custom = choiceColors?.[val];
+  if (custom && NOTION_COLOR_HEX[custom]) {
+    const p = NOTION_COLOR_HEX[custom];
+    return mode === "light"
+      ? { bg: p.lightBg, fg: p.lightFg, border: p.lightBorder }
+      : { bg: p.darkBg, fg: p.darkFg, border: p.darkBorder };
+  }
+  return pillColorsForValue(val, mode);
+}
+
+export function defaultNotionColorForValue(val: string): NotionColor {
+  const s = (val || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (["done", "complete", "completed", "shipped", "approved", "active", "success", "published", "low", "resolved"].includes(s)) {
+    return "green";
+  }
+  if (["in_progress", "doing", "working", "review", "in_review", "testing", "open", "next"].includes(s)) {
+    return "blue";
+  }
+  if (["medium", "waiting", "paused", "on_hold", "hold", "warning", "soon"].includes(s)) {
+    return "yellow";
+  }
+  if (["high", "urgent", "critical", "blocked", "bug", "error", "failed", "cancelled", "canceled", "overdue"].includes(s)) {
+    return "red";
+  }
+  if (["idea", "design", "research", "epic", "feature"].includes(s)) {
+    return "purple";
+  }
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return ALL_NOTION_COLORS[h % ALL_NOTION_COLORS.length] ?? "gray";
+}
+
+export function propertyTypeMeta(type: CollectionFieldType | string | undefined): PropertyTypeDef {
+  return ALL_PROPERTY_TYPES.find((p) => p.type === type) ?? ALL_PROPERTY_TYPES[0];
+}
+
+export function inferCollectionFieldType(
+  colName: string,
+  spec: CollectionFieldSpec | undefined,
+  modelForm: ModelForm | null | undefined,
+  rows: TrackrNode[],
+): CollectionFieldType {
+  if (spec?.type) return spec.type;
+  const mf = modelForm?.fields.find((f) => f.name === colName);
+  if (mf) {
+    if (mf.widget === "checkbox") return "checkbox";
+    if (mf.widget === "select") return "select";
+    if (mf.widget === "tags") return "multiselect";
+    if (mf.widget === "relation") return "relation";
+    if (mf.widget === "url") return "url";
+    if (mf.widget === "email") return "email";
+    if (mf.widget === "date" || mf.widget === "datetime") return "date";
+    if (mf.widget === "number") {
+      if (mf.format === "currency") return "currency";
+      if (mf.format === "rating") return "rating";
+      if (mf.format === "progress") return "progress";
+      return "number";
+    }
+    return "text";
+  }
+  for (const r of rows) {
+    const v = r.props?.[colName];
+    if (v === undefined || v === null || v === "") continue;
+    if (typeof v === "boolean") return "checkbox";
+    if (typeof v === "number") return "number";
+    if (typeof v === "string") {
+      if (/^\d{4}-\d{2}-\d{2}/.test(v)) return "date";
+      if (/^https?:\/\//i.test(v)) return "url";
+    }
+  }
+  if (/date|due|sched|deadline/i.test(colName)) return "date";
+  if (/status|state|stage|priority|category|type/i.test(colName)) return "select";
+  if (/done|completed/i.test(colName)) return "checkbox";
+  return "text";
+}
+
+export function renameFieldInSavedViews(
+  views: SavedBaseView[],
+  oldName: string,
+  newName: string,
+): SavedBaseView[] {
+  if (!oldName || !newName || oldName === newName) return views;
+  const swap = (val: string | undefined): string | undefined =>
+    val === oldName ? newName : val;
+  return views.map((v) => {
+    const next: SavedBaseView = {
+      ...v,
+      sortField: swap(v.sortField),
+      groupBy: swap(v.groupBy),
+      dateField: swap(v.dateField),
+      startDateField: swap(v.startDateField),
+      endDateField: swap(v.endDateField),
+      chronicleDateField: swap(v.chronicleDateField),
+      chronicleLabelField: swap(v.chronicleLabelField),
+      chronicleEraField: swap(v.chronicleEraField),
+      chronicleSummaryField: swap(v.chronicleSummaryField),
+      chartGroupBy: swap(v.chartGroupBy),
+      chartSplitBy: swap(v.chartSplitBy),
+      chartValueField: swap(v.chartValueField),
+      atlasXField: swap(v.atlasXField),
+      atlasYField: swap(v.atlasYField),
+      atlasColorField: swap(v.atlasColorField),
+      matrixRowField: swap(v.matrixRowField),
+      matrixColField: swap(v.matrixColField),
+      matrixValueField: swap(v.matrixValueField),
+      treeParentField: swap(v.treeParentField),
+      graphEdgeField: swap(v.graphEdgeField),
+      graphColorField: swap(v.graphColorField),
+      heatmapDateField: swap(v.heatmapDateField),
+      heatmapValueField: swap(v.heatmapValueField),
+      lightboxImageField: swap(v.lightboxImageField),
+      filters: v.filters?.map((f) => (f.field === oldName ? { ...f, field: newName } : f)),
+      sorts: v.sorts?.map((s) => (s.field === oldName ? { ...s, field: newName } : s)),
+      hiddenCols: v.hiddenCols?.map((c) => (c === oldName ? newName : c)),
+      colOrder: v.colOrder?.map((c) => (c === oldName ? newName : c)),
+    };
+    const ext = next as SavedBaseView & {
+      colSummaries?: Record<string, string>;
+      highlightRules?: Array<{ id: string; field: string; op: string; value: string; color: string }>;
+    };
+    if (ext.colSummaries && oldName in ext.colSummaries) {
+      const copy = { ...ext.colSummaries };
+      copy[newName] = copy[oldName];
+      delete copy[oldName];
+      ext.colSummaries = copy;
+    }
+    if (ext.highlightRules) {
+      ext.highlightRules = ext.highlightRules.map((r) =>
+        r.field === oldName ? { ...r, field: newName } : r,
+      );
+    }
+    return next;
+  });
+}
+
+export function removeFieldFromSavedViews(
+  views: SavedBaseView[],
+  fieldName: string,
+): SavedBaseView[] {
+  if (!fieldName) return views;
+  const clear = (val: string | undefined): string | undefined =>
+    val === fieldName ? undefined : val;
+  return views.map((v) => {
+    const next: SavedBaseView = {
+      ...v,
+      sortField: clear(v.sortField),
+      groupBy: clear(v.groupBy),
+      dateField: clear(v.dateField),
+      startDateField: clear(v.startDateField),
+      endDateField: clear(v.endDateField),
+      chronicleDateField: clear(v.chronicleDateField),
+      chronicleLabelField: clear(v.chronicleLabelField),
+      chronicleEraField: clear(v.chronicleEraField),
+      chronicleSummaryField: clear(v.chronicleSummaryField),
+      chartGroupBy: clear(v.chartGroupBy),
+      chartSplitBy: clear(v.chartSplitBy),
+      chartValueField: clear(v.chartValueField),
+      atlasXField: clear(v.atlasXField),
+      atlasYField: clear(v.atlasYField),
+      atlasColorField: clear(v.atlasColorField),
+      matrixRowField: clear(v.matrixRowField),
+      matrixColField: clear(v.matrixColField),
+      matrixValueField: clear(v.matrixValueField),
+      treeParentField: clear(v.treeParentField),
+      graphEdgeField: clear(v.graphEdgeField),
+      graphColorField: clear(v.graphColorField),
+      heatmapDateField: clear(v.heatmapDateField),
+      heatmapValueField: clear(v.heatmapValueField),
+      lightboxImageField: clear(v.lightboxImageField),
+      filters: v.filters?.filter((f) => f.field !== fieldName),
+      sorts: v.sorts?.filter((s) => s.field !== fieldName),
+      hiddenCols: v.hiddenCols?.filter((c) => c !== fieldName),
+      colOrder: v.colOrder?.filter((c) => c !== fieldName),
+    };
+    const ext = next as SavedBaseView & {
+      colSummaries?: Record<string, string>;
+      highlightRules?: Array<{ id: string; field: string; op: string; value: string; color: string }>;
+    };
+    if (ext.colSummaries && fieldName in ext.colSummaries) {
+      const copy = { ...ext.colSummaries };
+      delete copy[fieldName];
+      ext.colSummaries = Object.keys(copy).length > 0 ? copy : undefined;
+    }
+    if (ext.highlightRules) {
+      const rem = ext.highlightRules.filter((r) => r.field !== fieldName);
+      ext.highlightRules = rem.length > 0 ? rem : undefined;
+    }
+    return next;
+  });
+}
+
+/* ============================================================================
+   Reusable Property Schema Editor Form (Add & Edit)
+   ============================================================================ */
+
+interface OptionDraft {
+  id: string;
+  origLabel?: string;
+  label: string;
+  color: NotionColor;
+}
+
+let optSeq = 0;
+function nextOptId(): string {
+  optSeq += 1;
+  return `opt_${Date.now().toString(36)}_${optSeq}`;
+}
+
+function makeOptionDrafts(
+  choices: string[],
+  customColors?: Record<string, NotionColor>,
+): OptionDraft[] {
+  const seen = new Set<string>();
+  const out: OptionDraft[] = [];
+  for (const raw of choices) {
+    const label = raw.trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    out.push({
+      id: nextOptId(),
+      origLabel: label,
+      label,
+      color: customColors?.[label] ?? defaultNotionColorForValue(label),
+    });
+  }
+  return out;
+}
+
+export interface CollectionPropertyEditorFormProps {
+  mode: "create" | "edit";
+  initialSpec?: CollectionFieldSpec;
+  existingChoices?: string[];
+  availableModels?: Model[];
+  submitLabel?: string;
+  onSubmit: (
+    spec: CollectionFieldSpec,
+    previousName?: string,
+    choiceRenames?: Record<string, string>,
+  ) => void;
+  onCancel?: () => void;
+  onDelete?: () => void;
+}
+
+export function CollectionPropertyEditorForm({
+  mode,
+  initialSpec,
+  existingChoices = [],
+  availableModels = [],
+  submitLabel,
+  onSubmit,
+  onCancel,
+  onDelete,
+}: CollectionPropertyEditorFormProps) {
+  const { theme } = useTheme();
+  const prevName = mode === "edit" ? initialSpec?.name : undefined;
+
+  const [name, setName] = useState(initialSpec?.name ?? "");
+  const [propType, setPropType] = useState<CollectionFieldType>(initialSpec?.type ?? "text");
+  const [options, setOptions] = useState<OptionDraft[]>(() => {
+    const seed =
+      initialSpec?.choices && initialSpec.choices.length > 0
+        ? initialSpec.choices
+        : existingChoices;
+    return makeOptionDrafts(seed, initialSpec?.choiceColors);
+  });
+  const [newOptionText, setNewOptionText] = useState("");
+  const [colorPickerOptId, setColorPickerOptId] = useState<string | null>(null);
+  const [currencySymbol, setCurrencySymbol] = useState(initialSpec?.currencySymbol || "$");
+  const [relationTarget, setRelationTarget] = useState(initialSpec?.relationTarget || "any");
+  const [defaultValue, setDefaultValue] = useState(initialSpec?.defaultValue ?? "");
+
+  useEffect(() => {
+    setName(initialSpec?.name ?? "");
+    setPropType(initialSpec?.type ?? "text");
+    const seed =
+      initialSpec?.choices && initialSpec.choices.length > 0
+        ? initialSpec.choices
+        : existingChoices;
+    setOptions(makeOptionDrafts(seed, initialSpec?.choiceColors));
+    setNewOptionText("");
+    setColorPickerOptId(null);
+    setCurrencySymbol(initialSpec?.currencySymbol || "$");
+    setRelationTarget(initialSpec?.relationTarget || "any");
+    setDefaultValue(initialSpec?.defaultValue ?? "");
+  }, [initialSpec?.name, mode]);
+
+  const addOptionDraft = () => {
+    const raw = newOptionText.trim();
+    if (!raw) return;
+    const parts = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) {
+      setNewOptionText("");
+      return;
+    }
+    const existing = new Set(options.map((x) => x.label.trim().toLowerCase()));
+    const additions: OptionDraft[] = [];
+    for (const part of parts) {
+      if (existing.has(part.toLowerCase())) continue;
+      existing.add(part.toLowerCase());
+      additions.push({
+        id: nextOptId(),
+        label: part,
+        color: defaultNotionColorForValue(part),
+      });
+    }
+    if (additions.length > 0) {
+      void Haptics.selectionAsync();
+      setOptions((prev) => [...prev, ...additions]);
+    }
+    setNewOptionText("");
+  };
+
+  const moveOption = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= options.length) return;
+    void Haptics.selectionAsync();
+    setOptions((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
+  const handleSubmit = () => {
+    const cleanName = name.trim().replace(/,/g, "");
+    if (!cleanName) {
+      Alert.alert("Property name required", "Enter a name for this property.");
+      return;
+    }
+    let choices: string[] | undefined;
+    let choiceColors: Record<string, NotionColor> | undefined;
+    let choiceRenames: Record<string, string> | undefined;
+
+    if (propType === "select" || propType === "multiselect") {
+      const seen = new Set<string>();
+      const outChoices: string[] = [];
+      const outColors: Record<string, NotionColor> = {};
+      const outRenames: Record<string, string> = {};
+      const keptOrig = new Set<string>();
+
+      for (const d of options) {
+        const clean = d.label.trim().replace(/,/g, "");
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        outChoices.push(clean);
+        outColors[clean] = d.color;
+        if (d.origLabel) {
+          keptOrig.add(d.origLabel);
+          if (d.origLabel !== clean) outRenames[d.origLabel] = clean;
+        }
+      }
+      // Track deleted original choices so existing row values get cleaned
+      const origChoices = initialSpec?.choices ?? [];
+      for (const orig of origChoices) {
+        if (orig && !keptOrig.has(orig) && !(orig in outRenames)) {
+          outRenames[orig] = "";
+        }
+      }
+      choices = outChoices;
+      choiceColors = outColors;
+      choiceRenames = Object.keys(outRenames).length > 0 ? outRenames : undefined;
+    }
+
+    const cleanDef = defaultValue.trim();
+    const spec: CollectionFieldSpec = {
+      name: cleanName,
+      type: propType,
+      ...(choices !== undefined ? { choices, choiceColors } : {}),
+      ...(propType === "currency" ? { currencySymbol: currencySymbol || "$" } : {}),
+      ...(propType === "relation" ? { relationTarget: relationTarget || "any" } : {}),
+      ...(cleanDef ? { defaultValue: cleanDef } : {}),
+    };
+
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    onSubmit(spec, prevName, choiceRenames);
+  };
+
+  const relOptions: Array<{ value: string; label: string }> = useMemo(() => {
+    const out = [{ value: "any", label: "Any page" }];
+    for (const m of availableModels) {
+      out.push({ value: m.name, label: `Model: ${m.name}` });
+    }
+    return out;
+  }, [availableModels]);
+
+  return (
+    <View style={styles.formStack}>
+      {/* Property Name */}
+      <View style={styles.fieldGroup}>
+        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Property Name</Text>
+        <TextInput
+          style={[
+            styles.textInput,
+            {
+              backgroundColor: theme.bgInput,
+              borderColor: theme.borderStrong,
+              color: theme.text,
+            },
+          ]}
+          value={name}
+          onChangeText={setName}
+          placeholder="e.g. Status, Era, Date, Priority..."
+          placeholderTextColor={theme.textDim}
+          autoFocus={mode === "create"}
+          returnKeyType="done"
+        />
+      </View>
+
+      {/* Type Grid (12 types) */}
+      <View style={styles.fieldGroup}>
+        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Property Type</Text>
+        <View style={styles.typeGrid}>
+          {ALL_PROPERTY_TYPES.map((pt) => {
+            const active = propType === pt.type;
+            return (
+              <Pressable
+                key={pt.type}
+                style={[
+                  styles.typeChip,
+                  {
+                    backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                    borderColor: active ? theme.accent : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setPropType(pt.type);
+                  if (
+                    (pt.type === "select" || pt.type === "multiselect") &&
+                    options.length === 0 &&
+                    existingChoices.length > 0
+                  ) {
+                    setOptions(makeOptionDrafts(existingChoices, initialSpec?.choiceColors));
+                  }
+                }}
+              >
+                <Text
+                  style={[
+                    styles.typeGlyph,
+                    { color: active ? theme.accent : theme.textMuted },
+                  ]}
+                >
+                  {pt.glyph}
+                </Text>
+                <Text
+                  style={[
+                    styles.typeLabel,
+                    { color: active ? theme.accent : theme.textSoft, fontWeight: active ? "600" : "500" },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {pt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Select / Multi-Select Options Editor */}
+      {(propType === "select" || propType === "multiselect") && (
+        <View
+          style={[
+            styles.subCard,
+            { backgroundColor: theme.bgElevated, borderColor: theme.border },
+          ]}
+        >
+          <View style={styles.subCardHead}>
+            <Text style={[styles.fieldLabel, { color: theme.textMuted, marginBottom: 0 }]}>
+              Options ({options.length})
+            </Text>
+            <Text style={[styles.subHint, { color: theme.textDim }]}>
+              Tap dot for color
+            </Text>
+          </View>
+
+          {options.length > 0 && (
+            <View style={{ gap: 6 }}>
+              {options.map((item, idx) => {
+                const pickerOpen = colorPickerOptId === item.id;
+                const c = pillColorsForOption(item.label || "Option", theme.mode, {
+                  [item.label || "Option"]: item.color,
+                });
+                return (
+                  <View key={item.id} style={{ gap: 6 }}>
+                    <View style={styles.optRow}>
+                      <Pressable
+                        hitSlop={6}
+                        style={[
+                          styles.colorTrigger,
+                          { backgroundColor: c.bg, borderColor: c.border },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setColorPickerOptId(pickerOpen ? null : item.id);
+                        }}
+                      >
+                        <View
+                          style={[
+                            styles.colorDot,
+                            { backgroundColor: notionDotHex(item.color) },
+                          ]}
+                        />
+                      </Pressable>
+                      <TextInput
+                        style={[
+                          styles.optInput,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        value={item.label}
+                        placeholder="Option label"
+                        placeholderTextColor={theme.textDim}
+                        onChangeText={(txt) =>
+                          setOptions((prev) =>
+                            prev.map((x) => (x.id === item.id ? { ...x, label: txt } : x)),
+                          )
+                        }
+                      />
+                      {options.length > 1 && (
+                        <>
+                          <Pressable
+                            disabled={idx === 0}
+                            style={[
+                              styles.miniBtn,
+                              { borderColor: theme.border, opacity: idx === 0 ? 0.3 : 1 },
+                            ]}
+                            onPress={() => moveOption(idx, -1)}
+                          >
+                            <View style={{ transform: [{ rotate: "180deg" }] }}>
+                              <IconChevronDown size={12} color={theme.textSoft} />
+                            </View>
+                          </Pressable>
+                          <Pressable
+                            disabled={idx === options.length - 1}
+                            style={[
+                              styles.miniBtn,
+                              {
+                                borderColor: theme.border,
+                                opacity: idx === options.length - 1 ? 0.3 : 1,
+                              },
+                            ]}
+                            onPress={() => moveOption(idx, 1)}
+                          >
+                            <IconChevronDown size={12} color={theme.textSoft} />
+                          </Pressable>
+                        </>
+                      )}
+                      <Pressable
+                        style={[styles.miniBtn, { borderColor: theme.border }]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          if (colorPickerOptId === item.id) setColorPickerOptId(null);
+                          setOptions((prev) => prev.filter((x) => x.id !== item.id));
+                        }}
+                      >
+                        <IconX size={12} color={theme.err} />
+                      </Pressable>
+                    </View>
+
+                    {pickerOpen && (
+                      <View
+                        style={[
+                          styles.swatchRow,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border },
+                        ]}
+                      >
+                        {ALL_NOTION_COLORS.map((nc) => {
+                          const active = item.color === nc;
+                          return (
+                            <Pressable
+                              key={nc}
+                              style={[
+                                styles.swatchBtn,
+                                {
+                                  backgroundColor: notionDotHex(nc),
+                                  borderColor: active ? theme.text : "transparent",
+                                  transform: [{ scale: active ? 1.15 : 1 }],
+                                },
+                              ]}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                setOptions((prev) =>
+                                  prev.map((x) => (x.id === item.id ? { ...x, color: nc } : x)),
+                                );
+                                setColorPickerOptId(null);
+                              }}
+                            />
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          )}
+
+          <View style={styles.optAddRow}>
+            <TextInput
+              style={[
+                styles.optInput,
+                {
+                  flex: 1,
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.borderStrong,
+                  color: theme.text,
+                },
+              ]}
+              value={newOptionText}
+              onChangeText={setNewOptionText}
+              placeholder="Add option (comma-separated)..."
+              placeholderTextColor={theme.textDim}
+              returnKeyType="done"
+              onSubmitEditing={addOptionDraft}
+            />
+            <Pressable
+              style={[
+                styles.addOptBtn,
+                {
+                  backgroundColor: newOptionText.trim() ? theme.accent : theme.bgInput,
+                  borderColor: newOptionText.trim() ? theme.accent : theme.border,
+                },
+              ]}
+              onPress={addOptionDraft}
+            >
+              <IconPlus
+                size={14}
+                color={newOptionText.trim() ? theme.accentText : theme.textMuted}
+                strokeWidth={2.4}
+              />
+            </Pressable>
+          </View>
+        </View>
+      )}
+
+      {/* Currency Symbol */}
+      {propType === "currency" && (
+        <View style={styles.fieldGroup}>
+          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Currency Symbol</Text>
+          <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+            {(["$", "€", "£", "¥"] as const).map((sym) => {
+              const active = currencySymbol === sym;
+              return (
+                <Pressable
+                  key={sym}
+                  style={[
+                    styles.segBtn,
+                    active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setCurrencySymbol(sym);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.segBtnTxt,
+                      { color: active ? theme.accent : theme.textSoft, fontWeight: active ? "700" : "500" },
+                    ]}
+                  >
+                    {sym}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      )}
+
+      {/* Relation Target */}
+      {propType === "relation" && (
+        <View style={styles.fieldGroup}>
+          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Link Target</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6 }}
+          >
+            {relOptions.map((opt) => {
+              const active = relationTarget === opt.value;
+              return (
+                <Pressable
+                  key={opt.value}
+                  style={[
+                    styles.chipPill,
+                    {
+                      backgroundColor: active ? theme.accentBg : theme.bgInput,
+                      borderColor: active ? theme.accentBorder : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setRelationTarget(opt.value);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: active ? "600" : "500",
+                      color: active ? theme.accent : theme.textSoft,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
+
+      {/* Default Value */}
+      <View style={styles.fieldGroup}>
+        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+          Default Value (optional)
+        </Text>
+        {propType === "checkbox" ? (
+          <Pressable
+            style={[
+              styles.defaultCheckBtn,
+              { backgroundColor: theme.bgInput, borderColor: theme.border },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setDefaultValue(defaultValue === "true" ? "" : "true");
+            }}
+          >
+            {defaultValue === "true" ? (
+              <IconCheckSquare size={16} color={theme.ok} />
+            ) : (
+              <IconSquare size={16} color={theme.textMuted} />
+            )}
+            <Text style={{ fontSize: 13, color: theme.text }}>
+              {defaultValue === "true" ? "Checked by default" : "Unchecked by default"}
+            </Text>
+          </Pressable>
+        ) : propType === "select" && options.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6 }}
+          >
+            <Pressable
+              style={[
+                styles.chipPill,
+                {
+                  backgroundColor: !defaultValue ? theme.accentBg : theme.bgInput,
+                  borderColor: !defaultValue ? theme.accentBorder : theme.border,
+                },
+              ]}
+              onPress={() => setDefaultValue("")}
+            >
+              <Text style={{ fontSize: 12, color: !defaultValue ? theme.accent : theme.textMuted }}>
+                None
+              </Text>
+            </Pressable>
+            {options
+              .map((o) => o.label.trim())
+              .filter(Boolean)
+              .map((lbl) => {
+                const active = defaultValue === lbl;
+                return (
+                  <Pressable
+                    key={lbl}
+                    style={[
+                      styles.chipPill,
+                      {
+                        backgroundColor: active ? theme.accentBg : theme.bgInput,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setDefaultValue(active ? "" : lbl);
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: active ? "600" : "500",
+                        color: active ? theme.accent : theme.textSoft,
+                      }}
+                    >
+                      {lbl}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+          </ScrollView>
+        ) : propType === "date" ? (
+          <View style={styles.optAddRow}>
+            <TextInput
+              style={[
+                styles.textInput,
+                {
+                  flex: 1,
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.borderStrong,
+                  color: theme.text,
+                },
+              ]}
+              value={defaultValue}
+              onChangeText={setDefaultValue}
+              placeholder="YYYY-MM-DD or today"
+              placeholderTextColor={theme.textDim}
+            />
+            <Pressable
+              style={[
+                styles.chipPill,
+                { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+              ]}
+              onPress={() => setDefaultValue(todayIso())}
+            >
+              <Text style={{ fontSize: 12, color: theme.accent, fontWeight: "600" }}>Today</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <TextInput
+            style={[
+              styles.textInput,
+              {
+                backgroundColor: theme.bgInput,
+                borderColor: theme.borderStrong,
+                color: theme.text,
+              },
+            ]}
+            value={defaultValue}
+            onChangeText={setDefaultValue}
+            keyboardType={
+              propType === "number" ||
+              propType === "currency" ||
+              propType === "rating" ||
+              propType === "progress"
+                ? "numeric"
+                : "default"
+            }
+            placeholder={
+              propType === "rating"
+                ? "0 - 5"
+                : propType === "progress"
+                  ? "0 - 100"
+                  : "Default value for new items..."
+            }
+            placeholderTextColor={theme.textDim}
+          />
+        )}
+      </View>
+
+      {/* Action Buttons */}
+      <View style={styles.formActionsRow}>
+        {onCancel && (
+          <Pressable
+            style={[styles.secondaryBtn, { borderColor: theme.borderStrong }]}
+            onPress={onCancel}
+          >
+            <Text style={[styles.secondaryBtnTxt, { color: theme.textSoft }]}>Cancel</Text>
+          </Pressable>
+        )}
+        <Pressable
+          style={[
+            styles.primaryBtn,
+            {
+              flex: 1,
+              backgroundColor: name.trim() ? theme.accent : theme.bgElevated,
+              opacity: name.trim() ? 1 : 0.55,
+            },
+          ]}
+          onPress={handleSubmit}
+        >
+          <IconCheck
+            size={14}
+            color={name.trim() ? theme.accentText : theme.textMuted}
+            strokeWidth={2.4}
+          />
+          <Text
+            style={[
+              styles.primaryBtnTxt,
+              { color: name.trim() ? theme.accentText : theme.textMuted },
+            ]}
+          >
+            {submitLabel ?? (mode === "edit" ? "Save Property" : "Add Property")}
+          </Text>
+        </Pressable>
+      </View>
+
+      {mode === "edit" && onDelete && (
+        <Pressable
+          style={[
+            styles.dangerOutlineBtn,
+            { borderColor: theme.err, backgroundColor: theme.errBg },
+          ]}
+          onPress={onDelete}
+        >
+          <IconTrash size={14} color={theme.err} />
+          <Text style={[styles.dangerBtnTxt, { color: theme.err }]}>Delete Property</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+/* ============================================================================
+   Collection Properties Bottom Sheet (View, Toggle, Reorder, Add, Edit, Delete)
+   ============================================================================ */
+
+export interface CollectionPropertiesSheetProps {
+  visible: boolean;
+  allColumns: string[];
+  hiddenCols: string[];
+  colOrder: string[];
+  fieldSpecs: CollectionFieldSpec[];
+  modelForm?: ModelForm | null;
+  rows: TrackrNode[];
+  availableModels?: Model[];
+  canMutateSchema: boolean;
+  initialMode?: "list" | "add" | { editCol: string };
+  onClose: () => void;
+  onToggleColumn: (col: string) => void;
+  onShowAllColumns: () => void;
+  onMoveColumn: (col: string, delta: -1 | 1) => void;
+  onSaveFieldSpec: (
+    spec: CollectionFieldSpec,
+    previousName?: string,
+    choiceRenames?: Record<string, string>,
+  ) => void;
+  onDeleteFieldSpec: (name: string) => void;
+}
+
+export function CollectionPropertiesSheet({
+  visible,
+  allColumns,
+  hiddenCols,
+  colOrder,
+  fieldSpecs,
+  modelForm,
+  rows,
+  availableModels = [],
+  canMutateSchema,
+  initialMode = "list",
+  onClose,
+  onToggleColumn,
+  onShowAllColumns,
+  onMoveColumn,
+  onSaveFieldSpec,
+  onDeleteFieldSpec,
+}: CollectionPropertiesSheetProps) {
+  const { theme } = useTheme();
+  const [screen, setScreen] = useState<"list" | "add" | { editCol: string }>("list");
+
+  useEffect(() => {
+    if (visible) {
+      setScreen(initialMode);
+    }
+  }, [visible, initialMode]);
+
+  const sharedModelCols = useMemo(
+    () => new Set((modelForm?.fields ?? []).map((f) => f.name)),
+    [modelForm],
+  );
+
+  const specByName = useMemo(() => {
+    const map = new Map<string, CollectionFieldSpec>();
+    for (const fs of fieldSpecs) map.set(fs.name, fs);
+    return map;
+  }, [fieldSpecs]);
+
+  const hiddenSet = useMemo(() => new Set(hiddenCols), [hiddenCols]);
+
+  const orderedColumns = useMemo(() => {
+    const cleanSet = new Set<string>();
+    const pool: string[] = [];
+    for (const c of allColumns) {
+      const t = c.trim();
+      if (t && !cleanSet.has(t)) {
+        cleanSet.add(t);
+        pool.push(t);
+      }
+    }
+    for (const fs of fieldSpecs) {
+      if (fs.name && !cleanSet.has(fs.name)) {
+        cleanSet.add(fs.name);
+        pool.push(fs.name);
+      }
+    }
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const c of colOrder) {
+      if (cleanSet.has(c) && !seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    for (const c of pool) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    return out;
+  }, [allColumns, fieldSpecs, colOrder]);
+
+  const existingChoicesFor = (col: string): string[] => {
+    const spec = specByName.get(col);
+    const set = new Set<string>(spec?.choices ?? []);
+    for (const r of rows) {
+      const raw = r.props?.[col];
+      if (raw === undefined || raw === null || raw === "") continue;
+      for (const tok of String(raw)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)) {
+        set.add(tok);
+      }
+    }
+    return Array.from(set);
+  };
+
+  const confirmDelete = (col: string) => {
+    Alert.alert(
+      `Delete "${col}"?`,
+      "This removes the property from this collection, its views, and all items in this collection.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            onDeleteFieldSpec(col);
+            setScreen("list");
+          },
+        },
+      ],
+    );
+  };
+
+  const isAdd = screen === "add";
+  const editingCol = typeof screen === "object" ? screen.editCol : null;
+  const editingInitialSpec: CollectionFieldSpec | undefined = useMemo(() => {
+    if (!editingCol) return undefined;
+    const existing = specByName.get(editingCol);
+    if (existing) return existing;
+    return {
+      name: editingCol,
+      type: inferCollectionFieldType(editingCol, undefined, modelForm, rows),
+      choices: existingChoicesFor(editingCol),
+    };
+  }, [editingCol, specByName, modelForm, rows]);
+
+  const sheetTitle = isAdd
+    ? "New Property"
+    : editingCol
+      ? `Edit "${editingCol}"`
+      : "Properties";
+
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title={sheetTitle}
+      heightFraction={0.86}
+      headerRight={
+        <View style={styles.headerActions}>
+          {screen !== "list" ? (
+            <Pressable
+              style={[styles.backBtn, { borderColor: theme.borderStrong }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setScreen("list");
+              }}
+            >
+              <IconArrowLeft size={13} color={theme.textSoft} />
+              <Text style={[styles.backBtnTxt, { color: theme.textSoft }]}>All</Text>
+            </Pressable>
+          ) : canMutateSchema ? (
+            <Pressable
+              style={[
+                styles.headerAddBtn,
+                { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setScreen("add");
+              }}
+            >
+              <IconPlus size={13} color={theme.accent} strokeWidth={2.4} />
+              <Text style={[styles.headerAddTxt, { color: theme.accent }]}>Add</Text>
+            </Pressable>
+          ) : null}
+          <Pressable style={styles.closeBtn} onPress={onClose} hitSlop={8}>
+            <IconX size={18} color={theme.textMuted} />
+          </Pressable>
+        </View>
+      }
+    >
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.scrollBody}
+        keyboardShouldPersistTaps="handled"
+      >
+        {isAdd ? (
+          <CollectionPropertyEditorForm
+            mode="create"
+            availableModels={availableModels}
+            onSubmit={(spec) => {
+              onSaveFieldSpec(spec);
+              setScreen("list");
+            }}
+            onCancel={() => setScreen("list")}
+          />
+        ) : editingCol && editingInitialSpec ? (
+          <CollectionPropertyEditorForm
+            mode="edit"
+            initialSpec={editingInitialSpec}
+            existingChoices={existingChoicesFor(editingCol)}
+            availableModels={availableModels}
+            onSubmit={(spec, prevName, choiceRenames) => {
+              onSaveFieldSpec(spec, prevName, choiceRenames);
+              setScreen("list");
+            }}
+            onCancel={() => setScreen("list")}
+            onDelete={() => confirmDelete(editingCol)}
+          />
+        ) : (
+          <View style={styles.listStack}>
+            <View style={styles.listSubHead}>
+              <Text style={[styles.listHelper, { color: theme.textMuted }]}>
+                Toggle visibility, reorder, add, or edit collection properties.
+              </Text>
+              {hiddenCols.length > 0 && (
+                <Pressable
+                  style={[
+                    styles.showAllBtn,
+                    { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onShowAllColumns();
+                  }}
+                >
+                  <Text style={[styles.showAllTxt, { color: theme.accent }]}>Show all</Text>
+                </Pressable>
+              )}
+            </View>
+
+            {orderedColumns.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+              >
+                <IconTag size={22} color={theme.textDim} />
+                <Text style={[styles.emptyTitle, { color: theme.text }]}>No properties yet</Text>
+                <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+                  Add properties like Status, Date, Era, Priority, or Tags to structure items in this collection.
+                </Text>
+              </View>
+            ) : (
+              orderedColumns.map((col, idx) => {
+                const isHidden = hiddenSet.has(col);
+                const isShared = sharedModelCols.has(col);
+                const spec = specByName.get(col);
+                const ftype = inferCollectionFieldType(col, spec, modelForm, rows);
+                const tMeta = propertyTypeMeta(ftype);
+                const canEditLocal =
+                  canMutateSchema && !isShared && col !== "page" && col !== "collection";
+                const optCount =
+                  spec?.choices && spec.choices.length > 0 ? spec.choices.length : 0;
+
+                return (
+                  <View
+                    key={col}
+                    style={[
+                      styles.propRowCard,
+                      {
+                        backgroundColor: theme.bgElevated,
+                        borderColor: theme.border,
+                        opacity: isHidden ? 0.56 : 1,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      style={styles.propRowMain}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onToggleColumn(col);
+                      }}
+                    >
+                      {isHidden ? (
+                        <IconSquare size={16} color={theme.textDim} />
+                      ) : (
+                        <IconEye size={16} color={theme.accent} />
+                      )}
+                      <View
+                        style={[
+                          styles.glyphBadge,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border },
+                        ]}
+                      >
+                        <Text style={[styles.glyphBadgeTxt, { color: theme.textMuted }]}>
+                          {tMeta.glyph}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={[styles.propRowName, { color: theme.text }]}
+                          numberOfLines={1}
+                        >
+                          {col}
+                        </Text>
+                        <Text
+                          style={[styles.propRowMeta, { color: theme.textMuted }]}
+                          numberOfLines={1}
+                        >
+                          {tMeta.label}
+                          {optCount > 0 ? ` · ${optCount} options` : ""}
+                          {isShared && modelForm?.model ? ` · ${modelForm.model}` : ""}
+                          {isHidden ? " · Hidden" : ""}
+                        </Text>
+                      </View>
+                    </Pressable>
+
+                    <View style={styles.propRowActions}>
+                      {orderedColumns.length > 1 && (
+                        <>
+                          <Pressable
+                            disabled={idx === 0}
+                            style={[
+                              styles.miniBtn,
+                              { borderColor: theme.border, opacity: idx === 0 ? 0.3 : 1 },
+                            ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              onMoveColumn(col, -1);
+                            }}
+                          >
+                            <View style={{ transform: [{ rotate: "180deg" }] }}>
+                              <IconChevronDown size={12} color={theme.textSoft} />
+                            </View>
+                          </Pressable>
+                          <Pressable
+                            disabled={idx === orderedColumns.length - 1}
+                            style={[
+                              styles.miniBtn,
+                              {
+                                borderColor: theme.border,
+                                opacity: idx === orderedColumns.length - 1 ? 0.3 : 1,
+                              },
+                            ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              onMoveColumn(col, 1);
+                            }}
+                          >
+                            <IconChevronDown size={12} color={theme.textSoft} />
+                          </Pressable>
+                        </>
+                      )}
+
+                      {canEditLocal && (
+                        <Pressable
+                          accessibilityLabel={`Edit ${col}`}
+                          style={[styles.miniBtn, { borderColor: theme.border }]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setScreen({ editCol: col });
+                          }}
+                        >
+                          <IconEdit size={13} color={theme.textSoft} />
+                        </Pressable>
+                      )}
+
+                      {canEditLocal && (
+                        <Pressable
+                          accessibilityLabel={`Delete ${col}`}
+                          style={[styles.miniBtn, { borderColor: theme.border }]}
+                          onPress={() => confirmDelete(col)}
+                        >
+                          <IconTrash size={13} color={theme.err} />
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                );
+              })
+            )}
+
+            {canMutateSchema && (
+              <Pressable
+                style={[
+                  styles.fullAddBtn,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setScreen("add");
+                }}
+              >
+                <IconPlus size={14} color={theme.accent} strokeWidth={2.4} />
+                <Text style={[styles.fullAddBtnTxt, { color: theme.accent }]}>Add property</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+      </ScrollView>
+    </BottomSheet>
+  );
+}
+
+const styles = StyleSheet.create({
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  headerAddBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  headerAddTxt: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  backBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  backBtnTxt: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  closeBtn: {
+    padding: 4,
+  },
+  scrollBody: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 34,
+  },
+  listStack: {
+    gap: 8,
+  },
+  listSubHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    marginBottom: 4,
+  },
+  listHelper: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  showAllBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  showAllTxt: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  emptyBox: {
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 26,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  emptyTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  emptySub: {
+    fontSize: 12.5,
+    textAlign: "center",
+    lineHeight: 18,
+  },
+  propRowCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  propRowMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  glyphBadge: {
+    width: 28,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  glyphBadgeTxt: {
+    fontSize: 10.5,
+    fontWeight: "700",
+  },
+  propRowName: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  propRowMeta: {
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+  propRowActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  miniBtn: {
+    width: 27,
+    height: 27,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fullAddBtn: {
+    marginTop: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  fullAddBtnTxt: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  formStack: {
+    gap: 14,
+  },
+  fieldGroup: {
+    gap: 6,
+  },
+  fieldLabel: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  textInput: {
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  typeGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  typeChip: {
+    width: "23.5%",
+    minWidth: 74,
+    flexGrow: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+  },
+  typeGlyph: {
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
+  typeLabel: {
+    fontSize: 11.5,
+  },
+  subCard: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+    gap: 8,
+  },
+  subCardHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  subHint: {
+    fontSize: 11,
+  },
+  optRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  colorTrigger: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  colorDot: {
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+  },
+  optInput: {
+    flex: 1,
+    minWidth: 0,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 13,
+  },
+  swatchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  swatchBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+  },
+  optAddRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  addOptBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  segRow: {
+    flexDirection: "row",
+    borderWidth: 1,
+    borderRadius: 9,
+    padding: 3,
+    gap: 4,
+  },
+  segBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: "transparent",
+    alignItems: "center",
+  },
+  segBtnTxt: {
+    fontSize: 14,
+  },
+  chipPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  defaultCheckBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  formActionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 4,
+  },
+  secondaryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  secondaryBtnTxt: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  primaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+  },
+  primaryBtnTxt: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  dangerOutlineBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  dangerBtnTxt: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+});

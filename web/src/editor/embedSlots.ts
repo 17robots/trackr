@@ -73,8 +73,11 @@ export function createEmbedSlots(
           if (btn instanceof HTMLElement && el!.contains(btn)) {
             btn.focus({ preventScroll: true });
           } else {
-            const baseWrap = el!.querySelector(".base-wrap");
-            if (baseWrap instanceof HTMLElement) {
+            const clickedBlock = t?.closest(".notion-block");
+            const baseWrap =
+              t?.closest(".base-wrap") ??
+              (clickedBlock ? clickedBlock.querySelector(".base-wrap") : el!.querySelector(".base-wrap"));
+            if (baseWrap instanceof HTMLElement && el!.contains(baseWrap)) {
               baseWrap.focus({ preventScroll: true });
             } else {
               el!.focus({ preventScroll: true });
@@ -98,12 +101,15 @@ export function createEmbedSlots(
         }
         const active = document.activeElement;
         if (!active || !el!.contains(active)) {
-          const baseWrap = t?.closest(".base-wrap") ?? el!.querySelector(".base-wrap");
+          const clickedBlock = t?.closest(".notion-block");
+          const baseWrap =
+            t?.closest(".base-wrap") ??
+            (clickedBlock ? clickedBlock.querySelector(".base-wrap") : el!.querySelector(".base-wrap"));
           const btn = t?.closest("button, a, [tabindex]");
           const focusTarget =
             btn instanceof HTMLElement && el!.contains(btn)
               ? btn
-              : baseWrap instanceof HTMLElement
+              : baseWrap instanceof HTMLElement && el!.contains(baseWrap)
                 ? baseWrap
                 : el!;
           focusTarget.focus({ preventScroll: true });

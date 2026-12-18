@@ -119,6 +119,7 @@ pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr in region {
     "CREATE TABLE IF NOT EXISTS automation_schedule (automation_id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL)",
   )
   try ensure_match_tables(db)
+  try ensure_connection_tables(db)
 }
 
 // --- Secrets ---
@@ -502,7 +503,7 @@ pub fn trigger_token_ok(eng: *const Engine, workspace_id: i64, def: *const Autom
   return expected.len > 0 && constant_time_equal(strings.trim(sent), expected)
 }
 
-fn constant_time_equal(a: str, b: str) bool {
+pub fn constant_time_equal(a: str, b: str) bool {
   if a.len != b.len { return false }
   diff: u8 = 0
   for i in 0..a.len { diff |= a[i] ^ b[i] }
@@ -553,6 +554,13 @@ pub struct ItemView {
   props: []NodeProp,
 }
 
+pub struct HttpResponseView {
+  valid: bool,
+  status: i64,
+  body: str,
+  doc: *const json.Value,
+}
+
 pub struct TemplateScope {
   automation: str,
   user: str,
@@ -569,6 +577,8 @@ pub struct TemplateScope {
   steps: []ItemView,
   // Files made by each generate_report step, indexed the same way.
   files: []FileView,
+  // HTTP responses captured by send_webhook / HTTP steps, indexed the same way.
+  responses: []HttpResponseView,
   // Only the url and headers of send_webhook / import_url set this.
   allow_secrets: bool,
 }
@@ -592,12 +602,27 @@ fn file_field(file: *const FileView, field: str) str in region {
   return ""
 }
 
+fn response_field(resp: *const HttpResponseView, field: str) str in region {
+  if !resp.valid { return "" }
+  if field == "status" { return strings.format("{}", resp.status) }
+  if field == "body" { return resp.body }
+  if strings.starts_with(field, "response.") {
+    return json_value_text(json_path(resp.doc, field[9..]))
+  }
+  return json_value_text(json_path(resp.doc, field))
+}
+
 fn template_value(scope: *const TemplateScope, expr: str) str in region {
   if expr == "automation" { return scope.automation }
   if expr == "user" { return scope.user }
   if expr == "today" { return scope.today }
   if expr == "now" { return scope.now }
-  if strings.starts_with(expr, "input.") { return json_value_text(json.object_get(scope.inputs, expr[6..])) }
+  if strings.starts_with(expr, "input.") {
+    path := expr[6..]
+    direct := json_value_text(json.object_get(scope.inputs, path))
+    if direct.len > 0 { return direct }
+    return json_value_text(json_path(scope.inputs, path))
+  }
   if strings.starts_with(expr, "item.") { return item_field(&scope.item, expr[5..]) }
   if strings.starts_with(expr, "created.") { return item_field(&scope.created, expr[8..]) }
   if expr == "change.key" { return scope.change_key }
@@ -611,6 +636,9 @@ fn template_value(scope: *const TemplateScope, expr: str) str in region {
     field := rest[dot + 1..]
     if n > 0 && n <= scope.files.len && scope.files[n - 1].valid {
       return file_field(&scope.files[n - 1], field)
+    }
+    if n > 0 && n <= scope.responses.len && scope.responses[n - 1].valid {
+      return response_field(&scope.responses[n - 1], field)
     }
     if n == 0 || n > scope.steps.len { return "" }
     return item_field(&scope.steps[n - 1], field)
@@ -867,6 +895,7 @@ struct Runner {
   step_index: usize,
   step_items: [..]ItemView,
   step_files: [..]FileView,
+  step_responses: [..]HttpResponseView,
   // Set when a template outside a URL or header named a secret.
   secret_blocked: bool,
   // Set when a step left out pages past its limit.
@@ -977,13 +1006,81 @@ fn create_parent(r: *Runner, step: *const json.Value, has_collection: bool) i64 
   return made.id
 }
 
+fn prop_type_from_str(s: str) PropType {
+  case s {
+    "int" => { return .Int }
+    "float" => { return .Float }
+    "bool" => { return .Bool }
+    "duration" => { return .Duration }
+    "size" => { return .Size }
+    "list" => { return .List }
+    "dcf" => { return .Dcf }
+    _ => { return .String }
+  }
+}
+
+fn prop_from_existing(p: NodeProp) PropInput {
+  vb := orm.none<bool>()
+  if p.val_bool.valid { vb = orm.some<bool>(p.val_bool.value != 0) }
+  return PropInput{
+    key: p.key,
+    val_type: prop_type_from_str(p.val_type),
+    val_text: p.val_text,
+    val_num: p.val_num,
+    val_bool: vb,
+    val_dcf: p.val_dcf,
+  }
+}
+
+fn parse_relation_ids(raw: str) []i64 in region {
+  out: [..]i64
+  i: usize = 0
+  for i < raw.len {
+    if raw[i] >= '0' && raw[i] <= '9' {
+      start := i
+      for i < raw.len && raw[i] >= '0' && raw[i] <= '9' { i += 1 }
+      // Only accept standalone tokens (bounded by start/end or delimiter like space, comma, brackets, quotes).
+      left_ok := start == 0 || raw[start - 1] == ' ' || raw[start - 1] == ',' || raw[start - 1] == '[' || raw[start - 1] == '"' || raw[start - 1] == '\t'
+      right_ok := i == raw.len || raw[i] == ' ' || raw[i] == ',' || raw[i] == ']' || raw[i] == '"' || raw[i] == '\t'
+      if left_ok && right_ok {
+        id := parse.value<i64>(raw[start..i]) catch 0
+        if id > 0 {
+          dup := false
+          for existing in out[..] {
+            if existing == id { dup = true }
+          }
+          if !dup { #push(&out, id) }
+        }
+      }
+    } else {
+      i += 1
+    }
+  }
+  return out[..]
+}
+
 fn step_create_item(r: *Runner, step: *const json.Value) in region {
+  copy_props := json.get<bool>(step, "copyItemProps") catch false
   title := strings.trim(tpl(r, json.get<str>(step, "title") catch ""))
+  if title.len == 0 && copy_props && r.scope.item.valid && r.scope.item.title.len > 0 {
+    title = r.scope.item.title
+  }
   if title.len == 0 { title = "New item" }
   body := tpl(r, json.get<str>(step, "body") catch "")
   view := normalize_view(json.get<str>(step, "view") catch "")
+  explicit_props := rendered_props(r, step)
   props: [..]PropInput
-  for p in rendered_props(r, step) {
+  if copy_props && r.scope.item.valid {
+    for src in r.scope.item.props {
+      if src.key.len == 0 || strings.starts_with(src.key, "_") { continue }
+      overridden := false
+      for ov in explicit_props {
+        if ov.key == src.key { overridden = true }
+      }
+      if !overridden { #push(&props, prop_from_existing(src)) }
+    }
+  }
+  for p in explicit_props {
     if p.val_text.len > 0 { #push(&props, p) }
   }
   collection := strings.trim(json.get<str>(step, "collection") catch "")
@@ -1057,6 +1154,27 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets in regio
     picked := pick_items(&g, &scope, rows, &r.clock, limit)
     if picked.capped { r.capped = true }
     return Targets{ ok: true, ids: picked.ids }
+  }
+  if target == "relation" {
+    if !r.scope.item.valid {
+      log_step(r, kind, false, "No page to act on: this run was not started by a page")
+      return Targets{}
+    }
+    rel_field := strings.trim(json.get<str>(step, "relationField") catch "")
+    if rel_field.len == 0 {
+      log_step(r, kind, false, "Choose which relation field points to the linked page")
+      return Targets{}
+    }
+    raw_rel := strings.trim(prop_text(r.scope.item.props, rel_field))
+    cand_ids := parse_relation_ids(raw_rel)
+    valid_ids: [..]i64
+    sync.lock(r.lock)
+    for cid in cand_ids {
+      _ = get_node(r.eng, r.req.workspace_id, cid) catch { continue }
+      #push(&valid_ids, cid)
+    }
+    sync.unlock(r.lock)
+    return Targets{ ok: true, ids: valid_ids[..] }
   }
   view := ItemView{}
   if target == "created" {
@@ -1252,10 +1370,14 @@ fn step_move_item(r: *Runner, step: *const json.Value) in region {
   log_items_step(r, "move_item", true, strings.format("Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
 
-fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http.Header in region {
+fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_token: str) []http.Header in region {
   out: [..]http.Header
   if json_body { #push(&out, http.Header{ name: "Content-Type", value: "application/json" }) }
+  #push(&out, http.Header{ name: "Accept", value: "application/json" })
   #push(&out, http.Header{ name: "User-Agent", value: "trackr" })
+  if auth_token.len > 0 {
+    #push(&out, http.Header{ name: "Authorization", value: strings.format("Bearer {}", auth_token) })
+  }
   hs := json.object_get(step, "headers")
   if json.is_array(hs) {
     for i in 0..json.count(hs) {
@@ -1268,6 +1390,15 @@ fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool) []http
   return out[..]
 }
 
+fn normalize_http_method(raw: str) str {
+  t := strings.trim(raw)
+  if strings.equal_ascii_fold(t, "GET") { return "GET" }
+  if strings.equal_ascii_fold(t, "PUT") { return "PUT" }
+  if strings.equal_ascii_fold(t, "PATCH") { return "PATCH" }
+  if strings.equal_ascii_fold(t, "DELETE") { return "DELETE" }
+  return "POST"
+}
+
 fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   url := strings.trim(tpl_secret(r, json.get<str>(step, "url") catch ""))
   if url.len == 0 {
@@ -1275,7 +1406,22 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
     return
   }
   preset := json.get<str>(step, "preset") catch "generic"
+  method := "POST"
+  if preset == "generic" {
+    method = normalize_http_method(json.get<str>(step, "method") catch "POST")
+  }
+  conn_name := strings.trim(json.get<str>(step, "connection") catch "")
+  auth_token := ""
+  if conn_name.len > 0 {
+    tok := resolve_connection_token(r.eng, r.lock, r.req.workspace_id, conn_name, r.clock.now)
+    if !tok.ok {
+      log_step(r, "send_webhook", false, tok.error)
+      return
+    }
+    auth_token = tok.token
+  }
   body: str = ""
+  has_body := method != "GET" && method != "DELETE"
   if preset == "slack" || preset == "discord" {
     msg := tpl(r, json.get<str>(step, "message") catch "")
     if strings.trim(msg).len == 0 { msg = strings.format("{} ran", r.req.def.name) }
@@ -1284,27 +1430,39 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
     if preset == "slack" { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
     json.object_end(&w)
     body = json.finish(&w) catch "{}"
-  } else {
+  } else if has_body {
     raw := json.get<str>(step, "body") catch ""
-    if strings.trim(raw).len == 0 {
+    if strings.trim(raw).len == 0 && method == "POST" {
       raw = "{\"automation\": \"{{automation}}\", \"item\": {\"id\": \"{{item.id}}\", \"title\": \"{{item.title}}\"}, \"created\": {\"id\": \"{{created.id}}\", \"title\": \"{{created.title}}\"}}"
     }
-    body = tpl_json(r, raw)
-    if !json.valid(body) {
-      log_step(r, "send_webhook", false, "The body is not valid JSON after filling in the template")
-      return
+    if strings.trim(raw).len > 0 {
+      body = tpl_json(r, raw)
+      if !json.valid(body) {
+        log_step(r, "send_webhook", false, "The body is not valid JSON after filling in the template")
+        return
+      }
     }
   }
-  headers := rendered_headers(r, step, true)
-  resp := http.client_request(url, "POST", headers, body) catch {
+  headers := rendered_headers(r, step, body.len > 0, auth_token)
+  resp := http.client_request(url, method, headers, body) catch {
     log_step(r, "send_webhook", false, strings.format("Could not reach {}", host_of(url)))
     return
+  }
+  resp_body := #cast(str, resp.body)
+  resp_doc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+  if r.step_index < r.step_responses.len {
+    r.step_responses[r.step_index] = HttpResponseView{
+      valid: true,
+      status: #cast(i64, resp.status),
+      body: resp_body,
+      doc: resp_doc,
+    }
   }
   if resp.status < 200 || resp.status >= 300 {
     log_step(r, "send_webhook", false, strings.format("{} answered {}", host_of(url), resp.status))
     return
   }
-  log_step(r, "send_webhook", true, strings.format("Sent to {} ({})", host_of(url), resp.status))
+  log_step(r, "send_webhook", true, strings.format("{} {} ({})", method, host_of(url), resp.status))
 }
 
 // "https://user:pass@hooks.slack.com/services/..." -> "hooks.slack.com", so
@@ -1345,7 +1503,17 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
     log_step(r, "import_url", false, "No URL set")
     return
   }
-  headers := rendered_headers(r, step, false)
+  conn_name := strings.trim(json.get<str>(step, "connection") catch "")
+  auth_token := ""
+  if conn_name.len > 0 {
+    tok := resolve_connection_token(r.eng, r.lock, r.req.workspace_id, conn_name, r.clock.now)
+    if !tok.ok {
+      log_step(r, "import_url", false, tok.error)
+      return
+    }
+    auth_token = tok.token
+  }
+  headers := rendered_headers(r, step, false, auth_token)
   resp := http.client_request(url, "GET", headers, "") catch {
     log_step(r, "import_url", false, strings.format("Could not reach {}", host_of(url)))
     return
@@ -1548,9 +1716,11 @@ pub fn run_automation(eng: *Engine, lock: *sync.Mutex, req: RunRequest) Automati
     for _ in 0..json.count(steps) {
       #push(&r.step_items, ItemView{})
       #push(&r.step_files, FileView{})
+      #push(&r.step_responses, HttpResponseView{})
     }
     r.scope.steps = r.step_items[..]
     r.scope.files = r.step_files[..]
+    r.scope.responses = r.step_responses[..]
     for i in 0..json.count(steps) {
       if r.failed { break }
       r.step_index = i

@@ -25,6 +25,7 @@ import { createNodeEditActions } from "./app/nodeEdits";
 import { createReportActions } from "./app/reportActions";
 import { createVaultConnectionActions } from "./app/vaultConnection";
 import { createNavigationActions } from "./app/navigation";
+import { createPlaygroundPage } from "./app/playground";
 import { createPageProps } from "./app/pageProps";
 import { createPageBodyActions } from "./app/pageBodies";
 import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
@@ -635,6 +636,7 @@ export function App() {
   });
   const automations = autoActions.automations;
   const triggerAutomationById = (id: number, itemId?: number) => autoActions.runById(id, itemId);
+  const triggerAutomationOnItems = (id: number, itemIds: number[]) => autoActions.runByIdOnItems(id, itemIds);
   const runAutoPrompt = autoActions.runPrompt;
   const setRunAutoPrompt = autoActions.setRunPrompt;
 
@@ -1102,7 +1104,7 @@ export function App() {
   });
 
   const {
-    updateNodeClearProps, handlePromoteCollectionToModel, handlePromoteChecklistLine,
+    updateNodeClearProps, handlePromoteCollectionToModel, handleCreatePresetModel, handlePromoteChecklistLine,
     handleSwitchView, handleQuickPropChange, handleQuickRename,
   } = createNodeEditActions({
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
@@ -1178,6 +1180,39 @@ export function App() {
     moveUndo,
   });
 
+  async function instantCreateCollectionPage() {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      const created = await client().createNode(ws.id, {
+        title: "Untitled Collection",
+        parent_id: null,
+        body_md: "",
+        view_mode: "collection",
+      });
+      setNodes((prev) => [...prev, created]);
+      await refreshPageBlocks(ws.id, created.id);
+      patchActiveTab({ containerId: created.id, containerTab: "page", expandedBlockId: null });
+      showToast(`Created "${created.title}"`);
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function openPlayground() {
+    const ws = workspace();
+    if (!ws) return;
+    await createPlaygroundPage({
+      client,
+      workspaceId: ws.id,
+      onNodesCreated: (created) => setNodes((prev) => [...prev, ...created]),
+      onBlockCreated: (blk) => setAllBlocks((prev) => [...prev.filter((b) => b.id !== blk.id), blk]),
+      onPageUpdated: (updated) => setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n))),
+      onOpenPage: (node) => openNode(node),
+      showToast,
+    });
+  }
+
   const {
     sharedPageProps, sharedSettingsProps, sharedEmptyTabProps,
   } = createPageProps({
@@ -1191,7 +1226,7 @@ export function App() {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations: autoActions.automations, triggerAutomationById, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations: autoActions.automations, triggerAutomationById, triggerAutomationOnItems, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -1202,10 +1237,10 @@ export function App() {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
-    instantCreateDoc, setNewPageModal, openDailyNote,
+    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
-    addExtraFieldToBlock, handlePromoteCollectionToModel, handleCopyNodes,
+    addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
   });
@@ -1446,7 +1481,7 @@ export function App() {
     currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
-    instantCreateCanvasDiagram, instantCreateItem, setNodes,
+    instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
@@ -1706,10 +1741,14 @@ export function App() {
             }
           })();
         }}
-        onNewPage={(parent) => {
+        onNewPage={(parent, openPicker) => {
           setModalError("");
           if (parent) setExpanded((prev) => ({ ...prev, [parent.id]: true }));
-          setNewPageModal({ parentId: parent?.id ?? null, parentLabel: parent?.title ?? "" });
+          if (openPicker) {
+            setNewPageModal({ parentId: parent?.id ?? null, parentLabel: parent?.title ?? "" });
+          } else {
+            void instantCreateDoc(undefined, parent);
+          }
         }}
         onDeletePage={(page) => void handleDeletePageNode(page)}
         onOpenTrash={() => {

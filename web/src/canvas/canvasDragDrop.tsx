@@ -98,6 +98,12 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     return ov !== undefined ? ov : Math.max(1, col.w);
   }
 
+  function beginBlockDrag(blockId: number, e: DragEvent) {
+    setDraggingBlockId(blockId);
+    e.dataTransfer?.setData(BLOCK_DRAG_TYPE, String(blockId));
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+  }
+
   function renderGutterGrip(blockId: number) {
     return (
       <Show when={props.editMode}>
@@ -107,14 +113,8 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
           title="Drag to move or drop beside another block for columns"
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
-          onDragStart={(e) => {
-            setDraggingBlockId(blockId);
-            e.dataTransfer?.setData(BLOCK_DRAG_TYPE, String(blockId));
-            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-          }}
-          onDragEnd={() => {
-            clearDragState();
-          }}
+          onDragStart={(e) => beginBlockDrag(blockId, e)}
+          onDragEnd={() => clearDragState()}
         >
           ⋮⋮
         </span>
@@ -285,7 +285,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     );
   }
 
-  return { draggingBlockId, clearDragState, renderGutterGrip, renderRow };
+  return { draggingBlockId, clearDragState, beginBlockDrag, renderGutterGrip, renderRow };
 }
 
 interface CanvasDragDropDeps {

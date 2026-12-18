@@ -13,7 +13,7 @@ import {
   type NotionColor,
   type RollupAgg,
 } from "../../api";
-import { makeOptionDrafts, optionDraftsToResult, type OptionDraft } from "../../PropertyEditorParts";
+import { makeOptionDrafts, optionDraftsToResult, type OptionDraft } from "../../optionDrafts";
 
 export type BuilderFieldKind =
   | "text"

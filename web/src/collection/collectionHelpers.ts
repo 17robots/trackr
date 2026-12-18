@@ -3,12 +3,15 @@ import {
   parseCheckboxValue,
   type BaseSortRule,
   type ColumnSummaryAgg,
+  type DateGroupBucket,
   type FormField,
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
 } from "../api";
 import { UNASSIGNED_GROUP } from "../collectionEngine";
+import { shiftIsoDay } from "../dates";
+import { parseSummaryNumber } from "./collectionLabels";
 
 // Pure helpers behind the collection views: sorting, grouping, column
 // summaries, pasted-list parsing and the virtual table window.
@@ -77,6 +80,55 @@ export function sortFieldLabel(field: string): string {
   return field;
 }
 
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const LONG_MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** Extracts leading YYYY-MM-DD from a date/datetime/range string. */
+function leadingIsoDate(raw: string): string | null {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim());
+  return m ? m[1] : null;
+}
+
+export function isDateLikeColumn(col: string, field: FormField | undefined): boolean {
+  if (field && (field.widget === "date" || field.widget === "datetime")) return true;
+  const low = col.trim().toLowerCase();
+  return low === "updated_at" || low === "created_at" || /(^|_|\s)(date|due|day|start|end|when|week)($|_|\s)/.test(low);
+}
+
+/** Returns a chronological sort key + display label for a date string under day/week/month bucketing. */
+export function dateBucketForValue(
+  raw: string,
+  bucket: DateGroupBucket,
+): { sortKey: string; label: string } | null {
+  const iso = leadingIsoDate(raw);
+  if (!iso) return null;
+  if (bucket === "day") {
+    return { sortKey: iso, label: iso };
+  }
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  if (bucket === "month") {
+    const key = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+    return { sortKey: key, label: `${LONG_MONTHS[m - 1] ?? ""} ${y}`.trim() };
+  }
+  // Week (Sun–Sat, matching CalendarView week mode)
+  const dt = new Date(y, m - 1, d);
+  const sundayIso = shiftIsoDay(iso, -dt.getDay()).iso;
+  const satIso = shiftIsoDay(sundayIso, 6).iso;
+  const [, sm, sd] = sundayIso.split("-").map(Number);
+  const [ey, em, ed] = satIso.split("-").map(Number);
+  const startLabel = `${SHORT_MONTHS[(sm || 1) - 1]} ${sd}`;
+  const endLabel =
+    sm === em ? `${ed}, ${ey}` : `${SHORT_MONTHS[(em || 1) - 1]} ${ed}, ${ey}`;
+  return {
+    sortKey: sundayIso,
+    label: `Week of ${startLabel} – ${endLabel}`,
+  };
+}
+
 // Buckets nodes by a column's value. With choices, groups follow the choice
 // order; otherwise they sort by label with "Unassigned" last. Empty groups
 // are dropped.
@@ -84,7 +136,35 @@ export function groupNodesByValue(
   nodes: TrackrNode[],
   choices: string[] | undefined,
   valueOf: (node: TrackrNode) => string,
+  dateBucket?: DateGroupBucket,
 ): [string, TrackrNode[]][] {
+  if (dateBucket && dateBucket !== "day") {
+    const byKey = new Map<string, { sortKey: string; label: string; list: TrackrNode[] }>();
+    for (const n of nodes) {
+      const val = valueOf(n).trim();
+      const b = val ? dateBucketForValue(val, dateBucket) : null;
+      const sortKey = b ? b.sortKey : "";
+      const label = b ? b.label : val || UNASSIGNED_GROUP;
+      const mapKey = b ? `d:${sortKey}` : `s:${label}`;
+      let entry = byKey.get(mapKey);
+      if (!entry) {
+        entry = { sortKey, label, list: [] };
+        byKey.set(mapKey, entry);
+      }
+      entry.list.push(n);
+    }
+    const entries = Array.from(byKey.values()).filter((e) => e.list.length > 0);
+    entries.sort((a, b) => {
+      if (a.label === UNASSIGNED_GROUP) return 1;
+      if (b.label === UNASSIGNED_GROUP) return -1;
+      if (a.sortKey && b.sortKey) return b.sortKey.localeCompare(a.sortKey); // most recent week/month first
+      if (a.sortKey) return -1;
+      if (b.sortKey) return 1;
+      return a.label.localeCompare(b.label);
+    });
+    return entries.map((e) => [e.label, e.list]);
+  }
+
   const buckets = new Map<string, TrackrNode[]>();
   if (choices?.length) {
     for (const ch of choices) buckets.set(ch, []);
@@ -138,9 +218,7 @@ export function summarizeColumn(
   }
   // Blank cells are skipped: Number("") is 0, which would drag Avg and Min down.
   const nums = vals
-    .map((v) => v.replace(/[$,%\s]/g, ""))
-    .filter((v) => v !== "")
-    .map(Number)
+    .map((v) => parseSummaryNumber(v))
     .filter((n) => Number.isFinite(n));
   if (nums.length === 0) return "—";
   if (agg === "sum") {

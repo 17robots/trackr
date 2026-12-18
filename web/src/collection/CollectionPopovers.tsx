@@ -39,7 +39,9 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
     existingChoicesListForCol,
     currentOptionsForCol,
     mutateSelectOptions,
-    rowActionsForItem,
+    contextRowActionsForItem,
+    selectedIds,
+    setSelectedIds,
   } = p.ctx;
 
   const wrapMobile = (onClose: () => void, content: JSX.Element): JSX.Element => {
@@ -227,8 +229,44 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               onDuplicateNode={props.onDuplicateNode}
               onMoveNode={props.onMoveNode}
               onDeleteNode={props.onDeleteNode}
-              rowActions={rowActionsForItem(rm().node)}
+              rowActions={(() => {
+                const node = rm().node;
+                const sel = selectedIds();
+                if (sel.length > 1 && sel.includes(node.id)) {
+                  const selSet = new Set(sel);
+                  const seen = new Set<number>();
+                  const combined: ReturnType<typeof contextRowActionsForItem> = [];
+                  for (const n of props.nodes) {
+                    if (!selSet.has(n.id)) continue;
+                    for (const a of contextRowActionsForItem(n)) {
+                      if (!seen.has(a.id)) {
+                        seen.add(a.id);
+                        combined.push(a);
+                      }
+                    }
+                  }
+                  return combined;
+                }
+                return contextRowActionsForItem(node);
+              })()}
+              selectedActionTargets={(a) => {
+                const node = rm().node;
+                const sel = selectedIds();
+                if (sel.length <= 1 || !sel.includes(node.id)) return [node];
+                const selSet = new Set(sel);
+                return props.nodes.filter(
+                  (n) => selSet.has(n.id) && contextRowActionsForItem(n).some((x) => x.id === a.id),
+                );
+              }}
               onRunRowAction={props.onRunRowAction}
+              onRunRowActionBulk={
+                props.onRunRowActionBulk
+                  ? (a, items) => {
+                      props.onRunRowActionBulk?.(a, items);
+                      setSelectedIds([]);
+                    }
+                  : undefined
+              }
             />,
           )
         }

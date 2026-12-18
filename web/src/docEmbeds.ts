@@ -1094,7 +1094,14 @@ function pairRow(entries: BodyEntry[], s: number, e: number): number {
   const below = neighborRow(entries, e, 1);
   if (above < 0 || below < 0) return above < 0 ? below : above;
   const textLines = (from: number, to: number) => entries.slice(from + 1, to).filter((x) => !isBlankEntry(x)).length;
-  return textLines(above, s) <= textLines(e, below) ? above : below;
+  const dAbove = textLines(above, s);
+  const dBelow = textLines(e, below);
+  if (dAbove !== dBelow) return dAbove < dBelow ? above : below;
+  // On a distance tie, prefer the row that still has room for another column.
+  const aboveFull = (entries[above] as BlockRow).length >= MAX_COLUMNS;
+  const belowFull = (entries[below] as BlockRow).length >= MAX_COLUMNS;
+  if (aboveFull && !belowFull) return below;
+  return above;
 }
 
 /** How many columns the row a lone block `id` would join on Alt+← / Alt+→ has; null when it isn't alone or has no row to join. */

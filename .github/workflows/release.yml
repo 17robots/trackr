@@ -34,6 +34,7 @@ jobs:
           bun web/scripts/pack-ui.ts
           test "$(stat -c%s server/ui_bundle.bin)" -gt 100000
           test "$(stat -c%s core/report_renderer.mjs.gz)" -gt 10000
+          test "$(stat -c%s cli/mcp_server.mjs.gz)" -gt 5000
       - name: Check & test Dyn core
         run: |
           mise exec -- dyn check .
@@ -82,6 +83,7 @@ jobs:
           bun web/scripts/pack-ui.ts
           test "$(stat -f%z server/ui_bundle.bin)" -gt 100000
           test "$(stat -f%z core/report_renderer.mjs.gz)" -gt 10000
+          test "$(stat -f%z cli/mcp_server.mjs.gz)" -gt 5000
       - name: Build native Cocoa + WKWebView bridge
         run: python3 desktop/native/build.py --output build/libtrackr_webview.dylib
       - name: Build release binaries
@@ -124,6 +126,7 @@ jobs:
           bun web/scripts/pack-ui.ts
           test "$(wc -c < server/ui_bundle.bin)" -gt 100000
           test "$(wc -c < core/report_renderer.mjs.gz)" -gt 10000
+          test "$(wc -c < cli/mcp_server.mjs.gz)" -gt 5000
       - name: Build standalone SQLite3 DLL with FTS5
         shell: pwsh
         run: |

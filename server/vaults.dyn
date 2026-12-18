@@ -1209,7 +1209,10 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     in ah.mem {
       ah.acc = try core.open_accounts(accounts_path)
     }
-    vault_host.dir = dir
+    vh := &vault_host
+    in vh.slot_mem {
+      vh.dir = #clone(dir)
+    }
     entries := try fs.list(dir)
     files := #alloc([]str, entries.len)
     for i in 0..entries.len {

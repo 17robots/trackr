@@ -264,6 +264,508 @@ export function isCollectionBlock(block: PageBlock): boolean {
   return k === "collection" || k === "table" || k === "base" || k === "database";
 }
 
+export function isCanvasBlock(block: { kind: string } | null | undefined): boolean {
+  if (!block) return false;
+  const k = (block.kind || "").toLowerCase();
+  return k !== "automation" && k !== "report";
+}
+
+export function isVisiblePageBlock(block: PageBlock): boolean {
+  const k = (block.kind || "").toLowerCase();
+  return (
+    k === "button" ||
+    k === "page" ||
+    k === "metric" ||
+    k === "query" ||
+    isCollectionBlock(block)
+  );
+}
+
+export function isPageTile(block: { kind: string } | null | undefined): boolean {
+  return (block?.kind || "").toLowerCase() === "page";
+}
+
+export function pageTileTargetId(cfg: Record<string, string>): number {
+  const id = Number(cfg.node_id || 0);
+  return Number.isFinite(id) && id > 0 ? id : 0;
+}
+
+export function pageTileDisplay(cfg: Record<string, string>): "link" | "card" | "seamless" {
+  if (cfg.display === "seamless") return "seamless";
+  if (cfg.display === "card") return "card";
+  return "link";
+}
+
+export type TileDisplaySetting = "" | "card" | "seamless";
+
+export function withTileDisplay(b: PageBlock, display: TileDisplaySetting): Record<string, string> {
+  const cfg = parseFlatDcf(b.config_dcf);
+  cfg.display = display;
+  return cfg;
+}
+
+export function encodeFlatDcf(map: Record<string, string>): string {
+  return Object.entries(map)
+    .filter(([, v]) => v !== "")
+    .map(([k, v]) => {
+      const bare = /^[A-Za-z0-9_./-]+$/.test(v);
+      if (bare) return `${k} = ${v}`;
+      const escaped = v
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n");
+      return `${k} = "${escaped}"`;
+    })
+    .join("\n");
+}
+
+export function parseCsvIds(raw: string | undefined): number[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+
+export function parseCsvStrings(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export type BaseFilterOp =
+  | "is"
+  | "is_not"
+  | "contains"
+  | "gt"
+  | "lt"
+  | "is_today"
+  | "is_overdue"
+  | "this_week"
+  | "is_empty"
+  | "is_not_empty"
+  | "ago_more"
+  | "within_last"
+  | "within_next"
+  | "unchanged_for"
+  | "before"
+  | "after";
+
+export interface BaseFilter {
+  id?: string;
+  field: string;
+  op: BaseFilterOp;
+  value: string;
+  pinned?: boolean;
+  disabled?: boolean;
+}
+
+export interface BaseSortRule {
+  field: string;
+  dir: "asc" | "desc";
+}
+
+export type BaseViewStyle =
+  | "table"
+  | "cards"
+  | "board"
+  | "list"
+  | "split"
+  | "feed"
+  | "calendar"
+  | "timeline"
+  | "chronicle"
+  | "atlas"
+  | "matrix"
+  | "tree"
+  | "graph"
+  | "heatmap"
+  | "lightbox"
+  | "tracker"
+  | "chart";
+
+export type ChartKind = "bar" | "hbar" | "line" | "donut";
+export type ChartMetric = "count" | "sum" | "avg" | "min" | "max";
+export type TimelineZoom = "week" | "month" | "quarter";
+export type PageView = "text" | "canvas" | "collection";
+
+export interface SavedBaseView {
+  id: string;
+  name: string;
+  type: BaseViewStyle | string;
+  filters?: BaseFilter[];
+  sortField?: string;
+  sortDir?: "asc" | "desc";
+  sorts?: BaseSortRule[];
+  groupBy?: string;
+  groupByGranularity?: "day" | "week" | "month";
+  dateField?: string;
+  calendarSpan?: "month" | "week" | "day";
+  calendarSummaryCol?: string;
+  calendarSummaryAgg?: "sum" | "avg" | "count" | "min" | "max";
+  startDateField?: string;
+  endDateField?: string;
+  timelineZoom?: TimelineZoom;
+  chronicleDateField?: string;
+  chronicleLabelField?: string;
+  chronicleEraField?: string;
+  chronicleSummaryField?: string;
+  chronicleOrientation?: "horizontal" | "vertical";
+  chronicleScale?: "proportional" | "even";
+  chartKind?: ChartKind;
+  chartGroupBy?: string;
+  chartSplitBy?: string;
+  chartStackMode?: "stacked" | "grouped";
+  chartMetric?: ChartMetric;
+  chartValueField?: string;
+  cardSize?: "md" | "lg";
+  showExcerpt?: boolean;
+  feedShowFull?: boolean;
+  atlasMapUrl?: string;
+  atlasXField?: string;
+  atlasYField?: string;
+  atlasColorField?: string;
+  matrixRowField?: string;
+  matrixColField?: string;
+  matrixMode?: "cards" | "pivot";
+  matrixMetric?: ChartMetric;
+  matrixValueField?: string;
+  treeParentField?: string;
+  graphLayout?: "force" | "hierarchy";
+  graphEdgeField?: string;
+  graphColorField?: string;
+  heatmapDateField?: string;
+  heatmapMetric?: "count" | "sum";
+  heatmapValueField?: string;
+  lightboxImageField?: string;
+  hiddenCols?: string[];
+  colOrder?: string[];
+  pageLimit?: number;
+}
+
+export function pageViewOf(node: { view_mode?: string } | null | undefined): PageView {
+  const s = String(node?.view_mode ?? "").trim();
+  if (s === "canvas" || s === "collection" || s === "text") return s;
+  return "text";
+}
+
+export function isCanvasPage(node: { view_mode?: string } | null | undefined): boolean {
+  return pageViewOf(node) === "canvas";
+}
+
+export interface PageRowPolicy {
+  enabled: boolean;
+  create: "editors" | "owners" | "automations";
+  edit: "editors" | "owners" | "automations";
+  ownerField: string;
+  lockField: string;
+  lockValues: string;
+  lockScope: "non_owners" | "all";
+}
+
+export interface PageAutomationPolicy {
+  enabled: boolean;
+  run: "editors" | "owners" | "viewers" | "users";
+  users: string[];
+}
+
+export interface PagePolicy {
+  row: PageRowPolicy;
+  automation: PageAutomationPolicy;
+}
+
+export function defaultPagePolicy(): PagePolicy {
+  return {
+    row: {
+      enabled: false,
+      create: "editors",
+      edit: "editors",
+      ownerField: "",
+      lockField: "",
+      lockValues: "",
+      lockScope: "non_owners",
+    },
+    automation: {
+      enabled: false,
+      run: "editors",
+      users: [],
+    },
+  };
+}
+
+export function parsePagePolicy(node: Pick<TrackrNode, "props"> | null | undefined): PagePolicy | null {
+  const raw = node?.props?._perm_policy;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const doc = JSON.parse(raw) as {
+      row?: Partial<PageRowPolicy>;
+      automation?: Partial<PageAutomationPolicy>;
+    };
+    if (!doc || typeof doc !== "object") return null;
+    const r = doc.row ?? {};
+    const a = doc.automation ?? {};
+    const normCol = (v: unknown): "editors" | "owners" | "automations" =>
+      v === "owners" || v === "automations" ? v : "editors";
+    const normRun = (v: unknown): "editors" | "owners" | "viewers" | "users" =>
+      v === "owners" || v === "viewers" || v === "users" ? v : "editors";
+    return {
+      row: {
+        enabled: Boolean(r.enabled),
+        create: normCol(r.create),
+        edit: normCol(r.edit),
+        ownerField: typeof r.ownerField === "string" ? r.ownerField.trim() : "",
+        lockField: typeof r.lockField === "string" ? r.lockField.trim() : "",
+        lockValues: typeof r.lockValues === "string" ? r.lockValues.trim() : "",
+        lockScope: r.lockScope === "all" ? "all" : "non_owners",
+      },
+      automation: {
+        enabled: Boolean(a.enabled),
+        run: normRun(a.run),
+        users: Array.isArray(a.users)
+          ? a.users.map((u) => String(u).trim()).filter(Boolean)
+          : [],
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function encodePagePolicy(policy: PagePolicy): string {
+  return JSON.stringify({
+    row: {
+      enabled: Boolean(policy.row.enabled),
+      create: policy.row.create,
+      edit: policy.row.edit,
+      ownerField: policy.row.ownerField.trim(),
+      lockField: policy.row.lockField.trim(),
+      lockValues: policy.row.lockField.trim() ? policy.row.lockValues.trim() : "",
+      lockScope: policy.row.lockScope === "all" ? "all" : "non_owners",
+    },
+    automation: {
+      enabled: Boolean(policy.automation.enabled),
+      run: policy.automation.run,
+      users:
+        policy.automation.run === "users"
+          ? policy.automation.users.map((u) => u.trim()).filter(Boolean)
+          : [],
+    },
+  });
+}
+
+export function resolvePagePolicy(
+  pageId: number | null | undefined,
+  allNodes?: readonly TrackrNode[],
+): { policy: PagePolicy | null; sourceNode: TrackrNode | null; isDirect: boolean } {
+  if (!pageId || !allNodes || allNodes.length === 0) {
+    return { policy: null, sourceNode: null, isDirect: false };
+  }
+  const byId = new Map<number, TrackrNode>();
+  for (const n of allNodes) byId.set(n.id, n);
+  let cur: number | null = pageId;
+  for (let depth = 0; depth < 64 && cur; depth++) {
+    const node = byId.get(cur);
+    if (!node) break;
+    const pol = parsePagePolicy(node);
+    if (pol) {
+      return { policy: pol, sourceNode: node, isDirect: node.id === pageId };
+    }
+    const next: number | null = node.parent_id;
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return { policy: null, sourceNode: null, isDirect: false };
+}
+
+export interface ReportSummary {
+  id: number;
+  containerId: number;
+  name: string;
+  kind: string;
+}
+
+export function parseReportBlock(block: PageBlock): ReportSummary | null {
+  if (block.kind !== "report") return null;
+  const cfg = parseFlatDcf(block.config_dcf);
+  if (!cfg.report_json) return null;
+  try {
+    const p = JSON.parse(cfg.report_json) as { name?: string; kind?: string };
+    return {
+      id: block.id,
+      containerId: block.container_id,
+      name: p.name || cfg.title || "Untitled report",
+      kind: p.kind || "pdf",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseSavedViews(cfg: Record<string, string>): SavedBaseView[] {
+  if (cfg.views_json) {
+    try {
+      const parsed = JSON.parse(cfg.views_json) as SavedBaseView[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.filter((v) => v && typeof v.id === "string" && typeof v.name === "string");
+      }
+    } catch {
+      // ignore malformed views_json
+    }
+  }
+  return [];
+}
+
+export type AutomationInputType = "text" | "textarea" | "number" | "date" | "select";
+
+export interface AutomationInput {
+  id: string;
+  label: string;
+  type: AutomationInputType;
+  choices?: string[];
+  required?: boolean;
+  default?: string;
+}
+
+export type ConnectionProvider = "outlook" | "google" | "github" | "slack" | "custom";
+export type ConnectionAuthKind = "oauth2" | "bearer";
+
+export interface ConnectionInfo {
+  name: string;
+  provider: ConnectionProvider | string;
+  auth_kind: ConnectionAuthKind | string;
+  client_id: string;
+  has_client_secret: boolean;
+  authorize_url: string;
+  token_url: string;
+  scopes: string;
+  has_token: boolean;
+  has_refresh_token: boolean;
+  expires_at: number;
+  account_label: string;
+  updated_at: string;
+}
+
+export interface UpsertConnectionInput {
+  provider: ConnectionProvider;
+  auth_kind: ConnectionAuthKind;
+  client_id?: string;
+  client_secret?: string;
+  authorize_url?: string;
+  token_url?: string;
+  scopes?: string;
+  access_token?: string;
+  refresh_token?: string;
+  account_label?: string;
+}
+
+export interface AutomationTrigger {
+  kind: string;
+  filters?: BaseFilter[];
+  secret?: string;
+  pageContext?: boolean;
+  connection?: string;
+  providerEvent?: string;
+  pollInterval?: number;
+  pollUrl?: string;
+  itemsPath?: string;
+  idField?: string;
+  cursorPath?: string;
+}
+
+export interface Automation {
+  id: number;
+  containerId: number;
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  inputs: AutomationInput[];
+  permissions?: { run?: string; users?: string[] };
+  rawJson?: Record<string, unknown>;
+}
+
+export interface AutomationRunStep {
+  kind: string;
+  ok: boolean;
+  message: string;
+  items?: number[];
+}
+
+export interface AutomationRun {
+  id: number;
+  automation_id: number;
+  automation_name: string;
+  trigger: string;
+  status: "ok" | "error" | "capped";
+  item_id: number | null;
+  started_at: string;
+  finished_at: string;
+  summary: string;
+  steps: AutomationRunStep[];
+}
+
+export function parseAutomationBlock(block: PageBlock): Automation | null {
+  if (block.kind !== "automation") return null;
+  const cfg = parseFlatDcf(block.config_dcf);
+  if (!cfg.automation_json) return null;
+  try {
+    const p = JSON.parse(cfg.automation_json) as {
+      version?: number;
+      name?: string;
+      description?: string;
+      enabled?: boolean;
+      trigger?: AutomationTrigger;
+      inputs?: AutomationInput[];
+    };
+    if (p.version !== 2) return null;
+      return {
+        id: block.id,
+        containerId: block.container_id,
+        name: p.name || cfg.title || "Untitled automation",
+        description: p.description || "",
+        enabled: p.enabled !== false,
+        trigger: p.trigger && typeof p.trigger.kind === "string" ? p.trigger : { kind: "manual" },
+        inputs: Array.isArray(p.inputs) ? p.inputs : [],
+        permissions:
+          (p as { permissions?: { run?: string; users?: string[] } }).permissions,
+        rawJson: p as Record<string, unknown>,
+      };
+  } catch {
+    return null;
+  }
+}
+
+export function monthStartIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  return `${y}-${m}-01`;
+}
+
+export function automationNeedsInputs(a: Automation): boolean {
+  const hasSecret = (a.trigger.kind === "form" || a.trigger.kind === "webhook") && Boolean(a.trigger.secret);
+  const hasInputs =
+    a.inputs.length > 0 &&
+    (a.trigger.kind === "manual" || a.trigger.kind === "form" || a.trigger.kind === "webhook");
+  return hasSecret || hasInputs;
+}
+
+export function automationInputDefaults(a: Automation): Record<string, string> {
+  const today = todayIso();
+  const monthStart = monthStartIso();
+  const out: Record<string, string> = {};
+  for (const inp of a.inputs) {
+    let raw = inp.default ?? (inp.type === "select" ? inp.choices?.[0] ?? "" : "");
+    raw = raw
+      .replace(/\{\{\s*today\s*\}\}/gi, today)
+      .replace(/\{\{\s*month_start\s*\}\}/gi, monthStart);
+    out[inp.id] = raw;
+  }
+  return out;
+}
+
 export function parseFlatDcf(text: string): Record<string, string> {
   if (!text) return {};
   const out: Record<string, string> = {};

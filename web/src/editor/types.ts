@@ -1,5 +1,5 @@
 import type { Element as SolidElement } from "solid-js";
-import type { Attachment, BacklinkEntry, BlockPlace, PageTemplate, TrackrNode } from "../api";
+import type { Attachment, BacklinkEntry, BaseViewStyle, BlockPlace, PageTemplate, TrackrNode } from "../api";
 
 export type ObsidianMode = "live" | "source" | "preview";
 
@@ -46,7 +46,7 @@ export interface ObsidianEditorProps {
   // Adding a block from the `/` menu: the server places it at `place`
   // (core add_block) and the text comes back with its marker.
   onEmbedCollection?: (
-    viewType: "table" | "board" | "calendar" | undefined,
+    viewType: BaseViewStyle | undefined,
     place: BlockPlace,
   ) => Promise<number | null> | void;
   onEmbedSubPage?: (place: BlockPlace) => Promise<number | null> | void;
@@ -66,11 +66,18 @@ export interface ObsidianEditorProps {
    */
   undoTarget?: { pageId: number; label: string; bodyFor: (doc: string) => string };
   /**
-   * Alt+h / Alt+l with the cursor on body line `line` (0-based) of `text` (the
-   * editor's text), `col` characters into it: its paragraph goes into the
-   * nearest row as a text cell.
+   * Alt+← / Alt+→ (Alt+h / Alt+l) with the cursor on body line `line` (0-based)
+   * of `text` (the editor's text), `col` characters into it: its paragraph goes
+   * into the nearest row as a text cell (or a text cell moves across columns).
+   * Return false when nothing moved (e.g. a prose page with no rows) so normal
+   * cursor navigation can run.
    */
-  onMoveTextSideways?: (text: string, line: number, dir: -1 | 1, col: number) => void;
+  onMoveTextSideways?: (text: string, line: number, dir: -1 | 1, col: number) => boolean | void;
+  /**
+   * Alt+↑ / Alt+↓ (Alt+k / Alt+j) when lines inside a text cell cannot move
+   * further: moves the text cell itself vertically in its row/column.
+   */
+  onMoveTextVertically?: (text: string, line: number, dir: -1 | 1, col: number) => boolean | void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   onClickTag?: (tag: string) => void;
   scrollToHeading?: string | null;

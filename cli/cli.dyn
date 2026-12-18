@@ -68,6 +68,8 @@ fn print_help() i32 {
   console.println("  trackr relay user list [RELAY_DB]            List Relay accounts, plans & storage usage")
   console.println("  trackr relay user plan [RELAY_DB] EMAIL --plan P [--quota-mb N]")
   console.println("                                               Update a Relay account's plan and storage quota")
+  console.println("  trackr mcp [--url URL] [--token T] [--vault NAME] [--workspace W] [--actor A]")
+  console.println("                                               Run the stdio MCP server for AI assistants")
   console.println("  trackr version                               Show version")
   console.println("  trackr help                                  Show this help")
   console.println("")
@@ -275,10 +277,10 @@ fn cmd_serve(args: []const str) i32 in region {
   ui := flag_value(args, "--ui", process.environment_or("TRACKR_UI_DIR", ""))
   if has_flag(args, "--no-ui") {
     srv.ui_enabled = false
-    srv.ui_root = ""
+    srv.set_ui_root("")
   } else {
     srv.ui_enabled = true
-    srv.ui_root = ui
+    srv.set_ui_root(ui)
   }
   srv.parent_pid = parse.value<isize>(flag_value(args, "--parent-pid", "0")) catch 0
   srv.desktop_mode = has_flag(args, "--desktop")
@@ -1403,6 +1405,7 @@ pub fn run(args: []const str) i32 in region {
   if cmd == "relay" { return cmd_relay(rest) }
   if cmd == "token" { return cmd_token(rest) }
   if cmd == "user" { return cmd_user(rest) }
+  if cmd == "mcp" { return cmd_mcp(rest) }
   if cmd == "version" || cmd == "--version" || cmd == "-V" {
     console.println("trackr {}", srv.Version)
     return 0

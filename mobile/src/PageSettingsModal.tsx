@@ -1,0 +1,2363 @@
+import * as Haptics from "expo-haptics";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { trackrApi } from "./api";
+import { AutomationEditorModal } from "./AutomationEditorModal";
+import { MOBILE_AUTOMATION_RECIPES, type MobileAutomationRecipe } from "./automationRecipes";
+import { BottomSheet } from "./BottomSheet";
+import {
+  IconArrowLeft,
+  IconCanvas,
+  IconCheck,
+  IconChevronRight,
+  IconDatabase,
+  IconEdit,
+  IconFileText,
+  IconLayers,
+  IconLock,
+  IconMove,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconSliders,
+  IconTrash,
+  IconUpload,
+  IconZap,
+} from "./Icons";
+import { ModelEditorModal } from "./ModelEditorModal";
+import { ReportStudioModal } from "./ReportStudioModal";
+import { useTheme } from "./theme";
+import {
+  defaultPagePolicy,
+  encodeFlatDcf,
+  encodePagePolicy,
+  formatRelativeDate,
+  isCollectionBlock,
+  isTemplateNode,
+  isTrashedNode,
+  pageViewOf,
+  parseAutomationBlock,
+  parseCsvStrings,
+  parseFlatDcf,
+  parsePagePolicy,
+  parseReportBlock,
+  resolvePagePolicy,
+  type Automation,
+  type AutomationRun,
+  type ConnectionAuthKind,
+  type ConnectionInfo,
+  type ConnectionProvider,
+  type Model,
+  type ModelForm,
+  type PageBlock,
+  type PagePolicy,
+  type PageView,
+  type PropValue,
+  type SavedServer,
+  type TrackrNode,
+} from "./types";
+
+export type PageSettingsTab =
+  | "general"
+  | "models"
+  | "import"
+  | "automations"
+  | "reports"
+  | "permissions";
+
+export interface PageSettingsModalProps {
+  visible: boolean;
+  initialTab?: PageSettingsTab;
+  server: SavedServer;
+  workspaceId: number;
+  page: TrackrNode | null;
+  allNodes: TrackrNode[];
+  allBlocks: PageBlock[];
+  models: Model[];
+  formsByModelId: Record<string, ModelForm>;
+  runningAutomationKey?: string | null;
+  onClose: () => void;
+  onOpenNode: (node: TrackrNode) => void;
+  onSavePatch: (
+    nodeId: number,
+    patch: {
+      title?: string;
+      body_md?: string;
+      view_mode?: string;
+      parent_id?: number | null;
+      props?: Record<string, PropValue | null>;
+    },
+  ) => Promise<void>;
+  onChangePageView: (node: TrackrNode, target: PageView) => Promise<void>;
+  onSaveAsTemplate: (node: TrackrNode) => Promise<void>;
+  onTrashNode: (node: TrackrNode) => void;
+  onUpdateBlock: (block: PageBlock) => Promise<void> | void;
+  onCreateBlock: (containerId: number, kind: string, configDcf: string) => Promise<void>;
+  onTrashBlock: (block: PageBlock) => void;
+  onRunAutomation: (automationId: number) => void;
+  onBulkImport: (
+    entries: Array<{ title: string; body_md: string; props: Record<string, PropValue> }>,
+    opts: { parentId: number; targetModel?: string; targetCollectionTag?: string },
+  ) => Promise<void>;
+  onRefreshVault: () => Promise<void>;
+  onNotify?: (msg: string) => void;
+}
+
+function parseBulkText(
+  raw: string,
+): Array<{ title: string; body_md: string; props: Record<string, PropValue> }> {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed) as unknown;
+    const arr = Array.isArray(parsed) ? parsed : [parsed];
+    const out: Array<{ title: string; body_md: string; props: Record<string, PropValue> }> = [];
+    for (const item of arr) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const title = String(
+        rec.title ?? rec.name ?? rec.subject ?? rec.label ?? rec.id ?? "Imported Page",
+      ).trim();
+      const body_md = String(rec.body_md ?? rec.body ?? rec.description ?? rec.notes ?? "");
+      const props: Record<string, PropValue> = {};
+      for (const [k, v] of Object.entries(rec)) {
+        if (["title", "name", "body_md", "body", "description", "notes"].includes(k)) continue;
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+          props[k] = v;
+        }
+      }
+      out.push({ title: title || "Imported Page", body_md, props });
+    }
+    return out;
+  }
+
+  // Simple CSV parser (comma-separated, supports quotes)
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const parseRow = (line: string): string[] => {
+    const cells: string[] = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === "," && !inQuotes) {
+        cells.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  };
+
+  const headers = parseRow(lines[0]);
+  const titleIdx = headers.findIndex((h) => /^title$|^name$/i.test(h));
+  const bodyIdx = headers.findIndex((h) => /^body$|^body_md$|^notes$|^description$/i.test(h));
+  const out: Array<{ title: string; body_md: string; props: Record<string, PropValue> }> = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const vals = parseRow(lines[i]);
+    if (vals.every((v) => !v)) continue;
+    const tIdx = titleIdx >= 0 ? titleIdx : 0;
+    const title = vals[tIdx] || `Row ${i}`;
+    const body_md = bodyIdx >= 0 ? vals[bodyIdx] || "" : "";
+    const props: Record<string, PropValue> = {};
+    headers.forEach((h, idx) => {
+      if (!h || idx === tIdx || idx === bodyIdx) return;
+      const v = vals[idx];
+      if (v !== undefined && v !== "") props[h] = v;
+    });
+    out.push({ title, body_md, props });
+  }
+  return out;
+}
+
+export function PageSettingsModal({
+  visible,
+  initialTab = "general",
+  server,
+  workspaceId,
+  page,
+  allNodes,
+  allBlocks,
+  models,
+  formsByModelId,
+  runningAutomationKey,
+  onClose,
+  onOpenNode,
+  onSavePatch,
+  onChangePageView,
+  onSaveAsTemplate,
+  onTrashNode,
+  onUpdateBlock,
+  onCreateBlock,
+  onTrashBlock,
+  onRunAutomation,
+  onBulkImport,
+  onRefreshVault,
+  onNotify,
+}: PageSettingsModalProps) {
+  const { theme } = useTheme();
+  const [section, setSection] = useState<PageSettingsTab>(initialTab);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const [moveSheetOpen, setMoveSheetOpen] = useState(false);
+
+  // Studio modals (Model, Automation, Report)
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [editingModel, setEditingModel] = useState<Model | null>(null);
+  const [autoEditorOpen, setAutoEditorOpen] = useState(false);
+  const [editingAutoBlock, setEditingAutoBlock] = useState<PageBlock | null>(null);
+  const [reportStudioOpen, setReportStudioOpen] = useState(false);
+  const [editingReportBlock, setEditingReportBlock] = useState<PageBlock | null>(null);
+
+  // Import tab
+  const [bulkText, setBulkText] = useState("");
+  const [bulkTargetCol, setBulkTargetCol] = useState("");
+  const [bulkTargetModel, setBulkTargetModel] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkStatus, setBulkStatus] = useState("");
+
+  // Automations tab
+  const [autoSubTab, setAutoSubTab] = useState<"list" | "recipes" | "connections">("list");
+  const [runs, setRuns] = useState<AutomationRun[]>([]);
+  const [loadingRuns, setLoadingRuns] = useState(false);
+  const [installingRecipeId, setInstallingRecipeId] = useState<string | null>(null);
+
+  // Managed Connections state
+  const [connections, setConnections] = useState<ConnectionInfo[]>([]);
+  const [loadingConns, setLoadingConns] = useState(false);
+  const [connFormOpen, setConnFormOpen] = useState(false);
+  const [connName, setConnName] = useState("Outlook");
+  const [connProvider, setConnProvider] = useState<ConnectionProvider>("outlook");
+  const [connAuthKind, setConnAuthKind] = useState<ConnectionAuthKind>("oauth2");
+  const [connClientId, setConnClientId] = useState("");
+  const [connClientSecret, setConnClientSecret] = useState("");
+  const [connAuthorizeUrl, setConnAuthorizeUrl] = useState(
+    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  );
+  const [connTokenUrl, setConnTokenUrl] = useState(
+    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+  );
+  const [connScopes, setConnScopes] = useState(
+    "offline_access User.Read Mail.Read Calendars.ReadWrite",
+  );
+  const [connAccessToken, setConnAccessToken] = useState("");
+  const [savingConn, setSavingConn] = useState(false);
+
+  // Permissions tab
+  const [customPermMode, setCustomPermMode] = useState(false);
+  const [permDraft, setPermDraft] = useState<PagePolicy>(() => defaultPagePolicy());
+  const [permUsersText, setPermUsersText] = useState("");
+  const [savingPerms, setSavingPerms] = useState(false);
+
+  useEffect(() => {
+    if (visible) {
+      setSection(initialTab);
+      if (page) setTitleDraft(page.title || "");
+    }
+  }, [visible, initialTab, page?.id]);
+
+  const directPolicy = useMemo(() => (page ? parsePagePolicy(page) : null), [page]);
+  const parentResolved = useMemo(
+    () => (page ? resolvePagePolicy(page.parent_id, allNodes) : { policy: null, sourceNode: null, isDirect: false }),
+    [page, allNodes],
+  );
+
+  useEffect(() => {
+    if (!page) return;
+    if (directPolicy) {
+      setCustomPermMode(true);
+      setPermDraft(directPolicy);
+      setPermUsersText(directPolicy.automation.users.join(", "));
+    } else {
+      const base = parentResolved.policy ?? defaultPagePolicy();
+      setCustomPermMode(false);
+      setPermDraft(base);
+      setPermUsersText(base.automation.users.join(", "));
+    }
+  }, [page?.id, directPolicy, parentResolved.policy]);
+
+  const pageBlocks = useMemo(
+    () => (page ? allBlocks.filter((b) => b.container_id === page.id) : []),
+    [allBlocks, page],
+  );
+
+  const localCollections = useMemo(
+    () =>
+      pageBlocks.filter(isCollectionBlock).map((b) => {
+        const cfg = parseFlatDcf(b.config_dcf);
+        return {
+          block: b,
+          id: b.id,
+          title: cfg.title || "Collection",
+          tag: cfg.collection_tag || "",
+        };
+      }),
+    [pageBlocks],
+  );
+
+  const pageAutomations = useMemo<Array<{ block: PageBlock; auto: Automation }>>(() => {
+    if (!page) return [];
+    const out: Array<{ block: PageBlock; auto: Automation }> = [];
+    for (const b of allBlocks) {
+      if (b.kind !== "automation" || b.container_id !== page.id) continue;
+      const parsed = parseAutomationBlock(b);
+      if (parsed) out.push({ block: b, auto: parsed });
+    }
+    return out;
+  }, [allBlocks, page]);
+
+  const pageReports = useMemo(() => {
+    if (!page) return [];
+    const out: Array<{ block: PageBlock; summary: NonNullable<ReturnType<typeof parseReportBlock>> }> = [];
+    for (const b of allBlocks) {
+      if (b.kind !== "report" || b.container_id !== page.id) continue;
+      const summary = parseReportBlock(b);
+      if (summary) out.push({ block: b, summary });
+    }
+    return out;
+  }, [allBlocks, page]);
+
+  const templates = useMemo(
+    () => allNodes.filter((n) => isTemplateNode(n) && !isTrashedNode(n)),
+    [allNodes],
+  );
+
+  const validParents = useMemo(() => {
+    if (!page) return [];
+    // Exclude self and descendants
+    const descendants = new Set<number>([page.id]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const n of allNodes) {
+        if (n.parent_id !== null && descendants.has(n.parent_id) && !descendants.has(n.id)) {
+          descendants.add(n.id);
+          added = true;
+        }
+      }
+    }
+    return allNodes
+      .filter((n) => !descendants.has(n.id) && !isTrashedNode(n) && !isTemplateNode(n))
+      .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+  }, [allNodes, page]);
+
+  // Fetch recent automation runs when viewing Automations tab
+  const loadRuns = async () => {
+    if (!workspaceId) return;
+    setLoadingRuns(true);
+    try {
+      const res = await trackrApi.listAutomationRuns(server, workspaceId, { limit: 25 });
+      setRuns(res.runs ?? []);
+    } catch {
+      // ignore if endpoint unavailable
+    } finally {
+      setLoadingRuns(false);
+    }
+  };
+
+  const loadConnections = async () => {
+    if (!workspaceId) return;
+    setLoadingConns(true);
+    try {
+      const res = await trackrApi.listConnections(server, workspaceId);
+      setConnections(res.connections ?? []);
+    } catch {
+      // ignore if older server
+    } finally {
+      setLoadingConns(false);
+    }
+  };
+
+  useEffect(() => {
+    if (visible && section === "automations") {
+      void loadRuns();
+      void loadConnections();
+    }
+  }, [visible, section]);
+
+  const applyConnPreset = (prov: ConnectionProvider) => {
+    setConnProvider(prov);
+    if (prov === "outlook") {
+      setConnName("Outlook");
+      setConnAuthorizeUrl("https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
+      setConnTokenUrl("https://login.microsoftonline.com/common/oauth2/v2.0/token");
+      setConnScopes("offline_access User.Read Mail.Read Calendars.ReadWrite");
+    } else if (prov === "google") {
+      setConnName("Google");
+      setConnAuthorizeUrl("https://accounts.google.com/o/oauth2/v2/auth");
+      setConnTokenUrl("https://oauth2.googleapis.com/token");
+      setConnScopes(
+        "openid email https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly",
+      );
+    } else if (prov === "github") {
+      setConnName("GitHub");
+      setConnAuthorizeUrl("https://github.com/login/oauth/authorize");
+      setConnTokenUrl("https://github.com/login/oauth/access_token");
+      setConnScopes("repo read:user");
+    } else if (prov === "slack") {
+      setConnName("Slack");
+      setConnAuthorizeUrl("https://slack.com/oauth/v2/authorize");
+      setConnTokenUrl("https://slack.com/api/oauth.v2.access");
+      setConnScopes("channels:read chat:write");
+    } else {
+      setConnName("CustomAPI");
+      setConnAuthorizeUrl("");
+      setConnTokenUrl("");
+      setConnScopes("");
+    }
+  };
+
+  const handleSaveConnection = async () => {
+    const clean = connName.trim();
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clean)) {
+      Alert.alert("Invalid name", "Use letters, digits, _ - and . only.");
+      return;
+    }
+    setSavingConn(true);
+    try {
+      await trackrApi.upsertConnection(server, workspaceId, clean, {
+        provider: connProvider,
+        auth_kind: connAuthKind,
+        client_id: connClientId.trim(),
+        client_secret: connClientSecret.trim(),
+        authorize_url: connAuthorizeUrl.trim(),
+        token_url: connTokenUrl.trim(),
+        scopes: connScopes.trim(),
+        access_token: connAccessToken.trim(),
+      });
+      setConnClientSecret("");
+      setConnAccessToken("");
+      setConnFormOpen(false);
+      await loadConnections();
+      onNotify?.(`Saved connection "${clean}"`);
+    } catch (err) {
+      Alert.alert("Connection failed", err instanceof Error ? err.message : "Could not save connection.");
+    } finally {
+      setSavingConn(false);
+    }
+  };
+
+  const handleInstallRecipe = async (recipe: MobileAutomationRecipe) => {
+    if (!page || installingRecipeId) return;
+    setInstallingRecipeId(recipe.id);
+    try {
+      const firstCol = pageBlocks.find((b) => isCollectionBlock(b));
+      const outlookConn = connections.find(
+        (c) => c.provider === "outlook" || c.name.toLowerCase().includes("outlook"),
+      );
+      const configs = recipe.buildConfigs({
+        containerId: page.id,
+        collectionBlockId: firstCol?.id,
+        outlookConnection: outlookConn?.name,
+      });
+      for (const cfg of configs) {
+        await onCreateBlock(page.id, "automation", cfg.configDcf);
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(
+        configs.length === 1
+          ? `Added "${configs[0].name}"`
+          : `Added ${configs.length} automations from "${recipe.title}"`,
+      );
+      setAutoSubTab("list");
+    } catch (err) {
+      Alert.alert("Recipe failed", err instanceof Error ? err.message : "Could not install recipe.");
+    } finally {
+      setInstallingRecipeId(null);
+    }
+  };
+
+  if (!page) return null;
+
+  const isFullWidth =
+    page.props?.full_width === true || page.props?.full_width === "true";
+  const currentView = pageViewOf(page);
+  const currentParent = page.parent_id
+    ? allNodes.find((n) => n.id === page.parent_id) ?? null
+    : null;
+
+  const permCount =
+    directPolicy
+      ? (directPolicy.row.enabled ? 1 : 0) + (directPolicy.automation.enabled ? 1 : 0)
+      : 0;
+
+  const TABS: Array<{
+    id: PageSettingsTab;
+    label: string;
+    Icon: React.ComponentType<{ size?: number; color?: string }>;
+    count?: number;
+  }> = [
+    { id: "general", label: "General", Icon: IconSliders },
+    { id: "models", label: "Models", Icon: IconLayers, count: models.length },
+    { id: "import", label: "Import", Icon: IconUpload },
+    { id: "automations", label: "Automations", Icon: IconZap, count: pageAutomations.length },
+    { id: "reports", label: "Reports", Icon: IconFileText, count: pageReports.length },
+    { id: "permissions", label: "Permissions", Icon: IconLock, count: permCount },
+  ];
+
+  const handleRename = async () => {
+    const clean = titleDraft.trim();
+    if (!clean) return;
+    setSavingGeneral(true);
+    try {
+      await onSavePatch(page.id, { title: clean });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.("Saved page name");
+    } finally {
+      setSavingGeneral(false);
+    }
+  };
+
+  const handleToggleAutomation = async (block: PageBlock, auto: Automation) => {
+    if (!auto.rawJson) return;
+    const nextJson = { ...auto.rawJson, enabled: !auto.enabled };
+    const cfg = parseFlatDcf(block.config_dcf);
+    cfg.automation_json = JSON.stringify(nextJson);
+    await onUpdateBlock({ ...block, config_dcf: encodeFlatDcf(cfg) });
+    void Haptics.selectionAsync();
+  };
+
+  const handleSaveModelPayload = async (payload: {
+    name: string;
+    schema_dcf: string;
+    scope_node_id: number | null;
+  }) => {
+    try {
+      await trackrApi.upsertModel(server, workspaceId, payload);
+      await onRefreshVault();
+      setModelModalOpen(false);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(`Saved model "${payload.name}"`);
+    } catch (err) {
+      Alert.alert("Could not save model", err instanceof Error ? err.message : "Error");
+    }
+  };
+
+  const handleDeleteModel = (m: Model) => {
+    Alert.alert("Delete model", `Delete schema "${m.name}"?`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => {
+          void trackrApi
+            .deleteModelById(server, workspaceId, m.id)
+            .then(() => onRefreshVault())
+            .then(() => onNotify?.(`Deleted model "${m.name}"`))
+            .catch((err) =>
+              Alert.alert("Delete failed", err instanceof Error ? err.message : "Error"),
+            );
+        },
+      },
+    ]);
+  };
+
+  const handleRunImport = async () => {
+    setBulkStatus("");
+    try {
+      const entries = parseBulkText(bulkText);
+      if (entries.length === 0) {
+        setBulkStatus("No rows detected — paste a JSON array or CSV with headers.");
+        return;
+      }
+      setBulkBusy(true);
+      await onBulkImport(entries, {
+        parentId: page.id,
+        targetCollectionTag: bulkTargetCol || undefined,
+        targetModel: bulkTargetModel || undefined,
+      });
+      setBulkText("");
+      setBulkStatus(`Imported ${entries.length} ${entries.length === 1 ? "entry" : "entries"}.`);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      setBulkStatus(err instanceof Error ? err.message : "Import failed");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleSavePolicy = async () => {
+    setSavingPerms(true);
+    try {
+      const encoded = customPermMode
+        ? encodePagePolicy({
+            ...permDraft,
+            automation: {
+              ...permDraft.automation,
+              users: parseCsvStrings(permUsersText),
+            },
+          })
+        : "";
+      await onSavePatch(page.id, { props: { _perm_policy: encoded || null } });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(
+        encoded ? `Saved permissions for "${page.title}"` : `Reset "${page.title}" to inherit`,
+      );
+    } catch (err) {
+      Alert.alert("Permissions error", err instanceof Error ? err.message : "Could not save policy");
+    } finally {
+      setSavingPerms(false);
+    }
+  };
+
+  const handleResetToInherit = async () => {
+    setSavingPerms(true);
+    try {
+      setCustomPermMode(false);
+      await onSavePatch(page.id, { props: { _perm_policy: null } });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(`Reset "${page.title}" to inherit permissions`);
+    } catch (err) {
+      Alert.alert("Error", err instanceof Error ? err.message : "Could not reset policy");
+    } finally {
+      setSavingPerms(false);
+    }
+  };
+
+  const pageAutoIds = new Set(pageAutomations.map((x) => x.auto.id));
+  const filteredRuns = runs.filter((r) => pageAutoIds.has(r.automation_id));
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
+        {/* Header */}
+        <View style={[styles.header, { borderBottomColor: theme.border }]}>
+          <Pressable
+            hitSlop={8}
+            style={styles.backBtn}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onClose();
+            }}
+          >
+            <IconArrowLeft size={18} color={theme.text} />
+          </Pressable>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
+              Page settings
+            </Text>
+            <Text style={[styles.headerSub, { color: theme.textMuted }]} numberOfLines={1}>
+              {page.title || "Untitled"}
+            </Text>
+          </View>
+        </View>
+
+        {/* Horizontal Tab Strip matching Desktop PageSettingsView */}
+        <View style={[styles.tabsWrap, { borderBottomColor: theme.border }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabsRow}
+          >
+            {TABS.map(({ id, label, Icon, count }) => {
+              const active = section === id;
+              return (
+                <Pressable
+                  key={id}
+                  style={[
+                    styles.tabBtn,
+                    {
+                      backgroundColor: active ? theme.accentBg : "transparent",
+                      borderColor: active ? theme.accentBorder : "transparent",
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setSection(id);
+                  }}
+                >
+                  <Icon size={14} color={active ? theme.accent : theme.textMuted} />
+                  <Text
+                    style={[
+                      styles.tabTxt,
+                      { color: active ? theme.accent : theme.textSoft },
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                  {count !== undefined && count > 0 && (
+                    <View style={[styles.tabBadge, { backgroundColor: theme.pillBg }]}>
+                      <Text style={[styles.tabBadgeTxt, { color: theme.textMuted }]}>{count}</Text>
+                    </View>
+                  )}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* Body */}
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.bodyScroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* ================= 1. GENERAL ================= */}
+          {section === "general" && (
+            <View style={styles.stack}>
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <Text style={[styles.cardTitle, { color: theme.text }]}>Page details</Text>
+
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Page name</Text>
+                <View style={styles.rowGap}>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                    ]}
+                    value={titleDraft}
+                    onChangeText={setTitleDraft}
+                    placeholder="Untitled"
+                    placeholderTextColor={theme.textDim}
+                  />
+                  <Pressable
+                    disabled={savingGeneral}
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => void handleRename()}
+                  >
+                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>Save</Text>
+                  </Pressable>
+                </View>
+
+                <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 6 }]}>
+                  Page view
+                </Text>
+                <View style={styles.viewModeGrid}>
+                  {(
+                    [
+                      { id: "text", label: "Text", Icon: IconFileText },
+                      { id: "canvas", label: "Canvas", Icon: IconCanvas },
+                      { id: "collection", label: "Collection", Icon: IconDatabase },
+                    ] as const
+                  ).map(({ id, label, Icon }) => {
+                    const active = currentView === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        style={[
+                          styles.viewModePill,
+                          {
+                            backgroundColor: active ? theme.accentBg : theme.bgInput,
+                            borderColor: active ? theme.accent : theme.border,
+                          },
+                        ]}
+                        onPress={() => {
+                          if (active) return;
+                          void Haptics.selectionAsync();
+                          void onChangePageView(page, id);
+                        }}
+                      >
+                        <Icon size={14} color={active ? theme.accent : theme.textSoft} />
+                        <Text
+                          style={[
+                            styles.viewModeTxt,
+                            { color: active ? theme.accent : theme.textSoft },
+                          ]}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={[styles.switchRow, { borderTopColor: theme.rowSep }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowLabel, { color: theme.text }]}>Full-width page</Text>
+                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                      Expand page width on desktop and tablet
+                    </Text>
+                  </View>
+                  <Switch
+                    value={isFullWidth}
+                    onValueChange={(next) => {
+                      void Haptics.selectionAsync();
+                      void onSavePatch(page.id, { props: { full_width: next } });
+                    }}
+                    trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                  />
+                </View>
+
+                <View style={[styles.actionsFoot, { borderTopColor: theme.rowSep }]}>
+                  <Pressable
+                    style={[styles.outlineBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                    onPress={() => setMoveSheetOpen(true)}
+                  >
+                    <IconMove size={14} color={theme.textSoft} />
+                    <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                      Parent: {currentParent ? currentParent.title : "Workspace root"}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    style={[styles.dangerBtn, { borderColor: theme.err }]}
+                    onPress={() => {
+                      Alert.alert("Move to Trash", `Move "${page.title || "Untitled"}" to Trash?`, [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                          text: "Delete page",
+                          style: "destructive",
+                          onPress: () => {
+                            onClose();
+                            onTrashNode(page);
+                          },
+                        },
+                      ]);
+                    }}
+                  >
+                    <IconTrash size={14} color={theme.err} />
+                    <Text style={[styles.dangerBtnTxt, { color: theme.err }]}>Delete page</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Templates Card */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <Text style={[styles.cardTitle, { color: theme.text }]}>Templates</Text>
+                <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                  Save this page, its text, its view, and its {pageBlocks.length}{" "}
+                  {pageBlocks.length === 1 ? "block" : "blocks"} as a reusable template.
+                </Text>
+                <Pressable
+                  style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
+                  onPress={() => void onSaveAsTemplate(page)}
+                >
+                  <IconPlus size={14} color={theme.accentText} />
+                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                    Save as template
+                  </Text>
+                </Pressable>
+
+                {templates.length > 0 && (
+                  <View style={{ marginTop: 6 }}>
+                    <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                      Workspace templates ({templates.length})
+                    </Text>
+                    {templates.map((tpl) => (
+                      <View key={tpl.id} style={[styles.listRow, { borderTopColor: theme.rowSep }]}>
+                        <Pressable
+                          style={{ flex: 1, minWidth: 0 }}
+                          onPress={() => {
+                            onClose();
+                            onOpenNode(tpl);
+                          }}
+                        >
+                          <Text style={[styles.rowLabel, { color: theme.text }]} numberOfLines={1}>
+                            {tpl.title || "Untitled template"}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          hitSlop={8}
+                          onPress={() => onTrashNode(tpl)}
+                          style={{ padding: 4 }}
+                        >
+                          <IconTrash size={14} color={theme.err} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* ================= 2. MODELS ================= */}
+          {section === "models" && (
+            <View style={styles.stack}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
+                  DCF schemas scoped to {page.title || "this page"} or shared workspace-wide.
+                </Text>
+                <Pressable
+                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => {
+                    setEditingModel(null);
+                    setModelModalOpen(true);
+                  }}
+                >
+                  <IconPlus size={14} color={theme.accentText} />
+                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>New Model</Text>
+                </Pressable>
+              </View>
+
+              {models.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    No models defined yet.
+                  </Text>
+                </View>
+              ) : (
+                models.map((m) => {
+                  const form = formsByModelId[String(m.id)];
+                  const scopeLabel =
+                    m.scope_node_id == null
+                      ? "Global"
+                      : m.scope_node_id === page.id
+                        ? "Scoped here"
+                        : allNodes.find((n) => n.id === m.scope_node_id)?.title ?? `Page #${m.scope_node_id}`;
+                  const totalCount = allNodes.filter((n) => n.models.includes(m.name)).length;
+                  return (
+                    <View
+                      key={m.id}
+                      style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+                    >
+                      <View style={styles.rowBetween}>
+                        <View style={styles.rowGap}>
+                          <Text style={[styles.cardTitle, { color: theme.text }]}>{m.name}</Text>
+                          <View style={[styles.badge, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}>
+                            <Text style={[styles.badgeTxt, { color: theme.accent }]}>{scopeLabel}</Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                          v{m.version} · {totalCount} items
+                        </Text>
+                      </View>
+                      {(form?.fields ?? []).length > 0 && (
+                        <View style={styles.pillWrap}>
+                          {form.fields.map((f) => (
+                            <View key={f.name} style={[styles.subtlePill, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                              <Text style={[styles.subtlePillTxt, { color: theme.textSoft }]}>
+                                {f.name}: {f.widget}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      )}
+                      <View style={[styles.rowGap, { justifyContent: "flex-end", marginTop: 4 }]}>
+                        <Pressable
+                          style={[styles.outlineBtn, { borderColor: theme.border }]}
+                          onPress={() => {
+                            setEditingModel(m);
+                            setModelModalOpen(true);
+                          }}
+                        >
+                          <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit Schema</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.outlineBtn, { borderColor: theme.err }]}
+                          onPress={() => handleDeleteModel(m)}
+                        >
+                          <Text style={[styles.outlineBtnTxt, { color: theme.err }]}>Delete</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          )}
+
+          {/* ================= 3. IMPORT ================= */}
+          {section === "import" && (
+            <View style={styles.stack}>
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <Text style={[styles.cardTitle, { color: theme.text }]}>Quick CSV / JSON Import</Text>
+                <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                  Paste a JSON array or CSV with a header row to import rows into {page.title || "this page"}.
+                </Text>
+
+                {localCollections.length > 0 && (
+                  <>
+                    <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target collection</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
+                      <Pressable
+                        style={[
+                          styles.choicePill,
+                          {
+                            backgroundColor: !bulkTargetCol ? theme.accentBg : theme.bgInput,
+                            borderColor: !bulkTargetCol ? theme.accent : theme.border,
+                          },
+                        ]}
+                        onPress={() => setBulkTargetCol("")}
+                      >
+                        <Text style={{ fontSize: 12, color: !bulkTargetCol ? theme.accent : theme.textSoft }}>
+                          Page root
+                        </Text>
+                      </Pressable>
+                      {localCollections.map((c) => (
+                        <Pressable
+                          key={c.id}
+                          style={[
+                            styles.choicePill,
+                            {
+                              backgroundColor: bulkTargetCol === c.tag ? theme.accentBg : theme.bgInput,
+                              borderColor: bulkTargetCol === c.tag ? theme.accent : theme.border,
+                            },
+                          ]}
+                          onPress={() => setBulkTargetCol(c.tag)}
+                        >
+                          <Text style={{ fontSize: 12, color: bulkTargetCol === c.tag ? theme.accent : theme.textSoft }}>
+                            {c.title}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  </>
+                )}
+
+                {models.length > 0 && (
+                  <>
+                    <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Attach model (optional)</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
+                      <Pressable
+                        style={[
+                          styles.choicePill,
+                          {
+                            backgroundColor: !bulkTargetModel ? theme.accentBg : theme.bgInput,
+                            borderColor: !bulkTargetModel ? theme.accent : theme.border,
+                          },
+                        ]}
+                        onPress={() => setBulkTargetModel("")}
+                      >
+                        <Text style={{ fontSize: 12, color: !bulkTargetModel ? theme.accent : theme.textSoft }}>
+                          None
+                        </Text>
+                      </Pressable>
+                      {models.map((m) => (
+                        <Pressable
+                          key={m.id}
+                          style={[
+                            styles.choicePill,
+                            {
+                              backgroundColor: bulkTargetModel === m.name ? theme.accentBg : theme.bgInput,
+                              borderColor: bulkTargetModel === m.name ? theme.accent : theme.border,
+                            },
+                          ]}
+                          onPress={() => setBulkTargetModel(m.name)}
+                        >
+                          <Text style={{ fontSize: 12, color: bulkTargetModel === m.name ? theme.accent : theme.textSoft }}>
+                            {m.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  </>
+                )}
+
+                <TextInput
+                  style={[
+                    styles.textArea,
+                    { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                  ]}
+                  multiline
+                  numberOfLines={6}
+                  textAlignVertical="top"
+                  value={bulkText}
+                  onChangeText={setBulkText}
+                  placeholder={"title,Status,Priority\nShip v1,In Progress,High"}
+                  placeholderTextColor={theme.textDim}
+                />
+
+                {bulkStatus ? (
+                  <Text style={[styles.hintTxt, { color: theme.accent }]}>{bulkStatus}</Text>
+                ) : null}
+
+                <Pressable
+                  disabled={bulkBusy || !bulkText.trim()}
+                  style={[
+                    styles.primaryBtn,
+                    {
+                      backgroundColor: bulkText.trim() ? theme.accent : theme.bgElevated,
+                      alignSelf: "flex-start",
+                    },
+                  ]}
+                  onPress={() => void handleRunImport()}
+                >
+                  {bulkBusy ? (
+                    <ActivityIndicator size="small" color={theme.accentText} />
+                  ) : (
+                    <IconUpload size={14} color={bulkText.trim() ? theme.accentText : theme.textMuted} />
+                  )}
+                  <Text
+                    style={[
+                      styles.primaryBtnTxt,
+                      { color: bulkText.trim() ? theme.accentText : theme.textMuted },
+                    ]}
+                  >
+                    Import into page
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          {/* ================= 4. AUTOMATIONS ================= */}
+          {section === "automations" && (
+            <View style={styles.stack}>
+              {/* Sub-tab bar: Automations | Recipes | Connections */}
+              <View style={[styles.rowGap, { marginBottom: 4 }]}>
+                {(
+                  [
+                    { id: "list", label: `Automations (${pageAutomations.length})` },
+                    { id: "recipes", label: `Recipes (${MOBILE_AUTOMATION_RECIPES.length})` },
+                    { id: "connections", label: `Connections (${connections.length})` },
+                  ] as const
+                ).map((t) => {
+                  const active = autoSubTab === t.id;
+                  return (
+                    <Pressable
+                      key={t.id}
+                      style={[
+                        styles.outlineBtn,
+                        {
+                          borderColor: active ? theme.accentBorder : theme.border,
+                          backgroundColor: active ? theme.accentBg : theme.bgInput,
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setAutoSubTab(t.id);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.outlineBtnTxt,
+                          { color: active ? theme.accent : theme.textSoft },
+                        ]}
+                      >
+                        {t.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {autoSubTab === "recipes" ? (
+                <View style={styles.stack}>
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    One-tap starter automations wired for this page&apos;s collection and connections.
+                  </Text>
+                  {MOBILE_AUTOMATION_RECIPES.map((recipe) => {
+                    const count = recipe.buildConfigs({}).length;
+                    const busy = installingRecipeId === recipe.id;
+                    return (
+                      <View
+                        key={recipe.id}
+                        style={[
+                          styles.card,
+                          { backgroundColor: theme.bgCard, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.rowBetween}>
+                          <Text style={[styles.hintTxt, { color: theme.accent, fontWeight: "700" }]}>
+                            {recipe.category.toUpperCase()}
+                          </Text>
+                          {count > 1 ? (
+                            <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                              {count} automations
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.cardTitle, { color: theme.text }]}>
+                          {recipe.title}
+                        </Text>
+                        <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                          {recipe.summary}
+                        </Text>
+                        <Text style={[styles.hintTxt, { color: theme.textDim }]}>
+                          {recipe.hint}
+                        </Text>
+                        <View style={styles.rowGap}>
+                          <Pressable
+                            disabled={busy || installingRecipeId !== null}
+                            style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                            onPress={() => void handleInstallRecipe(recipe)}
+                          >
+                            {busy ? (
+                              <ActivityIndicator size={12} color={theme.accentText} />
+                            ) : (
+                              <IconPlus size={13} color={theme.accentText} />
+                            )}
+                            <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                              {count > 1 ? `Add ${count} automations` : "Add recipe"}
+                            </Text>
+                          </Pressable>
+                          {recipe.requiresConnection === "outlook" &&
+                          !connections.some((c) => c.provider === "outlook") ? (
+                            <Pressable
+                              style={[styles.outlineBtn, { borderColor: theme.accentBorder }]}
+                              onPress={() => setAutoSubTab("connections")}
+                            >
+                              <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                                Set up Outlook →
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : autoSubTab === "connections" ? (
+                <View style={styles.stack}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
+                      Home-server OAuth2 &amp; Bearer connections auto-refresh tokens for Outlook, Google, GitHub, and custom APIs.
+                    </Text>
+                    <Pressable
+                      style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                      onPress={() => {
+                        if (!connFormOpen) applyConnPreset("outlook");
+                        setConnFormOpen(!connFormOpen);
+                      }}
+                    >
+                      <IconPlus size={14} color={theme.accentText} />
+                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                        {connFormOpen ? "Close" : "Add"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {connFormOpen ? (
+                    <View
+                      style={[
+                        styles.card,
+                        { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 8 },
+                      ]}
+                    >
+                      <Text style={[styles.cardTitle, { color: theme.text }]}>
+                        Configure connection
+                      </Text>
+                      <View style={styles.rowGap}>
+                        {(["outlook", "google", "github", "slack", "custom"] as ConnectionProvider[]).map(
+                          (pr) => (
+                            <Pressable
+                              key={pr}
+                              style={[
+                                styles.outlineBtn,
+                                {
+                                  borderColor: connProvider === pr ? theme.accentBorder : theme.border,
+                                  backgroundColor: connProvider === pr ? theme.accentBg : theme.bgInput,
+                                },
+                              ]}
+                              onPress={() => applyConnPreset(pr)}
+                            >
+                              <Text
+                                style={[
+                                  styles.outlineBtnTxt,
+                                  { color: connProvider === pr ? theme.accent : theme.textSoft },
+                                ]}
+                              >
+                                {pr}
+                              </Text>
+                            </Pressable>
+                          ),
+                        )}
+                      </View>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        ]}
+                        value={connName}
+                        onChangeText={setConnName}
+                        placeholder="Connection name (e.g. Outlook)"
+                        placeholderTextColor={theme.textDim}
+                      />
+                      <View style={styles.rowGap}>
+                        {(["oauth2", "bearer"] as ConnectionAuthKind[]).map((ak) => (
+                          <Pressable
+                            key={ak}
+                            style={[
+                              styles.outlineBtn,
+                              {
+                                borderColor: connAuthKind === ak ? theme.accentBorder : theme.border,
+                                backgroundColor: connAuthKind === ak ? theme.accentBg : theme.bgInput,
+                              },
+                            ]}
+                            onPress={() => setConnAuthKind(ak)}
+                          >
+                            <Text
+                              style={[
+                                styles.outlineBtnTxt,
+                                { color: connAuthKind === ak ? theme.accent : theme.textSoft },
+                              ]}
+                            >
+                              {ak === "oauth2" ? "OAuth2 (auto-refresh)" : "Bearer / PAT"}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                      {connAuthKind === "oauth2" ? (
+                        <>
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                            ]}
+                            value={connClientId}
+                            onChangeText={setConnClientId}
+                            placeholder="OAuth Client ID"
+                            placeholderTextColor={theme.textDim}
+                            autoCapitalize="none"
+                          />
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                            ]}
+                            value={connClientSecret}
+                            onChangeText={setConnClientSecret}
+                            placeholder="OAuth Client Secret (optional for PKCE)"
+                            placeholderTextColor={theme.textDim}
+                            secureTextEntry
+                            autoCapitalize="none"
+                          />
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                            ]}
+                            value={connScopes}
+                            onChangeText={setConnScopes}
+                            placeholder="Scopes"
+                            placeholderTextColor={theme.textDim}
+                            autoCapitalize="none"
+                          />
+                        </>
+                      ) : (
+                        <TextInput
+                          style={[
+                            styles.input,
+                            { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                          ]}
+                          value={connAccessToken}
+                          onChangeText={setConnAccessToken}
+                          placeholder="Personal Access Token / Bearer token"
+                          placeholderTextColor={theme.textDim}
+                          secureTextEntry
+                          autoCapitalize="none"
+                        />
+                      )}
+                      <Pressable
+                        disabled={savingConn}
+                        style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
+                        onPress={() => void handleSaveConnection()}
+                      >
+                        <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                          {savingConn ? "Saving…" : "Save connection"}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+
+                  {loadingConns ? (
+                    <ActivityIndicator size="small" color={theme.accent} />
+                  ) : connections.length === 0 ? (
+                    <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                      <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                        No managed connections yet. Tap Add to connect Outlook, Google, GitHub, or Slack.
+                      </Text>
+                    </View>
+                  ) : (
+                    connections.map((c) => (
+                      <View
+                        key={c.name}
+                        style={[
+                          styles.card,
+                          { backgroundColor: theme.bgCard, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.rowBetween}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                              {c.name}
+                            </Text>
+                            <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                              {c.provider} · {c.auth_kind}
+                              {c.account_label ? ` · ${c.account_label}` : ""}
+                            </Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.badge,
+                              {
+                                backgroundColor: c.has_token ? theme.okBg : theme.bgInput,
+                                borderColor: c.has_token ? theme.ok : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.badgeTxt,
+                                { color: c.has_token ? theme.ok : theme.textMuted },
+                              ]}
+                            >
+                              {c.has_token ? "Connected" : "Needs sign-in"}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={styles.rowGap}>
+                          {c.auth_kind === "oauth2" ? (
+                            <Pressable
+                              style={[
+                                styles.outlineBtn,
+                                { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                              ]}
+                              onPress={() => {
+                                const url = trackrApi.connectionOAuthStartUrl(
+                                  server,
+                                  workspaceId,
+                                  c.name,
+                                );
+                                void Linking.openURL(url);
+                              }}
+                            >
+                              <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                                {c.has_token ? "Reconnect" : "Sign in"}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {c.has_refresh_token ? (
+                            <Pressable
+                              style={[styles.outlineBtn, { borderColor: theme.border }]}
+                              onPress={async () => {
+                                try {
+                                  await trackrApi.refreshConnection(server, workspaceId, c.name);
+                                  await loadConnections();
+                                  onNotify?.(`Refreshed "${c.name}"`);
+                                } catch (e) {
+                                  Alert.alert(
+                                    "Refresh failed",
+                                    e instanceof Error ? e.message : "Could not refresh token.",
+                                  );
+                                }
+                              }}
+                            >
+                              <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                                Refresh
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          <Pressable
+                            style={[styles.outlineBtn, { borderColor: theme.border }]}
+                            onPress={() => {
+                              Alert.alert("Delete connection", `Remove "${c.name}"?`, [
+                                { text: "Cancel", style: "cancel" },
+                                {
+                                  text: "Delete",
+                                  style: "destructive",
+                                  onPress: async () => {
+                                    await trackrApi.deleteConnection(server, workspaceId, c.name);
+                                    await loadConnections();
+                                  },
+                                },
+                              ]);
+                            }}
+                          >
+                            <IconTrash size={12} color={theme.err} />
+                            <Text style={[styles.outlineBtnTxt, { color: theme.err }]}>
+                              Delete
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))
+                  )}
+                </View>
+              ) : (
+                <>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
+                  Automations scoped to {page.title || "this page"}.
+                </Text>
+                <Pressable
+                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => {
+                    setEditingAutoBlock(null);
+                    setAutoEditorOpen(true);
+                  }}
+                >
+                  <IconPlus size={14} color={theme.accentText} />
+                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                    New Automation
+                  </Text>
+                </Pressable>
+              </View>
+
+              {pageAutomations.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    No automations attached to this page yet.
+                  </Text>
+                </View>
+              ) : (
+                pageAutomations.map(({ block, auto }) => {
+                  const isRunning = runningAutomationKey === `${auto.id}:0`;
+                  return (
+                    <View
+                      key={auto.id}
+                      style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+                    >
+                      <View style={styles.rowBetween}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                            {auto.name}
+                          </Text>
+                          <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                            Trigger: {auto.trigger.kind}
+                            {auto.description ? ` · ${auto.description}` : ""}
+                          </Text>
+                        </View>
+                        <Switch
+                          value={auto.enabled}
+                          onValueChange={() => void handleToggleAutomation(block, auto)}
+                          trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                        />
+                      </View>
+                      <View style={styles.rowGap}>
+                        <Pressable
+                          disabled={!auto.enabled || isRunning}
+                          style={[
+                            styles.outlineBtn,
+                            {
+                              borderColor: auto.enabled ? theme.accentBorder : theme.border,
+                              backgroundColor: auto.enabled ? theme.accentBg : theme.bgInput,
+                            },
+                          ]}
+                          onPress={() => {
+                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                            onRunAutomation(auto.id);
+                          }}
+                        >
+                          {isRunning ? (
+                            <ActivityIndicator size={12} color={theme.accent} />
+                          ) : (
+                            <IconPlay size={12} color={auto.enabled ? theme.accent : theme.textDim} filled />
+                          )}
+                          <Text
+                            style={[
+                              styles.outlineBtnTxt,
+                              { color: auto.enabled ? theme.accent : theme.textDim },
+                            ]}
+                          >
+                            Run now
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          style={[styles.outlineBtn, { borderColor: theme.border }]}
+                          onPress={() => {
+                            setEditingAutoBlock(block);
+                            setAutoEditorOpen(true);
+                          }}
+                        >
+                          <IconEdit size={12} color={theme.textSoft} />
+                          <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+
+              {/* Recent Runs */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>Recent runs</Text>
+                  <Pressable onPress={() => void loadRuns()} hitSlop={8}>
+                    <IconRefresh size={14} color={theme.textMuted} />
+                  </Pressable>
+                </View>
+                {loadingRuns ? (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                ) : filteredRuns.length === 0 ? (
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>No recent runs.</Text>
+                ) : (
+                  filteredRuns.slice(0, 10).map((run) => (
+                    <View key={run.id} style={[styles.listRow, { borderTopColor: theme.rowSep }]}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={[styles.rowLabel, { color: theme.text }]} numberOfLines={1}>
+                          {run.automation_name}
+                        </Text>
+                        <Text style={[styles.hintTxt, { color: theme.textMuted }]} numberOfLines={2}>
+                          {run.summary || run.status} · {formatRelativeDate(run.started_at)}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.badge,
+                          {
+                            backgroundColor: run.status === "ok" ? theme.okBg : theme.errBg,
+                            borderColor: run.status === "ok" ? theme.ok : theme.err,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.badgeTxt,
+                            { color: run.status === "ok" ? theme.ok : theme.err },
+                          ]}
+                        >
+                          {run.status}
+                        </Text>
+                      </View>
+                    </View>
+                  ))
+                )}
+              </View>
+                </>
+              )}
+            </View>
+          )}
+
+          {/* ================= 5. REPORTS ================= */}
+          {section === "reports" && (
+            <View style={styles.stack}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
+                  Build, preview, and export live reports from {page.title || "this page"}.
+                </Text>
+                <Pressable
+                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => {
+                    setEditingReportBlock(null);
+                    setReportStudioOpen(true);
+                  }}
+                >
+                  <IconPlus size={14} color={theme.accentText} />
+                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                    New Report
+                  </Text>
+                </Pressable>
+              </View>
+
+              {pageReports.length === 0 ? (
+                <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    No reports configured on this page yet. Tap New Report to open Report Studio.
+                  </Text>
+                </View>
+              ) : (
+                pageReports.map(({ block, summary: rep }) => (
+                  <View
+                    key={rep.id}
+                    style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
+                  >
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.cardTitle, { color: theme.text }]}>{rep.name}</Text>
+                      <View style={[styles.badge, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}>
+                        <Text style={[styles.badgeTxt, { color: theme.accent }]}>
+                          {rep.kind.toUpperCase()}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.rowGap}>
+                      <Pressable
+                        style={[
+                          styles.outlineBtn,
+                          { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                        ]}
+                        onPress={() => {
+                          setEditingReportBlock(block);
+                          setReportStudioOpen(true);
+                        }}
+                      >
+                        <IconEdit size={12} color={theme.accent} />
+                        <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                          Open in Studio & Run
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))
+              )}
+            </View>
+          )}
+
+          {/* ================= 6. PERMISSIONS ================= */}
+          {section === "permissions" && (
+            <View style={styles.stack}>
+              {/* Inheritance banner */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>Permissions policy</Text>
+                  <View
+                    style={[
+                      styles.badge,
+                      {
+                        backgroundColor: customPermMode ? theme.accentBg : theme.bgElevated,
+                        borderColor: customPermMode ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.badgeTxt,
+                        { color: customPermMode ? theme.accent : theme.textSoft },
+                      ]}
+                    >
+                      {customPermMode
+                        ? "Custom on this page"
+                        : parentResolved.sourceNode
+                          ? `Inherited from ${parentResolved.sourceNode.title}`
+                          : "Default (open)"}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                  {customPermMode
+                    ? "Applies to collections and automations on this page and inheriting subpages."
+                    : "Flip a toggle below to set custom security rules for this page and its subpages."}
+                </Text>
+
+                <View style={styles.rowGap}>
+                  {customPermMode ? (
+                    <Pressable
+                      disabled={savingPerms}
+                      style={[styles.outlineBtn, { borderColor: theme.border }]}
+                      onPress={() => void handleResetToInherit()}
+                    >
+                      <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                        Reset to inherit
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      style={[styles.outlineBtn, { borderColor: theme.border }]}
+                      onPress={() => setCustomPermMode(true)}
+                    >
+                      <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                        Customize here
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  <Pressable
+                    disabled={savingPerms}
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => void handleSavePolicy()}
+                  >
+                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                      {savingPerms ? "Saving..." : "Save policy"}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Row & Collection Security */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: theme.text }]}>Enable row security</Text>
+                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                      Control add, edit, ownership, and row locks for collections here.
+                    </Text>
+                  </View>
+                  <Switch
+                    value={permDraft.row.enabled}
+                    onValueChange={(v) => {
+                      setCustomPermMode(true);
+                      setPermDraft((p) => ({ ...p, row: { ...p.row, enabled: v } }));
+                    }}
+                    trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                  />
+                </View>
+
+                {permDraft.row.enabled && (
+                  <View style={{ gap: 10, marginTop: 6 }}>
+                    <View>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Who can add items
+                      </Text>
+                      <View style={styles.rowGap}>
+                        {(["editors", "owners", "automations"] as const).map((lvl) => (
+                          <Pressable
+                            key={lvl}
+                            style={[
+                              styles.choicePill,
+                              {
+                                backgroundColor:
+                                  permDraft.row.create === lvl ? theme.accentBg : theme.bgInput,
+                                borderColor:
+                                  permDraft.row.create === lvl ? theme.accent : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              setCustomPermMode(true);
+                              setPermDraft((p) => ({ ...p, row: { ...p.row, create: lvl } }));
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                color: permDraft.row.create === lvl ? theme.accent : theme.textSoft,
+                              }}
+                            >
+                              {lvl === "editors" ? "Editors" : lvl === "owners" ? "Owners" : "Automations"}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Who can edit & delete
+                      </Text>
+                      <View style={styles.rowGap}>
+                        {(["editors", "owners", "automations"] as const).map((lvl) => (
+                          <Pressable
+                            key={lvl}
+                            style={[
+                              styles.choicePill,
+                              {
+                                backgroundColor:
+                                  permDraft.row.edit === lvl ? theme.accentBg : theme.bgInput,
+                                borderColor:
+                                  permDraft.row.edit === lvl ? theme.accent : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              setCustomPermMode(true);
+                              setPermDraft((p) => ({ ...p, row: { ...p.row, edit: lvl } }));
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                color: permDraft.row.edit === lvl ? theme.accent : theme.textSoft,
+                              }}
+                            >
+                              {lvl === "editors" ? "Editors" : lvl === "owners" ? "Owners" : "Automations"}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Row owner field (optional)
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        ]}
+                        value={permDraft.row.ownerField}
+                        onChangeText={(t) => {
+                          setCustomPermMode(true);
+                          setPermDraft((p) => ({ ...p, row: { ...p.row, ownerField: t } }));
+                        }}
+                        placeholder="e.g. Owner, Assignee"
+                        placeholderTextColor={theme.textDim}
+                      />
+                    </View>
+
+                    <View>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Lock rows when field
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        ]}
+                        value={permDraft.row.lockField}
+                        onChangeText={(t) => {
+                          setCustomPermMode(true);
+                          setPermDraft((p) => ({ ...p, row: { ...p.row, lockField: t } }));
+                        }}
+                        placeholder="e.g. Status"
+                        placeholderTextColor={theme.textDim}
+                      />
+                    </View>
+
+                    {permDraft.row.lockField.trim().length > 0 && (
+                      <>
+                        <View>
+                          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                            Matches values (comma-separated)
+                          </Text>
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                            ]}
+                            value={permDraft.row.lockValues}
+                            onChangeText={(t) => {
+                              setCustomPermMode(true);
+                              setPermDraft((p) => ({ ...p, row: { ...p.row, lockValues: t } }));
+                            }}
+                            placeholder="Submitted, Approved"
+                            placeholderTextColor={theme.textDim}
+                          />
+                        </View>
+
+                        <View>
+                          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                            Lock applies to
+                          </Text>
+                          <View style={styles.rowGap}>
+                            {(
+                              [
+                                { id: "non_owners", label: "Non-owners" },
+                                { id: "all", label: "Everyone (automations only)" },
+                              ] as const
+                            ).map((opt) => (
+                              <Pressable
+                                key={opt.id}
+                                style={[
+                                  styles.choicePill,
+                                  {
+                                    backgroundColor:
+                                      permDraft.row.lockScope === opt.id
+                                        ? theme.accentBg
+                                        : theme.bgInput,
+                                    borderColor:
+                                      permDraft.row.lockScope === opt.id
+                                        ? theme.accent
+                                        : theme.border,
+                                  },
+                                ]}
+                                onPress={() => {
+                                  setCustomPermMode(true);
+                                  setPermDraft((p) => ({
+                                    ...p,
+                                    row: { ...p.row, lockScope: opt.id },
+                                  }));
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontSize: 12,
+                                    color:
+                                      permDraft.row.lockScope === opt.id
+                                        ? theme.accent
+                                        : theme.textSoft,
+                                  }}
+                                >
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        </View>
+                      </>
+                    )}
+                  </View>
+                )}
+              </View>
+
+              {/* Automation Security */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: theme.text }]}>
+                      Enable automation security
+                    </Text>
+                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                      Default run permission for automations on this page and subpages.
+                    </Text>
+                  </View>
+                  <Switch
+                    value={permDraft.automation.enabled}
+                    onValueChange={(v) => {
+                      setCustomPermMode(true);
+                      setPermDraft((p) => ({
+                        ...p,
+                        automation: { ...p.automation, enabled: v },
+                      }));
+                    }}
+                    trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                  />
+                </View>
+
+                {permDraft.automation.enabled && (
+                  <View style={{ gap: 10, marginTop: 6 }}>
+                    <View>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Who can run
+                      </Text>
+                      <View style={styles.pillWrap}>
+                        {(
+                          [
+                            { id: "editors", label: "Editors & owners" },
+                            { id: "owners", label: "Owners only" },
+                            { id: "viewers", label: "Everyone" },
+                            { id: "users", label: "Specific users" },
+                          ] as const
+                        ).map((opt) => (
+                          <Pressable
+                            key={opt.id}
+                            style={[
+                              styles.choicePill,
+                              {
+                                backgroundColor:
+                                  permDraft.automation.run === opt.id
+                                    ? theme.accentBg
+                                    : theme.bgInput,
+                                borderColor:
+                                  permDraft.automation.run === opt.id
+                                    ? theme.accent
+                                    : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              setCustomPermMode(true);
+                              setPermDraft((p) => ({
+                                ...p,
+                                automation: { ...p.automation, run: opt.id },
+                              }));
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                color:
+                                  permDraft.automation.run === opt.id
+                                    ? theme.accent
+                                    : theme.textSoft,
+                              }}
+                            >
+                              {opt.label}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+
+                    {permDraft.automation.run === "users" && (
+                      <View>
+                        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                          Allowed usernames (comma-separated)
+                        </Text>
+                        <TextInput
+                          style={[
+                            styles.input,
+                            { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                          ]}
+                          value={permUsersText}
+                          onChangeText={(t) => {
+                            setCustomPermMode(true);
+                            setPermUsersText(t);
+                          }}
+                          placeholder="alice, bob"
+                          placeholderTextColor={theme.textDim}
+                        />
+                      </View>
+                    )}
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+        </ScrollView>
+
+        {/* Move Parent Bottom Sheet */}
+        <BottomSheet
+          visible={moveSheetOpen}
+          onClose={() => setMoveSheetOpen(false)}
+          title="Move to parent"
+          maxHeightFraction={0.75}
+        >
+          <ScrollView contentContainerStyle={styles.sheetList}>
+            <Pressable
+              style={[
+                styles.sheetRow,
+                page.parent_id === null && { backgroundColor: theme.accentBg },
+              ]}
+              onPress={() => {
+                setMoveSheetOpen(false);
+                void onSavePatch(page.id, { parent_id: null }).then(() =>
+                  onNotify?.("Moved to Workspace root"),
+                );
+              }}
+            >
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Workspace root (top-level)</Text>
+              {page.parent_id === null && <IconCheck size={15} color={theme.accent} />}
+            </Pressable>
+            {validParents.map((cand) => {
+              const active = page.parent_id === cand.id;
+              return (
+                <Pressable
+                  key={cand.id}
+                  style={[styles.sheetRow, active && { backgroundColor: theme.accentBg }]}
+                  onPress={() => {
+                    setMoveSheetOpen(false);
+                    void onSavePatch(page.id, { parent_id: cand.id }).then(() =>
+                      onNotify?.(`Moved under "${cand.title}"`),
+                    );
+                  }}
+                >
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
+                    {cand.title || "Untitled"}
+                  </Text>
+                  {active && <IconCheck size={15} color={theme.accent} />}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </BottomSheet>
+
+        {/* Full Visual + Raw DCF Model Editor Modal */}
+        <ModelEditorModal
+          visible={modelModalOpen}
+          initial={editingModel}
+          initialForm={editingModel ? formsByModelId[String(editingModel.id)] ?? null : null}
+          scopeNode={page}
+          initialScopeNodeId={editingModel ? editingModel.scope_node_id ?? null : page.id}
+          existingModels={models}
+          allNodes={allNodes}
+          onClose={() => setModelModalOpen(false)}
+          onSave={handleSaveModelPayload}
+          onDelete={(m) => {
+            setModelModalOpen(false);
+            handleDeleteModel(m);
+          }}
+        />
+
+        {/* Full v2 Automation Editor Modal */}
+        <AutomationEditorModal
+          visible={autoEditorOpen}
+          server={server}
+          workspaceId={workspaceId}
+          existingBlock={editingAutoBlock}
+          hostPage={page}
+          allNodes={allNodes}
+          allBlocks={allBlocks}
+          models={models}
+          onClose={() => setAutoEditorOpen(false)}
+          onSave={async (configDcf, existingBlock) => {
+            if (existingBlock) {
+              await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
+            } else {
+              await onCreateBlock(page.id, "automation", configDcf);
+            }
+            setAutoEditorOpen(false);
+            onNotify?.("Saved automation");
+          }}
+          onDelete={(blk) => {
+            setAutoEditorOpen(false);
+            onTrashBlock(blk);
+          }}
+        />
+
+        {/* Full v2 Report Studio Modal (Create, Edit, Live Preview & Export) */}
+        <ReportStudioModal
+          visible={reportStudioOpen}
+          existingBlock={editingReportBlock}
+          page={page}
+          allNodes={allNodes}
+          allBlocks={allBlocks}
+          onClose={() => setReportStudioOpen(false)}
+          onSave={async (configDcf, existingBlock) => {
+            if (existingBlock) {
+              await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
+            } else {
+              await onCreateBlock(page.id, "report", configDcf);
+            }
+            setReportStudioOpen(false);
+            onNotify?.("Saved report");
+          }}
+          onDelete={(blk) => {
+            setReportStudioOpen(false);
+            onTrashBlock(blk);
+          }}
+        />
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  backBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerTitle: { fontSize: 16, fontWeight: "700" },
+  headerSub: { fontSize: 12 },
+  tabsWrap: { borderBottomWidth: StyleSheet.hairlineWidth },
+  tabsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  tabBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  tabTxt: { fontSize: 13, fontWeight: "600" },
+  tabBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+  },
+  tabBadgeTxt: { fontSize: 11, fontWeight: "600" },
+  bodyScroll: { padding: 14, paddingBottom: 40 },
+  stack: { gap: 12 },
+  card: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  cardTitle: { fontSize: 15, fontWeight: "700" },
+  fieldLabel: { fontSize: 12, fontWeight: "600", marginBottom: 4 },
+  hintTxt: { fontSize: 12.5, lineHeight: 17 },
+  rowGap: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
+  rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  input: {
+    height: 38,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    fontSize: 14,
+  },
+  textArea: {
+    minHeight: 120,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 13.5,
+  },
+  primaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 38,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+  },
+  primaryBtnTxt: { fontSize: 13.5, fontWeight: "600" },
+  outlineBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  outlineBtnTxt: { fontSize: 12.5, fontWeight: "600" },
+  dangerBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  dangerBtnTxt: { fontSize: 12.5, fontWeight: "600" },
+  viewModeGrid: { flexDirection: "row", gap: 8 },
+  viewModePill: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  viewModeTxt: { fontSize: 12.5, fontWeight: "600" },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  rowLabel: { fontSize: 14, fontWeight: "500" },
+  actionsFoot: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  listRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  badge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  badgeTxt: { fontSize: 11, fontWeight: "600" },
+  pillWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  subtlePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  subtlePillTxt: { fontSize: 11.5 },
+  choicePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  emptyCard: {
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderRadius: 10,
+    padding: 20,
+    alignItems: "center",
+  },
+  sheetList: { padding: 10, gap: 2 },
+  sheetRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
+  },
+  sheetRowTxt: { fontSize: 14.5, fontWeight: "500", flex: 1 },
+  sheetForm: { padding: 14, gap: 10 },
+});

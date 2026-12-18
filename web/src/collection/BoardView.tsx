@@ -11,7 +11,7 @@ import {
 import { checklistStatsOf } from "../PageBody";
 import { createKeySelector } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
-import { readDraggedNodeIds } from "../dragTransfer";
+import { BLOCK_DRAG_TYPE, readDraggedNodeIds } from "../dragTransfer";
 import type { Automation } from "../automations/model";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
@@ -104,6 +104,7 @@ export function BoardView(props: BoardViewProps) {
             <div
               class={isColDragOver(colName) ? "board-col drag-over" : "board-col"}
               onDragOver={(e) => {
+                if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
                 if (!canDrop()) return;
                 e.preventDefault();
                 if (dragOverCol() !== colName) setDragOverCol(colName);
@@ -112,6 +113,7 @@ export function BoardView(props: BoardViewProps) {
                 if (e.currentTarget === e.target) setDragOverCol(null);
               }}
               onDrop={(e) => {
+                if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
                 e.preventDefault();
                 setDragOverCol(null);
                 // Every dragged card moves (a multi-selection drags them all).
