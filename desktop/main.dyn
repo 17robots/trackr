@@ -77,9 +77,9 @@ fn usage() i32 {
 }
 
 fn main() i32 {
-  program := process.start()
   region {
-    args := #clone(program.args[1..])
+    raw_args := process.arguments() catch { return 1 }
+    args := if raw_args.len > 1 { raw_args[1..] } else { [] }
 
     // Internal server mode: trackr-desktop spawns itself as the local vault server,
     // so no separate `trackr` binary or external `web/dist` folder is required.
@@ -115,7 +115,7 @@ fn main() i32 {
     problem: str = ""
     if url.len == 0 {
       self_arg: str = ""
-      if program.args.len > 0 { self_arg = #clone(program.args[0]) }
+      if raw_args.len > 0 { self_arg = raw_args[0] }
       server = start_local_server(self_arg, target) catch err {
         if told_len == 0 { tell(strings.format("could not start the local server: {}", err)) }
         problem = told_text()

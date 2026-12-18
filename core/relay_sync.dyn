@@ -121,7 +121,7 @@ pub fn relay_export_full_batch(eng: *const Engine) str!io.IoErr in region dst {
   strings.push(&out, "{\"changes\":[")
   wrote: i64 = 0
   for t in synced_tables {
-    region scratch {
+    region relay_export_scratch(block: 64 * 1024) {
       columns := table_columns(&eng.db, t.name)
       if columns.len == 0 { continue }
       keys := strings.split(t.keys, ",")

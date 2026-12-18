@@ -28,7 +28,7 @@ fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
   }
 }
 
-fn sqlite_exec(ctx: rawptr, sql_text: str, params: []const orm.Value) i64!io.IoErr in region {
+fn sqlite_exec(ctx: rawptr, sql_text: str, params: []const orm.Value) i64!io.IoErr {
   conn := #cast(*Conn, ctx)
   // Support multi-statement DDL scripts when there are no bound parameters.
   if params.len == 0 {

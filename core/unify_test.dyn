@@ -110,11 +110,13 @@ fn test_hoists_and_tile_displays_take_one_shape() {
     wants: [6]str = ["card", "", "card", "", "seamless", ""]
     ids: [6]i64 = [card, link, old_card, own_page, blended, plain]
     for i in 0..6 {
-      b := get_block(eng, ws.id, ids[i]) catch { break ContainerBlock{} }
-      testing.expect(tile_display_of(b.config_dcf) == wants[i], strings.format("tile {} reads as {}", i, wants[i]))
-      testing.expect(!has_config_key(b.config_dcf, "inline"), "no inline key is left")
-      shown := strings.trim(config_raw(b.config_dcf, "display"))
-      testing.expect(shown == wants[i], strings.format("tile {} writes display = {}", i, wants[i]))
+      region scratch {
+        b := get_block(eng, ws.id, ids[i]) catch { break ContainerBlock{} }
+        testing.expect(tile_display_of(b.config_dcf) == wants[i], strings.format("tile {} reads as {}", i, wants[i]))
+        testing.expect(!has_config_key(b.config_dcf, "inline"), "no inline key is left")
+        shown := strings.trim(config_raw(b.config_dcf, "display"))
+        testing.expect(shown == wants[i], strings.format("tile {} writes display = {}", i, wants[i]))
+      }
     }
     p := get_block(eng, ws.id, plain) catch { break ContainerBlock{} }
     testing.expect(p.config_dcf == "title = F\nnode_id = 6", "a tile already in its one shape is left as it was")
@@ -170,8 +172,10 @@ fn test_sections_fold_into_headings_and_rows() {
     testing.expect(left.len == 0, "no section is left")
     kept: [4]i64 = [first, second, inner, drawn_kid]
     for id in kept {
-      b := get_block(eng, ws.id, id) catch { break ContainerBlock{} }
-      testing.expect(b.id == id && config_int(b.config_dcf, "section_id") == 0, "the blocks stay, without section_id")
+      region scratch {
+        b := get_block(eng, ws.id, id) catch { break ContainerBlock{} }
+        testing.expect(b.id == id && config_int(b.config_dcf, "section_id") == 0, "the blocks stay, without section_id")
+      }
     }
 
     // The notes are page text now: search finds them.
@@ -250,8 +254,10 @@ fn test_every_collection_page_owns_a_collection_block() {
 
     made: [2]i64 = [bare.id, mixed.id]
     for p in made {
-      blocks := list_blocks(eng, ws.id, p) catch []
-      testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "a collection page gets its table")
+      region scratch {
+        blocks := list_blocks(eng, ws.id, p) catch []
+        testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "a collection page gets its table")
+      }
     }
     rb := list_blocks(eng, ws.id, bare.id) catch []
     if rb.len == 1 {
@@ -327,12 +333,14 @@ fn test_an_older_vault_file_opens_in_one_shape_twice() {
       }
       got := get_node(eng, ws_id, page_id) catch { break Node{} }
       bodies[round] = got.body_md
-      old := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('section', 'hoist')") catch []
-      testing.expect(old.len == 0, "no older kind is left")
-      bare := orm.query_sql<IdRow>(&eng.db, "SELECT n.id AS id FROM nodes n WHERE n.view_mode = 'collection' AND NOT EXISTS (SELECT 1 FROM container_blocks b WHERE b.container_id = n.id AND b.kind = 'collection')") catch []
-      testing.expect(bare.len == 0, "every collection page has its block")
-      pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps") catch []
-      testing.expect(pending.len == 0, "no sweep is left pending")
+      region scratch {
+        old := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('section', 'hoist')") catch []
+        testing.expect(old.len == 0, "no older kind is left")
+        bare := orm.query_sql<IdRow>(&eng.db, "SELECT n.id AS id FROM nodes n WHERE n.view_mode = 'collection' AND NOT EXISTS (SELECT 1 FROM container_blocks b WHERE b.container_id = n.id AND b.kind = 'collection')") catch []
+        testing.expect(bare.len == 0, "every collection page has its block")
+        pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps") catch []
+        testing.expect(pending.len == 0, "no sweep is left pending")
+      }
       close_engine(eng)
     }
     testing.expect(strings.contains(bodies[0], "## S\n\nnotes") && strings.contains(bodies[0], ":::trackr-embed "), strings.format("the section is a heading and rows:\n{}", bodies[0]))
@@ -377,22 +385,25 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
       if at < g.nodes.len { g.nodes[at].tiled = true }
     }
     for i in 0..json.count(cases) {
-      c := json.at(cases, i)
-      name := json.get<str>(c, "name") catch ""
-      members := collection_members(&g, json.get<i64>(c, "block") catch 0)
-      want := json.object_get(c, "rows")
-      got := strings.make_builder(64)
-      for gn in g.nodes {
-        if !(gn.node.id in members) { continue }
-        if strings.text(&got).len > 0 { strings.push_byte(&got, ',') }
-        strings.push_format(&got, "{}", gn.node.id)
+      region scratch {
+        c := json.at(cases, i)
+        name := json.get<str>(c, "name") catch ""
+        members := collection_members(&g, json.get<i64>(c, "block") catch 0)
+        defer #clear(&members)
+        want := json.object_get(c, "rows")
+        got := strings.make_builder(64)
+        for gn in g.nodes {
+          if !(gn.node.id in members) { continue }
+          if strings.text(&got).len > 0 { strings.push_byte(&got, ',') }
+          strings.push_format(&got, "{}", gn.node.id)
+        }
+        wanted := strings.make_builder(64)
+        for k in 0..json.count(want) {
+          if k > 0 { strings.push_byte(&wanted, ',') }
+          strings.push_format(&wanted, "{}", json.as<i64>(json.at(want, k)) catch 0)
+        }
+        testing.expect(strings.text(&got) == strings.text(&wanted), strings.format("{}: lists {} (want {})", name, strings.text(&got), strings.text(&wanted)))
       }
-      wanted := strings.make_builder(64)
-      for k in 0..json.count(want) {
-        if k > 0 { strings.push_byte(&wanted, ',') }
-        strings.push_format(&wanted, "{}", json.as<i64>(json.at(want, k)) catch 0)
-      }
-      testing.expect(strings.text(&got) == strings.text(&wanted), strings.format("{}: lists {} (want {})", name, strings.text(&got), strings.text(&wanted)))
     }
   }
 }
@@ -490,8 +501,10 @@ fn test_insert_template_puts_its_text_and_block_copies_at_the_offset() {
     testing.expect(strings.starts_with(body, "Hello\nKit intro\n") && strings.ends_with(body, "\nWorld"), strings.format("the text goes in at the offset:\n{}", body))
     testing.expect(!has_text(body, embed(placed.block.id)) && !has_text(body, embed(loose.id)), "no marker names the template's own blocks")
     for b in blocks {
-      m := embed(b.id)
-      testing.expect(has_text(body, m) && at_of(body, m) < at_of(body, "World"), strings.format("each copy is placed before the text after it: {}", b.config_dcf))
+      region scratch {
+        m := embed(b.id)
+        testing.expect(has_text(body, m) && at_of(body, m) < at_of(body, "World"), strings.format("each copy is placed before the text after it: {}", b.config_dcf))
+      }
     }
     tpl_after := get_node(eng, ws.id, tpl.id) catch { break Node{} }
     testing.expect(tpl_after.body_md == placed.page.body_md, "the template is left as it was")
@@ -597,12 +610,16 @@ fn test_model_scope_vectors_match_the_web_client() {
       vpid := json.get<i64>(nj, "parent_id") catch 0
       parent := orm.none<i64>()
       if vpid > 0 { parent = orm.some<i64>((node_ids[vpid] catch 0)) }
-      created := create_node(eng, CreateNode{
-        workspace_id: ws.id,
-        parent_id: parent,
-        title: json.get<str>(nj, "title") catch "",
-      }) catch { break Node{} }
-      node_ids[vid] = created.id
+      created_id: i64 = 0
+      region scratch {
+        created := create_node(eng, CreateNode{
+          workspace_id: ws.id,
+          parent_id: parent,
+          title: json.get<str>(nj, "title") catch "",
+        }) catch { break Node{} }
+        created_id = created.id
+      }
+      node_ids[vid] = created_id
     }
 
     model_key_by_id: map[i64]str
@@ -613,29 +630,35 @@ fn test_model_scope_vectors_match_the_web_client() {
       vscope := json.get<i64>(mj, "scope_node_id") catch 0
       scope := orm.none<i64>()
       if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
-      m := upsert_model(eng, CreateModel{
-        workspace_id: ws.id,
-        scope_node_id: scope,
-        name: json.get<str>(mj, "name") catch "",
-        schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
-      }) catch { break Model{} }
-      model_key_by_id[m.id] = key
+      m_id: i64 = 0
+      region scratch {
+        m := upsert_model(eng, CreateModel{
+          workspace_id: ws.id,
+          scope_node_id: scope,
+          name: json.get<str>(mj, "name") catch "",
+          schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
+        }) catch { break Model{} }
+        m_id = m.id
+      }
+      model_key_by_id[m_id] = key
     }
 
     for i in 0..json.count(cases_j) {
-      cj := json.at(cases_j, i)
-      cname := json.get<str>(cj, "name") catch ""
-      vscope := json.get<i64>(cj, "scope_node_id") catch 0
-      scope := orm.none<i64>()
-      if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
-      mname := json.get<str>(cj, "model") catch ""
-      want := json.get<str>(cj, "want") catch ""
-      got := resolve_model_for_scope(eng, ws.id, scope, mname) catch {
-        testing.expect(false, strings.format("{}: resolve failed", cname))
-        continue
+      region scratch {
+        cj := json.at(cases_j, i)
+        cname := json.get<str>(cj, "name") catch ""
+        vscope := json.get<i64>(cj, "scope_node_id") catch 0
+        scope := orm.none<i64>()
+        if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
+        mname := json.get<str>(cj, "model") catch ""
+        want := json.get<str>(cj, "want") catch ""
+        got := resolve_model_for_scope(eng, ws.id, scope, mname) catch {
+          testing.expect(false, strings.format("{}: resolve failed", cname))
+          continue
+        }
+        got_key := (model_key_by_id[got.id] catch "")
+        testing.expect(got_key == want, strings.format("{}: got {} want {}", cname, got_key, want))
       }
-      got_key := (model_key_by_id[got.id] catch "")
-      testing.expect(got_key == want, strings.format("{}: got {} want {}", cname, got_key, want))
     }
   }
 }

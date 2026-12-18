@@ -22,6 +22,7 @@ use "std/net/http"
 use "std/sync"
 use "std/time"
 use core "../core"
+use sq "vendor/sqlite"
 
 const MaxOAuthStates: usize = 64
 const OAuthStateTtlSec: i64 = 600
@@ -73,7 +74,18 @@ struct OAuthStateStore {
 }
 
 oauth_lock: sync.Mutex
+oauth_store_once: sync.Once
 oauth_store: OAuthStateStore
+
+fn ensure_oauth_store() {
+  if sync.once_begin(&oauth_store_once) {
+    os := &oauth_store
+    in os.mem {
+      os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
+    }
+    sync.once_complete(&oauth_store_once)
+  }
+}
 
 fn base64url_encode(raw: []const u8) str in region {
   std_b64 := base64.encode_str(raw)
@@ -150,14 +162,9 @@ fn store_oauth_state(
   redirect_uri: str,
   user_id: i64,
 ) {
+  ensure_oauth_store()
   sync.lock(&oauth_lock)
   defer sync.unlock(&oauth_lock)
-  if oauth_store.states.len == 0 {
-    os := &oauth_store
-    in os.mem {
-      os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
-    }
-  }
   now := time.realtime_now().seconds
   slot_idx := oauth_store.cursor % MaxOAuthStates
   // Prefer an unused or expired slot before evicting.
@@ -181,44 +188,50 @@ fn store_oauth_state(
 }
 
 fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
-  sync.lock(&oauth_lock)
-  defer sync.unlock(&oauth_lock)
-  if oauth_store.states.len == 0 { return PendingOAuthState{} }
-  now := time.realtime_now().seconds
-  for i in 0..MaxOAuthStates {
-    if !oauth_store.states[i].used { continue }
-    if oauth_store.states[i].expires_at < now {
-      oauth_store.states[i].used = false
-      continue
-    }
-    st_state := #cast(str, oauth_store.states[i].state_buf[..oauth_store.states[i].state_len])
-    st_provider := #cast(str, oauth_store.states[i].provider_buf[..oauth_store.states[i].provider_len])
-    if st_state == state && st_provider == provider {
-      out := PendingOAuthState{
-        used: true,
-        state: #clone(st_state),
-        provider: #clone(st_provider),
-        verifier: #clone(#cast(str, oauth_store.states[i].verifier_buf[..oauth_store.states[i].verifier_len])),
-        mode: #clone(#cast(str, oauth_store.states[i].mode_buf[..oauth_store.states[i].mode_len])),
-        invite: #clone(#cast(str, oauth_store.states[i].invite_buf[..oauth_store.states[i].invite_len])),
-        return_to: #clone(#cast(str, oauth_store.states[i].return_to_buf[..oauth_store.states[i].return_to_len])),
-        redirect_uri: #clone(#cast(str, oauth_store.states[i].redirect_uri_buf[..oauth_store.states[i].redirect_uri_len])),
-        user_id: oauth_store.states[i].user_id,
-        expires_at: oauth_store.states[i].expires_at,
+  matched: StoredOAuthState
+  found := false
+  {
+    sync.lock(&oauth_lock)
+    defer sync.unlock(&oauth_lock)
+    if oauth_store.states.len == 0 { return PendingOAuthState{} }
+    now := time.realtime_now().seconds
+    for i in 0..MaxOAuthStates {
+      if !oauth_store.states[i].used { continue }
+      if oauth_store.states[i].expires_at < now {
+        oauth_store.states[i].used = false
+        continue
       }
-      oauth_store.states[i].used = false
-      return out
+      st_state := #cast(str, oauth_store.states[i].state_buf[..oauth_store.states[i].state_len])
+      st_provider := #cast(str, oauth_store.states[i].provider_buf[..oauth_store.states[i].provider_len])
+      if st_state == state && st_provider == provider {
+        matched = oauth_store.states[i]
+        oauth_store.states[i].used = false
+        found = true
+        break
+      }
     }
   }
-  return PendingOAuthState{}
+  if !found { return PendingOAuthState{} }
+  return PendingOAuthState{
+    used: true,
+    state: #clone(#cast(str, matched.state_buf[..matched.state_len])),
+    provider: #clone(#cast(str, matched.provider_buf[..matched.provider_len])),
+    verifier: #clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
+    mode: #clone(#cast(str, matched.mode_buf[..matched.mode_len])),
+    invite: #clone(#cast(str, matched.invite_buf[..matched.invite_len])),
+    return_to: #clone(#cast(str, matched.return_to_buf[..matched.return_to_len])),
+    redirect_uri: #clone(#cast(str, matched.redirect_uri_buf[..matched.redirect_uri_len])),
+    user_id: matched.user_id,
+    expires_at: matched.expires_at,
+  }
 }
 
 fn write_public_auth_providers(w: *json.Writer) in region {
   providers: []core.AuthProvider
   if accounts_holder.acc != nil {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     providers = core.list_enabled_auth_providers(accounts_holder.acc) catch []
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
   }
   json.array_begin(w)
   for p in providers {
@@ -308,8 +321,8 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
 
   prov: core.AuthProvider
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     prov = core.get_auth_provider(accounts_holder.acc, provider_id) catch { break core.AuthProvider{} }
   }
   if prov.id.len == 0 || prov.enabled == 0 || prov.client_id.len == 0 {
@@ -467,8 +480,9 @@ fn complete_oauth_login(
   claims: OAuthClaims,
 ) OAuthLoginResult in region {
   out := OAuthLoginResult{}
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  client_ip := request_client_ip(req)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
 
   user := core.find_user_by_identity(accounts_holder.acc, prov.id, claims.subject) catch { break core.User{} }
   if user.id == 0 {
@@ -500,7 +514,7 @@ fn complete_oauth_login(
     out.user_id = user.id
     out.token = core.start_session(accounts_holder.acc, user.id) catch ""
     if out.token.len > 0 {
-      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", request_client_ip(req))
+      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", client_ip)
     }
   }
   return out
@@ -526,8 +540,8 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
 
   prov: core.AuthProvider
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     prov = core.get_auth_provider(accounts_holder.acc, provider_id) catch { break core.AuthProvider{} }
   }
   if prov.id.len == 0 || prov.enabled == 0 {
@@ -547,8 +561,8 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
   if pending.mode == "link" && pending.user_id > 0 {
     link_ok := true
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       _ = core.link_user_identity(accounts_holder.acc, pending.user_id, prov.id, claims.subject, claims.email, claims.display_name) catch {
         link_ok = false
         break core.UserIdentity{}
@@ -598,8 +612,8 @@ fn handle_user_identities(res: *http.Response, req: *const http.Request, user: c
   }
   list: []core.UserIdentity
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     if is_del {
       prov := strings.trim(tail[1..])
       core.unlink_user_identity(accounts_holder.acc, user.id, prov) catch {}
@@ -646,8 +660,8 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
     saved: core.AuthProvider
     ok := true
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       saved = core.upsert_auth_provider(
         accounts_holder.acc,
         id,
@@ -696,8 +710,8 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
   }
   list: []core.AuthProvider
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     if is_del {
       core.delete_auth_provider(accounts_holder.acc, tail[1..]) catch {}
     }

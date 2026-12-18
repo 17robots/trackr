@@ -17,7 +17,7 @@ pub struct ResultSet {
 pub struct Db {
   dialect: Dialect,
   ctx: rawptr,
-  exec_fn: fn(rawptr, str, []const Value) i64!io.IoErr in region,
+  exec_fn: fn(rawptr, str, []const Value) i64!io.IoErr,
   query_fn: fn(rawptr, str, []const Value) ResultSet!io.IoErr in region,
   close_fn: fn(rawptr),
 }
@@ -29,7 +29,7 @@ pub fn close(db: *Db) {
   db.ctx = nil
 }
 
-pub fn exec_compiled(db: *const Db, c: Compiled) i64!io.IoErr in region {
+pub fn exec_compiled(db: *const Db, c: Compiled) i64!io.IoErr {
   if db.exec_fn == nil { fail .InvalidInput }
   return try db.exec_fn(db.ctx, c.sql, c.params)
 }
@@ -200,18 +200,18 @@ pub struct Tx {
   open: bool,
 }
 
-pub fn begin(db: *const Db) Tx!io.IoErr in region {
+pub fn begin(db: *const Db) Tx!io.IoErr {
   _ = try exec_compiled(db, Compiled{ sql: "BEGIN" })
   return Tx{ db: db, open: true }
 }
 
-pub fn commit(tx: *Tx) !io.IoErr in region {
+pub fn commit(tx: *Tx) !io.IoErr {
   if !tx.open { return }
   tx.open = false
   _ = try exec_compiled(tx.db, Compiled{ sql: "COMMIT" })
 }
 
-pub fn rollback_if_open(tx: *Tx) in region {
+pub fn rollback_if_open(tx: *Tx) {
   if !tx.open { return }
   tx.open = false
   _ = exec_compiled(tx.db, Compiled{ sql: "ROLLBACK" }) catch 0
@@ -239,14 +239,16 @@ pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr in r
   ran: usize = 0
   for m in migrations {
     if m.version in seen { continue }
-    tx := try begin(db)
-    defer rollback_if_open(&tx)
-    _ = try exec_compiled(db, Compiled{ sql: m.sql })
-    _ = try insert<AppliedMigration>(db, "_dyn_migrations", AppliedMigration{
-      version: m.version,
-      name: m.name,
-    })
-    try commit(&tx)
+    region scratch {
+      tx := try begin(db)
+      defer rollback_if_open(&tx)
+      _ = try exec_compiled(db, Compiled{ sql: m.sql })
+      _ = try insert<AppliedMigration>(db, "_dyn_migrations", AppliedMigration{
+        version: m.version,
+        name: m.name,
+      })
+      try commit(&tx)
+    }
     ran += 1
   }
   return ran

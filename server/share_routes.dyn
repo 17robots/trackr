@@ -7,9 +7,9 @@ use json "heap/encoding/json"
 use "heap/strings"
 use "std/net/http"
 use "std/net/http/evented"
-use "std/sync"
 use core "../core"
 use dcf "../deps/dcf"
+use sq "vendor/sqlite"
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
@@ -20,8 +20,8 @@ fn handle_events_head(res: *http.Response, req: *const http.Request, app: *Serve
     seq: i64 = 0
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       seq = core.latest_event_seq(app.engine, ws_id) catch {
         ok = false
         break 0
@@ -75,8 +75,8 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
     all_models: []core.NodeModelRow
     all_props: []core.NodeProp
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       latest = core.latest_event_seq(app.engine, ws_id) catch {
         read_err = 1
         break 0
@@ -266,8 +266,8 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
     all_props: []core.NodeProp
     load_ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       nodes = core.query_collection( app.engine, core.CollectionQuery{
         workspace_id: ws_id,
         scope: .Global,
@@ -392,8 +392,8 @@ fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *Se
     found := true
     sh: core.PageShare
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       sh = core.get_page_share(app.engine, ws_id, node_id) catch {
         found = false
         break core.PageShare{}
@@ -420,8 +420,8 @@ fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: 
     created := true
     sh: core.PageShare
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       sh = core.create_page_share(app.engine, ws_id, node_id) catch {
         created = false
         break core.PageShare{}
@@ -447,8 +447,8 @@ fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: 
     }
     revoked := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.revoke_page_share(app.engine, ws_id, node_id) catch {
         revoked = false
       }
@@ -595,8 +595,8 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     col_rows: [][]core.Node
     ws_props: []core.NodeProp
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       node = core.resolve_page_share(app.engine, token) catch {
         found = false
         break core.Node{}

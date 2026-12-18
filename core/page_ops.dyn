@@ -91,11 +91,23 @@ fn is_marker_prop(key: str) bool {
 
 // The non-empty, trimmed entries of a comma-separated list.
 pub fn csv_list(text: str) []str in region {
-  out: [..]str
-  for raw in strings.split(text, ",") {
-    s := strings.trim(raw)
-    if s.len > 0 { #push(&out, s) }
+  if text.len == 0 { return [] }
+  parts: usize = 1
+  for b in text {
+    if b == ',' { parts += 1 }
   }
+  out: [..]str
+  #reserve(&out, parts)
+  start: usize = 0
+  for i in 0..text.len {
+    if text[i] == ',' {
+      s := strings.trim(text[start..i])
+      if s.len > 0 { #push(&out, s) }
+      start = i + 1
+    }
+  }
+  tail := strings.trim(text[start..])
+  if tail.len > 0 { #push(&out, tail) }
   return out[..]
 }
 
@@ -135,25 +147,32 @@ fn flat_line(key: str, value: str) str in region {
   return strings.format("{} = {}", key, dcf_str_lit(value))
 }
 
+fn push_flat_line(b: *strings.Builder, key: str, value: str, first: bool) in region {
+  if !first { strings.push_byte(b, '\n') }
+  strings.push(b, key)
+  strings.push(b, " = ")
+  push_dcf_str_lit(b, value)
+}
+
 // A new collection page's table: one Table view of its child pages (scope
 // local), or of every page with its model (scope global).
 pub fn page_table_config(title: str, model: str, open_in: str, scope: str) str in region {
-  lines: [..]str
-  #push(&lines, flat_line("title", title))
+  b := strings.make_builder(256 + title.len + model.len * 2)
+  push_flat_line(&b, "title", title, true)
   where_from := scope
   if where_from.len == 0 { where_from = "local" }
-  #push(&lines, flat_line("scope", where_from))
-  #push(&lines, flat_line("view", "table"))
-  #push(&lines, flat_line("active_view", "default"))
+  push_flat_line(&b, "scope", where_from, false)
+  push_flat_line(&b, "view", "table", false)
+  push_flat_line(&b, "active_view", "default", false)
   where := open_in
   if where.len == 0 { where = "center" }
-  #push(&lines, flat_line("open_in", where))
-  #push(&lines, flat_line("views_json", "[{\"id\":\"default\",\"name\":\"Table\",\"type\":\"table\",\"filters\":[],\"sortField\":\"title\",\"sortDir\":\"asc\"}]"))
+  push_flat_line(&b, "open_in", where, false)
+  push_flat_line(&b, "views_json", "[{\"id\":\"default\",\"name\":\"Table\",\"type\":\"table\",\"filters\":[],\"sortField\":\"title\",\"sortDir\":\"asc\"}]", false)
   if model.len > 0 {
-    #push(&lines, flat_line("model", model))
-    #push(&lines, flat_line("models", model))
+    push_flat_line(&b, "model", model, false)
+    push_flat_line(&b, "models", model, false)
   }
-  return strings.join(lines[..], "\n")
+  return strings.text(&b)
 }
 
 fn has_collection_block(eng: *const Engine, workspace_id: i64, page_id: i64) bool in region {
@@ -384,7 +403,7 @@ fn copy_page(eng: *Engine, ctx: *CloneCtx, page: Node, parent_id: i64, props: []
 
 // Copies every block of page source_id onto page target_id (see the top of
 // this file), recording each copy in ctx.
-fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, depth: i64) !io.IoErr in region {
+fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, depth: i64) !io.IoErr in region dst {
   if depth > MaxCopyDepth { return }
   raw_blocks := try list_blocks(eng, ctx.workspace_id, source_id)
   sources: [..]ContainerBlock
@@ -403,7 +422,7 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
     cfg := src.config_dcf
     if src.kind == "collection" {
       retag := false
-      region scratch {
+      region copy_retag_scratch(block: 64 * 1024) {
         scope := strings.trim(config_text(cfg, "scope"))
         retag = strings.trim(config_text(cfg, "collection_tag")).len > 0 && scope != "global"
       }
@@ -457,25 +476,31 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
     if src.kind != "collection" { continue }
     copy_id := (ctx.ids[src.id] catch 0)
     if copy_id == 0 { continue }
-    rows := try orm.query_sql<TemplateOfRow>(
-      &eng.db,
-      "SELECT node_id FROM node_props WHERE workspace_id = {} AND key = '_template_collection' AND trim(val_text) = {} ORDER BY node_id",
-      ctx.workspace_id,
-      strings.format("{}", src.id),
-    )
-    for row in rows {
-      tpl := live_page(eng, ctx.workspace_id, row.node_id) catch { continue }
-      if !is_template_page(eng, tpl.id) { continue }
-      raw_tpl_props := try list_props(eng, tpl.id)
-      tpl_props: [..]PropInput
-      #reserve(&tpl_props, raw_tpl_props.len + 1)
-      for p in raw_tpl_props {
-        if p.key == "_template_collection" { continue }
-        #push(&tpl_props, stored_prop_to_input(p))
+    region copy_tpl_scratch(block: 64 * 1024) {
+      rows := try orm.query_sql<TemplateOfRow>(
+        &eng.db,
+        "SELECT node_id FROM node_props WHERE workspace_id = {} AND key = '_template_collection' AND trim(val_text) = {} ORDER BY node_id",
+        ctx.workspace_id,
+        strings.format("{}", src.id),
+      )
+      for row in rows {
+        region copy_tpl_row_scratch(block: 64 * 1024) {
+          tpl := live_page(eng, ctx.workspace_id, row.node_id) catch { continue }
+          if !is_template_page(eng, tpl.id) { continue }
+          raw_tpl_props := try list_props(eng, tpl.id)
+          tpl_props: [..]PropInput
+          #reserve(&tpl_props, raw_tpl_props.len + 1)
+          for p in raw_tpl_props {
+            if p.key == "_template_collection" { continue }
+            #push(&tpl_props, stored_prop_to_input(p))
+          }
+          id_text := strings.format("{}", copy_id)
+          #push(&tpl_props, PropInput{ key: "_template_collection", val_type: .String, val_text: id_text, val_dcf: id_text })
+          in dst {
+            _ = try copy_page(eng, ctx, tpl, target_id, tpl_props[..], depth)
+          }
+        }
       }
-      id_text := strings.format("{}", copy_id)
-      #push(&tpl_props, PropInput{ key: "_template_collection", val_type: .String, val_text: id_text, val_dcf: id_text })
-      _ = try copy_page(eng, ctx, tpl, target_id, tpl_props[..], depth)
     }
   }
 }
@@ -513,8 +538,14 @@ fn is_inside(eng: *const Engine, workspace_id: i64, id: i64, root: i64) bool {
   hops := 0
   for cur > 0 && hops < 128 {
     if cur == root { return true }
-    region scratch {
-      n := get_node(eng, workspace_id, cur) catch { return false }
+    buf: [2048]u8
+    region is_inside_scratch(buf[..]) {
+      n := orm.one_sql<ParentRow>(
+        &eng.db,
+        "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+        workspace_id,
+        cur,
+      ) catch { return false }
       if !n.parent_id.valid { return false }
       cur = n.parent_id.value
     }

@@ -263,7 +263,7 @@ pub fn rename_builtin_columns(eng: *Engine) !io.IoErr in region {
     "SELECT id, config_dcf FROM container_blocks WHERE config_dcf LIKE '%container%' OR config_dcf LIKE '%kind%' ORDER BY id",
   )
   for blk in blocks {
-    region scratch {
+    region rename_cols_scratch(block: 64 * 1024) {
       next := rename_in_block_config(blk.config_dcf)
       if next == blk.config_dcf { continue }
       _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
@@ -274,7 +274,7 @@ pub fn rename_builtin_columns(eng: *Engine) !io.IoErr in region {
     "SELECT id, schema_dcf FROM models WHERE schema_dcf LIKE '%@formula(%container%' ORDER BY id",
   )
   for m in models {
-    region scratch {
+    region rename_formula_scratch(block: 64 * 1024) {
       next := rename_in_formula_annotations(m.schema_dcf)
       if next == m.schema_dcf { continue }
       _ = try orm.exec_sql(&eng.db, "UPDATE models SET schema_dcf = {} WHERE id = {}", next, m.id)

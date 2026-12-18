@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -65,6 +69,7 @@ jobs:
         with:
           name: dist-linux
           path: build/dist/*
+          retention-days: 1
 
   build-macos:
     runs-on: macos-15
@@ -100,6 +105,7 @@ jobs:
         with:
           name: dist-macos
           path: build/dist/*
+          retention-days: 1
 
   build-windows:
     runs-on: windows-2022
@@ -109,7 +115,7 @@ jobs:
       - name: Install Dyn SDK for Windows
         shell: pwsh
         run: |
-          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.80/dyn-0.1.0-preview.80-windows-x86_64.zip"
+          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.83/dyn-0.1.0-preview.83-windows-x86_64.zip"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
           Expand-Archive -Path dyn-sdk.zip -DestinationPath dyn-sdk -Force
           $bin = (Get-ChildItem -Path dyn-sdk -Filter dyn.exe -Recurse | Select-Object -First 1).Directory.FullName
@@ -152,6 +158,7 @@ jobs:
         with:
           name: dist-windows
           path: build/dist/*
+          retention-days: 1
 
   publish:
     needs: [build-linux, build-macos, build-windows]

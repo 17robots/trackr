@@ -14,7 +14,9 @@ fn temp_vault(dir: str, name: str) str in region {
   fs.make_directory_all(dir) catch {}
   path := strings.format("{}/{}.trackr", dir, name)
   for suffix in vault_suffixes {
-    fs.remove(strings.format("{}{}", path, suffix)) catch {}
+    region scratch(block: 64 * 1024) {
+      fs.remove(strings.format("{}{}", path, suffix)) catch {}
+    }
   }
   return path
 }

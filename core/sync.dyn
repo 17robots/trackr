@@ -65,7 +65,7 @@ fn name_reserved(parent_id: i64, lower: str) bool {
   return lower == "_container.dcf" || lower == "_page"
 }
 
-fn build_export_names(nodes: []const Node) ExportNames in region {
+fn build_export_names(nodes: []const Node) ExportNames in region dst {
   names := ExportNames{
     segments: #alloc([]str, nodes.len),
   }
@@ -78,23 +78,35 @@ fn build_export_names(nodes: []const Node) ExportNames in region {
     parent: i64 = 0
     if n.parent_id.valid { parent = n.parent_id.value }
     base := sanitize_filename(n.title)
-    name := base
     attempt: i64 = 0
+    chosen: str = ""
     for {
-      lower := strings.ascii_lower(name)
-      key := strings.format("{}/{}", parent, lower)
-      if !name_reserved(parent, lower) && !(key in used) {
-        used[key] = true
-        break
+      done := false
+      region export_name_scratch(block: 64 * 1024) {
+        cand := base
+        if attempt == 1 {
+          cand = strings.format("{} ({})", base, n.id)
+        } else if attempt > 1 {
+          cand = strings.format("{} ({}-{})", base, n.id, attempt)
+        }
+        lower := strings.ascii_lower(cand)
+        key := strings.format("{}/{}", parent, lower)
+        if !name_reserved(parent, lower) && !(key in used) {
+          in dst {
+            used[#clone(key)] = true
+            if attempt == 0 {
+              chosen = base
+            } else {
+              chosen = #clone(cand)
+            }
+          }
+          done = true
+        }
       }
+      if done { break }
       attempt += 1
-      if attempt == 1 {
-        name = strings.format("{} ({})", base, n.id)
-      } else {
-        name = strings.format("{} ({}-{})", base, n.id, attempt)
-      }
     }
-    names.segments[i] = name
+    names.segments[i] = chosen
   }
   return #take(&names)
 }
@@ -475,7 +487,7 @@ pub fn export_workspace_dir(
     report := SyncReport{}
 
     // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
-    region scratch {
+    region sync_export_scratch(block: 64 * 1024) {
       bp := try export_blueprint_dcf(eng, workspace_id)
       try fs.write_text(strings.format("{}/workspace.dcf", meta_dir), bp)
 
@@ -487,7 +499,7 @@ pub fn export_workspace_dir(
     // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
     models := try list_models(eng, workspace_id)
     for m in models {
-      region scratch {
+      region sync_model_scratch(block: 64 * 1024) {
         mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
         try fs.write_text(mpath, m.schema_dcf)
         report.models_synced += 1
@@ -504,10 +516,12 @@ pub fn export_workspace_dir(
     all_props := list_workspace_props(eng, workspace_id) catch []
     all_blocks := list_all_blocks(eng, workspace_id) catch []
     names := build_export_names(nodes)
+    defer #clear(&names.index_of)
 
     // Track which nodes own a folder: any page with children, any collection page
     // (even when empty), and any page hosting embedded collection subfolders.
     has_folder: map[i64]bool
+    #reserve(&has_folder, nodes.len)
     for n in nodes {
       if n.parent_id.valid { has_folder[n.parent_id.value] = true }
       if n.view_mode == "collection" { has_folder[n.id] = true }
@@ -523,12 +537,14 @@ pub fn export_workspace_dir(
       n := nodes[i]
       pid: i64 = 0
       if n.parent_id.valid { pid = n.parent_id.value }
-      k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
-      used_col_seg[k] = true
+      region sync_used_seg_scratch(block: 64 * 1024) {
+        k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
+        in work { used_col_seg[#clone(k)] = true }
+      }
     }
     for blk in all_blocks {
       if blk.kind != "collection" || blk.container_id <= 0 { continue }
-      region scratch {
+      region sync_blk_scratch(block: 64 * 1024) {
         cfg := dcf.parse_value(blk.config_dcf) catch { continue }
         tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
         if tag.len == 0 { continue }
@@ -542,17 +558,28 @@ pub fn export_workspace_dir(
         raw_title := strings.trim(dcf.text(dcf.get(cfg, "title")))
         if raw_title.len == 0 { raw_title = "Collection" }
         base := sanitize_filename(raw_title)
-        seg := base
+        seg: str = ""
         attempt: i64 = 0
         for {
-          k := strings.format("{}/{}", host.id, strings.ascii_lower(seg))
-          if !(k in used_col_seg) {
-            in work { used_col_seg[#clone(k)] = true }
-            break
+          picked := false
+          region sync_seg_scratch(block: 64 * 1024) {
+            cand := base
+            if attempt == 1 {
+              cand = strings.format("{} ({})", base, blk.id)
+            } else if attempt > 1 {
+              cand = strings.format("{} ({}-{})", base, blk.id, attempt)
+            }
+            k := strings.format("{}/{}", host.id, strings.ascii_lower(cand))
+            if !(k in used_col_seg) {
+              in work {
+                used_col_seg[#clone(k)] = true
+                seg = #clone(cand)
+              }
+              picked = true
+            }
           }
+          if picked { break }
           attempt += 1
-          seg = strings.format("{} ({})", base, blk.id)
-          if attempt > 1 { seg = strings.format("{} ({}-{})", base, blk.id, attempt) }
         }
         in work {
           #push(&emb_cols, EmbeddedColFolder{
@@ -560,7 +587,7 @@ pub fn export_workspace_dir(
             block_id: blk.id,
             tag: #clone(tag),
             title: #clone(raw_title),
-            segment: #clone(seg),
+            segment: seg,
             config_dcf: blk.config_dcf,
           })
           has_folder[host.id] = true
@@ -578,7 +605,7 @@ pub fn export_workspace_dir(
 
     for i in 0..nodes.len {
       n := nodes[i]
-      region scratch {
+      region sync_node_scratch(block: 64 * 1024) {
         parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], n)
         target_dir := dir_path
         node_rel := names.segments[i]
@@ -631,7 +658,7 @@ pub fn export_workspace_dir(
     }
 
     for c in emb_cols[..] {
-      region scratch {
+      region sync_emb_scratch(block: 64 * 1024) {
         hidx := names.index_of[c.host_id] catch { continue }
         host := nodes[hidx]
         h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
@@ -665,8 +692,9 @@ pub fn export_workspace_dir(
       assets_dir := strings.format("{}/assets", dir_path)
       try fs.make_directory_all(assets_dir)
       used_asset: map[str]bool
+      #reserve(&used_asset, atts.len)
       for att in atts {
-        region scratch {
+        region sync_att_scratch(block: 64 * 1024) {
           src_path := blob_file_path(eng, att.hash) catch { continue }
           if !fs.exists(src_path) { continue }
           base_name := sanitize_filename(att.filename)
@@ -978,6 +1006,7 @@ fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
 // .trackr/folders.dcf first and falling back to legacy _container.dcf.
 fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
   m := load_folders_meta_map(root_dir)
+  defer #clear(&m)
   hit := m[rel_path] catch { break ContainerMeta{} }
   if hit.found { return hit }
   return read_container_meta(strings.format("{}/{}", root_dir, rel_path))
@@ -1075,7 +1104,7 @@ fn ensure_collection_block_config(
       target_id = b.id
       break
     }
-    region scratch {
+    region sync_col_cfg_scratch(block: 64 * 1024) {
       cfg := dcf.parse_value(b.config_dcf) catch { continue }
       if strings.trim(dcf.text(dcf.get(cfg, "collection_tag"))) == collection_tag {
         target_id = b.id
@@ -1238,12 +1267,14 @@ fn walk_import_dir(
     entries := try fs.list(dir_path)
     handled_md: map[str]bool
     handled_col: map[str]bool
+    #reserve(&handled_md, entries.len)
+    #reserve(&handled_col, entries.len)
 
     // Pass 1: directories (page folders, .collection.dcf collection pages, embedded collections, and hand-made folders).
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
-      region scratch {
+      region sync_import_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
         info := fs.metadata(full) catch { continue }
         if !fs.is_directory(info) { continue }
@@ -1376,7 +1407,7 @@ fn walk_import_dir(
       if name.len == 0 || name[0] == '.' { continue }
       if !strings.ends_with(name, ".collection.dcf") { continue }
       stem := name[..name.len - 15]
-      region scratch {
+      region sync_import_col_scratch(block: 64 * 1024) {
         if strings.ascii_lower(stem) in handled_col { continue }
         full := strings.format("{}/{}", dir_path, name)
         info := fs.metadata(full) catch { continue }
@@ -1424,7 +1455,7 @@ fn walk_import_dir(
       if name.len == 0 || name[0] == '.' { continue }
       if !strings.ends_with(name, ".canvas") { continue }
       stem := name[..name.len - 7]
-      region scratch {
+      region sync_import_canvas_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
@@ -1457,7 +1488,7 @@ fn walk_import_dir(
       if !strings.ends_with(name, ".md") { continue }
       if !is_root && name == "_page.md" { continue }
       stem := name[..name.len - 3]
-      region scratch {
+      region sync_import_md_scratch(block: 64 * 1024) {
         if strings.ascii_lower(stem) in handled_md { continue }
         full := strings.format("{}/{}", dir_path, name)
         info := fs.metadata(full) catch { continue }
@@ -1517,6 +1548,7 @@ pub fn import_workspace_dir(
   marker := read_sync_origin(dir_path)
   trust_ids := origin.len > 0 && origin == marker
   folders_meta := load_folders_meta_map(dir_path)
+  defer #clear(&folders_meta)
   try walk_import_dir(
     eng,
     workspace_id,
@@ -1566,7 +1598,7 @@ fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
-      region scratch {
+      region sync_fp_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
         rel := name
         if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }

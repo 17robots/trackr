@@ -246,7 +246,9 @@ fn num_at(t: str, from: usize, count: usize) i64 {
 }
 
 // The moment a field's text names, or an invalid one.
-pub fn parse_moment(text: str, clock: *const Clock) Moment {
+// When `need_at` is false, date-only moments skip computing local midnight
+// (only needed when comparing a date-only moment against a timed moment).
+fn parse_moment_opts(text: str, clock: *const Clock, need_at: bool) Moment {
   t := strings.trim(text)
   if t.len < 10 || !digits_at(t, 0, 4) || t[4] != '-' || !digits_at(t, 5, 2) || t[7] != '-' || !digits_at(t, 8, 2) { return Moment{} }
   year := num_at(t, 0, 4)
@@ -256,7 +258,9 @@ pub fn parse_moment(text: str, clock: *const Clock) Moment {
   day := time.days_from_civil(#cast(i32, year), #cast(u8, month), #cast(u8, d))
   timed := t.len >= 16 && (t[10] == 'T' || t[10] == 't' || t[10] == ' ') && digits_at(t, 11, 2) && t[13] == ':' && digits_at(t, 14, 2)
   if !timed {
-    return Moment{ valid: true, date_only: true, day: day, at: local_midnight(clock, day) }
+    at: i64 = 0
+    if need_at { at = local_midnight(clock, day) }
+    return Moment{ valid: true, date_only: true, day: day, at: at }
   }
   hour := num_at(t, 11, 2)
   minute := num_at(t, 14, 2)
@@ -294,25 +298,40 @@ pub fn parse_moment(text: str, clock: *const Clock) Moment {
   return Moment{ valid: true, day: day_of(&local), at: secs }
 }
 
+// The moment a field's text names, or an invalid one.
+pub fn parse_moment(text: str, clock: *const Clock) Moment {
+  return parse_moment_opts(text, clock, true)
+}
+
 fn moment_now(clock: *const Clock) Moment {
   return Moment{ valid: true, day: today_of(clock), at: clock.now }
 }
 
-fn moment_today(clock: *const Clock) Moment {
+fn moment_today_opts(clock: *const Clock, need_at: bool) Moment {
   day := today_of(clock)
-  return Moment{ valid: true, date_only: true, day: day, at: local_midnight(clock, day) }
+  at: i64 = 0
+  if need_at { at = local_midnight(clock, day) }
+  return Moment{ valid: true, date_only: true, day: day, at: at }
+}
+
+fn shift_moment_opts(clock: *const Clock, m: Moment, n: i64, unit: Unit, need_at: bool) Moment {
+  if !m.valid { return m }
+  if m.date_only && whole_days(unit) {
+    day := shift_day(m.day, n, unit)
+    at: i64 = 0
+    if need_at { at = local_midnight(clock, day) }
+    return Moment{ valid: true, date_only: true, day: day, at: at }
+  }
+  base_at := m.at
+  if m.date_only && !need_at { base_at = local_midnight(clock, m.day) }
+  at := shift_at(clock, base_at, n, unit)
+  local := local_of(clock, at)
+  return Moment{ valid: true, day: day_of(&local), at: at }
 }
 
 // A moment moved by an amount: a whole day by whole days stays a day.
 pub fn shift_moment(clock: *const Clock, m: Moment, n: i64, unit: Unit) Moment {
-  if !m.valid { return m }
-  if m.date_only && whole_days(unit) {
-    day := shift_day(m.day, n, unit)
-    return Moment{ valid: true, date_only: true, day: day, at: local_midnight(clock, day) }
-  }
-  at := shift_at(clock, m.at, n, unit)
-  local := local_of(clock, at)
-  return Moment{ valid: true, day: day_of(&local), at: at }
+  return shift_moment_opts(clock, m, n, unit, true)
 }
 
 fn word_then(t: str, word: str) bool {
@@ -320,14 +339,12 @@ fn word_then(t: str, word: str) bool {
   return t.len == word.len || t[word.len] == ' ' || t[word.len] == '+' || t[word.len] == '-'
 }
 
-// A date expression: BASE [(+|-) N unit] with BASE today, now, a date or a
-// time ("today + 7 days", "2026-01-31 + 1 month", "now - 2 hours").
-pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
+fn parse_date_expr_opts(text: str, clock: *const Clock, need_at: bool) Moment {
   t := strings.trim(text)
   base := Moment{}
   rest: str = ""
   if word_then(t, "today") {
-    base = moment_today(clock)
+    base = moment_today_opts(clock, need_at)
     rest = strings.trim(t[5..])
   } else if word_then(t, "now") {
     base = moment_now(clock)
@@ -339,7 +356,7 @@ pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
       if t[i] == ' ' && (t[i + 1] == '+' || t[i + 1] == '-') && parse_amount(t[i + 2..]).valid { cut = i }
       i += 1
     }
-    base = parse_moment(t[..cut], clock)
+    base = parse_moment_opts(t[..cut], clock, need_at)
     rest = strings.trim(t[cut..])
   }
   if !base.valid || rest.len == 0 { return base }
@@ -348,23 +365,76 @@ pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
   if !amt.valid { return Moment{} }
   n := amt.n
   if rest[0] == '-' { n = -n }
-  return shift_moment(clock, base, n, amt.unit)
+  return shift_moment_opts(clock, base, n, amt.unit, need_at)
 }
 
-fn two_digits(v: i64) str in region {
-  if v < 10 { return strings.format("0{}", v) }
-  return strings.format("{}", v)
+// A date expression: BASE [(+|-) N unit] with BASE today, now, a date or a
+// time ("today + 7 days", "2026-01-31 + 1 month", "now - 2 hours").
+pub fn parse_date_expr(text: str, clock: *const Clock) Moment {
+  return parse_date_expr_opts(text, clock, true)
+}
+
+fn append_i64_buf(buf: []u8, pos: usize, v_in: i64) usize {
+  n := pos
+  v := v_in
+  if v < 0 {
+    buf[n] = '-'
+    n += 1
+    v = -v
+  }
+  tmp: [24]u8
+  t: usize = 0
+  if v == 0 {
+    tmp[0] = '0'
+    t = 1
+  } else {
+    for v > 0 {
+      tmp[t] = #cast(u8, '0' + (v % 10))
+      v = v / 10
+      t += 1
+    }
+  }
+  for t > 0 {
+    t -= 1
+    buf[n] = tmp[t]
+    n += 1
+  }
+  return n
+}
+
+fn append_two_digits(buf: []u8, pos: usize, v: i64) usize {
+  if v >= 0 && v < 100 {
+    buf[pos] = #cast(u8, '0' + (v / 10))
+    buf[pos + 1] = #cast(u8, '0' + (v % 10))
+    return pos + 2
+  }
+  return append_i64_buf(buf, pos, v)
 }
 
 // A moment as a field stores it: YYYY-MM-DD, or a local YYYY-MM-DDTHH:MM.
 pub fn format_moment(clock: *const Clock, m: Moment) str in region {
   if !m.valid { return "" }
+  buf: [32]u8
   if m.date_only {
     dt := time.civil_from_days(m.day)
-    return strings.format("{}-{}-{}", dt.year, two_digits(dt.month), two_digits(dt.day))
+    n := append_i64_buf(buf[..], 0, dt.year)
+    buf[n] = '-'
+    n = append_two_digits(buf[..], n + 1, dt.month)
+    buf[n] = '-'
+    n = append_two_digits(buf[..], n + 1, dt.day)
+    return #clone(#cast(str, buf[..n]))
   }
   dt := local_of(clock, m.at)
-  return strings.format("{}-{}-{}T{}:{}", dt.year, two_digits(dt.month), two_digits(dt.day), two_digits(dt.hour), two_digits(dt.minute))
+  n := append_i64_buf(buf[..], 0, dt.year)
+  buf[n] = '-'
+  n = append_two_digits(buf[..], n + 1, dt.month)
+  buf[n] = '-'
+  n = append_two_digits(buf[..], n + 1, dt.day)
+  buf[n] = 'T'
+  n = append_two_digits(buf[..], n + 1, dt.hour)
+  buf[n] = ':'
+  n = append_two_digits(buf[..], n + 1, dt.minute)
+  return #clone(#cast(str, buf[..n]))
 }
 
 // A value an automation sets: a date expression that starts with today or
@@ -384,14 +454,17 @@ pub fn resolve_date_value(clock: *const Clock, text: str) str in region {
 
 // --- Matching ---
 
-fn field_text(item: *const ItemFacts, field: str) str in region {
+fn field_text(item: *const ItemFacts, field: str, id_buf: []u8) str {
   if field == "title" { return item.title }
   if field == "created_at" { return item.created_at }
   if field == "updated_at" { return item.updated_at }
   for p in item.props {
     if p.key == field { return p.val_text }
   }
-  if field == "id" { return strings.format("{}", item.id) }
+  if field == "id" {
+    n := append_i64_buf(id_buf, 0, item.id)
+    return #cast(str, id_buf[..n])
+  }
   return ""
 }
 
@@ -409,12 +482,54 @@ fn has_field(item: *const ItemFacts, field: str) bool {
   return field == "title" || field == "created_at" || field == "updated_at"
 }
 
-// Lowercased and trimmed, with the yes / no spellings made one.
-fn canon(text: str) str in region {
-  t := strings.ascii_lower(strings.trim(text))
-  if t == "yes" || t == "true" || t == "checked" { return "true" }
-  if t == "no" || t == "false" || t == "unchecked" { return "false" }
+fn ascii_lower_byte(c: u8) u8 {
+  if c >= 'A' && c <= 'Z' { return c + 32 }
+  return c
+}
+
+// Trimmed, with the yes / no spellings collapsed to "true" / "false" (zero-alloc).
+fn canon_trimmed(text: str) str {
+  t := strings.trim(text)
+  if strings.equal_ascii_fold(t, "yes") || strings.equal_ascii_fold(t, "true") || strings.equal_ascii_fold(t, "checked") {
+    return "true"
+  }
+  if strings.equal_ascii_fold(t, "no") || strings.equal_ascii_fold(t, "false") || strings.equal_ascii_fold(t, "unchecked") {
+    return "false"
+  }
   return t
+}
+
+fn contains_ascii_fold(hay: str, needle: str) bool {
+  if needle.len == 0 { return true }
+  if needle.len > hay.len { return false }
+  first := ascii_lower_byte(needle[0])
+  limit := hay.len - needle.len + 1
+  for i in 0..limit {
+    if ascii_lower_byte(hay[i]) != first { continue }
+    ok := true
+    for j in 1..needle.len {
+      if ascii_lower_byte(hay[i + j]) != ascii_lower_byte(needle[j]) {
+        ok = false
+        break
+      }
+    }
+    if ok { return true }
+  }
+  return false
+}
+
+fn compare_ascii_fold(a: str, b: str) i32 {
+  n := a.len
+  if b.len < n { n = b.len }
+  for i in 0..n {
+    ca := ascii_lower_byte(a[i])
+    cb := ascii_lower_byte(b[i])
+    if ca < cb { return -1 }
+    if ca > cb { return 1 }
+  }
+  if a.len < b.len { return -1 }
+  if a.len > b.len { return 1 }
+  return 0
 }
 
 struct NumberText {
@@ -438,22 +553,26 @@ fn day_prefix(text: str) str {
   return t[..10]
 }
 
-fn compare_moments(a: Moment, b: Moment) i64 {
+fn compare_moments_lazy(a: Moment, b: Moment, clock: *const Clock) i64 {
   if a.date_only && b.date_only { return a.day - b.day }
-  return a.at - b.at
+  aa := a.at
+  if a.date_only { aa = local_midnight(clock, a.day) }
+  bb := b.at
+  if b.date_only { bb = local_midnight(clock, b.day) }
+  return aa - bb
 }
 
 // Whether one row holds for the page.
-pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) bool in region {
-  raw := field_text(item, row.field)
-  actual := canon(raw)
+pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) bool {
+  id_buf: [24]u8
+  raw := field_text(item, row.field, id_buf[..])
   op := row.op
-  if op == "is_empty" { return actual.len == 0 }
-  if op == "is_not_empty" { return actual.len > 0 }
+  if op == "is_empty" { return strings.trim(raw).len == 0 }
+  if op == "is_not_empty" { return strings.trim(raw).len > 0 }
   if op == "is_today" || op == "is_overdue" || op == "this_week" {
     day := day_prefix(raw)
     if day.len == 0 { return false }
-    m := parse_moment(day, clock)
+    m := parse_moment_opts(day, clock, false)
     if !m.valid { return false }
     today := today_of(clock)
     if op == "is_today" { return m.day == today }
@@ -469,62 +588,70 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
       if !since.valid { return false }
       return since.at <= shift_at(clock, clock.now, -amt.n, amt.unit)
     }
-    m := parse_moment(raw, clock)
+    m := parse_moment_opts(raw, clock, false)
     if !m.valid { return false }
     days := m.date_only && whole_days(amt.unit)
     today := today_of(clock)
     if op == "ago_more" {
       if days { return m.day <= shift_day(today, -amt.n, amt.unit) }
-      return m.at <= shift_at(clock, clock.now, -amt.n, amt.unit)
+      mat := m.at
+      if m.date_only { mat = local_midnight(clock, m.day) }
+      return mat <= shift_at(clock, clock.now, -amt.n, amt.unit)
     }
     if op == "within_last" {
       if days { return m.day >= shift_day(today, -amt.n, amt.unit) && m.day <= today }
-      return m.at >= shift_at(clock, clock.now, -amt.n, amt.unit) && m.at <= clock.now
+      mat := m.at
+      if m.date_only { mat = local_midnight(clock, m.day) }
+      return mat >= shift_at(clock, clock.now, -amt.n, amt.unit) && mat <= clock.now
     }
     if days { return m.day >= today && m.day <= shift_day(today, amt.n, amt.unit) }
-    return m.at >= clock.now && m.at <= shift_at(clock, clock.now, amt.n, amt.unit)
+    mat := m.at
+    if m.date_only { mat = local_midnight(clock, m.day) }
+    return mat >= clock.now && mat <= shift_at(clock, clock.now, amt.n, amt.unit)
   }
   if op == "before" || op == "after" {
-    m := parse_moment(raw, clock)
-    x := parse_date_expr(row.value, clock)
+    m := parse_moment_opts(raw, clock, false)
+    x := parse_date_expr_opts(row.value, clock, false)
     if !m.valid || !x.valid { return false }
-    c := compare_moments(m, x)
+    c := compare_moments_lazy(m, x, clock)
     if op == "before" { return c < 0 }
     return c > 0
   }
-  expected := canon(row.value)
+  expected := canon_trimmed(row.value)
   if expected.len == 0 { return true }
   if op == "is" {
+    actual := canon_trimmed(raw)
     if expected == "false" && actual.len == 0 { return true }
-    return actual == expected
+    return strings.equal_ascii_fold(actual, expected)
   }
   if op == "is_not" {
+    actual := canon_trimmed(raw)
     if expected == "false" && actual.len == 0 { return false }
-    return actual != expected
+    return !strings.equal_ascii_fold(actual, expected)
   }
   if op == "contains" {
-    return strings.contains(strings.ascii_lower(strings.trim(raw)), strings.ascii_lower(strings.trim(row.value)))
+    return contains_ascii_fold(strings.trim(raw), strings.trim(row.value))
   }
   if op == "gt" || op == "lt" {
-    if actual.len == 0 { return false }
-    a_low := strings.ascii_lower(strings.trim(raw))
-    b_low := strings.ascii_lower(strings.trim(row.value))
-    a := number_of(a_low)
-    b := number_of(b_low)
+    a_trim := strings.trim(raw)
+    if a_trim.len == 0 { return false }
+    b_trim := strings.trim(row.value)
+    a := number_of(a_trim)
+    b := number_of(b_trim)
     if a.ok && b.ok {
       cmp := a.v - b.v
       if op == "gt" { return cmp > 0 }
       return cmp < 0
     }
     // Date / datetime / relative date expressions ("2026-12-15", "today", "today + 7 days")
-    ma := parse_moment(raw, clock)
-    mb := parse_date_expr(row.value, clock)
+    ma := parse_moment_opts(raw, clock, false)
+    mb := parse_date_expr_opts(row.value, clock, false)
     if ma.valid && mb.valid {
-      c := compare_moments(ma, mb)
+      c := compare_moments_lazy(ma, mb, clock)
       if op == "gt" { return c > 0 }
       return c < 0
     }
-    cmp := strings.compare(a_low, b_low)
+    cmp := compare_ascii_fold(a_trim, b_trim)
     if op == "gt" { return cmp > 0 }
     return cmp < 0
   }
@@ -533,7 +660,7 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
 }
 
 // Whether every row holds for the page.
-pub fn item_matches(item: *const ItemFacts, rows: []const FilterRow, clock: *const Clock) bool in region {
+pub fn item_matches(item: *const ItemFacts, rows: []const FilterRow, clock: *const Clock) bool {
   for row in rows {
     if !row_matches(item, row, clock) { return false }
   }

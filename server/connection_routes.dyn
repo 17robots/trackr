@@ -17,6 +17,7 @@ use "std/net/http"
 use "std/sync"
 use "std/time"
 use core "../core"
+use sq "vendor/sqlite"
 
 const MaxConnOAuthStates: usize = 32
 const ConnOAuthTtlSec: i64 = 600
@@ -78,30 +79,37 @@ fn store_conn_oauth_state(ws_id: i64, state: str, name: str, verifier: str, redi
 }
 
 fn take_conn_oauth_state(state: str) PendingConnOAuth in region {
-  sync.lock(&conn_oauth_lock)
-  defer sync.unlock(&conn_oauth_lock)
-  now := time.realtime_now().seconds
-  for i in 0..conn_oauth_store.states.len {
-    slot := &conn_oauth_store.states[i]
-    if !slot.used { continue }
-    if slot.expires_at <= now {
-      slot.used = false
-      continue
-    }
-    stored := #cast(str, slot.state_buf[..slot.state_len])
-    if core.constant_time_equal(stored, state) {
-      slot.used = false
-      return PendingConnOAuth{
-        used: true,
-        ws_id: slot.ws_id,
-        name: #clone(#cast(str, slot.name_buf[..slot.name_len])),
-        verifier: #clone(#cast(str, slot.verifier_buf[..slot.verifier_len])),
-        redirect_uri: #clone(#cast(str, slot.redirect_uri_buf[..slot.redirect_uri_len])),
-        return_to: #clone(#cast(str, slot.return_to_buf[..slot.return_to_len])),
+  matched: StoredConnOAuthState
+  found := false
+  {
+    sync.lock(&conn_oauth_lock)
+    defer sync.unlock(&conn_oauth_lock)
+    now := time.realtime_now().seconds
+    for i in 0..conn_oauth_store.states.len {
+      slot := &conn_oauth_store.states[i]
+      if !slot.used { continue }
+      if slot.expires_at <= now {
+        slot.used = false
+        continue
+      }
+      stored := #cast(str, slot.state_buf[..slot.state_len])
+      if core.constant_time_equal(stored, state) {
+        matched = slot.*
+        slot.used = false
+        found = true
+        break
       }
     }
   }
-  return PendingConnOAuth{}
+  if !found { return PendingConnOAuth{} }
+  return PendingConnOAuth{
+    used: true,
+    ws_id: matched.ws_id,
+    name: #clone(#cast(str, matched.name_buf[..matched.name_len])),
+    verifier: #clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
+    redirect_uri: #clone(#cast(str, matched.redirect_uri_buf[..matched.redirect_uri_len])),
+    return_to: #clone(#cast(str, matched.return_to_buf[..matched.return_to_len])),
+  }
 }
 
 fn write_connection_info(w: *json.Writer, c: *const core.ConnectionInfo) {
@@ -161,8 +169,8 @@ fn handle_list_connections(res: *http.Response, req: *const http.Request, app: *
     infos: []core.ConnectionInfo
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       infos = core.list_connections(app.engine, ws_id) catch {
         ok = false
         break []
@@ -209,8 +217,8 @@ fn handle_upsert_connection(res: *http.Response, req: *const http.Request, app: 
     saved: core.ConnectionInfo
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       saved = core.upsert_connection(app.engine, ws_id, inp) catch {
         ok = false
         break core.ConnectionInfo{}
@@ -237,8 +245,8 @@ fn handle_delete_connection(res: *http.Response, req: *const http.Request, app: 
     name := http.param(req, "name") catch ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.delete_connection(app.engine, ws_id, name) catch {
         ok = false
       }
@@ -264,10 +272,10 @@ fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app:
     name := http.param(req, "name") catch ""
     // Force refresh check by passing far-future now when refresh_token exists,
     // or verify current token otherwise.
-    tok := core.resolve_connection_token(app.engine, &app.lock, ws_id, name, time.realtime_now().seconds + 360000)
+    tok := core.resolve_connection_token(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds + 360000)
     if !tok.ok {
       // Fallback: if no refresh token exists, check if current access token is still valid.
-      cur := core.resolve_connection_token(app.engine, &app.lock, ws_id, name, time.realtime_now().seconds)
+      cur := core.resolve_connection_token(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds)
       if !cur.ok {
         try send_json(res, 400, encode_error(cur.error))
         return
@@ -275,8 +283,8 @@ fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app:
     }
     info: core.ConnectionInfo
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       list := core.list_connections(app.engine, ws_id) catch []
       for c in list {
         if c.name == name {
@@ -303,8 +311,8 @@ fn handle_connection_oauth_start(res: *http.Response, req: *const http.Request, 
     conn: core.Connection
     found := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       conn = core.get_connection(app.engine, ws_id, name) catch {
         found = false
         break core.Connection{}
@@ -393,17 +401,17 @@ fn handle_connection_oauth_callback(res: *http.Response, req: *const http.Reques
     if err_param.len > 0 || code.len == 0 {
       msg := err_param
       if msg.len == 0 { msg = "Authorization was cancelled" }
-      sync.lock(&app.lock)
+      sq.checkout(&app.db_gate)
       core.mark_connection_error(app.engine, pending.ws_id, pending.name, msg)
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
       try send_oauth_redirect(res, pending.return_to, "")
       return
     }
     conn: core.Connection
     found := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       conn = core.get_connection(app.engine, pending.ws_id, pending.name) catch {
         found = false
         break core.Connection{}
@@ -429,16 +437,17 @@ fn handle_connection_oauth_callback(res: *http.Response, req: *const http.Reques
       http.Header{ name: "Accept", value: "application/json" },
     ]
     tok_reply := http.client_request(conn.token_url, "POST", tok_hdrs[..], form) catch {
-      sync.lock(&app.lock)
+      sq.checkout(&app.db_gate)
       core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Could not reach token endpoint")
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
       try send_oauth_redirect(res, pending.return_to, "")
       return
     }
     if tok_reply.status < 200 || tok_reply.status >= 300 {
-      sync.lock(&app.lock)
-      core.mark_connection_error(app.engine, pending.ws_id, pending.name, strings.format("Token exchange failed ({})", tok_reply.status))
-      sync.unlock(&app.lock)
+      err_msg := strings.format("Token exchange failed ({})", tok_reply.status)
+      sq.checkout(&app.db_gate)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, err_msg)
+      sq.checkin(&app.db_gate)
       try send_oauth_redirect(res, pending.return_to, "")
       return
     }
@@ -449,16 +458,16 @@ fn handle_connection_oauth_callback(res: *http.Response, req: *const http.Reques
     expires_at: i64 = 0
     if expires_in > 0 { expires_at = time.realtime_now().seconds + expires_in }
     if access_token.len == 0 {
-      sync.lock(&app.lock)
+      sq.checkout(&app.db_gate)
       core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Provider did not return an access_token")
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
       try send_oauth_redirect(res, pending.return_to, "")
       return
     }
     account_label := fetch_connection_account_label(conn.provider, access_token)
-    sync.lock(&app.lock)
+    sq.checkout(&app.db_gate)
     _ = core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
-    sync.unlock(&app.lock)
+    sq.checkin(&app.db_gate)
 
     sep := "?"
     if strings.contains(pending.return_to, "?") { sep = "&" }

@@ -6,10 +6,10 @@ use json "heap/encoding/json"
 use "heap/strings"
 use "std/fs"
 use "std/process"
-use "std/sync"
 use "std/testing"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 struct ReportBlockCfg {
   title: str,
@@ -80,7 +80,7 @@ fn report_fixture(output_json: str) ReportFixture!io.IoErr in region {
   return ReportFixture{ eng: eng, ws: ws.id, hub: hub.id, page: page.id, report: blk.id }
 }
 
-fn run_steps(fx: *const ReportFixture, lock: *sync.Mutex, steps_json: str, inputs_json: str, item_id: i64) AutomationRun in region {
+fn run_steps(fx: *const ReportFixture, lock: *sq.Gate, steps_json: str, inputs_json: str, item_id: i64) AutomationRun in region {
   text := strings.format("{{\"version\": 2, \"name\": \"Report run\", \"enabled\": true, \"trigger\": {{\"kind\": \"manual\"}}, \"steps\": {}}}", steps_json)
   blk := add_automation(fx.eng, fx.ws, fx.hub, text)
   def := parse_automation(blk) catch {
@@ -107,7 +107,7 @@ fn test_report_step_fills_params_and_stores_the_file() {
       return
     }
     defer close_engine(fx.eng)
-    lock := sync.mutex()
+    lock := sq.gate()
 
     steps := strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\", \"end\": \"\", \"who\": \"{{{{automation}}}}\"}}, \"saveTo\": \"page\", \"pageId\": {}, \"filename\": \"hours-{{{{input.start}}}}\"}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.filename}}}}|{{{{steps.1.text}}}}|{{{{steps.1.file_url}}}}\"}}]", fx.report, fx.page)
     run := run_steps(&fx, &lock, steps, "{\"start\": \"2026-01-05\"}", 0)
@@ -165,7 +165,7 @@ fn test_report_step_download_only_and_item_targets() {
       return
     }
     defer close_engine(fx.eng)
-    lock := sync.mutex()
+    lock := sq.gate()
 
     dl := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report), "{}", 0)
     testing.expect(dl.status == "ok" && strings.contains(dl.summary, "kept for download"), strings.format("download-only run: {}", dl.steps_json))
@@ -195,7 +195,7 @@ fn test_report_step_refuses_secrets() {
     }
     defer close_engine(fx.eng)
     set_secret(fx.eng, fx.ws, "key", "s3cret") catch { testing.expect(false, "set_secret failed") }
-    lock := sync.mutex()
+    lock := sq.gate()
 
     in_param := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{secret.key}}}}\"}}}}]", fx.report), "{}", 0)
     testing.expect(in_param.status == "error" && strings.contains(in_param.summary, "can't use {{secret"), strings.format("secret in a param refused: {}", in_param.summary))
@@ -217,7 +217,7 @@ fn test_report_step_stores_a_printed_pdf() {
       return
     }
     defer close_engine(fx.eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     step := strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"saveTo\": \"download\"}}]", fx.report)
 
     run := run_steps(&fx, &lock, step, "{}", 0)
@@ -246,7 +246,7 @@ fn test_report_step_fails_clearly_without_bun() {
       return
     }
     defer close_engine(fx.eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     run := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}}}, {{\"kind\": \"notify\", \"message\": \"after\"}}]", fx.report), "{}", 0)
     testing.expect(run.status == "error", "run fails without bun")
     testing.expect(run.summary == "Could not render \"Hours\": bun was not found at /nonexistent/trackr-test/bun", strings.format("clear message: {}", run.summary))
@@ -276,15 +276,15 @@ fn test_report_step_renders_with_bun() {
     ]
     _ = create_node(fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "January task", props: early[..], actor: "test" }) catch { break Node{} }
     _ = create_node(fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch { break Node{} }
-    lock := sync.mutex()
+    lock := sq.gate()
     run := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
     testing.expect(run.status == "ok", strings.format("real render ok: {}", run.steps_json))
     testing.expect(strings.contains(run.summary, "Hours since 2026-02-01") && strings.contains(run.summary, "March task") && !strings.contains(run.summary, "January task"), strings.format("param reached the report: {}", run.summary))
 
     // Also verify the embedded standalone bundle renders identically without web/scripts/render-report.ts on disk.
     if EmbeddedReportRendererGz.len > 0 {
-      report_force_embedded = true
-      defer report_force_embedded = false
+      set_report_force_embedded(true)
+      defer set_report_force_embedded(false)
       run_emb := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
       testing.expect(run_emb.status == "ok", strings.format("embedded render ok: {}", run_emb.steps_json))
       testing.expect(strings.contains(run_emb.summary, "Hours since 2026-02-01") && strings.contains(run_emb.summary, "March task") && !strings.contains(run_emb.summary, "January task"), strings.format("embedded bundle reached the report: {}", run_emb.summary))
@@ -303,7 +303,7 @@ fn test_render_saved_report_direct() {
       return
     }
     defer close_engine(fx.eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     params := json.parse("{\"start\":\"2026-12-01\"}") catch &json.Nil
     out := render_saved_report(fx.eng, &lock, fx.ws, fx.report, params, "custom")
     testing.expect(out.ok, strings.format("direct render ok: {}", out.error))

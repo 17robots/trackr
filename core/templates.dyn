@@ -132,7 +132,7 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for tpl in found {
-    region scratch {
+    region scratch(block: 64 * 1024) {
       doc := json.parse_borrowed(config_text(tpl.config_dcf, "template_json")) catch &json.Nil
       name := strings.trim(json.get<str>(doc, "name") catch "")
       if name.len == 0 { name = strings.trim(config_text(tpl.config_dcf, "title")) }
@@ -160,7 +160,7 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
       made: [..]NewSpecBlock
       #reserve(&made, spec_count)
       for i in 0..spec_count {
-        region spec_scratch {
+        region spec_scratch(block: 64 * 1024) {
           spec := json.at(specs, i)
           kind := strings.trim(json.get<str>(spec, "kind") catch "")
           // Columns, section and hoist blocks take their one shape in the sweeps
@@ -222,7 +222,7 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
       }
 
       for nb in made[..] {
-        region nb_scratch {
+        region nb_scratch(block: 64 * 1024) {
           blk := try get_block(eng, tpl.workspace_id, nb.id)
           next := remap_spec_refs(blk.config_dcf, &ids)
           if next != blk.config_dcf {
@@ -251,11 +251,21 @@ struct PresetBlockRow {
 
 // The config without any `key` line.
 fn config_without(config_dcf: str, key: str) str in region {
-  kept: [..]str
-  for line in strings.split(config_dcf, "\n") {
-    if !is_config_line(line, key) { #push(&kept, line) }
+  b := strings.make_builder(config_dcf.len)
+  first := true
+  rest := config_dcf
+  for {
+    end := strings.find_byte(rest, '\n') catch rest.len
+    line := rest[..end]
+    if !is_config_line(line, key) {
+      if !first { strings.push_byte(&b, '\n') }
+      strings.push(&b, line)
+      first = false
+    }
+    if end >= rest.len { break }
+    rest = rest[end + 1..]
   }
-  return strings.join(kept[..], "\n")
+  return strings.text(&b)
 }
 
 // Props a template page keeps for itself, never copied from a preset.
@@ -280,7 +290,7 @@ pub fn fold_row_presets(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    region scratch {
+    region preset_scratch(block: 64 * 1024) {
       presets := json.parse_borrowed(config_text(blk.config_dcf, "item_templates_json")) catch &json.Nil
       default_id := strings.trim(config_text(blk.config_dcf, "default_template_id"))
       new_default: str = ""
@@ -305,7 +315,7 @@ pub fn fold_row_presets(eng: *Engine) !io.IoErr in region {
         props := json.object_get(preset, "props")
         member := props.first
         for json.is_object(props) && member != nil {
-          region prop_scratch {
+          region preset_prop_scratch(block: 64 * 1024) {
             key := strings.trim(member.key)
             if key.len > 0 && !is_template_marker(key) {
               text := json_value_text(member)

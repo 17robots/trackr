@@ -488,6 +488,17 @@ pub fn validate_props_for_scope(
   model_names: []const str,
   props: []const PropInput,
 ) []const PropInput!io.IoErr in region {
+  return try validate_props_and_model_ids(eng, workspace_id, scope_node_id, model_names, props, [])
+}
+
+fn validate_props_and_model_ids(
+  eng: *Engine,
+  workspace_id: i64,
+  scope_node_id: orm.Null<i64>,
+  model_names: []const str,
+  props: []const PropInput,
+  out_model_ids: []i64,
+) []const PropInput!io.IoErr in region {
   if model_names.len == 0 {
     return props
   }
@@ -499,12 +510,12 @@ pub fn validate_props_for_scope(
       set_last_error(eng, strings.format("unknown model \"{}\"", model_names[i]))
       fail .InvalidInput
     }
+    if i < out_model_ids.len { out_model_ids[i] = m.id }
     schemas[i] = try compile_model_schema_scoped(eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
   }
 
   // Output merged table (resolved model defaults + validated fields + ad-hoc fields).
-  merged := #alloc(dcf.Value)
-  merged.* = dcf.Value{ kind: .Table, line: 1, column: 1 }
+  merged: *dcf.Value = nil
 
   // 1. For each attached Model, extract its declared keys and run `dcf.resolve`.
   for i in 0..model_names.len {
@@ -526,7 +537,15 @@ pub fn validate_props_for_scope(
     }
 
     // Merge resolved fields (including schema-injected defaults!) into `merged`.
-    merged = dcf.clone_value(dcf.merge(merged, resolved))
+    if merged == nil {
+      merged = dcf.clone_value(resolved)
+    } else {
+      merged = dcf.clone_value(dcf.merge(merged, resolved))
+    }
+  }
+  if merged == nil {
+    merged = #alloc(dcf.Value)
+    merged.* = dcf.Value{ kind: .Table, line: 1, column: 1 }
   }
 
   // 2. Preserve every ad-hoc property not declared by any attached Model.
@@ -547,13 +566,21 @@ pub fn validate_props_for_scope(
   }
 
   // Convert merged DCF table back into []PropInput for `node_props` storage.
-  out: [..]PropInput
+  count: usize = 0
+  mc := merged.first
+  for mc != nil {
+    count += 1
+    mc = mc.next
+  }
+  out := #alloc([]PropInput, count)
+  idx: usize = 0
   member := merged.first
   for member != nil {
-    #push(&out, dcf_value_to_prop_input(member.key, member))
+    out[idx] = dcf_value_to_prop_input(member.key, member)
+    idx += 1
     member = member.next
   }
-  return out[..]
+  return out
 }
 
 // --- Auto-Generated UI Form Descriptor from DCF Schema ---

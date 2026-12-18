@@ -1172,10 +1172,12 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
     found_rent := false
     for k in home_kids {
       if k.title == "Pay Rent" {
-        kprops := list_props(eng, k.id) catch []
-        for p in kprops {
-          if p.key == "_collection" && p.val_text == "tasks_home" {
-            found_rent = true
+        region scratch(block: 64 * 1024) {
+          kprops := list_props(eng, k.id) catch []
+          for p in kprops {
+            if p.key == "_collection" && p.val_text == "tasks_home" {
+              found_rent = true
+            }
           }
         }
       }
