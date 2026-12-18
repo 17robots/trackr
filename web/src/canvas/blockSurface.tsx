@@ -177,6 +177,8 @@ export interface BlockArrangement {
   mergeTile?: (b: PageBlock, target: TrackrNode) => void;
   /** Adds an empty text cell beside the block, in its row (text pages). */
   addText?: (b: PageBlock) => void;
+  /** Stacks an empty text cell below the block, in its column (text pages). */
+  addTextBelow?: (b: PageBlock) => void;
 }
 
 export function createBlockSurface(deps: BlockSurfaceDeps) {

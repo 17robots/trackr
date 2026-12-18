@@ -23,14 +23,12 @@ export function docRows(doc: Text, validIds: readonly number[]): DocRow[] {
   const hit = rowsCache.get(doc);
   if (hit && hit.key === key) return hit.rows;
   const valid = new Set(validIds);
-  const rows = validIds.length === 0
-    ? []
-    : bodyRows(doc.toString(), (id) => valid.has(id)).map((r) => ({
-        lead: r.lead,
-        first: r.line + 1,
-        last: r.end + 1,
-        ids: r.row.flatMap((c) => c.ids),
-      }));
+  const rows = bodyRows(doc.toString(), (id) => valid.has(id)).map((r) => ({
+    lead: r.lead,
+    first: r.line + 1,
+    last: r.end + 1,
+    ids: r.row.flatMap((c) => c.ids),
+  }));
   rowsCache.set(doc, { key, rows });
   return rows;
 }

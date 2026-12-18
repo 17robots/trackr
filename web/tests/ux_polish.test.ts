@@ -1,5 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { moveBlockHorizontally, moveTextIntoRow, pairRowColumns } from "../src/docEmbeds";
+import {
+  addTextCell,
+  addTextCellBelow,
+  bodyRows,
+  dropBlockAtColumnEnd,
+  dropBlockOnBlock,
+  equalizeRow,
+  insertTextRow,
+  landingAfterDelete,
+  moveBlockHorizontally,
+  moveTextIntoRow,
+  normalizeBlockMarkers,
+  pairRowColumns,
+  placeBlockAtTextCell,
+  removeBlockFromBody,
+  resizeRowColumns,
+  setTextCell,
+} from "../src/docEmbeds";
 import { backdropCloser } from "../src/modals/backdropCloser";
 
 describe("UX polish: row pairing & modal backdrop closing", () => {
@@ -51,5 +68,84 @@ describe("UX polish: row pairing & modal backdrop closing", () => {
     // Programmatic click without pointerdown (e.g. swipe dismiss): closes
     handlers.onClick({ target: backdrop, currentTarget: backdrop } as unknown as MouseEvent);
     expect(closed).toBe(2);
+  });
+});
+
+describe("Multi-row & multi-column text layouts mixed with blocks", () => {
+  test("insertTextRow creates 2/3/4 columns and 2x2 text grids that persist with zero blocks", () => {
+    const two = insertTextRow("Intro", 2, 1);
+    expect(two.item).toBe(-1);
+    expect(two.body).toBe("Intro\n\n:::trackr-row 6:text 6:text:::");
+    expect(normalizeBlockMarkers(two.body, [])).toBe("Intro\n\n:::trackr-row 6:text 6:text:::\n");
+
+    const grid = insertTextRow("", 2, 2);
+    expect(grid.item).toBe(-1);
+    expect(grid.body).toBe(":::trackr-row 6:text,text 6:text,text:::");
+    const rows = bodyRows(grid.body, () => false);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].lead).toBe(-1);
+    expect(rows[0].row).toEqual([
+      { w: 6, ids: [-1, -2] },
+      { w: 6, ids: [-3, -4] },
+    ]);
+  });
+
+  test("pure-text rows support resizing, equalizing, stacking text below, and adding columns beside", () => {
+    let body = insertTextRow("", 2, 1).body;
+    body = setTextCell(body, -1, "Left");
+    body = setTextCell(body, -2, "Right");
+    expect(body).toBe(":::trackr-row 6:text 6:text\n\nLeft\n\n:::trackr-text:::\n\nRight\n\n:::");
+
+    // Resize and equalize by negative lead id
+    body = resizeRowColumns(body, -1, 0, 8, 4);
+    expect(body).toContain(":::trackr-row 8:text 4:text");
+    body = equalizeRow(body, -1);
+    expect(body).toContain(":::trackr-row 6:text 6:text");
+
+    // Stack a second text cell directly below Left (multi-row inside column 1)
+    const stacked = addTextCellBelow(body, -1);
+    expect(stacked.item).toBe(-2);
+    body = setTextCell(stacked.body, -2, "Under Left");
+    expect(body).toBe(
+      ":::trackr-row 6:text,text 6:text\n\nLeft\n\n:::trackr-text:::\n\nUnder Left\n\n:::trackr-text:::\n\nRight\n\n:::",
+    );
+
+    // Add a 3rd text column beside Right
+    const three = addTextCell(body, -3);
+    expect(three.item).toBe(-4);
+    expect(three.body).toContain(":::trackr-row 4:text,text 4:text 4:text");
+  });
+
+  test("mixing blocks with pure-text rows via placeBlockAtTextCell and drag-drop", () => {
+    // 1. Typing /board inside an empty text cell replaces that cell with the new block
+    let body = ":::trackr-row 6:text 6:text\n\nNotes\n\n:::trackr-text:::\n\n:::\n\n:::trackr-embed 42:::";
+    body = placeBlockAtTextCell(body, 42, -2, true);
+    expect(body).toBe(":::trackr-row 6:text 6:42\n\nNotes\n\n:::");
+
+    // 2. Typing /table inside a non-empty text cell stacks the block right beneath that text
+    body = `${body}\n\n:::trackr-embed 55:::`;
+    body = placeBlockAtTextCell(body, 55, -1, true);
+    expect(body).toBe(":::trackr-row 6:text,55 6:42\n\nNotes\n\n:::");
+
+    // 3. Dropping a standalone block onto a pure-text row column end mixes them cleanly
+    const pureAndBlock = ":::trackr-row 6:text 6:text\n\nA\n\n:::trackr-text:::\n\nB\n\n:::\n\n:::trackr-embed 99:::";
+    expect(dropBlockAtColumnEnd(pureAndBlock, 99, -1, 1)).toBe(
+      ":::trackr-row 6:text 6:text,99\n\nA\n\n:::trackr-text:::\n\nB\n\n:::",
+    );
+    expect(dropBlockOnBlock(pureAndBlock, 99, -1, "right")).toBe(
+      ":::trackr-row 4:text 4:99 4:text\n\nA\n\n:::trackr-text:::\n\nB\n\n:::",
+    );
+  });
+
+  test("deleting cells from pure-text rows keeps multi-column rows alive and dissolves lone cells", () => {
+    const three = ":::trackr-row 4:text 4:text 4:text\n\nA\n\n:::trackr-text:::\n\nB\n\n:::trackr-text:::\n\nC\n\n:::";
+    const afterTwo = removeBlockFromBody(three, -2);
+    expect(afterTwo).toBe(":::trackr-row 6:text 6:text\n\nA\n\n:::trackr-text:::\n\nC\n\n:::");
+    expect(landingAfterDelete(three, afterTwo, -2)).toEqual({ item: -2 });
+
+    // Deleting one of the last two cells leaves a single cell, which dissolves cleanly back to plain text
+    const afterOne = removeBlockFromBody(afterTwo, -2);
+    expect(afterOne).toBe("A");
+    expect(landingAfterDelete(afterTwo, afterOne, -2)).toEqual({ line: 0 });
   });
 });

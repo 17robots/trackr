@@ -599,7 +599,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         ),
         liveCompartment.of(props.mode === "live" ? liveExtension : []),
         embedCompartment.of(
-          props.mode === "live" && (props.embedBlockIds?.length ?? 0) > 0
+          props.mode === "live" && Boolean(props.renderEmbed)
             ? makeEmbedBlockExtension(props.embedBlockIds ?? [], getOrCreateEmbedHost)
             : [],
         ),
@@ -1165,7 +1165,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         destroyCodeMirror();
       } else {
         const embedExt =
-          mode === "live" && ids.length > 0
+          mode === "live" && Boolean(props.renderEmbed)
             ? makeEmbedBlockExtension(ids, getOrCreateEmbedHost)
             : [];
         if (!cmView) {
@@ -1444,7 +1444,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           >
             <Show
               when={
-                (props.embedBlockIds?.length ?? 0) > 0 &&
+                Boolean(props.renderEmbed) &&
                 (() => {
                   // The text ends with a row.
                   const lines = props.value.trimEnd().split("\n");

@@ -46,9 +46,28 @@ fn mcp_find_runtime(allow_node: bool) str in region {
 
 fn mcp_temp_dir() str in region {
   dir := strings.trim(process.environment_or("TMPDIR", ""))
+  if dir.len == 0 { dir = strings.trim(process.environment_or("TEMP", "")) }
+  if dir.len == 0 { dir = strings.trim(process.environment_or("TMP", "")) }
   for dir.len > 1 && dir[dir.len - 1] == '/' { dir = dir[..dir.len - 1] }
   if dir.len == 0 { return "/tmp" }
   return dir
+}
+
+fn mcp_child_environment() []str in region {
+  names: [28]str = [
+    "PATH", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "TZ", "LANG", "LC_ALL",
+    "TRACKR_URL", "TRACKR_TOKEN", "TRACKR_VAULT", "TRACKR_WORKSPACE", "TRACKR_ACTOR", "TRACKR_BUN",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT",
+  ]
+  out: [..]str
+  #reserve(&out, names.len)
+  for name in names {
+    value := process.environment(name) catch { continue }
+    #push(&out, strings.format("{}={}", name, value))
+  }
+  return out[..]
 }
 
 fn mcp_write_temp_script(data: str) str in region {
@@ -121,7 +140,9 @@ fn cmd_mcp(args: []const str) i32 in region {
     #push(&argv, a)
   }
 
-  child := process.spawn(runtime, argv[..], process.Options{}) catch {
+  child := process.spawn(runtime, argv[..], process.Options{
+    environment: mcp_child_environment(),
+  }) catch {
     console.eprintln("trackr mcp: failed to launch {} {}", runtime, script_path)
     return 1
   }

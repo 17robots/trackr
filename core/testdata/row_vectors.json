@@ -84,10 +84,22 @@
     "written": ":::trackr-row 6:text 6:1,text\n\na\n\n:::trackr-text:::\n\nb\n\n:::"
   },
   {
-    "name": "a row with no block is plain text again",
+    "name": "a multi-column text-only row stays a row",
     "body": "x\n\n:::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::\n\ny",
-    "parsed": "| x\n| \n| a\n| \n| b\n| \n| y",
-    "written": "x\n\na\n\nb\n\ny"
+    "parsed": "| x\n| \nrow 6:\"a\" 6:\"b\"\n| \n| y",
+    "written": "x\n\n:::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::\n\ny"
+  },
+  {
+    "name": "a stacked text-only row stays a row",
+    "body": ":::trackr-row 12:text,text\n\ntop\n\n:::trackr-text:::\n\nbottom\n\n:::",
+    "parsed": "row 12:\"top\",\"bottom\"",
+    "written": ":::trackr-row 12:text,text\n\ntop\n\n:::trackr-text:::\n\nbottom\n\n:::"
+  },
+  {
+    "name": "a single-cell text-only row is plain text again",
+    "body": "x\n\n:::trackr-row 12:text\n\nalone\n\n:::\n\ny",
+    "parsed": "| x\n| \n| alone\n| \n| y",
+    "written": "x\n\nalone\n\ny"
   },
   {
     "name": "a row whose blocks are all unknown keeps its text",

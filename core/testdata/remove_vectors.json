@@ -66,10 +66,16 @@
     "after": "```\n:::trackr-embed 7:::\n```"
   },
   {
-    "name": "a text row elsewhere is kept as text",
+    "name": "a multi-column text row elsewhere stays a row",
     "body": ":::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::\n\n:::trackr-embed 4:::\n\nend",
     "remove": 4,
-    "after": "a\n\nb\n\nend"
+    "after": ":::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::\n\nend"
+  },
+  {
+    "name": "removing a block from a row with two text columns keeps the text columns",
+    "body": ":::trackr-row 4:1 4:text 4:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::",
+    "remove": 1,
+    "after": ":::trackr-row 6:text 6:text\n\na\n\n:::trackr-text:::\n\nb\n\n:::"
   },
   {
     "name": "a stack with text keeps the text in its column",

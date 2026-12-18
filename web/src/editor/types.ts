@@ -52,6 +52,8 @@ export interface ObsidianEditorProps {
   onEmbedSubPage?: (place: BlockPlace) => Promise<number | null> | void;
   onEmbedButton?: (place: BlockPlace) => Promise<number | null> | void;
   onEmbedCanvas?: (place: BlockPlace) => Promise<number | null> | void;
+  /** Inserts a pure-text multi-column / multi-row layout at 0-based line `atLine`. */
+  onInsertTextLayout?: (cols: number, rowsPerCol: number, atLine?: number, baseBody?: string) => void;
   onOpenEmbedMenu?: () => void;
   /** Pages dropped on the text: each moves under the page with a tile, the first at `place`. */
   onDropNodesIntoEditor?: (nodeIds: number[], place: BlockPlace) => Promise<number[]>;
