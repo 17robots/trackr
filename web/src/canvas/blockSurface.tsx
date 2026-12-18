@@ -256,6 +256,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     openBlockMenuAt,
     openBlockMenuFromButton,
     beginBlockDrag: rows.beginBlockDrag,
+    beginBlockPointerDrag: rows.beginBlockPointerDrag,
     endBlockDrag: rows.clearDragState,
     collections,
     blockExit: deps.blockExit,
@@ -319,6 +320,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     renderRow: rows.renderRow,
     draggingBlockId: rows.draggingBlockId,
     beginBlockDrag: rows.beginBlockDrag,
+    beginBlockPointerDrag: rows.beginBlockPointerDrag,
     endBlockDrag: rows.clearDragState,
     Menu,
   };

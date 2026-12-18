@@ -19,6 +19,7 @@ import {
 } from "solid-js";
 import { Portal } from "@solidjs/web";
 import {
+  activeLayoutDrag,
   activeNodeDrag,
   activeProseDrag,
   BLOCK_DRAG_TYPE,
@@ -27,7 +28,9 @@ import {
   PROSE_DRAG_TYPE,
   readDraggedNodeIds,
   readDraggedProseLine,
-  startProseDrag,
+  registerLayoutDropHandler,
+  startLayoutPointerDrag,
+  type LayoutDragPayload,
 } from "./dragTransfer";
 import { bodyRows, utf8Offset } from "./docEmbeds";
 import {
@@ -274,7 +277,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     line: number;
     top: number;
     isHeading: boolean;
+    label: string;
   } | null>(null);
+  let tailPadEl: HTMLDivElement | undefined;
   const [uploadingCount, setUploadingCount] = createSignal(0);
   const [fileInputAccept, setFileInputAccept] = createSignal<string>("*/*");
   let fileInputEl: HTMLInputElement | undefined;
@@ -398,27 +403,36 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     );
   }
 
-  function computeEditorDropTarget(e: DragEvent, view: EditorView) {
-    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  function computeEditorDropTargetAt(
+    clientX: number,
+    clientY: number,
+    view: EditorView,
+    dragSrcLine?: number | null,
+  ) {
+    const hostRect = hostEl?.getBoundingClientRect();
+    const sampleX = hostRect
+      ? Math.max(hostRect.left + 8, Math.min(clientX, hostRect.right - 8))
+      : clientX;
+    const pos = view.posAtCoords({ x: sampleX, y: clientY }, false);
     const line = view.state.doc.lineAt(pos);
     const box = view.lineBlockAt(pos);
-    const hostRect = hostEl?.getBoundingClientRect();
     const isProseLine =
       line.text.trim().length > 0 &&
+      line.number - 1 !== dragSrcLine &&
       rowAtLine(docRows(view.state.doc, props.embedBlockIds ?? []), line.number) === null;
     if (hostRect && isProseLine) {
-      const relX = (e.clientX - hostRect.left) / Math.max(1, hostRect.width);
-      if (relX < 0.18 || relX > 0.82) {
+      const relX = (clientX - hostRect.left) / Math.max(1, hostRect.width);
+      if (relX < 0.26 || relX > 0.74) {
         return {
           kind: "side" as const,
-          side: (relX < 0.18 ? "left" : "right") as "left" | "right",
+          side: (relX < 0.26 ? "left" : "right") as "left" | "right",
           line0: line.number - 1,
           top: Math.max(0, Math.round(view.documentTop + box.top - hostRect.top)),
           height: Math.max(24, Math.round(box.height)),
         };
       }
     }
-    const lowerHalf = e.clientY - view.documentTop > box.top + box.height / 2;
+    const lowerHalf = clientY - view.documentTop > box.top + box.height / 2;
     const hostTop = hostRect?.top ?? 0;
     const y = Math.max(0, Math.round(view.documentTop + (lowerHalf ? box.bottom : box.top) - hostTop));
     return {
@@ -429,12 +443,27 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     };
   }
 
+  function computeEditorDropTarget(e: DragEvent, view: EditorView) {
+    return computeEditorDropTargetAt(e.clientX, e.clientY, view, activeProseDrag());
+  }
+
+  function pointInProseGutterZone(clientX: number, clientY: number): boolean {
+    if (!hostEl) return false;
+    const r = hostEl.getBoundingClientRect();
+    return (
+      clientX >= r.left - 48 &&
+      clientX <= r.right &&
+      clientY >= r.top - 4 &&
+      clientY <= r.bottom + 4
+    );
+  }
+
   function updateHoveredProse(e: MouseEvent) {
     if (!canEdit() || props.mode !== "live" || props.compact || !props.onDropProseAtLine || !cmView || !hostEl) {
       if (hoveredProse() !== null) setHoveredProse(null);
       return;
     }
-    if (activeProseDrag() !== null) return;
+    if (activeProseDrag() !== null || activeLayoutDrag() !== null) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest(".prose-gutter-grip")) return;
     if (t?.closest(".cm-embed-slot")) {
@@ -455,14 +484,36 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const box = cmView.lineBlockAt(pos);
     const top = Math.max(
       0,
-      Math.round(cmView.documentTop + box.top - hostRect.top + Math.min(10, Math.max(0, (box.height - 24) / 2))),
+      Math.round(cmView.documentTop + box.top - hostRect.top + Math.min(10, Math.max(0, (box.height - 26) / 2))),
     );
     const isHeading = Boolean(props.foldHeadings && /^#{1,6}\s/.test(line.text));
+    const label = line.text.trim();
     const prev = hoveredProse();
-    if (!prev || prev.line !== line.number - 1 || prev.top !== top || prev.isHeading !== isHeading) {
-      setHoveredProse({ line: line.number - 1, top, isHeading });
+    if (
+      !prev ||
+      prev.line !== line.number - 1 ||
+      prev.top !== top ||
+      prev.isHeading !== isHeading ||
+      prev.label !== label
+    ) {
+      setHoveredProse({ line: line.number - 1, top, isHeading, label });
     }
   }
+
+  createEffect(
+    () => hoveredProse() !== null,
+    (active) => {
+      if (!active) return;
+      const onWinMove = (ev: MouseEvent) => {
+        if (activeLayoutDrag() !== null || activeProseDrag() !== null) return;
+        if (!pointInProseGutterZone(ev.clientX, ev.clientY)) {
+          setHoveredProse(null);
+        }
+      };
+      window.addEventListener("mousemove", onWinMove, { passive: true });
+      return () => window.removeEventListener("mousemove", onWinMove);
+    },
+  );
 
   // Undo: the app's one undo order (undoHost.ts). Each undo step CodeMirror's
   // history makes here is an entry on the app's stack, pushed as it starts and
@@ -1166,7 +1217,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
 
       const validIds = props.embedBlockIds ?? [];
-      if (validIds.length === 0) {
+      const rows = props.mode === "live" ? docRows(doc, validIds) : [];
+      if (rows.length === 0) {
         if (wantDown && curLine.number === doc.lines && props.onExitDown) {
           const downPos = cmView.moveVertically(sel, true);
           if (downPos.head === sel.head || downPos.head === curLine.to) {
@@ -1180,9 +1232,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }
         return;
       }
-      if (props.mode !== "live") return;
-
-      const rows = docRows(doc, validIds);
       const curId = rowAtLine(rows, curLine.number)?.lead ?? null;
       if (curId !== null) {
         e.preventDefault();
@@ -1223,6 +1272,74 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const onDocPointerDown = embeds.handleDocPointerDown;
     const host = hostEl;
     const wrap = wrapEl;
+    const canAcceptLayout = (payload: LayoutDragPayload) =>
+      props.mode !== "preview" &&
+      !props.compact &&
+      Boolean(cmView && hostEl) &&
+      (payload.kind === "block" ? Boolean(props.onDropBlockAtLine) : Boolean(props.onDropProseAtLine));
+    const pointInOwnEmbedSlot = (x: number, y: number): boolean => {
+      if (!hostEl) return false;
+      const slots = hostEl.querySelectorAll(".cm-embed-slot");
+      for (const s of Array.from(slots)) {
+        const r = s.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+      }
+      return false;
+    };
+    const unregisterDrop = registerLayoutDropHandler({
+      priority: "editor",
+      onMove(payload, x, y) {
+        if (!canAcceptLayout(payload) || !cmView || !hostEl) return false;
+        if (tailPadEl) {
+          const tr = tailPadEl.getBoundingClientRect();
+          if (x >= tr.left - 24 && x <= tr.right + 24 && y >= tr.top && y <= tr.bottom) {
+            setBlockDropHint({ kind: "tail" });
+            return true;
+          }
+        }
+        const hr = hostEl.getBoundingClientRect();
+        if (x < hr.left - 36 || x > hr.right + 36 || y < hr.top - 8 || y > hr.bottom + 8) {
+          return false;
+        }
+        if (pointInOwnEmbedSlot(x, y)) return false;
+        const target = computeEditorDropTargetAt(x, y, cmView, payload.kind === "prose" ? payload.line : null);
+        if (target.kind === "side") {
+          setBlockDropHint({ kind: "side", side: target.side, top: target.top, height: target.height });
+        } else {
+          setBlockDropHint({ kind: "line", y: target.y });
+        }
+        return true;
+      },
+      onDrop(payload, x, y) {
+        if (!canAcceptLayout(payload) || !cmView || !hostEl) return false;
+        if (tailPadEl) {
+          const tr = tailPadEl.getBoundingClientRect();
+          if (x >= tr.left - 24 && x <= tr.right + 24 && y >= tr.top && y <= tr.bottom) {
+            const lineCount = cmView.state.doc.lines;
+            if (payload.kind === "block") props.onDropBlockAtLine!(payload.blockId, lineCount);
+            else props.onDropProseAtLine!(payload.line, lineCount, "below");
+            return true;
+          }
+        }
+        const hr = hostEl.getBoundingClientRect();
+        if (x < hr.left - 36 || x > hr.right + 36 || y < hr.top - 8 || y > hr.bottom + 8) {
+          return false;
+        }
+        if (pointInOwnEmbedSlot(x, y)) return false;
+        const target = computeEditorDropTargetAt(x, y, cmView, payload.kind === "prose" ? payload.line : null);
+        if (payload.kind === "block") {
+          if (target.kind === "side") props.onDropBlockAtLine!(payload.blockId, target.line0, target.side);
+          else props.onDropBlockAtLine!(payload.blockId, target.insertLine);
+        } else {
+          if (target.kind === "side") props.onDropProseAtLine!(payload.line, target.line0, target.side);
+          else props.onDropProseAtLine!(payload.line, target.insertLine, target.lowerHalf ? "below" : "above");
+        }
+        return true;
+      },
+      onClear() {
+        if (blockDropHint() !== null) setBlockDropHint(null);
+      },
+    });
     window.addEventListener("pointerdown", onDocPointerDown, { capture: true });
     wrap?.addEventListener("keydown", onCaptureKeyDown, { capture: true });
     host?.addEventListener("trackr:editor-focus-edge", onFocusEdge);
@@ -1230,6 +1347,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     host?.addEventListener("trackr:editor-select-block", onSelectBlock);
     host?.addEventListener("trackr:editor-focus-line", onFocusLine);
     return () => {
+      unregisterDrop();
       host?.removeEventListener("trackr:editor-focus-line", onFocusLine);
       window.removeEventListener("pointerdown", onDocPointerDown, { capture: true });
       wrap?.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
@@ -1481,8 +1599,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             hostEl = el;
           }}
           onMouseMove={(e) => updateHoveredProse(e)}
-          onMouseLeave={() => {
-            if (activeProseDrag() === null) setHoveredProse(null);
+          onMouseLeave={(e) => {
+            if (activeProseDrag() !== null || activeLayoutDrag() !== null) return;
+            if (!pointInProseGutterZone(e.clientX, e.clientY)) setHoveredProse(null);
           }}
           onClick={(e) => {
             // Clicking empty space below the last line or embed focuses at the end of the doc
@@ -1507,19 +1626,25 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               <span
                 class={h().isHeading ? "prose-gutter-grip is-heading" : "prose-gutter-grip"}
                 style={{ top: `${h().top}px` }}
-                draggable="true"
                 title="Drag to move or drop beside a collection or text for columns"
-                onMouseDown={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => e.stopPropagation()}
-                onDragStart={(e) => {
+                onMouseDown={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
-                  startProseDrag(e, h().line);
                 }}
-                onDragEnd={() => {
-                  clearProseDrag();
-                  setBlockDropHint(null);
+                onPointerDown={(e) => {
+                  const cur = h();
+                  startLayoutPointerDrag(
+                    e,
+                    { kind: "prose", line: cur.line, label: cur.label },
+                    {
+                      onEnd: () => {
+                        setBlockDropHint(null);
+                        setHoveredProse(null);
+                      },
+                    },
+                  );
                 }}
+                onClick={(e) => e.stopPropagation()}
               >
                 ⋮⋮
               </span>
@@ -1548,6 +1673,9 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         </div>
         <Show when={!props.compact && props.tailPad !== false}>
           <div
+            ref={(el) => {
+              tailPadEl = el;
+            }}
             class={blockDropHint()?.kind === "tail" ? "obsidian-tail-pad block-drop-tail" : "obsidian-tail-pad"}
             onMouseDown={(e) => {
               e.preventDefault();

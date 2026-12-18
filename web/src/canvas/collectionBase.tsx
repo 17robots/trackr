@@ -47,8 +47,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     isFullPageDb,
     openBlockMenuAt,
     openBlockMenuFromButton,
-    beginBlockDrag,
-    endBlockDrag,
+    beginBlockPointerDrag,
     collections,
     blockExit,
     pageKeys,
@@ -260,15 +259,13 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
               <Show when={props.editMode && !isFullPageDb()}>
                 <span
                   class="block-inline-grip"
-                  draggable="true"
                   title="Drag collection to reorder or drop beside another block for columns"
                   onClick={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onDragStart={(e) => {
+                  onMouseDown={(e) => {
+                    e.preventDefault();
                     e.stopPropagation();
-                    beginBlockDrag(menuTarget().id, e);
                   }}
-                  onDragEnd={() => endBlockDrag()}
+                  onPointerDown={(e) => beginBlockPointerDrag(menuTarget().id, e)}
                 >
                   ⋮⋮
                 </span>
@@ -637,6 +634,7 @@ interface CollectionBaseDeps {
   openBlockMenuAt: (block: PageBlock, left: number, top: number) => void;
   openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
   beginBlockDrag: (blockId: number, e: DragEvent) => void;
+  beginBlockPointerDrag: (blockId: number, e: PointerEvent, label?: string) => void;
   endBlockDrag: () => void;
   collections: CollectionBlockActions;
   /**
