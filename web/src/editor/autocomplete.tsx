@@ -27,6 +27,7 @@ export function createEditorAutocomplete(
     | "onEmbedSubPage"
     | "onEmbedButton"
     | "onEmbedCanvas"
+    | "onInsertTextLayout"
     | "onOpenEmbedMenu"
   >,
   getView: () => EditorView | undefined,
@@ -207,7 +208,81 @@ export function createEditorAutocomplete(
         void create({ at_offset: utf8Offset(view.state.doc.toString(), pos) });
       },
     });
+    const layoutItem = (
+      id: string,
+      label: string,
+      hint: string,
+      icon: string,
+      keywords: string,
+      cols: number,
+      rowsPerCol: number,
+    ): SlashCommandItem => ({
+      id,
+      category: "Blocks",
+      label,
+      hint,
+      icon,
+      keywords,
+      insert: () => ({ text: "" }),
+      action: () => {
+        const cur = slashSuggest();
+        const cmView = getView();
+        setSlashSuggest(null);
+        const range = cur ? { from: cur.startIdx, to: cur.cursorIdx } : undefined;
+        if (range && cmView) {
+          cmView.dispatch({
+            changes: { from: range.from, to: range.to, insert: "" },
+            selection: { anchor: range.from },
+          });
+        }
+        const view = getView();
+        if (!view) return;
+        const pos = range ? Math.min(range.from, view.state.doc.length) : view.state.selection.main.head;
+        const line0 = view.state.doc.lineAt(pos).number - 1;
+        props.onInsertTextLayout?.(cols, rowsPerCol, line0, view.state.doc.toString());
+      },
+    });
     const embedItems: SlashCommandItem[] = [
+      ...(props.onInsertTextLayout
+        ? [
+            layoutItem(
+              "layout_2col",
+              "2 Columns",
+              "Side-by-side text & blocks",
+              "◫",
+              "columns 2col two columns row layout split side by side text",
+              2,
+              1,
+            ),
+            layoutItem(
+              "layout_3col",
+              "3 Columns",
+              "Three-column layout",
+              "⫼",
+              "columns 3col three columns row layout split text",
+              3,
+              1,
+            ),
+            layoutItem(
+              "layout_4col",
+              "4 Columns",
+              "Four-column layout",
+              "⊞",
+              "columns 4col four columns row layout split text",
+              4,
+              1,
+            ),
+            layoutItem(
+              "layout_grid",
+              "2×2 Grid",
+              "Multi-row & multi-column text",
+              "▦",
+              "grid multirow rows columns 2x2 matrix stack layout text",
+              2,
+              2,
+            ),
+          ]
+        : []),
       ...(props.onEmbedCollection
         ? [
             embedItem(

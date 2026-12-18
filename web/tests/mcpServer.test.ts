@@ -87,33 +87,50 @@ describe("Trackr MCP v2 server", () => {
     try {
       await waitForHttp(`${baseUrl}/api/v1/vaults`);
 
-      // 1. Verify native `trackr mcp` binary stdio handshake over JSON-RPC 2.0
-      const stdioReply = await new Promise<string>((resolveOut, rejectOut) => {
-        const child = spawn(BINARY, ["mcp", "--url", baseUrl], { cwd: ROOT, stdio: ["pipe", "pipe", "pipe"] });
+      // 1. Verify native `trackr mcp` binary stdio handshake + env-var forwarding (TRACKR_URL without --url)
+      const stdioReplies = await new Promise<string[]>((resolveOut, rejectOut) => {
+        const child = spawn(BINARY, ["mcp"], {
+          cwd: ROOT,
+          env: { ...process.env, TRACKR_URL: baseUrl },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
         let out = "";
         let err = "";
         child.stdout.on("data", (d) => {
           out += d.toString();
-          if (out.includes("\n")) {
+          const lines = out.split("\n").filter((l) => l.trim().length > 0);
+          if (lines.length >= 2) {
             child.kill();
-            resolveOut(out.split("\n")[0]);
+            resolveOut(lines);
           }
         });
         child.stderr.on("data", (d) => {
           err += d.toString();
         });
         child.on("exit", () => {
-          if (!out.includes("\n")) rejectOut(new Error(`trackr mcp exited without reply: ${err}`));
+          const lines = out.split("\n").filter((l) => l.trim().length > 0);
+          if (lines.length < 2) rejectOut(new Error(`trackr mcp exited with ${lines.length} replies: ${err}`));
         });
         child.stdin.write(
-          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`,
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n` +
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: { name: "trackr_list_vaults", arguments: {} },
+            })}\n`,
         );
       });
-      const initJson = JSON.parse(stdioReply) as {
-        result: { serverInfo: { name: string }; capabilities: { tools: unknown; prompts: unknown } };
+      const initJson = JSON.parse(stdioReplies[0]) as {
+        result: { serverInfo: { name: string; version: string }; capabilities: { tools: unknown; prompts: unknown } };
       };
       expect(initJson.result.serverInfo.name).toBe("trackr-mcp");
       expect(initJson.result.capabilities.prompts).toBeDefined();
+      const vaultsReply = JSON.parse(stdioReplies[1]) as {
+        result: { isError?: boolean; content: { text: string }[] };
+      };
+      expect(vaultsReply.result.isError).not.toBe(true);
+      expect(JSON.parse(vaultsReply.result.content[0].text).mode).toBe("multi_vault");
 
       // 2. Drive full multi-vault AI workflow via createMcpServer against live server
       const mcp = createMcpServer({
@@ -256,6 +273,23 @@ describe("Trackr MCP v2 server", () => {
       })) as { shared: boolean; share_url?: string };
       expect(shared.shared).toBe(true);
       expect(shared.share_url).toContain("/s/");
+
+      // Page-scoped model upsert (also gracefully unwraps accidental `model Name { ... }` wrappers)
+      const upsertTool = TOOLS.find((t) => t.name === "trackr_upsert_model");
+      const schemaDesc = (upsertTool?.inputSchema as { properties?: { schema_dcf?: { description?: string } } })
+        ?.properties?.schema_dcf?.description;
+      expect(schemaDesc).toContain("Bare DCF 0.6 field declarations");
+
+      const modelRes = (await mcp.callTool("trackr_upsert_model", {
+        vault: "work",
+        name: "Person",
+        scope_node_id: hub.id,
+        schema_dcf: `model Person {\n  first_name?: string\n  job?: Engineer | "Taxi Driver"\n}`,
+      })) as { name: string; schema_dcf: string; scope_node_id: number };
+      expect(modelRes.name).toBe("Person");
+      expect(modelRes.scope_node_id).toBe(hub.id);
+      expect(modelRes.schema_dcf).toContain("first_name?: string");
+      expect(modelRes.schema_dcf).not.toContain("model Person");
 
       // Events audit confirms actor
       const evs = (await mcp.callTool("trackr_list_events", { vault: "work", limit: 20 })) as {

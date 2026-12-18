@@ -416,6 +416,14 @@ fn row_has_block(cols: []const RowColumn) bool {
   return false
 }
 
+// A row stays a row when it holds at least one block, or when it is a
+// multi-column or stacked pure-text layout. A single column holding a single
+// text cell (12:text) dissolves back into plain Markdown text.
+fn row_is_live(cols: []const RowColumn) bool {
+  if row_has_block(cols) { return true }
+  return cols.len > 1 || (cols.len == 1 && cols[0].items.len > 1)
+}
+
 // The first block a row names, or 0.
 fn row_lead(cols: []const RowColumn) i64 {
   for c in cols {
@@ -469,7 +477,7 @@ fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool,
     if items.len > 0 { #push(&cols, RowColumn{ w: c.w, items: items[..] }) }
   }
   out := cols[..]
-  if !row_has_block(out) { return [] }
+  if !row_is_live(out) { return [] }
   if out.len > MaxRowColumns {
     last: [..]RowItem
     for i in MaxRowColumns - 1..out.len {
@@ -832,7 +840,7 @@ fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in r
     } else {
       out = strings.format("{}\n", markers)
     }
-  } else if blocks.len > 0 && parts.len > 0 && parts[parts.len - 1].is_row {
+  } else if parts.len > 0 && parts[parts.len - 1].is_row {
     out = strings.format("{}\n", out)
   }
   return NormalizedBody{ text: out, missing: missing.len }
@@ -898,7 +906,7 @@ fn load_entries(body: str) []BodyEntry in region {
     for c in p.cols {
       if c.items.len > 0 { #push(&cols, c) }
     }
-    if row_has_block(cols[..]) {
+    if row_is_live(cols[..]) {
       #push(&out, BodyEntry{ kind: .Row, cols: cols[..] })
       continue
     }
@@ -961,7 +969,7 @@ fn next_live_entry(entries: []const BodyEntry, i: usize) usize {
 // with it; leading newlines go unless `original` had them.
 fn write_entries(entries: []BodyEntry, original: str) str in region {
   for i in 0..entries.len {
-    if entries[i].kind == .Row && !row_has_block(entries[i].cols) {
+    if entries[i].kind == .Row && !row_is_live(entries[i].cols) {
       text := dissolved_text(entries[i].cols)
       if text.len == 0 {
         entries[i].kind = .Gone

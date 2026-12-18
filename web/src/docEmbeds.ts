@@ -89,6 +89,16 @@ function rowHasBlock(row: BlockRow): boolean {
   return row.some((c) => c.items.some((x) => typeof x === "number"));
 }
 
+/**
+ * A row stays a row when it holds at least one block, or when it is a
+ * multi-column or stacked pure-text layout. A single column holding a single
+ * text cell (12:text) dissolves back into plain Markdown text.
+ */
+function isLiveRow(row: BlockRow): boolean {
+  if (rowHasBlock(row)) return true;
+  return row.length > 1 || (row.length === 1 && row[0].items.length > 1);
+}
+
 function rowTexts(row: BlockRow): RowText[] {
   return row.flatMap((c) => c.items.filter(isTextItem));
 }
@@ -362,7 +372,7 @@ export function sanitizeRow(raw: BlockRow, valid: (id: number) => boolean, seen:
     }
     if (items.length > 0) cols.push({ w: c.w, items });
   }
-  if (!rowHasBlock(cols)) return null;
+  if (!isLiveRow(cols)) return null;
   if (cols.length > MAX_COLUMNS) {
     const extra = cols.splice(MAX_COLUMNS);
     cols[MAX_COLUMNS - 1] = { ...cols[MAX_COLUMNS - 1], items: [...cols[MAX_COLUMNS - 1].items, ...extra.flatMap((c) => c.items)] };
@@ -464,7 +474,8 @@ export function bodyRows(bodyMd: string, valid?: (id: number) => boolean): BodyR
         return -k;
       }),
     }));
-    out.push({ line: p.start, end: p.end, lead: rowBlockIds(p.row)[0], row, texts });
+    const lead = rowBlockIds(p.row)[0] ?? row[0].ids[0];
+    out.push({ line: p.start, end: p.end, lead, row, texts });
   }
   return out;
 }
@@ -513,7 +524,7 @@ export function normalizeBlockMarkers(bodyMd: string, blocks: PageBlock[]): stri
   const validIds = new Set(blocks.map((b) => b.id));
   const parts = readBody(bodyMd, (id) => validIds.has(id));
   const written = writeBody(parts);
-  if (blocks.length > 0 && parts.length > 0 && parts[parts.length - 1].kind === "row") return `${written}\n`;
+  if (parts.length > 0 && parts[parts.length - 1].kind === "row") return `${written}\n`;
   return written;
 }
 
@@ -551,7 +562,7 @@ function loadEntries(bodyMd: string): Loaded {
     const cols = p.row
       .filter((c) => c.items.length > 0)
       .map((c) => ({ w: c.w, items: c.items.map((x) => (typeof x === "number" ? x : { text: x.text })) }));
-    if (rowHasBlock(cols)) {
+    if (isLiveRow(cols)) {
       entries.push(cols);
       starts.push(p.start);
       continue;
@@ -637,7 +648,13 @@ function itemIdOf(entries: BodyEntry[], item: RowItem): number | null {
 }
 
 function findLead(entries: BodyEntry[], lead: number): number {
-  return entries.findIndex((row) => isRow(row) && rowBlockIds(row)[0] === lead);
+  if (lead > 0) return entries.findIndex((row) => isRow(row) && rowBlockIds(row)[0] === lead);
+  const item = resolveItem(entries, lead);
+  if (item === null) return -1;
+  const spot = findSpot(entries, item);
+  if (!spot) return -1;
+  const row = entries[spot.entry] as BlockRow;
+  return !rowHasBlock(row) && row[0]?.items[0] === item ? spot.entry : -1;
 }
 
 function evenRow(row: BlockRow): void {
@@ -683,10 +700,10 @@ interface Written {
 }
 
 function serializeEntries(entries: BodyEntry[], fresh: Set<BlockRow>, original: string): Written {
-  // A row left with no block is its text again; an empty text chunk is nothing.
+  // A row left with only a single lone text cell dissolves to plain text; an empty text chunk is nothing.
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
-    if (isRow(e) && !rowHasBlock(e)) {
+    if (isRow(e) && !isLiveRow(e)) {
       const text = dissolvedText(e);
       entries[i] = text === "" ? null : { text };
     } else if (e !== null && typeof e === "object" && !isRow(e) && e.text.trim() === "") {
@@ -900,9 +917,15 @@ export function landingAfterDelete(before: string, after: string, id: number, va
   if (r) {
     const c = r.row.findIndex((col) => col.ids.includes(id));
     const s = r.row[c].ids.indexOf(id);
-    const blocksLeft = r.row.some((col) => col.ids.some((x) => x > 0 && x !== id));
+    const remainingCols = r.row
+      .map((col) => col.ids.filter((x) => x !== id))
+      .filter((ids) => ids.length > 0);
+    const rowStays =
+      remainingCols.some((ids) => ids.some((x) => x > 0)) ||
+      remainingCols.length > 1 ||
+      (remainingCols.length === 1 && remainingCols[0].length > 1);
     const same = rowsAfter.find((x) => x.line === r.line);
-    if (blocksLeft && same) {
+    if (rowStays && same) {
       const col = r.row[c].ids.length > 1 ? c : c < r.row.length - 1 ? c : c - 1;
       const ids = same.row[col]?.ids ?? [];
       if (ids.length > 0) return { item: ids[Math.min(s, ids.length - 1)] };
@@ -998,6 +1021,83 @@ export function addTextCell(bodyMd: string, id: number): MoveResult {
   }
   const written = serializeEntries(entries, new Set(), bodyMd);
   return { body: written.text, item: itemIdOf(entries, cell), line: null };
+}
+
+/**
+ * Adds an empty text cell stacked directly below item `id` in the same column
+ * (multi-row layout inside a column). Works on both blocks and text cells.
+ */
+export function addTextCellBelow(bodyMd: string, id: number): MoveResult {
+  const { entries } = loadEntries(bodyMd);
+  const item = resolveItem(entries, id);
+  const spot = item === null ? null : findSpot(entries, item);
+  if (!spot) return { body: bodyMd, item: null, line: null };
+  const cell: RowText = { text: "" };
+  const row = entries[spot.entry] as BlockRow;
+  row[spot.col].items.splice(spot.stack + 1, 0, cell);
+  const written = serializeEntries(entries, new Set(), bodyMd);
+  return { body: written.text, item: itemIdOf(entries, cell), line: null };
+}
+
+/**
+ * Inserts a new pure-text multi-column / multi-row layout (e.g. 2, 3, or 4 columns,
+ * optionally stacked `rowsPerCol` cells deep) at line `atLine` (0-based, default end).
+ * Returns the updated body and the item id of the first new text cell.
+ */
+export function insertTextRow(
+  bodyMd: string,
+  cols: number,
+  rowsPerCol = 1,
+  atLine?: number,
+): MoveResult {
+  const colCount = Math.max(1, Math.min(MAX_COLUMNS, Math.floor(cols)));
+  const stackCount = Math.max(1, Math.min(8, Math.floor(rowsPerCol)));
+  if (colCount === 1 && stackCount === 1) return { body: bodyMd, item: null, line: null };
+  const ws = evenWidths(colCount);
+  const row: BlockRow = ws.map((w) => ({
+    w,
+    items: Array.from({ length: stackCount }, () => ({ text: "" })),
+  }));
+  const firstCell = row[0].items[0];
+  const loaded = loadEntries(bodyMd);
+  const fresh = new Set<BlockRow>([row]);
+  const where =
+    atLine !== undefined && Number.isFinite(atLine)
+      ? entryAtLine(loaded.starts, Math.max(0, Math.floor(atLine)))
+      : loaded.entries.length;
+  loaded.entries.splice(where, 0, row);
+  const written = serializeEntries(loaded.entries, fresh, bodyMd);
+  return { body: written.text, item: itemIdOf(loaded.entries, firstCell), line: null };
+}
+
+/**
+ * Moves block `blockId` directly into text cell `cellId`'s column: replacing
+ * `cellId` in place when `replaceIfEmpty` is true and the cell is blank, or
+ * stacking `blockId` immediately below `cellId` otherwise.
+ */
+export function placeBlockAtTextCell(
+  bodyMd: string,
+  blockId: number,
+  cellId: number,
+  replaceIfEmpty = true,
+): string {
+  if (blockId <= 0 || cellId >= 0) return bodyMd;
+  return edit(bodyMd, (entries) => {
+    const cell = resolveItem(entries, cellId);
+    if (cell === null || !isTextItem(cell)) return false;
+    if (findSpot(entries, blockId)) {
+      takeItem(entries, blockId);
+    }
+    const spot = findSpot(entries, cell);
+    if (!spot) return false;
+    const row = entries[spot.entry] as BlockRow;
+    if (replaceIfEmpty && cell.text.trim() === "") {
+      row[spot.col].items[spot.stack] = blockId;
+    } else {
+      row[spot.col].items.splice(spot.stack + 1, 0, blockId);
+    }
+    return true;
+  });
 }
 
 /** The nearest row past entry `at` in direction `dir`, or -1. */

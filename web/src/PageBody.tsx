@@ -30,11 +30,13 @@ import {
 import type { ObsidianMode } from "./ObsidianEditor";
 import {
   addTextCell,
+  addTextCellBelow,
   bodyRows,
   dropBlockAtColumnEnd,
   dropBlockAtLine,
   dropBlockOnBlock,
   equalizeRow,
+  insertTextRow,
   landingAfterDelete,
   makeBlockFullWidth,
   mergeProseWithPreservedEmbeds,
@@ -44,11 +46,13 @@ import {
   moveTextIntoRow,
   normalizeBlockMarkers,
   pairRowColumns,
+  placeBlockAtTextCell,
   proseOutsideRows,
   removeBlockFromBody,
   resizeRowColumns,
   setTextCell,
   stripAllEmbedMarkers,
+  utf8Offset,
   type BodyRow,
   type MoveResult,
 } from "./docEmbeds";
@@ -453,7 +457,20 @@ export function createPageBody(props: PageBodyProps) {
   function blockPlace(): BlockPlace {
     if (proseOnly()) return {};
     const at = addAt;
-    if (at !== null && at !== "cursor") return { after_block: at.row };
+    if (at !== null && at !== "cursor") {
+      if (at.row > 0) return { after_block: at.row };
+      const r = rows().find((x) => x.lead === at.row);
+      if (r) {
+        const text = editorText();
+        const lines = text.split("\n");
+        let charPos = 0;
+        for (let i = 0; i <= r.end && i < lines.length; i += 1) {
+          charPos += lines[i].length + (i < lines.length - 1 ? 1 : 0);
+        }
+        return { at_offset: utf8Offset(text, charPos) };
+      }
+      return {};
+    }
     const host = editorHost();
     if (!host || noteMode() === "preview") return {};
     const detail: { atCursor: boolean; offset: number | null } = { atCursor: at === "cursor", offset: null };
@@ -706,6 +723,50 @@ export function createPageBody(props: PageBodyProps) {
     applyMove(cur, res, "insert");
   }
 
+  /** Stacks an empty text cell below item `id` in its column and puts the cursor in it. */
+  function addTextBelow(id: number) {
+    const cur = editorText();
+    const res = addTextCellBelow(cur, id);
+    if (res.body === cur || res.item === null) return;
+    applyMove(cur, res, "insert");
+  }
+
+  /** Inserts a pure-text multi-column / multi-row layout and focuses its first cell. */
+  function insertTextLayout(cols: number, rowsPerCol = 1, atLine?: number, baseBody?: string) {
+    if (!canEdit() || proseOnly()) return;
+    setEmbedMenuOpen(false);
+    const cur = baseBody ?? editorText();
+    let targetLine = atLine;
+    if (targetLine === undefined) {
+      const at = addAt;
+      if (at !== null && at !== "cursor") {
+        const r = rows().find((x) => x.lead === at.row);
+        if (r) targetLine = r.end + 1;
+      }
+    }
+    const res = insertTextRow(cur, cols, rowsPerCol, targetLine);
+    if (res.body === cur || res.item === null) return;
+    applyMove(cur, res, "insert");
+  }
+
+  /** Embeds a newly created block directly inside text cell `cellId`'s column (replacing it if blank, else stacking below). */
+  async function embedInTextCell(
+    cellId: number,
+    create: () => Promise<number | null>,
+  ): Promise<number | null> {
+    const newId = await create();
+    if (!newId) return null;
+    flushSignals();
+    const cur = editorText();
+    const next = placeBlockAtTextCell(cur, newId, cellId, true);
+    if (next !== cur) {
+      save(next, undefined, false, "placed");
+      flushSignals();
+      selectBlock(newId, "start");
+    }
+    return newId;
+  }
+
   // j/k move through a column's stack and h/l across columns; at the edge of the
   // row the keys fall through and leave it. With Alt they move the block instead.
   function onRowKey(lead: number, e: KeyboardEvent): boolean {
@@ -782,6 +843,7 @@ export function createPageBody(props: PageBodyProps) {
     moveVertical: (b, dir) => save(moveItemVertically(editorText(), b.id, dir).body),
     moveHorizontal: (b, dir) => save(moveItemHorizontally(editorText(), b.id, dir).body),
     addText: (b) => addTextBeside(b.id),
+    addTextBelow: (b) => addTextBelow(b.id),
     makeFullWidth: (b) => save(makeBlockFullWidth(editorText(), b.id)),
     equalizeRow: (b) => {
       const r = rowOfBlock(b.id);
@@ -959,7 +1021,7 @@ export function createPageBody(props: PageBodyProps) {
     });
     const withText = (next: string) => setTextCell(editorText(), id, next);
     return (
-      <div class="row-text-body">
+      <div class="row-text-body" data-empty={text().trim() === "" ? "true" : undefined}>
         <Show when={canEdit()}>
           <div class="row-text-controls">
             <Show when={surface}>
@@ -1012,6 +1074,26 @@ export function createPageBody(props: PageBodyProps) {
             onEscape={() => selectBlock(id, "start")}
             onMoveTextSideways={(_text, line, dir, col) => moveCellSideways(id, line, dir, col)}
             onMoveTextVertically={(_text, line, dir, col) => moveCellVertically(id, line, dir, col)}
+            onEmbedCollection={
+              props.onAddDocCollection && canEmbed()
+                ? (viewType) => embedInTextCell(id, () => embedCollection({ viewType }, {}))
+                : undefined
+            }
+            onEmbedSubPage={
+              props.onCreateSubPage && canEmbed()
+                ? () => embedInTextCell(id, () => embedNewSubPage("Untitled Page", {}))
+                : undefined
+            }
+            onEmbedButton={
+              props.onAddDocButton && canEmbed()
+                ? () => embedInTextCell(id, () => embedButton({}))
+                : undefined
+            }
+            onEmbedCanvas={
+              props.onAddDocCanvas && canEmbed()
+                ? () => embedInTextCell(id, () => embedCanvas({}))
+                : undefined
+            }
             undoTarget={{ pageId: props.node.id, label: `Edit "${props.node.title}"`, bodyFor: (doc) => withText(doc) }}
             onChange={(next) => setDraft(withText(next))}
             onSave={(next) => save(withText(next))}
@@ -1046,6 +1128,9 @@ export function createPageBody(props: PageBodyProps) {
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
             >
+              {item("◫", "Add text beside", "", (id) => addTextBeside(id))}
+              {item("⬓", "Add text below", "", (id) => addTextBelow(id))}
+              <div class="popover-divider" />
               {item("↑", "Move up", "Alt+↑", (id) => moveSelectedBlock(id, "v", -1))}
               {item("↓", "Move down", "Alt+↓", (id) => moveSelectedBlock(id, "v", 1))}
               {item("←", "Move left", "Alt+←", (id) => moveSelectedBlock(id, "h", -1))}
@@ -1350,6 +1435,11 @@ export function createPageBody(props: PageBodyProps) {
               }
               onEmbedButton={props.onAddDocButton && canEmbed() ? (place) => embedButton(place) : undefined}
               onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? (place) => embedCanvas(place) : undefined}
+              onInsertTextLayout={
+                surface && canEdit() && !proseOnly()
+                  ? (cols, rowsPerCol, atLine, baseBody) => insertTextLayout(cols, rowsPerCol, atLine, baseBody)
+                  : undefined
+              }
               onOpenEmbedMenu={
                 (props.onAddDocNode || props.onAddDocPageLink || props.onAddDocCollection) && canEmbed() && !proseOnly()
                   ? () => setEmbedMenuOpen(true)
@@ -1377,6 +1467,7 @@ export function createPageBody(props: PageBodyProps) {
               noteMode() === "live" &&
               !hasProse() &&
               docBlocks().length === 0 &&
+              rows().length === 0 &&
               canEdit()
             }
           >
@@ -1385,6 +1476,15 @@ export function createPageBody(props: PageBodyProps) {
                 Just write, or press <kbd class="kbd">/</kbd> to add structure
               </span>
               <div class="blank-page-ghost-chips">
+                <Show when={surface}>
+                  <button
+                    type="button"
+                    class="blank-page-ghost-chip"
+                    onClick={() => insertTextLayout(2, 1)}
+                  >
+                    <span>◫</span> Columns
+                  </button>
+                </Show>
                 <Show when={props.onAddDocCollection}>
                   <button
                     type="button"
@@ -1584,6 +1684,24 @@ export function createPageBody(props: PageBodyProps) {
                 })}
                 onClick={(e) => e.stopPropagation()}
               >
+              <Show when={surface && canEdit()}>
+                <div class="popover-label">Layout</div>
+                <div class="popover-list">
+                  <button type="button" class="popover-item" onClick={() => insertTextLayout(2, 1)}>
+                    <span class="base-view-icon">◫</span>
+                    <span class="popover-item-label">2 Columns</span>
+                  </button>
+                  <button type="button" class="popover-item" onClick={() => insertTextLayout(3, 1)}>
+                    <span class="base-view-icon">⫼</span>
+                    <span class="popover-item-label">3 Columns</span>
+                  </button>
+                  <button type="button" class="popover-item" onClick={() => insertTextLayout(2, 2)}>
+                    <span class="base-view-icon">▦</span>
+                    <span class="popover-item-label">2×2 Text Grid</span>
+                  </button>
+                </div>
+                <div class="popover-divider" />
+              </Show>
               <Show when={props.onAddDocCollection}>
                 <div class="popover-label">Inline Collection</div>
                 <div class="popover-list">

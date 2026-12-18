@@ -21,7 +21,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.21.0";
+const SERVER_VERSION = "0.21.1";
 const PROTOCOL_VERSION = "2024-11-05";
 
 export interface McpRuntimeConfig {
@@ -826,7 +826,11 @@ export const TOOLS = [
         vault: VAULT_PROP,
         workspace_id: WS_PROP,
         name: { type: "string" },
-        schema_dcf: { type: "string", description: "DCF 0.6 schema block (e.g. 'model Task { ... }')." },
+        schema_dcf: {
+          type: "string",
+          description:
+            "Bare DCF 0.6 field declarations (no 'model Name { ... }' wrapper), e.g. 'first_name?: string\\nage?: i64\\njob?: Engineer | \"Taxi Driver\"'. Supports string, i64, f64, bool, date, datetime, url, email, currency, duration, percent, rating, tags, relation(Model), enum literals, optional '?' fields, and '/// @colors(Engineer:blue)' annotations.",
+        },
         scope_node_id: { type: "integer", description: "Optional page ID to scope this model to a subtree." },
       },
       required: ["name", "schema_dcf"],
@@ -1814,9 +1818,20 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_upsert_model": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        let schemaDcf = String(args.schema_dcf).trim();
+        const wrapped = schemaDcf.match(/^model\s+[A-Za-z_][A-Za-z0-9_]*\s*\{([\s\S]*)\}$/);
+        if (wrapped) {
+          schemaDcf = wrapped[1]
+            .replace(/^\r?\n/, "")
+            .replace(/\r?\n[ \t]*$/, "")
+            .split("\n")
+            .map((line) => line.replace(/^  /, ""))
+            .join("\n")
+            .trim();
+        }
         const body: Record<string, unknown> = {
           name: String(args.name),
-          schema_dcf: String(args.schema_dcf),
+          schema_dcf: schemaDcf,
         };
         if (typeof args.scope_node_id === "number" && args.scope_node_id > 0) {
           body.scope_node_id = args.scope_node_id;

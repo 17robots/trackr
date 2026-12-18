@@ -358,6 +358,20 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                   <span>Add text beside</span>
                 </button>
               </Show>
+              <Show when={props.arrangement.addTextBelow}>
+                <button
+                  type="button"
+                  class="popover-item"
+                  onClick={() => {
+                    const target = b();
+                    props.onClose();
+                    props.arrangement.addTextBelow?.(target);
+                  }}
+                >
+                  <span>⬓</span>
+                  <span>Add text below</span>
+                </button>
+              </Show>
               <Show when={pos()!.canMoveUp}>
                 <button
                   type="button"
