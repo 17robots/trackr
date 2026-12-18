@@ -869,6 +869,154 @@ export function dropBlockAtColumnEnd(bodyMd: string, srcId: number, lead: number
   }).body;
 }
 
+/**
+ * Drops block or text cell `srcId` beside the plain-text chunk (heading, paragraph,
+ * list, or fenced block) at 0-based body line `targetLine`, pairing both into a
+ * 2-column row (`side === "left"` puts `srcId` on the left, `"right"` on the right).
+ */
+export function dropBlockOnTextLine(
+  bodyMd: string,
+  srcId: number,
+  targetLine: number,
+  side: "left" | "right",
+): MoveResult {
+  return editItem(bodyMd, srcId, (entries, { fresh, fences, starts }, src) => {
+    const k = starts.indexOf(targetLine);
+    if (k < 0 || typeof entries[k] !== "string" || (isBlankEntry(entries[k]) && fences[k] < 0)) {
+      return false;
+    }
+    const [s, e] = stepUnit(entries, fences, k);
+    const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
+    if (!takeItem(entries, src)) return false;
+    const row: BlockRow =
+      side === "left"
+        ? [{ w: 6, items: [src] }, { w: 6, items: [cell] }]
+        : [{ w: 6, items: [cell] }, { w: 6, items: [src] }];
+    entries[s] = row;
+    for (let i = s + 1; i <= e; i += 1) entries[i] = null;
+    fresh.add(row);
+    return true;
+  });
+}
+
+/**
+ * Drops the plain-text chunk at 0-based body line `srcLine` (e.g. a heading or
+ * paragraph dragged by its hover grip) onto an edge of block or text cell `targetId`.
+ */
+export function dropTextLineOnBlock(
+  bodyMd: string,
+  srcLine: number,
+  targetId: number,
+  zone: DropZone,
+): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const { entries, fences, starts } = loaded;
+  const none: MoveResult = { body: bodyMd, item: null, line: null };
+  const k = starts.indexOf(srcLine);
+  if (k < 0 || typeof entries[k] !== "string" || (isBlankEntry(entries[k]) && fences[k] < 0)) {
+    return none;
+  }
+  const target = resolveItem(entries, targetId);
+  if (target === null) return none;
+  const [s, e] = stepUnit(entries, fences, k);
+  const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
+  for (let i = s; i <= e; i += 1) entries[i] = null;
+  const t = findSpot(entries, target)!;
+  const row = entries[t.entry] as BlockRow;
+  const fresh = new Set<BlockRow>();
+  if (zone === "left" || zone === "right") {
+    if (row.length < MAX_COLUMNS) {
+      row.splice(zone === "left" ? t.col : t.col + 1, 0, { w: 0, items: [cell] });
+      evenRow(row);
+    } else {
+      insertFresh(entries, fresh, t.entry + 1, cell);
+    }
+  } else if (row.length > 1 || row[t.col].items.length > 1) {
+    row[t.col].items.splice(zone === "above" ? t.stack : t.stack + 1, 0, cell);
+  } else {
+    insertFresh(entries, fresh, zone === "above" ? t.entry : t.entry + 1, cell);
+  }
+  const written = serializeEntries(entries, fresh, bodyMd);
+  const newId = itemIdOf(entries, cell);
+  const line = newId === null ? (written.at.get(cell) ?? null) : null;
+  return { body: written.text, item: newId, line };
+}
+
+/** Drops the plain-text chunk at 0-based `srcLine` to the bottom of column `col` of row `lead`. */
+export function dropTextLineAtColumnEnd(
+  bodyMd: string,
+  srcLine: number,
+  lead: number,
+  col: number,
+): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const { entries, fences, starts } = loaded;
+  const none: MoveResult = { body: bodyMd, item: null, line: null };
+  const k = starts.indexOf(srcLine);
+  if (k < 0 || typeof entries[k] !== "string" || (isBlankEntry(entries[k]) && fences[k] < 0)) {
+    return none;
+  }
+  const at = findLead(entries, lead);
+  const anchor = at >= 0 ? (entries[at] as BlockRow)[col]?.items[0] : undefined;
+  if (anchor === undefined) return none;
+  const [s, e] = stepUnit(entries, fences, k);
+  const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
+  for (let i = s; i <= e; i += 1) entries[i] = null;
+  const spot = findSpot(entries, anchor);
+  if (!spot) return none;
+  (entries[spot.entry] as BlockRow)[spot.col].items.push(cell);
+  const written = serializeEntries(entries, new Set(), bodyMd);
+  return { body: written.text, item: itemIdOf(entries, cell), line: null };
+}
+
+/**
+ * Drops the plain-text chunk at 0-based `srcLine` onto 0-based `targetLine`:
+ * - `"left"` / `"right"` pairs both plain-text chunks into a 2-column text row.
+ * - `"above"` / `"below"` moves the chunk before `targetLine` (0-based insertion line).
+ */
+export function dropTextLineOnTextLine(
+  bodyMd: string,
+  srcLine: number,
+  targetLine: number,
+  zone: DropZone,
+): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const { entries, fences, starts } = loaded;
+  const none: MoveResult = { body: bodyMd, item: null, line: null };
+  const sk = starts.indexOf(srcLine);
+  if (sk < 0 || typeof entries[sk] !== "string" || (isBlankEntry(entries[sk]) && fences[sk] < 0)) {
+    return none;
+  }
+  const [ss, se] = stepUnit(entries, fences, sk);
+  if (zone === "left" || zone === "right") {
+    const tk = starts.indexOf(targetLine);
+    if (tk < 0 || typeof entries[tk] !== "string" || (isBlankEntry(entries[tk]) && fences[tk] < 0)) {
+      return none;
+    }
+    const [ts, te] = stepUnit(entries, fences, tk);
+    if (ss === ts && se === te) return none;
+    const srcCell: RowText = { text: (entries.slice(ss, se + 1) as string[]).join("\n") };
+    const dstCell: RowText = { text: (entries.slice(ts, te + 1) as string[]).join("\n") };
+    for (let i = ss; i <= se; i += 1) entries[i] = null;
+    const row: BlockRow =
+      zone === "left"
+        ? [{ w: 6, items: [srcCell] }, { w: 6, items: [dstCell] }]
+        : [{ w: 6, items: [dstCell] }, { w: 6, items: [srcCell] }];
+    entries[ts] = row;
+    for (let i = ts + 1; i <= te; i += 1) entries[i] = null;
+    const written = serializeEntries(entries, new Set([row]), bodyMd);
+    return { body: written.text, item: itemIdOf(entries, srcCell), line: null };
+  }
+  const at = entryAtLine(starts, targetLine);
+  if (at >= ss && at <= se + 1) return none;
+  const srcCell: RowText = { text: (entries.slice(ss, se + 1) as string[]).join("\n") };
+  for (let i = ss; i <= se; i += 1) entries[i] = null;
+  const fresh = new Set<BlockRow>();
+  insertFresh(entries, fresh, at, srcCell);
+  const written = serializeEntries(entries, fresh, bodyMd);
+  return { body: written.text, item: null, line: written.at.get(srcCell) ?? null };
+}
+
 /** Sets the widths of columns `left` and `left + 1` of the row led by `lead`. */
 export function resizeRowColumns(bodyMd: string, lead: number, left: number, leftW: number, rightW: number): string {
   return edit(bodyMd, (entries) => {

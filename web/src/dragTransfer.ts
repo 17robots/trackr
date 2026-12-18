@@ -3,6 +3,9 @@ import { createSignal } from "solid-js";
 /** The drag data type of a block picked up by its grip (its id). */
 export const BLOCK_DRAG_TYPE = "application/x-trackr-block";
 
+/** The drag data type of a plain-text chunk (heading/paragraph) picked up by its gutter grip (0-based line). */
+export const PROSE_DRAG_TYPE = "application/x-trackr-prose-line";
+
 interface DraggedItemsPayload {
   nodeIds: number[];
   sourceBlockId: number | null;
@@ -10,8 +13,9 @@ interface DraggedItemsPayload {
 }
 
 const [activeNodeDrag, setActiveNodeDrag] = createSignal<DraggedItemsPayload | null>(null);
+const [activeProseDrag, setActiveProseDrag] = createSignal<number | null>(null);
 
-export { activeNodeDrag };
+export { activeNodeDrag, activeProseDrag };
 
 let cleanupInstalled = false;
 function ensureGlobalDragCleanup() {
@@ -19,12 +23,40 @@ function ensureGlobalDragCleanup() {
   cleanupInstalled = true;
   const clear = () => {
     if (activeNodeDrag() !== null) setActiveNodeDrag(null);
+    if (activeProseDrag() !== null) setActiveProseDrag(null);
   };
   window.addEventListener("dragend", clear, true);
   window.addEventListener("drop", () => {
-    // Allow target onDrop handlers to read activeNodeDrag synchronously first
+    // Allow target onDrop handlers to read active drag signals synchronously first
     queueMicrotask(clear);
   });
+}
+
+export function startProseDrag(e: DragEvent, line: number): void {
+  ensureGlobalDragCleanup();
+  setActiveProseDrag(line);
+  if (e.dataTransfer) {
+    try {
+      e.dataTransfer.setData(PROSE_DRAG_TYPE, String(line));
+      e.dataTransfer.effectAllowed = "move";
+    } catch {
+      // ignore synthetic events
+    }
+  }
+}
+
+export function clearProseDrag(): void {
+  setActiveProseDrag(null);
+}
+
+export function readDraggedProseLine(e?: DragEvent): number | null {
+  const cur = activeProseDrag();
+  if (cur !== null) return cur;
+  if (!e?.dataTransfer) return null;
+  const raw = e.dataTransfer.getData(PROSE_DRAG_TYPE);
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
 export function startNodeDrag(
