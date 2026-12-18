@@ -1,0 +1,1090 @@
+import * as Haptics from "expo-haptics";
+import React, { useMemo, useState } from "react";
+import {
+  Alert,
+  Animated,
+  Dimensions,
+  FlatList,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { BottomSheet } from "./BottomSheet";
+import {
+  IconCalendar,
+  IconChevronDown,
+  IconChevronRight,
+  IconChevronsUpDown,
+  IconDatabase,
+  IconEdit,
+  IconExternalLink,
+  IconFileText,
+  IconFolderPlus,
+  IconMoreHorizontal,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconStar,
+  IconTrash,
+  IconX,
+} from "./Icons";
+import { useTheme } from "./theme";
+import {
+  isCollectionPage,
+  isCollectionRow,
+  isTemplateNode,
+  isTrashedNode,
+  type SavedServer,
+  type TrackrNode,
+  type Workspace,
+} from "./types";
+
+export const DRAWER_WIDTH = Math.min(320, Math.round(Dimensions.get("window").width * 0.85));
+
+type SidebarRow =
+  | { kind: "fav-head"; key: string }
+  | { kind: "fav"; key: string; node: TrackrNode }
+  | { kind: "recent-head"; key: string; collapsed: boolean }
+  | { kind: "recent"; key: string; node: TrackrNode }
+  | { kind: "pages-head"; key: string }
+  | { kind: "empty-pages"; key: string }
+  | {
+      kind: "tree";
+      key: string;
+      node: TrackrNode;
+      depth: number;
+      hasChildren: boolean;
+      expanded: boolean;
+    }
+  | { kind: "match-head"; key: string; count: number }
+  | { kind: "match-empty"; key: string }
+  | { kind: "match"; key: string; node: TrackrNode };
+
+export interface SidebarDrawerProps {
+  visible: boolean;
+  drawerAnim: Animated.Value;
+  nodes: TrackrNode[];
+  currentPageId: number | null;
+  favoriteIds: number[];
+  recentIds: number[];
+  expandedIds: Record<number, boolean>;
+  trashCount: number;
+  connected: boolean;
+  activeServer: SavedServer;
+  activeWorkspace: Workspace | null;
+  onClose: () => void;
+  onSnapOpen: () => void;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab: (node: TrackrNode) => void;
+  onToggleFavorite: (nodeId: number) => void;
+  onDismissRecent: (nodeId: number) => void;
+  onToggleExpanded: (nodeId: number) => void;
+  onNewPage: (parent: TrackrNode | null) => void;
+  onOpenPageSettings: (node: TrackrNode) => void;
+  onRenamePage: (node: TrackrNode, nextTitle: string) => Promise<void>;
+  onTrashPage: (node: TrackrNode) => void;
+  onOpenTrash: () => void;
+  onOpenVaultSwitcher: () => void;
+}
+
+export function SidebarDrawer({
+  visible,
+  drawerAnim,
+  nodes,
+  currentPageId,
+  favoriteIds,
+  recentIds,
+  expandedIds,
+  trashCount,
+  connected,
+  activeServer,
+  activeWorkspace,
+  onClose,
+  onSnapOpen,
+  onOpenNode,
+  onOpenNodeNewTab,
+  onToggleFavorite,
+  onDismissRecent,
+  onToggleExpanded,
+  onNewPage,
+  onOpenPageSettings,
+  onRenamePage,
+  onTrashPage,
+  onOpenTrash,
+  onOpenVaultSwitcher,
+}: SidebarDrawerProps) {
+  const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [filterText, setFilterText] = useState("");
+  const [recentCollapsed, setRecentCollapsed] = useState(false);
+  const [menuNode, setMenuNode] = useState<TrackrNode | null>(null);
+  const [renameNode, setRenameNode] = useState<TrackrNode | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, g) =>
+          g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.35,
+        onPanResponderMove: (_evt, g) => {
+          const progress = Math.max(0, Math.min(1, 1 + g.dx / DRAWER_WIDTH));
+          drawerAnim.setValue(progress);
+        },
+        onPanResponderRelease: (_evt, g) => {
+          if (g.dx < -DRAWER_WIDTH * 0.25 || g.vx < -0.45) {
+            onClose();
+          } else {
+            onSnapOpen();
+          }
+        },
+      }),
+    [drawerAnim, onClose, onSnapOpen],
+  );
+
+  const filterTerm = filterText.trim().toLowerCase();
+
+  const rows: SidebarRow[] = useMemo(() => {
+    const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+    const byId = new Map(active.map((n) => [n.id, n]));
+
+    if (filterTerm) {
+      const hits = active
+        .filter((n) => (n.title || "").toLowerCase().includes(filterTerm))
+        .slice(0, 60);
+      const out: SidebarRow[] = [{ kind: "match-head", key: "match-head", count: hits.length }];
+      if (hits.length === 0) {
+        out.push({ kind: "match-empty", key: "match-empty" });
+      } else {
+        for (const h of hits) out.push({ kind: "match", key: `match-${h.id}`, node: h });
+      }
+      return out;
+    }
+
+    const out: SidebarRow[] = [];
+
+    // 1. Favorites
+    const favNodes = favoriteIds
+      .map((id) => byId.get(id))
+      .filter((x): x is TrackrNode => Boolean(x));
+    if (favNodes.length > 0) {
+      out.push({ kind: "fav-head", key: "fav-head" });
+      for (const f of favNodes) {
+        out.push({ kind: "fav", key: `fav-${f.id}`, node: f });
+      }
+    }
+
+    // 2. Recent (up to 5)
+    const recNodes = recentIds
+      .map((id) => byId.get(id))
+      .filter((x): x is TrackrNode => Boolean(x))
+      .slice(0, 5);
+    if (recNodes.length > 0) {
+      out.push({ kind: "recent-head", key: "recent-head", collapsed: recentCollapsed });
+      if (!recentCollapsed) {
+        for (const r of recNodes) {
+          out.push({ kind: "recent", key: `rec-${r.id}`, node: r });
+        }
+      }
+    }
+
+    // 3. Hierarchical Page Tree
+    const treeChildren = new Map<number | null, TrackrNode[]>();
+    for (const n of active) {
+      if (isCollectionRow(n)) continue;
+      const pid = n.parent_id !== null && byId.has(n.parent_id) ? n.parent_id : null;
+      const arr = treeChildren.get(pid) ?? [];
+      arr.push(n);
+      treeChildren.set(pid, arr);
+    }
+    for (const arr of treeChildren.values()) {
+      arr.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    }
+
+    out.push({ kind: "pages-head", key: "pages-head" });
+    const roots = treeChildren.get(null) ?? [];
+    if (roots.length === 0) {
+      out.push({ kind: "empty-pages", key: "empty-pages" });
+    } else {
+      const visited = new Set<number>();
+      const walk = (parentId: number | null, depth: number) => {
+        const list = treeChildren.get(parentId) ?? [];
+        for (const n of list) {
+          if (visited.has(n.id)) continue;
+          visited.add(n.id);
+          const kids = treeChildren.get(n.id) ?? [];
+          const isExp = Boolean(expandedIds[n.id]);
+          out.push({
+            kind: "tree",
+            key: `tree-${n.id}`,
+            node: n,
+            depth,
+            hasChildren: kids.length > 0,
+            expanded: isExp,
+          });
+          if (kids.length > 0 && isExp && depth < 6) {
+            walk(n.id, depth + 1);
+          }
+        }
+      };
+      walk(null, 0);
+    }
+
+    return out;
+  }, [nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, expandedIds]);
+
+  const renderNodeIcon = (node: TrackrNode, active: boolean) => {
+    const color = active ? theme.accent : theme.textMuted;
+    if (isCollectionPage(node)) return <IconDatabase size={14} color={color} />;
+    if (/^\d{4}-\d{2}-\d{2}$/.test((node.title || "").trim())) {
+      return <IconCalendar size={14} color={color} />;
+    }
+    return <IconFileText size={14} color={color} />;
+  };
+
+  const drawerTranslateX = drawerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-DRAWER_WIDTH - 12, 0],
+  });
+
+  const backdropOpacity = drawerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 0.54],
+  });
+
+  const vaultDisplayName =
+    activeWorkspace?.name || activeServer.activeVaultTitle || activeServer.name;
+  const serverLabel = activeServer.name;
+
+  if (!visible) return null;
+
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+      <Animated.View
+        style={[styles.backdrop, { opacity: backdropOpacity }]}
+        pointerEvents="auto"
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+      </Animated.View>
+
+      <Animated.View
+        {...panResponder.panHandlers}
+        style={[
+          styles.drawer,
+          {
+            width: DRAWER_WIDTH,
+            backgroundColor: theme.sidebar,
+            borderRightColor: theme.border,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+            transform: [{ translateX: drawerTranslateX }],
+          },
+        ]}
+      >
+        {/* Top Filter Input (matches Trackr Sidebar) */}
+        <View style={[styles.filterWrap, { borderBottomColor: theme.border }]}>
+          <View
+            style={[
+              styles.filterBox,
+              { backgroundColor: theme.bgInput, borderColor: theme.border },
+            ]}
+          >
+            <IconSearch size={14} color={theme.textMuted} />
+            <TextInput
+              style={[styles.filterInput, { color: theme.text }]}
+              placeholder="Filter pages..."
+              placeholderTextColor={theme.textMuted}
+              value={filterText}
+              onChangeText={setFilterText}
+              returnKeyType="search"
+              autoCorrect={false}
+            />
+            {filterText ? (
+              <Pressable onPress={() => setFilterText("")} hitSlop={8}>
+                <IconX size={14} color={theme.textMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+
+        {/* Scrollable Sections & Virtualized Tree */}
+        <FlatList
+          data={rows}
+          keyExtractor={(item) => item.key}
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.listContent}
+          renderItem={({ item }) => {
+            if (item.kind === "fav-head") {
+              return (
+                <View style={styles.sectionHead}>
+                  <View style={styles.sectionHeadLeft}>
+                    <IconStar size={11} color={theme.textMuted} filled />
+                    <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                      Favorites
+                    </Text>
+                  </View>
+                </View>
+              );
+            }
+
+            if (item.kind === "fav") {
+              const active = item.node.id === currentPageId;
+              return (
+                <View
+                  style={[
+                    styles.treeRow,
+                    active && { backgroundColor: theme.surfaceHover },
+                  ]}
+                >
+                  <Pressable
+                    style={styles.treeMainTap}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onOpenNode(item.node);
+                      onClose();
+                    }}
+                    onLongPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      setMenuNode(item.node);
+                    }}
+                  >
+                    {renderNodeIcon(item.node, active)}
+                    <Text
+                      style={[
+                        styles.treeLabel,
+                        { color: active ? theme.text : theme.textSoft },
+                        active && { fontWeight: "600" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.node.title || "Untitled"}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    hitSlop={8}
+                    style={styles.rowActionBtn}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onToggleFavorite(item.node.id);
+                    }}
+                  >
+                    <IconStar size={13} color={theme.warn} filled />
+                  </Pressable>
+                </View>
+              );
+            }
+
+            if (item.kind === "recent-head") {
+              return (
+                <Pressable
+                  style={styles.sectionHead}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setRecentCollapsed((c) => !c);
+                  }}
+                >
+                  <View style={styles.sectionHeadLeft}>
+                    {item.collapsed ? (
+                      <IconChevronRight size={12} color={theme.textMuted} />
+                    ) : (
+                      <IconChevronDown size={12} color={theme.textMuted} />
+                    )}
+                    <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                      Recent
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            }
+
+            if (item.kind === "recent") {
+              const active = item.node.id === currentPageId;
+              const pinned = favoriteIds.includes(item.node.id);
+              return (
+                <View
+                  style={[
+                    styles.treeRow,
+                    active && { backgroundColor: theme.surfaceHover },
+                  ]}
+                >
+                  <Pressable
+                    style={styles.treeMainTap}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onOpenNode(item.node);
+                      onClose();
+                    }}
+                    onLongPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      setMenuNode(item.node);
+                    }}
+                  >
+                    {renderNodeIcon(item.node, active)}
+                    <Text
+                      style={[
+                        styles.treeLabel,
+                        { color: active ? theme.text : theme.textSoft },
+                        active && { fontWeight: "600" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.node.title || "Untitled"}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    hitSlop={6}
+                    style={styles.rowActionBtn}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onToggleFavorite(item.node.id);
+                    }}
+                  >
+                    <IconStar
+                      size={13}
+                      color={pinned ? theme.warn : theme.textDim}
+                      filled={pinned}
+                    />
+                  </Pressable>
+                  <Pressable
+                    hitSlop={6}
+                    style={styles.rowActionBtn}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onDismissRecent(item.node.id);
+                    }}
+                  >
+                    <IconX size={13} color={theme.textDim} />
+                  </Pressable>
+                </View>
+              );
+            }
+
+            if (item.kind === "pages-head") {
+              return (
+                <View style={styles.sectionHead}>
+                  <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>Pages</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="New page"
+                    hitSlop={8}
+                    style={styles.headAddBtn}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onClose();
+                      onNewPage(null);
+                    }}
+                  >
+                    <IconPlus size={14} color={theme.textMuted} />
+                  </Pressable>
+                </View>
+              );
+            }
+
+            if (item.kind === "empty-pages") {
+              return (
+                <Text style={[styles.emptyHint, { color: theme.textMuted }]}>
+                  Tap + to add a page
+                </Text>
+              );
+            }
+
+            if (item.kind === "match-head") {
+              return (
+                <View style={styles.sectionHead}>
+                  <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                    Matching pages ({item.count})
+                  </Text>
+                </View>
+              );
+            }
+
+            if (item.kind === "match-empty") {
+              return (
+                <Text style={[styles.emptyHint, { color: theme.textMuted }]}>
+                  No matching pages
+                </Text>
+              );
+            }
+
+            if (item.kind === "match") {
+              const active = item.node.id === currentPageId;
+              return (
+                <View
+                  style={[
+                    styles.treeRow,
+                    active && { backgroundColor: theme.surfaceHover },
+                  ]}
+                >
+                  <Pressable
+                    style={styles.treeMainTap}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onOpenNode(item.node);
+                      onClose();
+                    }}
+                    onLongPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      setMenuNode(item.node);
+                    }}
+                  >
+                    {renderNodeIcon(item.node, active)}
+                    <Text
+                      style={[
+                        styles.treeLabel,
+                        { color: active ? theme.text : theme.textSoft },
+                        active && { fontWeight: "600" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.node.title || "Untitled"}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    hitSlop={6}
+                    style={styles.rowActionBtn}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setMenuNode(item.node);
+                    }}
+                  >
+                    <IconMoreHorizontal size={15} color={theme.textMuted} />
+                  </Pressable>
+                </View>
+              );
+            }
+
+            // Hierarchical page tree row
+            const active = item.node.id === currentPageId;
+            return (
+              <View
+                style={[
+                  styles.treeRow,
+                  { paddingLeft: 6 + item.depth * 14 },
+                  active && { backgroundColor: theme.surfaceHover },
+                ]}
+              >
+                {item.hasChildren ? (
+                  <Pressable
+                    hitSlop={8}
+                    style={styles.chevBtn}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onToggleExpanded(item.node.id);
+                    }}
+                  >
+                    {item.expanded ? (
+                      <IconChevronDown size={13} color={theme.textMuted} />
+                    ) : (
+                      <IconChevronRight size={13} color={theme.textMuted} />
+                    )}
+                  </Pressable>
+                ) : (
+                  <View style={styles.chevBtn}>
+                    <View style={[styles.leafDot, { backgroundColor: theme.textDim }]} />
+                  </View>
+                )}
+
+                <Pressable
+                  style={styles.treeMainTap}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onOpenNode(item.node);
+                    onClose();
+                  }}
+                  onLongPress={() => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                    setMenuNode(item.node);
+                  }}
+                >
+                  {renderNodeIcon(item.node, active)}
+                  <Text
+                    style={[
+                      styles.treeLabel,
+                      { color: active ? theme.text : theme.textSoft },
+                      active && { fontWeight: "600" },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {item.node.title || "Untitled"}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Options for ${item.node.title || "Untitled"}`}
+                  hitSlop={6}
+                  style={styles.rowActionBtn}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setMenuNode(item.node);
+                  }}
+                >
+                  <IconMoreHorizontal size={15} color={theme.textMuted} />
+                </Pressable>
+              </View>
+            );
+          }}
+        />
+
+        {/* Pinned Trash Bar */}
+        <View style={[styles.trashBar, { borderTopColor: theme.border }]}>
+          <Pressable
+            style={({ pressed }) => [styles.trashBtn, pressed && { backgroundColor: theme.surfaceHover }]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onClose();
+              onOpenTrash();
+            }}
+          >
+            <IconTrash size={14} color={theme.textMuted} />
+            <Text style={[styles.trashTxt, { color: theme.textSoft }]}>Trash</Text>
+            {trashCount > 0 && (
+              <View style={[styles.trashBadge, { backgroundColor: theme.pillBg }]}>
+                <Text style={[styles.trashBadgeTxt, { color: theme.textMuted }]}>{trashCount}</Text>
+              </View>
+            )}
+          </Pressable>
+        </View>
+
+        {/* Pinned Vault Footer */}
+        <View style={[styles.vaultFooter, { borderTopColor: theme.border }]}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.vaultTrigger,
+              pressed && { backgroundColor: theme.surfaceHover },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onClose();
+              onOpenVaultSwitcher();
+            }}
+          >
+            <View
+              style={[
+                styles.statusDot,
+                { backgroundColor: connected ? theme.ok : theme.textMuted },
+              ]}
+            />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.vaultName, { color: theme.text }]} numberOfLines={1}>
+                {vaultDisplayName}
+              </Text>
+              <View style={styles.vaultSubRow}>
+                <Text style={[styles.vaultServer, { color: theme.textMuted }]} numberOfLines={1}>
+                  {serverLabel}
+                </Text>
+                <Text style={[styles.vaultSep, { color: theme.textDim }]}>·</Text>
+                <Text
+                  style={[
+                    styles.vaultState,
+                    { color: connected ? theme.textMuted : theme.err },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {connected ? "Saved" : "Offline"}
+                </Text>
+              </View>
+            </View>
+            <IconChevronsUpDown size={14} color={theme.textMuted} />
+          </Pressable>
+        </View>
+      </Animated.View>
+
+      {/* Row Context Action Sheet (⋯) */}
+      <BottomSheet
+        visible={menuNode !== null}
+        onClose={() => setMenuNode(null)}
+        title={menuNode?.title || "Untitled"}
+      >
+        {menuNode && (
+          <View style={styles.menuBody}>
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                const target = menuNode;
+                setMenuNode(null);
+                void Haptics.selectionAsync();
+                onOpenNodeNewTab(target);
+                onClose();
+              }}
+            >
+              <IconExternalLink size={16} color={theme.textSoft} />
+              <Text style={[styles.menuRowTxt, { color: theme.text }]}>Open in new tab</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                const target = menuNode;
+                setMenuNode(null);
+                void Haptics.selectionAsync();
+                onClose();
+                onNewPage(target);
+              }}
+            >
+              <IconFolderPlus size={16} color={theme.textSoft} />
+              <Text style={[styles.menuRowTxt, { color: theme.text }]}>New subpage</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                const target = menuNode;
+                setMenuNode(null);
+                void Haptics.selectionAsync();
+                onToggleFavorite(target.id);
+              }}
+            >
+              <IconStar
+                size={16}
+                color={favoriteIds.includes(menuNode.id) ? theme.warn : theme.textSoft}
+                filled={favoriteIds.includes(menuNode.id)}
+              />
+              <Text style={[styles.menuRowTxt, { color: theme.text }]}>
+                {favoriteIds.includes(menuNode.id)
+                  ? "Unpin from Favorites"
+                  : "Pin to Favorites"}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                const target = menuNode;
+                setMenuNode(null);
+                void Haptics.selectionAsync();
+                onClose();
+                onOpenPageSettings(target);
+              }}
+            >
+              <IconSettings size={16} color={theme.accent} />
+              <Text style={[styles.menuRowTxt, { color: theme.text }]}>Page settings</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                const target = menuNode;
+                setMenuNode(null);
+                setRenameDraft(target.title || "");
+                setRenameNode(target);
+              }}
+            >
+              <IconEdit size={16} color={theme.textSoft} />
+              <Text style={[styles.menuRowTxt, { color: theme.text }]}>Rename</Text>
+            </Pressable>
+
+            <View style={[styles.menuSep, { backgroundColor: theme.border }]} />
+
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                const target = menuNode;
+                setMenuNode(null);
+                Alert.alert("Move to Trash", `Move "${target.title || "Untitled"}" to Trash?`, [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Move to Trash",
+                    style: "destructive",
+                    onPress: () => onTrashPage(target),
+                  },
+                ]);
+              }}
+            >
+              <IconTrash size={16} color={theme.err} />
+              <Text style={[styles.menuRowTxt, { color: theme.err }]}>Move to Trash</Text>
+            </Pressable>
+          </View>
+        )}
+      </BottomSheet>
+
+      {/* Rename Bottom Sheet */}
+      <BottomSheet
+        visible={renameNode !== null}
+        onClose={() => setRenameNode(null)}
+        title="Rename page"
+      >
+        {renameNode && (
+          <View style={styles.renameBody}>
+            <TextInput
+              style={[
+                styles.renameInput,
+                {
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.borderStrong,
+                  color: theme.text,
+                },
+              ]}
+              value={renameDraft}
+              onChangeText={setRenameDraft}
+              placeholder="Page title"
+              placeholderTextColor={theme.textMuted}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                const next = renameDraft.trim();
+                const target = renameNode;
+                setRenameNode(null);
+                if (next && next !== target.title) {
+                  void onRenamePage(target, next);
+                }
+              }}
+            />
+            <View style={styles.renameActions}>
+              <Pressable
+                style={[styles.renameBtn, { borderColor: theme.border }]}
+                onPress={() => setRenameNode(null)}
+              >
+                <Text style={{ color: theme.textSoft, fontWeight: "500" }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.renameBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}
+                onPress={() => {
+                  const next = renameDraft.trim();
+                  const target = renameNode;
+                  setRenameNode(null);
+                  if (next && next !== target.title) {
+                    void onRenamePage(target, next);
+                  }
+                }}
+              >
+                <Text style={{ color: theme.accentText, fontWeight: "600" }}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+      </BottomSheet>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: "#000",
+  },
+  drawer: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    borderRightWidth: 1,
+    shadowColor: "#000",
+    shadowOpacity: 0.5,
+    shadowRadius: 24,
+    shadowOffset: { width: 10, height: 0 },
+    elevation: 18,
+  },
+  filterWrap: {
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  filterBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  filterInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 0,
+  },
+  listContent: {
+    paddingVertical: 6,
+    paddingBottom: 16,
+  },
+  sectionHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 4,
+  },
+  sectionHeadLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  sectionHeadTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    letterSpacing: 0.3,
+  },
+  headAddBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyHint: {
+    fontSize: 12.5,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  treeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 40,
+    paddingHorizontal: 8,
+    marginHorizontal: 6,
+    borderRadius: 7,
+    gap: 4,
+  },
+  chevBtn: {
+    width: 22,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  leafDot: {
+    width: 3.5,
+    height: 3.5,
+    borderRadius: 2,
+    opacity: 0.55,
+  },
+  treeMainTap: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 38,
+    minWidth: 0,
+  },
+  treeLabel: {
+    flex: 1,
+    fontSize: 14,
+  },
+  rowActionBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  trashBar: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  trashBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 7,
+  },
+  trashTxt: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "500",
+  },
+  trashBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 1,
+    borderRadius: 999,
+  },
+  trashBadgeTxt: {
+    fontSize: 11,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  vaultFooter: {
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  vaultTrigger: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  vaultName: {
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  vaultSubRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 1,
+  },
+  vaultServer: {
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  vaultSep: {
+    fontSize: 11,
+  },
+  vaultState: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  menuBody: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  menuRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  menuRowTxt: {
+    fontSize: 15,
+    fontWeight: "500",
+  },
+  menuSep: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 4,
+    marginHorizontal: 12,
+  },
+  renameBody: {
+    padding: 16,
+    gap: 12,
+  },
+  renameInput: {
+    height: 44,
+    borderRadius: 9,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 15.5,
+  },
+  renameActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+  },
+  renameBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+});

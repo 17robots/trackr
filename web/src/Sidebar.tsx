@@ -64,8 +64,8 @@ export interface SidebarProps {
   onPageDrop: (srcId: number, targetId: number, pos: "before" | "inside" | "after") => void;
   /** Rows dragged out of a collection onto a page. */
   onDropNodesToPage?: (nodeIds: number[], page: TrackrNode) => void;
-  /** Opens New page under the parent, or at the top level for null. */
-  onNewPage: (parent: TrackrNode | null) => void;
+  /** Creates a new page under the parent (or top level for null). Shift-click opens the view/template picker. */
+  onNewPage: (parent: TrackrNode | null, openPicker?: boolean) => void;
   onDeletePage: (page: TrackrNode) => void;
   onOpenTrash: () => void;
   onToggleVaultOpen: () => void;
@@ -311,7 +311,7 @@ export function Sidebar(props: SidebarProps) {
                 title="New child page"
                 onClick={(e) => {
                   e.stopPropagation();
-                  props.onNewPage(page);
+                  props.onNewPage(page, e.shiftKey);
                 }}
               >
                 <IconPlus size={12} />
@@ -546,7 +546,7 @@ export function Sidebar(props: SidebarProps) {
               <div class="sidebar-heading">
                 <span>Pages</span>
                 <div class="row" style="gap: 2px">
-                  <button class="icon-btn edit-only" title="New page" onClick={() => props.onNewPage(null)}>
+                  <button class="icon-btn edit-only" title="New page" onClick={(e) => props.onNewPage(null, e.shiftKey)}>
                     <IconPlus size={13} />
                   </button>
                 </div>

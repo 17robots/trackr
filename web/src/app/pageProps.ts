@@ -89,6 +89,7 @@ export interface PagePropsDeps {
   handleRunButtonBlock: (blk: PageBlock) => void;
   automations: Accessor<Automation[]>;
   triggerAutomationById: (id: number, itemId?: number) => void;
+  triggerAutomationOnItems: (id: number, itemIds: number[]) => void;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   setEditBlockModal: Setter<PageBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
@@ -133,6 +134,9 @@ export interface PagePropsDeps {
   setPaletteMode: Setter<PaletteMode | null>;
   setQuickCaptureOpen: Setter<boolean>;
   instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  instantCreateCollectionPage: () => Promise<void>;
+  instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  openPlayground: () => Promise<void>;
   setNewPageModal: Setter<NewPageModalState | null>;
   openDailyNote: () => Promise<void>;
   openCollectionInNewTab: (blk: PageBlock) => void;
@@ -142,7 +146,12 @@ export interface PagePropsDeps {
   handleSaveDocBlock: (b: PageBlock, body: string) => Promise<void>;
   commitBlocks: (updates: PageBlock[], label?: string) => Promise<void>;
   addExtraFieldToBlock: (b: PageBlock, fieldName: string) => void;
-  handlePromoteCollectionToModel: (block: PageBlock) => Promise<void>;
+  handlePromoteCollectionToModel: (
+    block: PageBlock,
+    customName?: string,
+    extraFieldsOverride?: { fields?: import("../api").FormField[]; extraCols?: string[] },
+  ) => Promise<void>;
+  handleCreatePresetModel: (presetId: string, node: TrackrNode) => Promise<void>;
   createChildPage: (parent: TrackrNode | null) => Promise<TrackrNode | null>;
   handleCopyNodes: (list: TrackrNode[], mode?: "copy" | "cut") => void;
   handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; collectionBlock?: number; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
@@ -164,7 +173,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations, triggerAutomationById, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations, triggerAutomationById, triggerAutomationOnItems, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -175,10 +184,10 @@ export function createPageProps(deps: PagePropsDeps) {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
-    instantCreateDoc, setNewPageModal, openDailyNote,
+    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
-    addExtraFieldToBlock, handlePromoteCollectionToModel, handleCopyNodes,
+    addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
   } = deps;
@@ -233,6 +242,11 @@ export function createPageProps(deps: PagePropsDeps) {
       onOpenNodeNewTab: openNodeInNewTab,
       onClickTag: openTagSearch,
       onEditModel: (mName: string) => openModelEditorByName(mName, false, node().id),
+      onNewModel: () => {
+        setModalError("");
+        setModelModal({ open: true, initial: null, scopeNode: node() });
+      },
+      onCreatePresetModel: (presetId: string, n: TrackrNode) => handleCreatePresetModel(presetId, n),
       onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
       onUpdateTitle: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
       onUpdateBody: (n: TrackrNode, b: string, how?: BodyChangeHow) => void handleQuickBodyChange(n, b, how),
@@ -344,6 +358,9 @@ export function createPageProps(deps: PagePropsDeps) {
       onOpenQuickOpen: () => setPaletteMode("open"),
       onOpenQuickCapture: () => setQuickCaptureOpen(true),
       onNewPage: () => void instantCreateDoc(),
+      onNewCollectionPage: () => void instantCreateCollectionPage(),
+      onNewCanvasPage: () => void instantCreateCanvasDiagram(undefined, null),
+      onOpenPlayground: () => void openPlayground(),
       onOpenNewPageModal: () => {
         setModalError("");
         setNewPageModal({ parentId: null, parentLabel: "" });
@@ -402,7 +419,8 @@ export function createPageProps(deps: PagePropsDeps) {
         void upsertCollectionField(b, spec, prevName, choiceRenames)) satisfies BlockHandlers["onUpsertCollectionField"],
       onRenameExtraField: (b: PageBlock, oldN: string, newN: string) => void renameExtraFieldOnBlock(b, oldN, newN),
       onDeleteExtraField: (b: PageBlock, fn: string) => void deleteExtraFieldOnBlock(b, fn),
-      onPromoteCollectionToModel: (b: PageBlock) => void handlePromoteCollectionToModel(b),
+      onPromoteCollectionToModel: (b: PageBlock, customName?: string, extraFieldsOverride?: { fields?: import("../api").FormField[]; extraCols?: string[] }) =>
+        handlePromoteCollectionToModel(b, customName, extraFieldsOverride),
       onCreateItemFromTemplate: ((b, tpl, extraProps, opts) =>
         createFromTemplate(tpl, { collectionBlock: b, extraProps, ...opts })) satisfies BlockHandlers["onCreateItemFromTemplate"],
       onNewCollectionTemplate: (b: PageBlock) => void handleNewCollectionTemplate(b),
@@ -422,6 +440,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onRunButtonBlock: handleRunButtonBlock,
       get automations() { return automations(); },
       onRunRowAutomation: (autoId: number, nodeId: number) => triggerAutomationById(autoId, nodeId),
+      onRunRowAutomationBulk: (autoId: number, nodeIds: number[]) => triggerAutomationOnItems(autoId, nodeIds),
     } satisfies BlockHandlers;
   }
 

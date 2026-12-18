@@ -256,6 +256,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
   const [lightbox, setLightbox] = createSignal<{ src: string; alt: string } | null>(null);
   const [dropActive, setDropActive] = createSignal(false);
+  const [blockDropY, setBlockDropY] = createSignal<number | null>(null);
   const [uploadingCount, setUploadingCount] = createSignal(0);
   const [fileInputAccept, setFileInputAccept] = createSignal<string>("*/*");
   let fileInputEl: HTMLInputElement | undefined;
@@ -732,13 +733,22 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             void uploadAndInsertFiles(files, view);
             return true;
           },
-          dragover: (e) => {
+          dragover: (e, view) => {
             const t = e.target as HTMLElement | null;
             if (isBlockDrag(e) && !t?.closest(".cm-embed-slot")) {
               e.preventDefault();
               e.dataTransfer!.dropEffect = "move";
+              if (hostEl) {
+                const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+                const box = view.lineBlockAt(pos);
+                const lowerHalf = e.clientY - view.documentTop > box.top + box.height / 2;
+                const hostTop = hostEl.getBoundingClientRect().top;
+                const lineY = view.documentTop + (lowerHalf ? box.bottom : box.top) - hostTop;
+                setBlockDropY(Math.max(0, Math.round(lineY)));
+              }
               return true;
             }
+            if (blockDropY() !== null) setBlockDropY(null);
             if (
               activeNodeDrag() &&
               props.onDropNodesIntoEditor &&
@@ -759,11 +769,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           },
           dragleave: (e) => {
             const rel = e.relatedTarget as Node | null;
-            if (!wrapEl?.contains(rel)) setDropActive(false);
+            if (!wrapEl?.contains(rel)) {
+              setDropActive(false);
+              setBlockDropY(null);
+            }
             return false;
           },
           drop: (e, view) => {
             setDropActive(false);
+            setBlockDropY(null);
             const t = e.target as HTMLElement | null;
             // A block dragged out of a row onto the text gets its own row at that line.
             if (isBlockDrag(e) && !t?.closest(".cm-embed-slot")) {
@@ -1376,25 +1390,49 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               focusAtBottomOfEditor();
             }
           }}
-        />
+        >
+          <Show when={blockDropY() !== null && blockDropY()! >= 0}>
+            <div class="editor-block-drop-line" style={{ top: `${blockDropY()}px` }} />
+          </Show>
+        </div>
         <Show when={!props.compact && props.tailPad !== false}>
           <div
-            class="obsidian-tail-pad"
+            class={blockDropY() === -1 ? "obsidian-tail-pad block-drop-tail" : "obsidian-tail-pad"}
             onMouseDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
               focusAtBottomOfEditor();
             }}
             onDragOver={(e) => {
+              if (isBlockDrag(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                setBlockDropY(-1);
+                return;
+              }
               if (activeNodeDrag() && props.onDropNodesIntoEditor) {
                 e.preventDefault();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
                 setDropActive(true);
               }
             }}
-            onDragLeave={() => setDropActive(false)}
+            onDragLeave={() => {
+              setDropActive(false);
+              if (blockDropY() === -1) setBlockDropY(null);
+            }}
             onDrop={(e) => {
               setDropActive(false);
+              setBlockDropY(null);
+              if (isBlockDrag(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                const blockId = Number(e.dataTransfer!.getData(BLOCK_DRAG_TYPE));
+                if (!Number.isFinite(blockId) || blockId === 0) return;
+                const lineCount = cmView ? cmView.state.doc.lines : props.value.split("\n").length;
+                props.onDropBlockAtLine!(blockId, lineCount);
+                return;
+              }
               const ids = readDraggedNodeIds(e);
               if (ids.length > 0 && props.onDropNodesIntoEditor) {
                 e.preventDefault();

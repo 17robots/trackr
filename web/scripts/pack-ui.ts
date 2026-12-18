@@ -17,11 +17,16 @@ const distDir = join(repoRoot, "web", "dist");
 const outPath = join(repoRoot, "server", "ui_bundle.bin");
 const rendererEntry = join(repoRoot, "web", "scripts", "render-report.ts");
 const rendererOutPath = join(repoRoot, "core", "report_renderer.mjs.gz");
+const mcpEntry = join(repoRoot, "mcp", "trackr-mcp.ts");
+const mcpOutPath = join(repoRoot, "cli", "mcp_server.mjs.gz");
 
 const emptyOnly = process.argv.includes("--empty-if-missing");
 if (emptyOnly) {
   if (!existsSync(rendererOutPath)) {
     writeFileSync(rendererOutPath, "");
+  }
+  if (!existsSync(mcpOutPath)) {
+    writeFileSync(mcpOutPath, "");
   }
   if (existsSync(outPath)) {
     process.exit(0);
@@ -109,5 +114,22 @@ if (!emptyOnly) {
   writeFileSync(rendererOutPath, gzBytes);
   console.log(
     `pack-ui: wrote report renderer (${(jsBytes.length / 1024).toFixed(1)} KiB -> ${(gzBytes.length / 1024).toFixed(1)} KiB gzip) -> core/report_renderer.mjs.gz`,
+  );
+
+  const builtMcp = await Bun.build({
+    entrypoints: [mcpEntry],
+    target: "node",
+    format: "esm",
+    minify: true,
+  });
+  if (!builtMcp.success || builtMcp.outputs.length === 0) {
+    console.error("pack-ui: failed to bundle MCP server:", builtMcp.logs);
+    process.exit(1);
+  }
+  const mcpBytes = Buffer.from(await builtMcp.outputs[0].arrayBuffer());
+  const mcpGzBytes = Buffer.from(Bun.gzipSync(mcpBytes, { level: 9 }));
+  writeFileSync(mcpOutPath, mcpGzBytes);
+  console.log(
+    `pack-ui: wrote MCP server (${(mcpBytes.length / 1024).toFixed(1)} KiB -> ${(mcpGzBytes.length / 1024).toFixed(1)} KiB gzip) -> cli/mcp_server.mjs.gz`,
   );
 }

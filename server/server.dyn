@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.20.24"
+pub const Version: str = "0.21.0"
 
 const MaxPresence: usize = 64
 
@@ -73,7 +73,18 @@ allowed_origins_count: usize
 pub ui_enabled: bool = true
 // Optional folder the web UI's files are served from (--ui, TRACKR_UI_DIR).
 // Empty uses the UI embedded into the binary (falling back to web/dist on disk).
-pub ui_root: str = ""
+ui_root_buf: [4096]u8
+ui_root_len: usize = 0
+
+pub fn set_ui_root(path: str) {
+  n := if path.len < ui_root_buf.len { path.len } else { ui_root_buf.len }
+  for i in 0..n { ui_root_buf[i] = path[i] }
+  ui_root_len = n
+}
+
+fn ui_root_str() str {
+  return #cast(str, ui_root_buf[..ui_root_len])
+}
 // The process to outlive no longer than (the desktop app that started this
 // server); 0 when there is none.
 pub parent_pid: isize = 0
@@ -120,7 +131,7 @@ fn reset_vault_caller() {
 
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
-routes: [79]http.Route<ServerApp> = [
+routes: [85]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
   http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
   http.post("/api/v1/workspaces/:ws/presence", handle_presence),
@@ -185,6 +196,12 @@ routes: [79]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
   http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
   http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
+  http.get("/api/v1/workspaces/:ws/connections", handle_list_connections),
+  http.put("/api/v1/workspaces/:ws/connections/:name", handle_upsert_connection),
+  http.delete("/api/v1/workspaces/:ws/connections/:name", handle_delete_connection),
+  http.post("/api/v1/workspaces/:ws/connections/:name/refresh", handle_refresh_connection),
+  http.get("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start),
+  http.get("/api/v1/connections/oauth/callback", handle_connection_oauth_callback),
   http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/login", handle_login),
   http.post("/api/v1/logout", handle_logout),
@@ -339,6 +356,7 @@ fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool 
 
 fn try_serve_ui_path(res: *http.Response, req: *const http.Request, p: str, immutable: bool) bool !io.IoErr in region {
   if !ui_enabled { return false }
+  ui_root := ui_root_str()
   if ui_root.len > 0 {
     if try try_serve_static_file(res, strings.format("{}{}", ui_root, p), immutable) { return true }
   }

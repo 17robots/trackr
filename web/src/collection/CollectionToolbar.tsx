@@ -5,11 +5,13 @@ import { isNarrowViewport } from "../app/mobile";
 import type { CollectionExportFormat } from "../exporting";
 import { evaluateComputedField } from "../formulas";
 import { iconForViewType } from "../collectionEngine";
-import { sortFieldLabel } from "./collectionHelpers";
+import { isDateLikeColumn, sortFieldLabel } from "./collectionHelpers";
+import type { DateGroupBucket } from "../api";
 import { IconSettings } from "../Icons";
 import type { CollectionCtx } from "./context";
 
 const FilterPopover = lazy(() => import("./FilterPopover"), { export: "FilterPopover" });
+const LabelsPopover = lazy(() => import("./LabelsPopover"), { export: "LabelsPopover" });
 const PropertiesPopover = lazy(() => import("./PropertiesPopover"), { export: "PropertiesPopover" });
 const SortPopover = lazy(() => import("./SortPopover"), { export: "SortPopover" });
 const TemplatesPopover = lazy(() => import("./TemplatesPopover"), { export: "TemplatesPopover" });
@@ -105,6 +107,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     toggleColumn,
     toggleMenu,
     triggerToolbarAddNew,
+    activeLabels,
   } = p.ctx;
 
   function handleExport(format: CollectionExportFormat) {
@@ -237,6 +240,65 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             </MobileToolbarPopover>
           </Show>
         </div>
+
+        {/* Custom Collection Status Labels (manual or live rule-based) */}
+        <Show when={activeLabels().length > 0 || props.onChangeCollectionLabels}>
+          <div class="popover-anchor base-labels-anchor" onPointerDown={(e) => e.stopPropagation()}>
+            <div class="base-labels-strip">
+              <For each={activeLabels()}>
+                {(lbl) => {
+                  const pillCol = () => (lbl.color === "amber" ? "yellow" : lbl.color);
+                  return (
+                    <button
+                      type="button"
+                      class={`npill npill-${pillCol()} base-col-label-pill`}
+                      title={
+                        props.onChangeCollectionLabels
+                          ? `Collection label “${lbl.text}” — click to configure`
+                          : lbl.text
+                      }
+                      onClick={() => {
+                        if (props.onChangeCollectionLabels) toggleMenu("labels");
+                      }}
+                    >
+                      <span class={`status-mini-dot ndot-${pillCol()}`} />
+                      <span>{lbl.text}</span>
+                    </button>
+                  );
+                }}
+              </For>
+              <Show when={props.onChangeCollectionLabels}>
+                <button
+                  type="button"
+                  class={
+                    openMenu() === "labels"
+                      ? "ghost-tool active base-labels-add-btn"
+                      : (props.collectionLabels?.length ?? 0) > 0
+                        ? "ghost-tool base-labels-add-btn has-labels"
+                        : "ghost-tool base-labels-add-btn"
+                  }
+                  title="Add or configure collection status labels (manual or live rules)"
+                  onClick={() => toggleMenu("labels")}
+                >
+                  {activeLabels().length > 0 ? "+" : "+ Label"}
+                </button>
+              </Show>
+            </div>
+            <Show when={openMenu() === "labels" && props.onChangeCollectionLabels}>
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <LabelsPopover
+                  labels={props.collectionLabels ?? []}
+                  activeIds={new Set(activeLabels().map((l) => l.id))}
+                  allColumns={allColumns()}
+                  numericColumns={numericColumns()}
+                  isCalendarView={activeView().type === "calendar"}
+                  onChange={(next) => props.onChangeCollectionLabels?.(next)}
+                  onClose={() => setOpenMenu(null)}
+                />
+              </MobileToolbarPopover>
+            </Show>
+          </div>
+        </Show>
       </div>
 
       {/* Right Controls: Quiet Inline Search / Filter / Sort / Properties + Count + Add/Templates + Block Actions */}
@@ -461,6 +523,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   allColumns={allColumns()}
                   hiddenCols={activeView().hiddenCols ?? []}
                   sharedModelName={props.sharedModelName}
+                  collectionTitle={props.exportName}
                   canAddProperty={Boolean(props.onSaveFieldSpec || props.onAddProperty)}
                   canEditLocalProps={Boolean(props.onSaveFieldSpec || props.onRenameProperty)}
                   canDeleteProperty={Boolean(props.onDeleteProperty)}
@@ -480,6 +543,16 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                         }
                       : undefined
                   }
+                  onPromoteToModel={
+                    props.onPromoteToModel
+                      ? (modelName) =>
+                          props.onPromoteToModel?.(
+                            modelName,
+                            allColumns().filter((c) => c !== "page" && c !== "collection" && !isSharedModelField(c)),
+                          )
+                      : undefined
+                  }
+                  onClose={() => setOpenMenu(null)}
                 />
               </MobileToolbarPopover>
             </Show>
@@ -506,14 +579,19 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             >
               <span>Group</span>
               <Show when={activeView().groupBy}>
-                <span class="tool-badge">{activeView().groupBy}</span>
+                <span class="tool-badge">
+                  {activeView().groupBy}
+                  {activeView().groupByDateBucket && activeView().groupByDateBucket !== "day"
+                    ? ` · ${activeView().groupByDateBucket}`
+                    : ""}
+                </span>
               </Show>
             </button>
             <Show when={openMenu() === "group"}>
               <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
                 <div
                   class="base-popover"
-                  style="right: 0; top: calc(100% + 4px); min-width: 210px"
+                  style="right: 0; top: calc(100% + 4px); min-width: 224px"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div class="popover-label">Group rows by</div>
@@ -522,7 +600,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                       type="button"
                       class={!activeView().groupBy ? "popover-item active" : "popover-item"}
                       onClick={() => {
-                        patchActiveView({ groupBy: undefined });
+                        patchActiveView({ groupBy: undefined, groupByDateBucket: undefined });
                         setOpenMenu(null);
                       }}
                     >
@@ -539,9 +617,15 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                             activeView().groupBy === col ? "popover-item active" : "popover-item"
                           }
                           onClick={() => {
-                            patchActiveView({ groupBy: col });
+                            const isDate = isDateLikeColumn(col, fieldByCol(col));
+                            patchActiveView({
+                              groupBy: col,
+                              groupByDateBucket: isDate
+                                ? (activeView().groupByDateBucket ?? "week")
+                                : undefined,
+                            });
                             setCollapsedGroups({});
-                            setOpenMenu(null);
+                            if (!isDate) setOpenMenu(null);
                           }}
                         >
                           <span class="popover-item-label">{col}</span>
@@ -552,6 +636,30 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                       )}
                     </For>
                   </div>
+                  <Show
+                    when={
+                      activeView().groupBy &&
+                      isDateLikeColumn(activeView().groupBy!, fieldByCol(activeView().groupBy!))
+                    }
+                  >
+                    <div class="popover-divider" />
+                    <div class="popover-label">Date grouping</div>
+                    <div class="segmented" style="width: 100%; margin-top: 4px">
+                      {(["day", "week", "month"] as DateGroupBucket[]).map((bucket) => (
+                        <button
+                          type="button"
+                          style="flex: 1"
+                          class={(activeView().groupByDateBucket ?? "day") === bucket ? "active" : ""}
+                          onClick={() => {
+                            patchActiveView({ groupByDateBucket: bucket });
+                            setCollapsedGroups({});
+                          }}
+                        >
+                          {bucket[0].toUpperCase() + bucket.slice(1)}
+                        </button>
+                      ))}
+                    </div>
+                  </Show>
                 </div>
               </MobileToolbarPopover>
             </Show>

@@ -1,0 +1,468 @@
+// Managed external service connection HTTP routes & OAuth2+PKCE flow.
+//
+//   GET    /api/v1/workspaces/:ws/connections                  list safe metadata
+//   PUT    /api/v1/workspaces/:ws/connections/:name            create/update connection
+//   DELETE /api/v1/workspaces/:ws/connections/:name            delete connection
+//   POST   /api/v1/workspaces/:ws/connections/:name/refresh    refresh OAuth token now
+//   GET    /api/v1/workspaces/:ws/connections/:name/oauth/start  begin OAuth2+PKCE flow
+//   GET    /api/v1/connections/oauth/callback                  finish OAuth2+PKCE flow
+
+use "core/crypto/sha256"
+use "core/io"
+use "heap/encoding/hex"
+use json "heap/encoding/json"
+use "heap/strings"
+use random "std/crypto/random"
+use "std/net/http"
+use "std/sync"
+use "std/time"
+use core "../core"
+
+const MaxConnOAuthStates: usize = 32
+const ConnOAuthTtlSec: i64 = 600
+
+struct StoredConnOAuthState {
+  used: bool,
+  ws_id: i64,
+  state_buf: [128]u8,
+  state_len: usize,
+  name_buf: [64]u8,
+  name_len: usize,
+  verifier_buf: [128]u8,
+  verifier_len: usize,
+  redirect_uri_buf: [512]u8,
+  redirect_uri_len: usize,
+  return_to_buf: [512]u8,
+  return_to_len: usize,
+  expires_at: i64,
+}
+
+struct PendingConnOAuth {
+  used: bool,
+  ws_id: i64,
+  name: str,
+  verifier: str,
+  redirect_uri: str,
+  return_to: str,
+}
+
+struct ConnOAuthStore {
+  states: [32]StoredConnOAuthState,
+  cursor: usize,
+}
+
+conn_oauth_lock: sync.Mutex
+conn_oauth_store: ConnOAuthStore
+
+fn store_conn_oauth_state(ws_id: i64, state: str, name: str, verifier: str, redirect_uri: str, return_to: str) {
+  sync.lock(&conn_oauth_lock)
+  defer sync.unlock(&conn_oauth_lock)
+  now := time.realtime_now().seconds
+  idx := conn_oauth_store.cursor % MaxConnOAuthStates
+  for i in 0..MaxConnOAuthStates {
+    if !conn_oauth_store.states[i].used || conn_oauth_store.states[i].expires_at <= now {
+      idx = i
+      break
+    }
+  }
+  conn_oauth_store.cursor = (idx + 1) % MaxConnOAuthStates
+  slot := &conn_oauth_store.states[idx]
+  slot.used = true
+  slot.ws_id = ws_id
+  slot.state_len = copy_fixed(slot.state_buf[..], state)
+  slot.name_len = copy_fixed(slot.name_buf[..], name)
+  slot.verifier_len = copy_fixed(slot.verifier_buf[..], verifier)
+  slot.redirect_uri_len = copy_fixed(slot.redirect_uri_buf[..], redirect_uri)
+  slot.return_to_len = copy_fixed(slot.return_to_buf[..], return_to)
+  slot.expires_at = now + ConnOAuthTtlSec
+}
+
+fn take_conn_oauth_state(state: str) PendingConnOAuth in region {
+  sync.lock(&conn_oauth_lock)
+  defer sync.unlock(&conn_oauth_lock)
+  now := time.realtime_now().seconds
+  for i in 0..conn_oauth_store.states.len {
+    slot := &conn_oauth_store.states[i]
+    if !slot.used { continue }
+    if slot.expires_at <= now {
+      slot.used = false
+      continue
+    }
+    stored := #cast(str, slot.state_buf[..slot.state_len])
+    if core.constant_time_equal(stored, state) {
+      slot.used = false
+      return PendingConnOAuth{
+        used: true,
+        ws_id: slot.ws_id,
+        name: #clone(#cast(str, slot.name_buf[..slot.name_len])),
+        verifier: #clone(#cast(str, slot.verifier_buf[..slot.verifier_len])),
+        redirect_uri: #clone(#cast(str, slot.redirect_uri_buf[..slot.redirect_uri_len])),
+        return_to: #clone(#cast(str, slot.return_to_buf[..slot.return_to_len])),
+      }
+    }
+  }
+  return PendingConnOAuth{}
+}
+
+fn write_connection_info(w: *json.Writer, c: *const core.ConnectionInfo) {
+  json.object_begin(w)
+  json.field(w, "id", c.id)
+  json.field(w, "name", c.name)
+  json.field(w, "provider", c.provider)
+  json.field(w, "auth_kind", c.auth_kind)
+  json.field(w, "client_id", c.client_id)
+  json.field(w, "authorize_url", c.authorize_url)
+  json.field(w, "token_url", c.token_url)
+  json.field(w, "scopes", c.scopes)
+  json.field(w, "account_label", c.account_label)
+  json.field(w, "status", c.status)
+  json.field(w, "last_error", c.last_error)
+  json.field(w, "has_client_secret", c.has_client_secret)
+  json.field(w, "has_token", c.has_token)
+  json.field(w, "has_refresh_token", c.has_refresh_token)
+  json.field(w, "expires_at", c.expires_at)
+  json.field(w, "updated_at", c.updated_at)
+  json.object_end(w)
+}
+
+fn conn_info_size(c: *const core.ConnectionInfo) usize {
+  return (c.name.len + c.provider.len + c.client_id.len + c.authorize_url.len + c.token_url.len + c.scopes.len + c.account_label.len + c.last_error.len) * 2 + 384
+}
+
+fn encode_connection_info(c: *const core.ConnectionInfo) str in region {
+  w := json.writer(#alloc([]u8, conn_info_size(c)))
+  write_connection_info(&w, c)
+  return json.finish(&w) catch "{}"
+}
+
+fn encode_connections(list: []const core.ConnectionInfo) str in region {
+  size: usize = 64
+  for c in list { size += conn_info_size(&c) }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.key(&w, "connections")
+  json.array_begin(&w)
+  for c in list { write_connection_info(&w, &c) }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"connections\":[]}"
+}
+
+fn handle_list_connections(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    infos: []core.ConnectionInfo
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      infos = core.list_connections(app.engine, ws_id) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list connections"))
+      return
+    }
+    try send_json(res, 200, encode_connections(infos))
+  }
+}
+
+fn handle_upsert_connection(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    if !core.valid_connection_name(name) {
+      try send_json(res, 400, encode_error("connection names use letters, digits, _ - and ."))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    inp := core.UpsertConnection{
+      name: name,
+      provider: json.get<str>(body, "provider") catch "custom",
+      auth_kind: json.get<str>(body, "auth_kind") catch "oauth2",
+      client_id: json.get<str>(body, "client_id") catch "",
+      client_secret: json.get<str>(body, "client_secret") catch "",
+      authorize_url: json.get<str>(body, "authorize_url") catch "",
+      token_url: json.get<str>(body, "token_url") catch "",
+      scopes: json.get<str>(body, "scopes") catch "",
+      access_token: json.get<str>(body, "access_token") catch "",
+      refresh_token: json.get<str>(body, "refresh_token") catch "",
+      expires_at: json.get<i64>(body, "expires_at") catch 0,
+      account_label: json.get<str>(body, "account_label") catch "",
+    }
+    saved: core.ConnectionInfo
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      saved = core.upsert_connection(app.engine, ws_id, inp) catch {
+        ok = false
+        break core.ConnectionInfo{}
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to save connection"))
+      return
+    }
+    try send_json(res, 200, encode_connection_info(&saved))
+  }
+}
+
+fn handle_delete_connection(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.delete_connection(app.engine, ws_id, name) catch {
+        ok = false
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to delete connection"))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    // Force refresh check by passing far-future now when refresh_token exists,
+    // or verify current token otherwise.
+    tok := core.resolve_connection_token(app.engine, &app.lock, ws_id, name, time.realtime_now().seconds + 360000)
+    if !tok.ok {
+      // Fallback: if no refresh token exists, check if current access token is still valid.
+      cur := core.resolve_connection_token(app.engine, &app.lock, ws_id, name, time.realtime_now().seconds)
+      if !cur.ok {
+        try send_json(res, 400, encode_error(cur.error))
+        return
+      }
+    }
+    info: core.ConnectionInfo
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      list := core.list_connections(app.engine, ws_id) catch []
+      for c in list {
+        if c.name == name {
+          info = c
+          break
+        }
+      }
+    }
+    try send_json(res, 200, encode_connection_info(&info))
+  }
+}
+
+fn handle_connection_oauth_start(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    conn: core.Connection
+    found := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      conn = core.get_connection(app.engine, ws_id, name) catch {
+        found = false
+        break core.Connection{}
+      }
+    }
+    if !found {
+      try send_json(res, 404, encode_error("connection not found"))
+      return
+    }
+    if conn.authorize_url.len == 0 || conn.client_id.len == 0 {
+      try send_json(res, 400, encode_error("set client_id and authorize_url before connecting with OAuth"))
+      return
+    }
+    state_raw: [16]u8
+    ver_raw: [32]u8
+    random.fill(state_raw[..]) catch {}
+    random.fill(ver_raw[..]) catch {}
+    state := hex.encode_str(state_raw[..])
+    verifier := base64url_encode(ver_raw[..])
+    digest: [32]u8
+    _ = sha256.sum(digest[..], verifier)
+    challenge := base64url_encode(digest[..])
+
+    rbuf := #alloc([]u8, 256)
+    return_to := http.query_or(req, "return_to", rbuf, "/") catch "/"
+    if !strings.starts_with(return_to, "/") || strings.starts_with(return_to, "//") {
+      return_to = "/"
+    }
+    origin := request_public_origin(req)
+    redirect_uri := strings.format("{}/api/v1/connections/oauth/callback", origin)
+    store_conn_oauth_state(ws_id, state, conn.name, verifier, redirect_uri, return_to)
+
+    sep := "?"
+    if strings.contains(conn.authorize_url, "?") { sep = "&" }
+    extra := ""
+    if conn.provider == "google" {
+      extra = "&access_type=offline&prompt=consent"
+    }
+    auth_loc := strings.format(
+      "{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256{}",
+      conn.authorize_url,
+      sep,
+      url_encode_component(conn.client_id),
+      url_encode_component(redirect_uri),
+      url_encode_component(conn.scopes),
+      url_encode_component(state),
+      url_encode_component(challenge),
+      extra,
+    )
+    try send_oauth_redirect(res, auth_loc, "")
+  }
+}
+
+fn fetch_connection_account_label(provider: str, access_token: str) str in region {
+  defs := core.provider_defaults(provider)
+  if defs.profile_url.len == 0 || access_token.len == 0 { return "" }
+  hdrs: [3]http.Header = [
+    http.Header{ name: "Authorization", value: strings.format("Bearer {}", access_token) },
+    http.Header{ name: "Accept", value: "application/json" },
+    http.Header{ name: "User-Agent", value: "trackr" },
+  ]
+  reply := http.client_request(defs.profile_url, "GET", hdrs[..], "") catch { return "" }
+  if reply.status < 200 || reply.status >= 300 { return "" }
+  doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
+  for key in ["mail", "userPrincipalName", "email", "login", "displayName", "name"] {
+    v := strings.trim(json.get<str>(doc, key) catch "")
+    if v.len > 0 { return v }
+  }
+  return ""
+}
+
+fn handle_connection_oauth_callback(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region {
+    sbuf := #alloc([]u8, 256)
+    state := http.query_or(req, "state", sbuf, "") catch ""
+    cbuf := #alloc([]u8, 1024)
+    code := http.query_or(req, "code", cbuf, "") catch ""
+    ebuf := #alloc([]u8, 256)
+    err_param := http.query_or(req, "error", ebuf, "") catch ""
+
+    pending := take_conn_oauth_state(state)
+    if !pending.used {
+      try send_json(res, 400, encode_error("OAuth state expired or invalid; please try connecting again"))
+      return
+    }
+    if err_param.len > 0 || code.len == 0 {
+      msg := err_param
+      if msg.len == 0 { msg = "Authorization was cancelled" }
+      sync.lock(&app.lock)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, msg)
+      sync.unlock(&app.lock)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    conn: core.Connection
+    found := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      conn = core.get_connection(app.engine, pending.ws_id, pending.name) catch {
+        found = false
+        break core.Connection{}
+      }
+    }
+    if !found || conn.token_url.len == 0 {
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+
+    form := strings.format(
+      "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+      url_encode_component(code),
+      url_encode_component(pending.redirect_uri),
+      url_encode_component(conn.client_id),
+      url_encode_component(pending.verifier),
+    )
+    if conn.client_secret.len > 0 {
+      form = strings.format("{}&client_secret={}", form, url_encode_component(conn.client_secret))
+    }
+    tok_hdrs: [2]http.Header = [
+      http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+      http.Header{ name: "Accept", value: "application/json" },
+    ]
+    tok_reply := http.client_request(conn.token_url, "POST", tok_hdrs[..], form) catch {
+      sync.lock(&app.lock)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Could not reach token endpoint")
+      sync.unlock(&app.lock)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    if tok_reply.status < 200 || tok_reply.status >= 300 {
+      sync.lock(&app.lock)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, strings.format("Token exchange failed ({})", tok_reply.status))
+      sync.unlock(&app.lock)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    tok_doc := json.parse_borrowed_bytes(tok_reply.body) catch &json.Nil
+    access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
+    refresh_token := strings.trim(json.get<str>(tok_doc, "refresh_token") catch "")
+    expires_in := json.get<i64>(tok_doc, "expires_in") catch 0
+    expires_at: i64 = 0
+    if expires_in > 0 { expires_at = time.realtime_now().seconds + expires_in }
+    if access_token.len == 0 {
+      sync.lock(&app.lock)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Provider did not return an access_token")
+      sync.unlock(&app.lock)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    account_label := fetch_connection_account_label(conn.provider, access_token)
+    sync.lock(&app.lock)
+    _ = core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
+    sync.unlock(&app.lock)
+
+    sep := "?"
+    if strings.contains(pending.return_to, "?") { sep = "&" }
+    loc := strings.format("{}{}connected={}", pending.return_to, sep, url_encode_component(pending.name))
+    try send_oauth_redirect(res, loc, "")
+  }
+}

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createStore, For, Show, snapshot } from "solid-js";
+import { createMemo, createSignal, createStore, For, onSettled, Show, snapshot } from "solid-js";
 import {
   blankAutomation,
   blankStep,
@@ -17,6 +17,7 @@ import {
   type AutomationStep,
   type AutomationTrigger,
   type InputType,
+  type ProviderEventPreset,
   type ReportOption,
   type ScheduleEvery,
   type StepKind,
@@ -29,16 +30,19 @@ import { Select, TextField, type PickOption } from "./fields";
 import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
 import { StepFields } from "./StepFields";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
+import { backdropCloser, isEditableElement } from "../modals/backdropCloser";
 import type { MatchPreview, TrackrNode } from "../api";
 
 export interface AutomationEditorProps {
   initial: Automation | null;
+  initialDraft?: AutomationDraft | null;
   hostContainerId?: number;
   allNodes?: TrackrNode[];
   containers: PickOption[];
   collections: PickOption[];
   models: string[];
   secrets: string[];
+  connections?: string[];
   /** Reports the generate_report step can render; this page's first. */
   reports: ReportOption[];
   /** Pages a report file can be attached to. */
@@ -55,9 +59,12 @@ export interface AutomationEditorProps {
 }
 
 export function AutomationEditorModal(props: AutomationEditorProps) {
-  const [s, setS] = createStore<EditorState>(toEditorState(props.initial ?? blankAutomation()));
+  const [s, setS] = createStore<EditorState>(toEditorState(props.initial ?? props.initialDraft ?? blankAutomation()));
+  const savedSnapshot = JSON.stringify(fromEditorState(snapshot(s)));
   const [error, setError] = createSignal("");
   const [saving, setSaving] = createSignal(false);
+  const [confirmClose, setConfirmClose] = createSignal(false);
+  let formEl: HTMLFormElement | undefined;
   const inheritedAutoPolicy = () =>
     resolvePagePolicy(props.initial?.containerId ?? props.hostContainerId, props.allNodes);
   const inheritedRunSummary = () => {
@@ -76,7 +83,9 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   const itemScoped = () => itemTrigger(s.trigger.kind) || (s.trigger.kind === "manual" && Boolean(s.trigger.pageContext));
   /** The trigger's own scope pickers (container, collection tag, model). */
   const eventScoped = () => s.trigger.kind === "item_created" || s.trigger.kind === "prop_changed";
-  const [onlyIfOpen, setOnlyIfOpen] = createSignal((props.initial?.trigger.filters?.length ?? 0) > 0);
+  const [onlyIfOpen, setOnlyIfOpen] = createSignal(
+    ((props.initial ?? props.initialDraft)?.trigger.filters?.length ?? 0) > 0,
+  );
   const ruleNames = {
     page: (id: number) => props.containers.find((c) => c.value === String(id))?.label ?? props.pages.find((c) => c.value === String(id))?.label,
     collectionBlock: (id: number) => props.collectionBlocks.find((c) => c.value === String(id))?.label,
@@ -89,6 +98,39 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
 
   // Read the store itself (not snapshot(), which does not track) so these follow every edit.
   const liveDraft = createMemo(() => fromEditorState(s));
+  const isDirty = () => JSON.stringify(liveDraft()) !== savedSnapshot;
+
+  function requestClose() {
+    if (saving()) return;
+    if (isDirty()) {
+      setConfirmClose(true);
+      formEl?.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      props.onClose();
+    }
+  }
+
+  // Escape in a field only leaves the field; elsewhere it closes (asking first when there are unsaved edits).
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (confirmClose()) {
+        setConfirmClose(false);
+        return;
+      }
+      const active = document.activeElement;
+      if (isEditableElement(active) && formEl?.contains(active)) {
+        active.blur();
+        return;
+      }
+      requestClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const ruleSummary = createMemo(() => describeRule(liveDraft(), ruleNames));
 
   const missingSecrets = createMemo(() => {
@@ -197,11 +239,27 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
   const secretOptions = () => [...anywhere("No token (anyone with the link)"), ...props.secrets.map((n) => ({ value: n, label: `secret.${n}` }))];
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <form class="modal model-editor-modal auto-editor" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
+    <div class="modal-backdrop" {...backdropCloser(requestClose)}>
+      <form
+        ref={formEl}
+        class="modal model-editor-modal auto-editor"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => void submit(e)}
+      >
+        <Show when={confirmClose()}>
+          <div class="auto-confirm-close row" role="alertdialog">
+            <span style="flex: 1">This automation has unsaved changes. Close without saving?</span>
+            <button type="button" class="btn compact" onClick={() => setConfirmClose(false)}>
+              Keep editing
+            </button>
+            <button type="button" class="btn compact danger" onClick={() => props.onClose()}>
+              Discard changes
+            </button>
+          </div>
+        </Show>
         <div class="modal-head">
           <h3>{props.initial ? `Edit “${props.initial.name}”` : "New automation"}</h3>
-          <button type="button" class="icon-btn" onClick={props.onClose}>
+          <button type="button" class="icon-btn" title="Close" onClick={requestClose}>
             ×
           </button>
         </div>
@@ -410,6 +468,64 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             </Show>
             <div class="muted auto-hint">Times use this computer's time zone, as the server sees it.</div>
           </Show>
+          <Show when={s.trigger.kind === "connection_event"}>
+            <div class="field-grid">
+              <Select
+                label="Event source"
+                value={s.trigger.providerEvent ?? "outlook_calendar"}
+                options={[
+                  { value: "outlook_calendar", label: "Outlook — Calendar event created / changed" },
+                  { value: "outlook_mail", label: "Outlook — New inbox email" },
+                  { value: "github_issues", label: "GitHub — Assigned issues" },
+                  { value: "custom_poll", label: "Custom JSON endpoint (delta / poll)" },
+                ]}
+                onChange={(v) => setTrigger((t) => void (t.providerEvent = v as ProviderEventPreset))}
+              />
+              <Select
+                label="Connection"
+                hint="from Automations → Connections"
+                value={s.trigger.connection ?? ""}
+                options={[
+                  { value: "", label: "None (public endpoint)" },
+                  ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
+                ]}
+                onChange={(v) => setTrigger((t) => void (t.connection = v || undefined))}
+              />
+              <TextField
+                label="Check every (minutes)"
+                type="number"
+                value={String(s.trigger.pollInterval ?? 5)}
+                onInput={(v) => setTrigger((t) => void (t.pollInterval = Math.max(1, Number(v) || 5)))}
+              />
+            </div>
+            <Show when={s.trigger.providerEvent === "custom_poll"}>
+              <TextField
+                label="JSON endpoint URL"
+                mono
+                value={s.trigger.pollUrl ?? ""}
+                placeholder="https://api.example.com/events"
+                onInput={(v) => setTrigger((t) => void (t.pollUrl = v))}
+              />
+              <div class="field-grid">
+                <TextField label="Records at" hint="optional" mono value={s.trigger.itemsPath ?? ""} placeholder="value" onInput={(v) => setTrigger((t) => void (t.itemsPath = v))} />
+                <TextField label="Unique id field" mono value={s.trigger.idField ?? "id"} placeholder="id" onInput={(v) => setTrigger((t) => void (t.idField = v))} />
+                <TextField label="Delta cursor path" hint="optional" mono value={s.trigger.cursorPath ?? ""} placeholder="@odata.deltaLink" onInput={(v) => setTrigger((t) => void (t.cursorPath = v))} />
+              </div>
+            </Show>
+            <label class="req-toggle auto-direct-toggle">
+              <input
+                type="checkbox"
+                checked={Boolean(s.trigger.runExisting)}
+                onChange={(e) => setTrigger((t) => void (t.runExisting = e.currentTarget.checked || undefined))}
+              />
+              <span>Also run for existing items on the first sync</span>
+            </label>
+            <div class="muted auto-hint">
+              Each new/changed external event runs the steps below with its JSON fields in{" "}
+              <code>{"{{input.*}}"}</code> (e.g. <code>{"{{input.subject}}"}</code>, <code>{"{{input.start.dateTime}}"}</code>,{" "}
+              <code>{"{{input.from.emailAddress.address}}"}</code>, <code>{"{{input.webLink}}"}</code>).
+            </div>
+          </Show>
           <Show when={s.trigger.kind === "webhook" || s.trigger.kind === "form"}>
             <Select
               label="Require a token"
@@ -468,6 +584,16 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
               <span class="auto-section-title">{s.trigger.kind === "webhook" ? "Expect these fields" : "Ask for"}</span>
               <span class="muted">{s.trigger.kind === "form" ? "the form's fields" : "optional"}</span>
             </div>
+            <Show when={s.inputs.length > 0}>
+              <div class="auto-input-head" aria-hidden="true">
+                <span>Label</span>
+                <span>Variable</span>
+                <span>Type</span>
+                <span>Default / Choices</span>
+                <span />
+                <span />
+              </div>
+            </Show>
             <For each={s.inputs}>
               {(inp, i) => (
                 <div class="auto-input-row">
@@ -475,6 +601,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                     class="input compact"
                     value={inp.label}
                     placeholder="Label"
+                    aria-label="Field label"
                     onInput={(e) => {
                       const v = e.currentTarget.value;
                       setS((st) => {
@@ -486,6 +613,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   <input
                     class="input compact mono-input"
                     value={inp.id}
+                    placeholder="variable_id"
+                    aria-label="Variable name"
                     title="Use it in steps as {{input.<name>}}"
                     onInput={(e) => {
                       const v = e.currentTarget.value.replace(/[^A-Za-z0-9_]/g, "_");
@@ -495,7 +624,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                       });
                     }}
                   />
-                  <select class="input compact" value={inp.type} onChange={(e) => setS((st) => void (st.inputs[i()].type = e.currentTarget.value as InputType))}>
+                  <select class="input compact" aria-label="Field type" value={inp.type} onChange={(e) => setS((st) => void (st.inputs[i()].type = e.currentTarget.value as InputType))}>
                     <option value="text">Text</option>
                     <option value="textarea">Long text</option>
                     <option value="number">Number</option>
@@ -505,16 +634,16 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   <Show
                     when={inp.type === "select"}
                     fallback={
-                      <input class="input compact" value={inp.default} placeholder="Default" onInput={(e) => setS((st) => void (st.inputs[i()].default = e.currentTarget.value))} />
+                      <input class="input compact" value={inp.default} placeholder="Default" aria-label="Default value" onInput={(e) => setS((st) => void (st.inputs[i()].default = e.currentTarget.value))} />
                     }
                   >
-                    <input class="input compact" value={inp.choicesText} placeholder="Choices, comma separated" onInput={(e) => setS((st) => void (st.inputs[i()].choicesText = e.currentTarget.value))} />
+                    <input class="input compact" value={inp.choicesText} placeholder="Choices, comma separated" aria-label="Choices" onInput={(e) => setS((st) => void (st.inputs[i()].choicesText = e.currentTarget.value))} />
                   </Show>
                   <label class="req-toggle" title="Required">
                     <input type="checkbox" checked={inp.required} onChange={(e) => setS((st) => void (st.inputs[i()].required = e.currentTarget.checked))} />
                     <span>Req.</span>
                   </label>
-                  <button type="button" class="icon-btn" title="Remove" onClick={() => setS((st) => void st.inputs.splice(i(), 1))}>
+                  <button type="button" class="icon-btn auto-remove-btn" title="Remove field" aria-label="Remove field" onClick={() => setS((st) => void st.inputs.splice(i(), 1))}>
                     ×
                   </button>
                 </div>
@@ -572,6 +701,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   containers={props.containers}
                   collections={props.collections}
                   models={props.models}
+                  connections={props.connections ?? []}
                   reports={props.reports}
                   pages={props.pages}
                   set={(fn) => setStep(i(), fn)}
@@ -631,7 +761,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
           <div class="error-banner">{error()}</div>
         </Show>
         <div class="modal-footer">
-          <button type="button" class="btn" onClick={props.onClose}>
+          <button type="button" class="btn" onClick={requestClose}>
             Cancel
           </button>
           <button type="submit" class="btn primary" disabled={saving()}>

@@ -139,12 +139,83 @@ pre.blueprint {
   justify-content: flex-end;
 }
 
+.auto-empty-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auto-recipes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.auto-recipe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.auto-recipe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.auto-recipe-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.auto-recipe-summary {
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.auto-recipe-hint {
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
+.auto-recipe-conn-hint {
+  align-self: flex-start;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+  padding: 2px 0;
+}
+
+.auto-recipe-actions {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .auto-hint {
   font-size: var(--fs-sm);
 }
 
 .auto-editor {
-  max-width: 820px;
+  max-width: 860px;
+}
+
+.auto-confirm-close {
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--subtle-bg);
+  font-size: var(--fs-sm);
+  flex-wrap: wrap;
 }
 
 .auto-section {
@@ -155,6 +226,7 @@ pre.blueprint {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .auto-section-head {
@@ -228,11 +300,37 @@ pre.blueprint {
   background: var(--pill-bg);
 }
 
-.auto-input-row {
+.auto-input-row,
+.auto-input-head {
   display: grid;
-  grid-template-columns: 1.2fr 1fr 0.8fr 1.3fr auto auto;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1.3fr) auto auto;
   gap: 6px;
   align-items: center;
+  min-width: 0;
+}
+
+.auto-input-row > * {
+  min-width: 0;
+}
+
+.auto-input-row .input {
+  width: 100%;
+  min-width: 0;
+}
+
+.auto-input-row .req-toggle {
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+.auto-input-row .auto-remove-btn {
+  flex-shrink: 0;
+}
+
+.auto-input-head {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin-bottom: -4px;
 }
 
 .auto-step {
@@ -309,9 +407,19 @@ pre.blueprint {
 
 .auto-pair-row {
   display: grid;
-  grid-template-columns: 1fr 1.6fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto;
   gap: 6px;
   align-items: center;
+  min-width: 0;
+}
+
+.auto-pair-row > * {
+  min-width: 0;
+}
+
+.auto-pair-row .input {
+  width: 100%;
+  min-width: 0;
 }
 
 .auto-pair-head {
@@ -425,7 +533,8 @@ pre.blueprint {
   color: var(--danger);
 }
 
-.run-log-file {
+.run-log-file,
+.run-log-open {
   margin-left: auto;
   white-space: nowrap;
   text-decoration: none;
@@ -443,13 +552,20 @@ pre.blueprint {
   color: var(--danger);
 }
 
-@media (max-width: 720px) {
+.auto-var.static {
+  cursor: default;
+}
+
+@media (max-width: 760px) {
   .auto-row-main {
     flex-wrap: wrap;
   }
+  .auto-input-head {
+    display: none;
+  }
   .auto-input-row,
   .auto-secret-form {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 
@@ -1409,13 +1525,24 @@ pre.blueprint {
 
 .auto-filter-row {
   display: grid;
-  grid-template-columns: 1fr 1.2fr 1.6fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.6fr) auto;
   gap: 6px;
   align-items: center;
+  min-width: 0;
+}
+
+.auto-filter-row > * {
+  min-width: 0;
+}
+
+.auto-filter-row .input {
+  width: 100%;
+  min-width: 0;
 }
 
 .auto-amount {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   align-items: center;
   min-width: 0;
@@ -1423,11 +1550,13 @@ pre.blueprint {
 
 .auto-amount .input {
   min-width: 0;
+  width: auto;
+  flex: 1 1 84px;
 }
 
 .auto-amount-n {
-  width: 64px;
-  flex: none;
+  width: 64px !important;
+  flex: none !important;
 }
 
 .auto-subhead {

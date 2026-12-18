@@ -10,7 +10,17 @@ import type { PageView } from "../pageView";
 import type { ReportKind } from "../reports";
 import type { ReportParamDef } from "../reportStudio";
 
-export type TriggerKind = "manual" | "form" | "webhook" | "item_created" | "prop_changed" | "schedule" | "items_match";
+export type TriggerKind =
+  | "manual"
+  | "form"
+  | "webhook"
+  | "item_created"
+  | "prop_changed"
+  | "schedule"
+  | "items_match"
+  | "connection_event";
+export type ProviderEventPreset = "outlook_mail" | "outlook_calendar" | "github_issues" | "custom_poll";
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
 export type AutomationRunPerm = "inherit" | "editors" | "owners" | "viewers" | "users";
 
@@ -75,6 +85,14 @@ export interface AutomationTrigger {
   secret?: string;
   /** manual: when true, steps may act on "item" (the page whose button fired the automation). */
   pageContext?: boolean;
+  /** connection_event: local-first delta-sync polling for Outlook / GitHub / external APIs. */
+  connection?: string;
+  providerEvent?: ProviderEventPreset;
+  pollInterval?: number;
+  pollUrl?: string;
+  itemsPath?: string;
+  idField?: string;
+  cursorPath?: string;
 }
 
 export type InputType = "text" | "textarea" | "number" | "date" | "select";
@@ -92,7 +110,7 @@ export interface AutomationInput {
 export type StepKind = "create_item" | "update_item" | "trash_item" | "move_item" | "send_webhook" | "import_url" | "notify" | "generate_report";
 
 /** The pages update_item, trash_item and move_item act on. */
-export type StepTarget = "item" | "created" | "step" | "matches";
+export type StepTarget = "item" | "created" | "step" | "relation" | "matches";
 
 /** Where a generate_report step keeps the file: on the item that started the run, on a page, or attached to nothing. */
 export type ReportSaveTo = "item" | "page" | "download";
@@ -117,18 +135,26 @@ export interface AutomationStep {
   // create_item / update_item
   title?: string;
   body?: string;
+  /** create_item: copy all non-internal properties from the triggering page before applying overrides. */
+  copyItemProps?: boolean;
   props?: Record<string, string>;
   // update_item / trash_item / move_item: which pages
   target?: StepTarget;
   /** target "step": the page step N (1-based) created. */
   targetStep?: number;
+  /** target "relation": follow page ID(s) stored in this relation field on the triggering page. */
+  relationField?: string;
   /** target "matches": the pages that match. */
   match?: MatchSpec;
   // move_item: into a collection block, or under a page
   toCollection?: number;
   toPage?: number;
   // send_webhook / import_url
-  preset?: "generic" | "slack" | "discord" | "github";
+  preset?: "generic" | "slack" | "discord" | "github" | "outlook_calendar" | "outlook_mail";
+  /** send_webhook (generic): HTTP method (defaults to POST). */
+  method?: HttpMethod;
+  /** send_webhook / import_url: managed Connection name (auto-attaches fresh Bearer token). */
+  connection?: string;
   url?: string;
   headers?: StepHeader[];
   // send_webhook (generic)
@@ -179,6 +205,11 @@ export const TRIGGER_META: Record<TriggerKind, { label: string; icon: string; hi
     icon: "⧩",
     hint: "Runs once for each page that starts matching, checked on every change and every minute, so time passing counts (a date a month old, Done for a day). A page that stops matching and matches again runs again.",
   },
+  connection_event: {
+    label: "When an external app event arrives",
+    icon: "⇄",
+    hint: "Polls Outlook, GitHub, or any JSON endpoint using delta-sync on the home server — works completely locally without exposing a public webhook URL.",
+  },
 };
 
 export const STEP_META: Record<StepKind, { label: string; icon: string; hint: string }> = {
@@ -198,7 +229,9 @@ export const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as con
 export function templateVars(a: Pick<AutomationDraft, "trigger" | "inputs">, hasCreated: boolean, hasReport = false): string[] {
   const vars: string[] = [];
   for (const inp of a.inputs) if (inp.id) vars.push(`input.${inp.id}`);
-  if (a.trigger.kind === "webhook") vars.push("input.<any JSON field>");
+  if (a.trigger.kind === "webhook" || a.trigger.kind === "connection_event") {
+    vars.push("input.<field>", "input.<nested.path>");
+  }
   if (
     a.trigger.kind === "item_created" ||
     a.trigger.kind === "prop_changed" ||
@@ -320,8 +353,32 @@ export function blankStep(kind: StepKind): AutomationStep {
 }
 
 /** Starting points for the Import step's preset picker. */
-export function importPreset(preset: "github" | "generic"): Partial<AutomationStep> {
+export function importPreset(
+  preset: "github" | "outlook_calendar" | "outlook_mail" | "generic",
+): Partial<AutomationStep> {
   if (preset === "github") return blankStep("import_url");
+  if (preset === "outlook_calendar") {
+    return {
+      preset: "outlook_calendar",
+      url: "https://graph.microsoft.com/v1.0/me/events?$top=50&$select=id,subject,start,end,webLink",
+      headers: [],
+      itemsPath: "value",
+      titleField: "subject",
+      keyField: "id",
+      props: { Date: "start.dateTime", End: "end.dateTime", Link: "webLink" },
+    };
+  }
+  if (preset === "outlook_mail") {
+    return {
+      preset: "outlook_mail",
+      url: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=25&$select=id,subject,from,receivedDateTime,webLink",
+      headers: [],
+      itemsPath: "value",
+      titleField: "subject",
+      keyField: "id",
+      props: { From: "from.emailAddress.address", Received: "receivedDateTime", Link: "webLink" },
+    };
+  }
   return {
     preset: "generic",
     url: "https://",
@@ -448,6 +505,17 @@ export function describeTrigger(t: AutomationTrigger, containerTitle: (id: numbe
       return `On a schedule: ${describeSchedule(t)}`;
     case "items_match":
       return `When a page${scope} starts matching ${t.filters?.length ?? 0} ${t.filters?.length === 1 ? "filter" : "filters"}`;
+    case "connection_event": {
+      const ev =
+        t.providerEvent === "outlook_mail"
+          ? "Outlook mail arrives"
+          : t.providerEvent === "outlook_calendar"
+            ? "Outlook calendar changes"
+            : t.providerEvent === "github_issues"
+              ? "GitHub issues arrive"
+              : "external events arrive";
+      return `When ${ev}${t.connection ? ` (${t.connection})` : ""}`;
+    }
   }
 }
 
@@ -637,6 +705,7 @@ function targetWords(st: AutomationStep, names: RuleNames): string {
   switch (st.target ?? "item") {
     case "created": return "the page it created";
     case "step": return `the page step ${st.targetStep ?? "?"} created`;
+    case "relation": return `the page linked in ${st.relationField || "a field"}`;
     case "matches": {
       const m = st.match ?? {};
       const where = scopeWords(m, names);

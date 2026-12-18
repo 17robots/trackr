@@ -1,5 +1,5 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
-import { type AutomationRun, type PageBlock, type SecretInfo, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { type AutomationRun, type ConnectionInfo, type PageBlock, type SecretInfo, type TrackrClient, type TrackrNode, type UpsertConnectionInput, type Workspace } from "../api";
 import { canRunAutomation } from "./access";
 import {
   encodeAutomationConfig,
@@ -51,9 +51,12 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
 
   const [runs, setRuns] = createSignal<AutomationRun[]>([]);
   const [secrets, setSecrets] = createSignal<SecretInfo[]>([]);
+  const [connections, setConnections] = createSignal<ConnectionInfo[]>([]);
   /** The automation whose inputs are being asked for before a run. */
   const [runPrompt, setRunPrompt] = createSignal<Automation | null>(null);
+  const [runPromptItemCount, setRunPromptItemCount] = createSignal(0);
   let runPromptItemId: number | undefined;
+  let runPromptItemIds: number[] | undefined;
   /** Automations currently executing on the server, to block accidental double-clicks. */
   const runningIds = new Set<number>();
   /** Runs this tab started: their result is shown directly, so polling skips them. */
@@ -139,8 +142,16 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       showToast(`“${a.name}” is already running…`);
       return null;
     }
+    const batchIds = !itemId && runPrompt()?.id === a.id ? runPromptItemIds : undefined;
     const effectiveItemId = itemId ?? (runPrompt()?.id === a.id ? runPromptItemId : undefined);
-    if (runPrompt()?.id === a.id) runPromptItemId = undefined;
+    if (runPrompt()?.id === a.id) {
+      runPromptItemId = undefined;
+      runPromptItemIds = undefined;
+      setRunPromptItemCount(0);
+    }
+    if (batchIds && batchIds.length > 0) {
+      return await runMany(a, batchIds, inputs);
+    }
     const { [RUN_TOKEN_KEY]: typed, ...values } = inputs;
     const token = needsToken(a) ? typed || linkToken() : "";
     const hasReportStep = a.steps.some((st) => st.kind === "generate_report");
@@ -178,6 +189,63 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
+  /** Runs an automation across multiple selected items using one shared input payload. */
+  async function runMany(
+    a: Automation,
+    itemIds: number[],
+    inputs: Record<string, string> = {},
+  ): Promise<AutomationRun | null> {
+    const ws = workspace();
+    if (!ws || itemIds.length === 0) return null;
+    if (itemIds.length === 1) return run(a, inputs, itemIds[0]);
+    if (runningIds.has(a.id)) {
+      showToast(`“${a.name}” is already running…`);
+      return null;
+    }
+    const { [RUN_TOKEN_KEY]: typed, ...values } = inputs;
+    const token = needsToken(a) ? typed || linkToken() : "";
+    runningIds.add(a.id);
+    showToast(`Running “${a.name}” on ${itemIds.length} items…`, false, 15_000);
+    let okCount = 0;
+    let failCount = 0;
+    let lastRun: AutomationRun | null = null;
+    const batchRuns: AutomationRun[] = [];
+    try {
+      for (const id of itemIds) {
+        try {
+          const result = await client().runAutomation(ws.id, a.id, {
+            inputs: values,
+            item_id: id,
+            ...(token ? { token } : {}),
+          });
+          ownRunIds.add(result.id);
+          batchRuns.push(result);
+          lastRun = result;
+          if (result.status === "ok") okCount += 1;
+          else failCount += 1;
+        } catch {
+          failCount += 1;
+        }
+      }
+      if (batchRuns.length > 0) {
+        const newestFirst = [...batchRuns].reverse();
+        const ids = new Set(newestFirst.map((r) => r.id));
+        setRuns((prev) => [...newestFirst, ...prev.filter((r) => !ids.has(r.id))].slice(0, 200));
+      }
+      if (failCount === 0) {
+        showToast(`“${a.name}” ran on ${okCount} ${okCount === 1 ? "item" : "items"}`);
+      } else if (okCount > 0) {
+        showToast(`“${a.name}”: ${okCount} succeeded, ${failCount} failed`);
+      } else {
+        showToast(`“${a.name}” failed on ${failCount} ${failCount === 1 ? "item" : "items"}`);
+      }
+      afterRun();
+      return lastRun;
+    } finally {
+      runningIds.delete(a.id);
+    }
+  }
+
   /** Entry point for buttons and the palette: asks for inputs first when the automation has any. */
   function runById(id: number, itemId?: number) {
     const a = automations().find((x) => x.id === id);
@@ -199,10 +267,54 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
     if (needsInputs(a)) {
       runPromptItemId = itemId;
+      runPromptItemIds = undefined;
+      setRunPromptItemCount(itemId ? 1 : 0);
       setRunPrompt(a);
     } else {
       void run(a, {}, itemId);
     }
+  }
+
+  /** Entry point for bulk selection: asks for inputs once, then runs across all selected items. */
+  function runByIdOnItems(id: number, itemIds: number[]) {
+    const uniqueIds = Array.from(new Set(itemIds));
+    if (uniqueIds.length === 0) return;
+    if (uniqueIds.length === 1) {
+      runById(id, uniqueIds[0]);
+      return;
+    }
+    const a = automations().find((x) => x.id === id);
+    if (!a) {
+      showToast("That automation no longer exists");
+      return;
+    }
+    if (!a.enabled) {
+      showToast(`“${a.name}” is paused`);
+      return;
+    }
+    if (!canRunAutomation(a, undefined, deps.allNodes?.())) {
+      showToast(`You don't have permission to run “${a.name}”`);
+      return;
+    }
+    if (runningIds.has(a.id)) {
+      showToast(`“${a.name}” is already running…`);
+      return;
+    }
+    if (needsInputs(a)) {
+      runPromptItemId = undefined;
+      runPromptItemIds = uniqueIds;
+      setRunPromptItemCount(uniqueIds.length);
+      setRunPrompt(a);
+    } else {
+      void runMany(a, uniqueIds, {});
+    }
+  }
+
+  function closeRunPrompt() {
+    runPromptItemId = undefined;
+    runPromptItemIds = undefined;
+    setRunPromptItemCount(0);
+    setRunPrompt(null);
   }
 
   async function refreshRuns() {
@@ -300,6 +412,61 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
+  async function refreshConnections() {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      setConnections((await client().listConnections(ws.id)).connections);
+    } catch {
+      // older server without /connections
+    }
+  }
+
+  async function saveConnection(name: string, input: UpsertConnectionInput): Promise<boolean> {
+    const ws = workspace();
+    if (!ws) return false;
+    try {
+      await client().upsertConnection(ws.id, name, input);
+      await refreshConnections();
+      showToast(`Saved connection “${name}”`);
+      return true;
+    } catch (e) {
+      showToast(`Could not save connection “${name}”: ${errorText(e)}`);
+      return false;
+    }
+  }
+
+  async function removeConnection(name: string) {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      await client().deleteConnection(ws.id, name);
+      await refreshConnections();
+      showToast(`Deleted connection “${name}”`);
+    } catch (e) {
+      showToast(`Could not delete “${name}”: ${errorText(e)}`);
+    }
+  }
+
+  async function refreshConnectionToken(name: string) {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      await client().refreshConnection(ws.id, name);
+      await refreshConnections();
+      showToast(`Refreshed “${name}”`);
+    } catch (e) {
+      await refreshConnections();
+      showToast(`Refresh failed for “${name}”: ${errorText(e)}`);
+    }
+  }
+
+  function connectionOAuthUrl(name: string): string {
+    const ws = workspace();
+    if (!ws) return "";
+    return client().connectionOAuthStartUrl(ws.id, name, window.location.pathname || "/");
+  }
+
   return {
     automations,
     runs,
@@ -309,12 +476,21 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     refreshSecrets,
     saveSecret,
     removeSecret,
+    connections,
+    refreshConnections,
+    saveConnection,
+    removeConnection,
+    refreshConnectionToken,
+    connectionOAuthUrl,
     runPrompt,
+    runPromptItemCount,
     setRunPrompt,
+    closeRunPrompt,
     save,
     remove,
     toggle,
     run,
     runById,
+    runByIdOnItems,
   };
 }

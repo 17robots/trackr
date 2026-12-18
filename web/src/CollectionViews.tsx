@@ -10,7 +10,10 @@ import {
 import {
   isComputedField,
   notionColorForValue,
+  type CalendarSpan,
   type CollectionFieldSpec,
+  type CollectionLabelSpec,
+  type ColumnSummaryAgg,
   type PageTemplate,
   type ModelForm,
   type PropValue,
@@ -141,7 +144,15 @@ export interface CollectionProps {
   exportName?: string;
   /** Configured inline row action automations the current user can run. */
   rowActions?: Automation[];
+  /** All accessible manual page-context automations (configured rowActions first) for context menus & bulk selection. */
+  contextRowActions?: Automation[];
   onRunRowAction?: (automation: Automation, node: TrackrNode) => void;
+  onRunRowActionBulk?: (automation: Automation, nodes: TrackrNode[]) => void;
+  /** Custom collection status labels (manual or live rule-based). */
+  collectionLabels?: CollectionLabelSpec[];
+  onChangeCollectionLabels?: (labels: CollectionLabelSpec[]) => void;
+  /** Promote this local collection's columns into a reusable Model. */
+  onPromoteToModel?: (modelName: string, localCols: string[]) => Promise<void> | void;
 }
 
 export function CollectionViews(rawProps: CollectionProps) {
@@ -197,6 +208,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     collapsedGroups,
     toggleGroupCollapsed,
     setCalendarFocusedDate,
+    setCalendarPeriodNodes,
     setBoardOptMenu,
     quickAddText,
     setQuickAddText,
@@ -541,6 +553,19 @@ export function CollectionViews(rawProps: CollectionProps) {
               onPasteNodes={props.onPasteNodes}
               copiedItemCount={props.copiedItemCount}
               onFocusDateChange={(iso) => setCalendarFocusedDate(iso)}
+              defaultSpan={activeView().calendarSpan ?? "month"}
+              onChangeSpan={(span: CalendarSpan) => patchActiveView({ calendarSpan: span })}
+              onOpenRowContextMenu={openRowContextMenu}
+              onPeriodNodesChange={(periodNodes) => setCalendarPeriodNodes(periodNodes)}
+              summaryCol={activeView().calendarSummaryCol}
+              summaryAgg={activeView().calendarSummaryAgg}
+              summaryFieldOptions={allColumns().filter((c) => c !== "page" && c !== "collection")}
+              readFieldValue={(n, col) =>
+                fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId)
+              }
+              onChangeSummary={(col: string, agg: ColumnSummaryAgg) =>
+                patchActiveView({ calendarSummaryCol: col, calendarSummaryAgg: agg })
+              }
             />
           </Loading>
         </Show>

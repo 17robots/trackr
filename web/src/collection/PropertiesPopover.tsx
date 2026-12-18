@@ -1,12 +1,14 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { FormField } from "../api";
 import { propTypeIcon } from "../collectionEngine";
 import { IconPencil } from "../Icons";
+import { suggestModelName } from "../app/modelGraduation";
 
 export interface PropertiesPopoverProps {
   allColumns: string[];
   hiddenCols: string[];
   sharedModelName?: string;
+  collectionTitle?: string;
   canAddProperty: boolean;
   canEditLocalProps: boolean;
   canDeleteProperty: boolean;
@@ -19,11 +21,45 @@ export interface PropertiesPopoverProps {
   onDeleteProperty?: (col: string) => void;
   onOpenAddProp: (anchorEl: HTMLElement) => void;
   onEditSharedModel?: () => void;
+  onPromoteToModel?: (modelName: string) => Promise<void> | void;
+  onClose?: () => void;
 }
 
 export function PropertiesPopover(props: PropertiesPopoverProps) {
+  const [promoting, setPromoting] = createSignal(false);
+  const [modelNameDraft, setModelNameDraft] = createSignal("");
+  const [savingModel, setSavingModel] = createSignal(false);
+
+  const localCustomCols = () =>
+    props.allColumns.filter((c) => c !== "page" && c !== "collection" && !props.isSharedModelField(c));
+
+  async function submitPromote(e: SubmitEvent) {
+    e.preventDefault();
+    const clean = modelNameDraft().trim();
+    if (!clean || !props.onPromoteToModel || savingModel()) return;
+    setSavingModel(true);
+    try {
+      await props.onPromoteToModel(clean);
+      setPromoting(false);
+      props.onClose?.();
+    } finally {
+      setSavingModel(false);
+    }
+  }
+
   return (
-    <div class="base-popover" style="right: 0; min-width: 268px">
+    <div
+      class="base-popover"
+      style="right: 0; min-width: 276px"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (promoting()) setPromoting(false);
+          else props.onClose?.();
+        }
+      }}
+    >
       <div class="row" style="justify-content: space-between; padding: 2px 4px">
         <span class="popover-label" style="padding: 0">
           Properties
@@ -152,6 +188,55 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
             <span>❖</span>
             <span>Edit {props.sharedModelName} model</span>
           </button>
+        </Show>
+        <Show when={!props.sharedModelName && props.onPromoteToModel && localCustomCols().length > 0}>
+          <Show
+            when={promoting()}
+            fallback={
+              <button
+                type="button"
+                class="popover-item"
+                title="Turn these columns into a reusable Model so other collections and pages stay in sync"
+                onClick={() => {
+                  setModelNameDraft(suggestModelName(props.collectionTitle));
+                  setPromoting(true);
+                }}
+              >
+                <span>❖</span>
+                <span>Save fields as a Model…</span>
+              </button>
+            }
+          >
+            <form class="popover-subform" onSubmit={(e) => void submitPromote(e)}>
+              <div class="muted" style="font-size: 11px; line-height: 1.35">
+                Turns these {localCustomCols().length} {localCustomCols().length === 1 ? "field" : "fields"} into a live Model and attaches it to this collection and its rows.
+              </div>
+              <input
+                class="input compact"
+                autofocus
+                placeholder="Model name (e.g. Task, Meeting)"
+                value={modelNameDraft()}
+                onInput={(e) => setModelNameDraft(e.currentTarget.value)}
+              />
+              <div class="row" style="gap: 6px">
+                <button
+                  type="submit"
+                  class="btn primary compact"
+                  style="flex: 1"
+                  disabled={!modelNameDraft().trim() || savingModel()}
+                >
+                  {savingModel() ? "Saving…" : "Save Model"}
+                </button>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => setPromoting(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </Show>
         </Show>
       </Show>
     </div>

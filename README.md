@@ -174,24 +174,22 @@ serving.
 
 ## AI / MCP Integration
 
-Trackr includes a stdio **Model Context Protocol (MCP)** server at `mcp/trackr-mcp.ts` so AI assistants (Claude Code, Antigravity, Codex, Cursor, etc.) can search, read, create, update, embed collections, and upload attachments directly into your running Trackr server (with all writes audited as `actor: "ai"` in `events_log`).
+Trackr includes a built-in stdio **Model Context Protocol (MCP)** server (`trackr mcp`, backed by `mcp/trackr-mcp.ts`) so AI assistants (Claude Code, Claude Desktop, Antigravity, Codex, Cursor, etc.) can drive every part of your Trackr server — multi-vault discovery, search, notes, collections, all 17 views, status labels, models, blocks, automations, 1-click recipes, managed OAuth connections, reports, attachments, trash, and public sharing (with all writes audited as `actor: "ai"` in `events_log`).
 
-Add to your MCP client config:
+Add to your MCP client config (or click **Copy MCP JSON** under Account → Security):
 
 ```json
 {
   "mcpServers": {
     "trackr": {
-      "command": "bun",
-      "args": ["/home/mdray/17robots/trackr/mcp/trackr-mcp.ts"],
-      "env": {
-        "TRACKR_URL": "http://127.0.0.1:7331",
-        "TRACKR_ACTOR": "ai"
-      }
+      "command": "trackr",
+      "args": ["mcp", "--url", "http://127.0.0.1:7331", "--token", "<your-api-key>"]
     }
   }
 }
 ```
+
+Flags `--url`, `--token`, `--vault`, `--workspace`, and `--actor` are optional (defaults: `http://127.0.0.1:7331`, auto-detected vault/workspace, `actor: "ai"`). You can also run `bun mcp/trackr-mcp.ts` directly.
 
 ### Direct CLI (for scripts & agents)
 

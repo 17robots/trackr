@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { backdropCloser } from "./backdropCloser";
 import {
   encodeFlatDcf,
   type BuiltinTemplate,
@@ -204,7 +205,7 @@ export function AddBlockModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form class="modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
         <div class="modal-head">
           <div>

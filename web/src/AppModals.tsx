@@ -218,6 +218,7 @@ export interface AppModalsCtx {
   instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  openPlayground: () => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;
@@ -335,7 +336,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
     automationReports, automationPages, automationCollectionBlocks, automationFields, automationPreview,
     setAutoModal, rootPages, showToast, runAutoPrompt,
-    setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
+    globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
     setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
@@ -344,7 +345,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
-    instantCreateCanvasDiagram, instantCreateItem, setNodes,
+    instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
@@ -609,12 +610,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <Loading fallback={null}>
             <AutomationEditorModal
               initial={am().initial}
+              initialDraft={am().initialDraft}
               hostContainerId={am().initial?.containerId ?? am().containerId ?? currentPageId() ?? rootPages()[0]?.id ?? 0}
               allNodes={nodes()}
               containers={automationPageOptions()}
               collections={automationCollections()}
               models={[...new Set(models().map((m) => m.name))].sort()}
               secrets={autoActions.secrets().map((x) => x.name)}
+              connections={autoActions.connections().map((x) => x.name)}
               reports={automationReports()}
               pages={automationPages()}
               collectionBlocks={automationCollectionBlocks()}
@@ -637,8 +640,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           <Loading fallback={null}>
             <RunAutomationModal
               automation={auto()}
+              itemCount={autoActions.runPromptItemCount()}
               reports={automationReports()}
-              onClose={() => setRunAutoPrompt(null)}
+              onClose={() => autoActions.closeRunPrompt()}
               onRun={(inputs) => autoActions.run(auto(), inputs)}
             />
           </Loading>
@@ -897,7 +901,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       </Show>
 
       <Show when={shortcutsOpen()}>
-        <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsModal
+          onClose={() => setShortcutsOpen(false)}
+          onOpenPlayground={() => void openPlayground()}
+        />
       </Show>
 
       <Show when={pageMenu()}>

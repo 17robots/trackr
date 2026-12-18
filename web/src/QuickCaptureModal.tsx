@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { backdropCloser } from "./modals/backdropCloser";
 import { isNarrowViewport } from "./app/mobile";
 import {
   choiceColorsOf,
@@ -541,11 +542,11 @@ export function QuickCaptureModal(props: {
     const mode = createKind();
     if (mode === "collection") return "New collection page title… (type @ to nest)";
     if (mode === "canvas") return "New canvas diagram title… (type @ to nest)";
-    return "New page title… (type @ for parent or base, #tag, today)";
+    return "New page title… (type @ for parent or collection, #tag, today)";
   };
 
   return (
-    <div class="modal-backdrop quick-capture-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop quick-capture-backdrop" {...backdropCloser(props.onClose)}>
       <div
         class="quick-capture-card qc-revamp"
         onClick={(e) => {
@@ -594,7 +595,7 @@ export function QuickCaptureModal(props: {
             <button
               type="button"
               class={destPickerOpen() ? "qc-dest-pill open" : "qc-dest-pill"}
-              title="Choose destination Base or Page (Alt+L or type @)"
+              title="Choose destination Collection or Page (Alt+L or type @)"
               onClick={() => (destPickerOpen() ? setDestPickerOpen(false) : openDestPicker())}
             >
               <Show
@@ -1398,7 +1399,7 @@ export function MovePageModal(props: {
   }
 
   return (
-    <div class="modal-backdrop cmd-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop cmd-backdrop" {...backdropCloser(props.onClose)}>
       <div
         class="cmd-palette cmd-minimal"
         onClick={(e) => e.stopPropagation()}

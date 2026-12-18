@@ -11,6 +11,9 @@ export interface EmptyTabViewProps {
   onOpenQuickOpen: () => void;
   onOpenQuickCapture?: () => void;
   onNewPage: () => void;
+  onNewCollectionPage?: () => void;
+  onNewCanvasPage?: () => void;
+  onOpenPlayground?: () => void;
   onOpenNewPageModal: () => void;
   onOpenDailyNote: () => void;
   onOpenGraph: () => void;
@@ -24,7 +27,69 @@ export function EmptyTabView(props: EmptyTabViewProps) {
   return (
     <div class="empty-tab-view">
       <div class="empty-tab-inner">
-        <div class="empty-tab-title">No page open</div>
+        <div class="empty-tab-hero">
+          <div class="empty-tab-title">Start writing</div>
+          <div class="empty-tab-subtitle">
+            Plain Markdown when you want focus. Collections, Models, and Automations when you want structure.
+          </div>
+        </div>
+
+        <div class="empty-tab-blocks">
+          <button
+            type="button"
+            class="empty-tab-card"
+            onClick={() => props.onNewPage()}
+          >
+            <span class="empty-tab-card-icon">¶</span>
+            <span class="empty-tab-card-body">
+              <strong>Write a note</strong>
+              <span>Blank Markdown page</span>
+            </span>
+            <span class="kbd">Alt+N</span>
+          </button>
+
+          <Show when={props.onNewCollectionPage}>
+            <button
+              type="button"
+              class="empty-tab-card"
+              onClick={() => props.onNewCollectionPage?.()}
+            >
+              <span class="empty-tab-card-icon">⊞</span>
+              <span class="empty-tab-card-body">
+                <strong>Track a list</strong>
+                <span>Table, Board, or Calendar</span>
+              </span>
+            </button>
+          </Show>
+
+          <Show when={props.onNewCanvasPage}>
+            <button
+              type="button"
+              class="empty-tab-card"
+              onClick={() => props.onNewCanvasPage?.()}
+            >
+              <span class="empty-tab-card-icon">◇</span>
+              <span class="empty-tab-card-body">
+                <strong>Sketch on Canvas</strong>
+                <span>Spatial cards &amp; links</span>
+              </span>
+            </button>
+          </Show>
+
+          <Show when={props.onOpenPlayground}>
+            <button
+              type="button"
+              class="empty-tab-card"
+              onClick={() => props.onOpenPlayground?.()}
+            >
+              <span class="empty-tab-card-icon">✦</span>
+              <span class="empty-tab-card-body">
+                <strong>Try Playground</strong>
+                <span>Interactive 4-block guide</span>
+              </span>
+            </button>
+          </Show>
+        </div>
 
         <div class="empty-tab-actions">
           <button
@@ -32,7 +97,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onOpenQuickOpen()}
           >
-            <span class="empty-tab-action-label">Open a page or base</span>
+            <span class="empty-tab-action-label">Open a page or collection</span>
             <span class="kbd">⌘O</span>
           </button>
           <Show when={props.onOpenQuickCapture}>
@@ -48,17 +113,9 @@ export function EmptyTabView(props: EmptyTabViewProps) {
           <button
             type="button"
             class="empty-tab-action"
-            onClick={() => props.onNewPage()}
-          >
-            <span class="empty-tab-action-label">Create new page</span>
-            <span class="kbd">Alt+N</span>
-          </button>
-          <button
-            type="button"
-            class="empty-tab-action"
             onClick={() => props.onOpenNewPageModal()}
           >
-            <span class="empty-tab-action-label">New page, choosing its view</span>
+            <span class="empty-tab-action-label">New page, choosing view or template</span>
             <span class="kbd">C</span>
           </button>
           <button

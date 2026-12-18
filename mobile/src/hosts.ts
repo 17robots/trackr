@@ -4,6 +4,7 @@ import type { SavedServer, ServerMeta } from "./types";
 const SERVERS_KEY = "trackr.mobile.servers.v1";
 const ACTIVE_SERVER_KEY = "trackr.mobile.activeServer.v1";
 const FAVORITES_KEY = "trackr.mobile.favorites.v1";
+const RECENTS_KEY = "trackr.mobile.recents.v1";
 
 export async function loadSavedServers(): Promise<{
   servers: SavedServer[];
@@ -53,6 +54,29 @@ export async function saveFavoriteIds(scopeKey: string, ids: number[]): Promise<
     const map: Record<string, number[]> = raw ? (JSON.parse(raw) as Record<string, number[]>) : {};
     map[scopeKey] = ids;
     await SecureStore.setItemAsync(FAVORITES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function loadRecentIds(scopeKey: string): Promise<number[]> {
+  try {
+    const raw = await SecureStore.getItemAsync(RECENTS_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, number[]>;
+    const list = map?.[scopeKey];
+    return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveRecentIds(scopeKey: string, ids: number[]): Promise<void> {
+  try {
+    const raw = await SecureStore.getItemAsync(RECENTS_KEY);
+    const map: Record<string, number[]> = raw ? (JSON.parse(raw) as Record<string, number[]>) : {};
+    map[scopeKey] = ids.slice(0, 12);
+    await SecureStore.setItemAsync(RECENTS_KEY, JSON.stringify(map));
   } catch {
     // ignore storage errors
   }
@@ -172,7 +196,7 @@ export function parseTrackrQr(raw: string): ParsedQrServer | null {
 export async function probeServerUrl(
   url: string,
   token?: string,
-  timeoutMs = 3500,
+  timeoutMs = 6000,
 ): Promise<{ url: string; latencyMs: number; meta: ServerMeta } | null> {
   const clean = normalizeServerUrl(url);
   if (!clean) return null;

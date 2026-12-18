@@ -2517,7 +2517,14 @@ async function run() {
         // A broken script filter shows its error in the Data tab.
         Array.from(studio.querySelectorAll('button')).find(b => b.textContent.trim().startsWith('Data (')).click();
         await sleep(200);
-        const script = Array.from(studio.querySelectorAll('.studio-block-editor label')).find(l => l.textContent.includes('Script Filter'))?.querySelector('input');
+        const addScriptBtn = Array.from(studio.querySelectorAll('.studio-filter-add-row button')).find(b => b.textContent.includes('Script'));
+        if (addScriptBtn) {
+          addScriptBtn.click();
+          await sleep(120);
+        }
+        const script =
+          studio.querySelector('.studio-filter-card textarea.expr-textarea') ||
+          Array.from(studio.querySelectorAll('.studio-block-editor label')).find(l => l.textContent.includes('Script Filter'))?.querySelector('input');
         if (!script) return { step: 'script input' };
         script.focus();
         return { step: 'ok', afterDrag, sandbox, bridged, afterFrameEscape };
@@ -2530,7 +2537,7 @@ async function run() {
       const closed = await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         await sleep(300);
-        const err = document.querySelector('.studio-source-error')?.textContent ?? '';
+        const err = (document.querySelector('.studio-source-error, .expr-preview-line.err')?.textContent ?? '').trim();
         const rows = document.querySelector('.studio-modal .tool-badge')?.textContent ?? '';
         Array.from(document.querySelectorAll('.studio-modal button')).find(b => b.title === 'Close').click();
         await sleep(200);
@@ -3042,7 +3049,7 @@ async function run() {
         const starters = await waitFor('.reports-starters');
         if (!starters) return { step: 'reports' };
         const pills = Array.from(starters.querySelectorAll('.preset-pill')).map(b => b.textContent.trim());
-        Array.from(starters.querySelectorAll('button')).find(b => b.textContent.includes('New report'))?.click();
+        Array.from(starters.querySelectorAll('button')).find(b => b.textContent.trim() === 'Studio' || b.textContent.includes('New report'))?.click();
         const studio = await waitFor('.studio-modal');
         const buttonName = studio?.querySelector('.studio-name-input')?.value ?? null;
         const closedFirst = await closeStudio();

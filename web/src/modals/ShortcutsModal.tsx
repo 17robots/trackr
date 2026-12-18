@@ -1,13 +1,16 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import { SHORTCUT_GROUPS } from "../shortcuts";
 
-export function ShortcutsModal(props: { onClose: () => void }) {
+export function ShortcutsModal(props: {
+  onClose: () => void;
+  onOpenPlayground?: () => void;
+}) {
   return (
     <div class="modal-backdrop" onClick={props.onClose}>
       <div class="modal" style="max-width: 680px" onClick={(e) => e.stopPropagation()}>
         <div class="modal-head">
           <div>
-            <h3>Keyboard Shortcuts</h3>
+            <h3>Keyboard Shortcuts &amp; Guide</h3>
             <div class="muted" style="margin-top: 2px">
               Single-key shortcuts activate whenever you aren't typing in a field (Ctrl works in place of ⌘).
             </div>
@@ -16,6 +19,27 @@ export function ShortcutsModal(props: { onClose: () => void }) {
             ×
           </button>
         </div>
+
+        <Show when={props.onOpenPlayground}>
+          <div class="shortcuts-guide-banner">
+            <div>
+              <strong>How Trackr works</strong>
+              <div class="muted" style="font-size: 12px; margin-top: 2px">
+                Spawn a deletable interactive page demonstrating Pages, Collections, Models, and Templates live.
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => {
+                props.onClose();
+                props.onOpenPlayground?.();
+              }}
+            >
+              ✦ Open Playground
+            </button>
+          </div>
+        </Show>
 
         <div class="shortcuts-grid">
           <For each={SHORTCUT_GROUPS}>

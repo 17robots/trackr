@@ -1,40 +1,80 @@
 #!/usr/bin/env bun
 /**
- * Trackr MCP Server (Model Context Protocol over stdio, JSON-RPC 2.0)
+ * Trackr MCP Server v2 (Model Context Protocol over stdio, JSON-RPC 2.0)
  *
  * Connects any MCP-compatible AI assistant (Claude, Antigravity, Codex, Cursor, etc.)
- * to a running Trackr server with typed, safe, audited tools and resources.
+ * to a running Trackr server (single-vault, --vaults / Desktop multi-vault, or remote)
+ * with complete, typed, audited coverage of pages, collections, views, status labels,
+ * models, blocks, automations, recipes, connections, reports, trash, and sharing.
  *
- * Environment variables:
- *   TRACKR_URL        Base URL of Trackr server (default: http://127.0.0.1:7331)
- *   TRACKR_WORKSPACE  Optional default workspace id or slug (default: first workspace)
- *   TRACKR_ACTOR      Actor name recorded in events_log (default: ai)
- *   TRACKR_TOKEN      Access token, for a server started with --host (trackr token new)
+ * CLI flags (override environment variables):
+ *   --url URL          Base URL of Trackr server (default: http://127.0.0.1:7331)
+ *   --token TOKEN      Bearer / API key token (or TRACKR_TOKEN)
+ *   --vault NAME       Default vault name on a --vaults server (or TRACKR_VAULT)
+ *   --workspace WS     Default workspace id or slug (or TRACKR_WORKSPACE)
+ *   --actor NAME       Actor recorded in events_log (default: ai, or TRACKR_ACTOR)
  */
 
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.21.0";
 const PROTOCOL_VERSION = "2024-11-05";
 
-const BASE_URL = (process.env.TRACKR_URL || "http://127.0.0.1:7331").replace(/\/+$/, "");
-const DEFAULT_WS_ENV = (process.env.TRACKR_WORKSPACE || "").trim();
-const ACTOR = (process.env.TRACKR_ACTOR || "ai").trim() || "ai";
-const TOKEN = (process.env.TRACKR_TOKEN || "").trim();
+export interface McpRuntimeConfig {
+  baseUrl: string;
+  token: string;
+  defaultVault: string;
+  defaultWorkspace: string;
+  actor: string;
+}
+
+export function parseMcpConfig(
+  argv: string[] = process.argv.slice(2),
+  env: Record<string, string | undefined> = process.env,
+): McpRuntimeConfig {
+  const flag = (name: string): string => {
+    for (let i = 0; i + 1 < argv.length; i++) {
+      if (argv[i] === name) return argv[i + 1] ?? "";
+    }
+    const prefix = `${name}=`;
+    for (const a of argv) {
+      if (a.startsWith(prefix)) return a.slice(prefix.length);
+    }
+    return "";
+  };
+  const rawUrl = (flag("--url") || flag("--server") || env.TRACKR_URL || "http://127.0.0.1:7331").trim();
+  const baseUrl = rawUrl.replace(/\/+$/, "");
+  const token = (flag("--token") || env.TRACKR_TOKEN || "").trim();
+  const defaultVault = (flag("--vault") || env.TRACKR_VAULT || "").trim();
+  const defaultWorkspace = (flag("--workspace") || env.TRACKR_WORKSPACE || "").trim();
+  const actor = (flag("--actor") || env.TRACKR_ACTOR || "ai").trim() || "ai";
+  return { baseUrl, token, defaultVault, defaultWorkspace, actor };
+}
 
 const SERVER_INSTRUCTIONS = [
-  "Trackr is a local-first workspace combining Obsidian-style Markdown notes (with [[wikilinks]] and backlinks), Notion-style Collections/Views, and typed DCF 0.6 Models.",
-  "Tips for working safely with Trackr:",
-  "- Call trackr_get_blueprint first to learn the workspace's models, fields, and top-level pages.",
-  "- Use trackr_search for full-text lookup across titles, bodies, and properties, and trackr_get_node (by id or title) to inspect full body, backlinks, attachments, and embedded collections.",
-  "- Use trackr_update_node with append_md to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved.",
-  "- Date properties accept ISO dates (YYYY-MM-DD) or date ranges (YYYY-MM-DD -> YYYY-MM-DD).",
-  "- Every page has a view: text, canvas or collection. Any page can host embedded collections (trackr_embed_collection), and a collection row can itself be any kind of page.",
-  "- A page's body places its blocks: a line `:::trackr-embed ID:::` is one full-width block, and `:::trackr-row 6:12,13 6:14:::` is a row of columns (widths out of 12, each a stack of block ids). The word `text` in a stack is a text cell: then the header has no closing `:::`, the cells' Markdown follows in order split by `:::trackr-text:::` lines, and a `:::` line ends the row (`:::trackr-row 8:12 4:text` / notes / `:::`); a cell line that would read as one of these lines starts with a backslash (`\\:::`), inside a code fence too. Keep these lines when you rewrite a body.",
-  "- trackr_delete_node moves a page to Trash (restorable, tiles and all). Nothing is deleted for good except from Trash in the app (Delete forever, Empty Trash).",
+  "Trackr is a local-first workspace combining Obsidian-style Markdown notes (with [[wikilinks]] and backlinks), Notion-style Collections with 17 Views, typed DCF 0.6 Models, server-side Automations, managed OAuth Connections, and Report Studio.",
+  "How to work effectively and safely with Trackr:",
+  "- On a multi-vault server (--vaults / Trackr Desktop), call trackr_list_vaults first if you aren't sure which vault to use; every vault-scoped tool accepts an optional `vault` parameter.",
+  "- Call trackr_get_blueprint to learn the workspace's models, fields, choices, and page tree before creating or editing structured items.",
+  "- Use trackr_search for full-text lookup across titles, bodies, and properties, and trackr_get_node (by id or title) to read full body, props, backlinks, attachments, and blocks.",
+  "- Use trackr_update_node with append_md (or prepend_md) to add content without overwriting existing notes, and keep merge_props=true (default) so existing properties are preserved. Set a prop to null to clear it.",
+  "- Every page has a view: text, canvas, or collection. Any page can host embedded collections (trackr_embed_collection), buttons, metrics, queries, reports, or automations (trackr_upsert_block / trackr_save_automation).",
+  "- Use trackr_manage_collection_views to add/update/switch/delete views (table, board, calendar, cards, list, timeline, chronicle, tracker, chart, split, feed, atlas, matrix, tree, graph, heatmap, lightbox) and trackr_manage_collection_labels for manual or conditional status pills.",
+  "- Use trackr_list_automations, trackr_save_automation, trackr_install_recipe, and trackr_run_automation (supports single item_id or bulk item_ids[]) to automate workflows on the server.",
+  "- A page's body places its blocks: `:::trackr-embed ID:::` is a full-width block, and `:::trackr-row 6:12,13 6:14:::` is a multi-column row (keep these lines intact when rewriting a body).",
+  "- trackr_delete_node and trackr_delete_block move items to restorable Trash (use trackr_list_trash / trackr_restore_trash to inspect or restore).",
 ].join("\n");
+
+interface VaultSummary {
+  name: string;
+  title?: string;
+  role?: string;
+  url?: string;
+}
 
 interface Workspace {
   id: number;
@@ -53,11 +93,6 @@ interface TrackrNode {
   models: string[];
   props: Record<string, string | number | boolean>;
   updated_at: string;
-}
-
-// The view a page shows: its own, else text.
-function viewOf(n: TrackrNode): string {
-  return n.view_mode || "text";
 }
 
 interface ContainerBlock {
@@ -80,65 +115,8 @@ interface Attachment {
   created_at: string;
 }
 
-async function apiRequest<T>(
-  endpoint: string,
-  init?: RequestInit & { rawText?: boolean },
-): Promise<T> {
-  const headers: Record<string, string> = {
-    "X-Trackr-Actor": ACTOR,
-    ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
-    ...(init?.headers as Record<string, string> | undefined),
-  };
-  if (init?.body !== undefined && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
-  const res = await fetch(`${BASE_URL}${endpoint}`, {
-    ...init,
-    headers,
-  });
-  const text = await res.text();
-  if (!res.ok) {
-    let msg = text || `HTTP ${res.status}`;
-    try {
-      const parsed = JSON.parse(text) as { error?: string };
-      if (parsed.error) msg = parsed.error;
-    } catch {
-      // keep raw text
-    }
-    throw new Error(`Trackr API ${endpoint} failed (${res.status}): ${msg}`);
-  }
-  if (init?.rawText) return text as unknown as T;
-  return JSON.parse(text) as T;
-}
-
-async function resolveWorkspaceId(explicit?: number | string): Promise<number> {
-  const want = explicit !== undefined && explicit !== null && String(explicit).trim() !== ""
-    ? String(explicit).trim()
-    : DEFAULT_WS_ENV;
-
-  if (want && /^\d+$/.test(want)) {
-    return Number(want);
-  }
-
-  const { workspaces } = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces");
-  if (!workspaces || workspaces.length === 0) {
-    throw new Error(`No workspaces found on Trackr server at ${BASE_URL}`);
-  }
-
-  if (want) {
-    const low = want.toLowerCase();
-    const matched = workspaces.find(
-      (w) => w.slug.toLowerCase() === low || w.name.toLowerCase() === low,
-    );
-    if (!matched) {
-      throw new Error(
-        `Workspace "${want}" not found. Available: ${workspaces.map((w) => `${w.id}:${w.slug}`).join(", ")}`,
-      );
-    }
-    return matched.id;
-  }
-
-  return workspaces[0].id;
+function viewOf(n: TrackrNode): string {
+  return n.view_mode || "text";
 }
 
 function encodeFlatDcf(map: Record<string, string>): string {
@@ -153,10 +131,6 @@ function encodeFlatDcf(map: Record<string, string>): string {
     .join("\n");
 }
 
-/**
- * Deletes the page tiles on other pages that show page `nodeId`, and takes
- * their rows out of those pages' text, so no row names a block that is gone.
- */
 function parseFlatDcf(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
@@ -180,7 +154,7 @@ function parseFlatDcf(text: string): Record<string, string> {
 }
 
 function isTrashed(n: TrackrNode): boolean {
-  return n.props._trashed === true || n.props._trashed === "true";
+  return n.props?._trashed === true || n.props?._trashed === "true";
 }
 
 function findBacklinks(target: TrackrNode, allNodes: TrackrNode[]) {
@@ -224,792 +198,2225 @@ function inferMimeFromFilename(filename: string): string {
   if (low.endsWith(".md")) return "text/markdown";
   if (low.endsWith(".json")) return "application/json";
   if (low.endsWith(".csv")) return "text/csv";
+  if (low.endsWith(".txt")) return "text/plain";
   return "application/octet-stream";
 }
 
 /* ============================================================================
- * MCP Tool Definitions
+ * Built-in Automation Recipes (matching web/src/automations/recipes.ts)
  * ============================================================================ */
 
-const TOOLS = [
+interface RecipeDraft {
+  name: string;
+  description: string;
+  enabled: boolean;
+  permissions?: { run?: string; users?: string[] };
+  trigger: Record<string, unknown>;
+  inputs: Record<string, unknown>[];
+  steps: Record<string, unknown>[];
+}
+
+function buildRecipeDrafts(
+  recipeId: string,
+  ctx: { containerId?: number; collectionBlockId?: number; connectionName?: string },
+): RecipeDraft[] {
+  const scope: Record<string, unknown> = ctx.collectionBlockId
+    ? { collectionBlock: ctx.collectionBlockId }
+    : ctx.containerId
+      ? { containerId: ctx.containerId }
+      : {};
+  const conn = (ctx.connectionName || "Outlook").trim() || "Outlook";
+
+  switch (recipeId) {
+    case "timesheet-approval":
+      return [
+        {
+          name: "Submit timesheet entries",
+          description: "Marks selected timesheet rows as Submitted with today's date and an optional note.",
+          enabled: true,
+          trigger: {
+            kind: "manual",
+            pageContext: true,
+            filters: [{ field: "Status", op: "is_not", value: "Approved" }],
+          },
+          inputs: [{ id: "notes", label: "Submission notes", type: "text", required: false, default: "" }],
+          steps: [
+            {
+              kind: "update_item",
+              target: "item",
+              props: { Status: "Submitted", "Submitted At": "{{today}}", Notes: "{{input.notes}}" },
+            },
+          ],
+        },
+        {
+          name: "Approve timesheet entries",
+          description: "Owners approve submitted timesheet rows and stamp the approver and date.",
+          enabled: true,
+          permissions: { run: "owners" },
+          trigger: {
+            kind: "manual",
+            pageContext: true,
+            filters: [{ field: "Status", op: "is", value: "Submitted" }],
+          },
+          inputs: [],
+          steps: [
+            {
+              kind: "update_item",
+              target: "item",
+              props: { Status: "Approved", "Approved At": "{{today}}", "Approved By": "{{actor}}" },
+            },
+          ],
+        },
+      ];
+    case "outlook-calendar-sync":
+      return [
+        {
+          name: "Pull Outlook Calendar → Collection",
+          description: "Delta-syncs new and updated Outlook calendar events into this collection.",
+          enabled: true,
+          trigger: {
+            kind: "connection_event",
+            connection: conn,
+            providerEvent: "outlook_calendar",
+            pollInterval: 15,
+          },
+          inputs: [],
+          steps: [
+            {
+              kind: "create_item",
+              ...scope,
+              title: "{{input.subject}}",
+              body: "{{input.bodyPreview}}",
+              props: {
+                Date: "{{input.start.dateTime}}",
+                End: "{{input.end.dateTime}}",
+                Location: "{{input.location.displayName}}",
+                "Outlook ID": "{{input.id}}",
+              },
+            },
+          ],
+        },
+        {
+          name: "Push New Entries → Outlook Calendar",
+          description: "Creates an Outlook event for new entries missing an Outlook ID and saves the event ID back.",
+          enabled: true,
+          trigger: {
+            kind: "item_created",
+            ...scope,
+            filters: [{ field: "Outlook ID", op: "is_empty", value: "" }],
+          },
+          inputs: [],
+          steps: [
+            {
+              kind: "send_webhook",
+              preset: "outlook_calendar",
+              method: "POST",
+              connection: conn,
+              url: "https://graph.microsoft.com/v1.0/me/events",
+              body: JSON.stringify(
+                {
+                  subject: "{{item.title}}",
+                  start: { dateTime: "{{item.prop.Date}}", timeZone: "UTC" },
+                  end: { dateTime: "{{item.prop.End}}", timeZone: "UTC" },
+                },
+                null,
+                2,
+              ),
+            },
+            {
+              kind: "update_item",
+              target: "item",
+              props: { "Outlook ID": "{{step.1.json.id}}" },
+            },
+          ],
+        },
+      ];
+    case "outlook-mail-inbox":
+      return [
+        {
+          name: "Sync Outlook Emails → Collection",
+          description: "Delta-syncs new Outlook messages into this collection for triage.",
+          enabled: true,
+          trigger: {
+            kind: "connection_event",
+            connection: conn,
+            providerEvent: "outlook_mail",
+            pollInterval: 15,
+          },
+          inputs: [],
+          steps: [
+            {
+              kind: "create_item",
+              ...scope,
+              title: "{{input.subject}}",
+              body: "{{input.bodyPreview}}",
+              props: {
+                From: "{{input.from.emailAddress.address}}",
+                Received: "{{input.receivedDateTime}}",
+                Status: "Inbox",
+                "Message ID": "{{input.id}}",
+              },
+            },
+          ],
+        },
+      ];
+    case "cross-table-sync":
+      return [
+        {
+          name: "Copy & Link Approved Rows",
+          description: "Copies all properties from an approved row into a linked row.",
+          enabled: true,
+          trigger: { kind: "prop_changed", ...scope, prop: "Status", to: "Approved" },
+          inputs: [],
+          steps: [
+            {
+              kind: "create_item",
+              ...scope,
+              copyItemProps: true,
+              title: "{{item.title}}",
+              props: { "Source Row": "{{item.id}}" },
+            },
+            {
+              kind: "update_item",
+              target: "item",
+              props: { "Linked Copy": "{{created.id}}" },
+            },
+          ],
+        },
+      ];
+    case "stamp-completed-date":
+      return [
+        {
+          name: "Stamp Completion Date",
+          description: "Sets Completed At to today whenever Status changes to Done.",
+          enabled: true,
+          trigger: { kind: "prop_changed", ...scope, prop: "Status", to: "Done" },
+          inputs: [],
+          steps: [{ kind: "update_item", target: "item", props: { "Completed At": "{{today}}" } }],
+        },
+      ];
+    case "slack-new-item":
+      return [
+        {
+          name: "Post New Pages to Slack",
+          description: "Posts a message to Slack whenever a new row is created.",
+          enabled: true,
+          trigger: { kind: "item_created", ...scope },
+          inputs: [],
+          steps: [
+            {
+              kind: "send_webhook",
+              preset: "slack",
+              url: "{{secret.slack_webhook}}",
+              message: "New entry: {{item.title}}",
+            },
+          ],
+        },
+      ];
+    default:
+      throw new Error(
+        `Unknown recipe "${recipeId}". Available: timesheet-approval, outlook-calendar-sync, outlook-mail-inbox, cross-table-sync, stamp-completed-date, slack-new-item`,
+      );
+  }
+}
+
+/* ============================================================================
+ * Shared Schema Fragments & Tool Definitions
+ * ============================================================================ */
+
+const VAULT_PROP = {
+  type: "string",
+  description: "Optional vault name on a multi-vault (--vaults / Desktop) server.",
+};
+const WS_PROP = {
+  type: ["integer", "string"],
+  description: "Optional workspace ID or slug (defaults to configured/first workspace).",
+};
+
+const ALL_VIEW_TYPES = [
+  "table",
+  "board",
+  "calendar",
+  "cards",
+  "list",
+  "timeline",
+  "chronicle",
+  "tracker",
+  "chart",
+  "split",
+  "feed",
+  "atlas",
+  "matrix",
+  "tree",
+  "graph",
+  "heatmap",
+  "lightbox",
+];
+
+export const TOOLS = [
+  /* --- Vaults & Workspaces --- */
+  {
+    name: "trackr_list_vaults",
+    description:
+      "List all vaults on a multi-vault (--vaults / Trackr Desktop) server, or report single-vault mode.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "trackr_create_vault",
+    description: "Create a new vault on a multi-vault (--vaults) server.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Vault display name (e.g. 'Work', 'Personal')." },
+      },
+      required: ["name"],
+    },
+  },
   {
     name: "trackr_list_workspaces",
-    description: "List all workspaces available on the connected Trackr server.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "List all workspaces available in the target vault.",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "trackr_create_workspace",
+    description: "Create a new workspace inside the target vault.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        name: { type: "string", description: "Workspace display name." },
+        slug: { type: "string", description: "Optional URL-safe slug." },
+      },
+      required: ["name"],
+    },
   },
   {
     name: "trackr_get_blueprint",
     description:
-      "Fetch the compact DCF workspace blueprint (all models, fields, defaults, choices, and page hierarchy) for a workspace.",
+      "Fetch the compact DCF workspace blueprint (models, fields, defaults, choices, and page hierarchy) plus counts of automations, reports, and connections.",
     inputSchema: {
       type: "object",
-      properties: {
-        workspace_id: {
-          type: ["integer", "string"],
-          description: "Optional workspace ID or slug (defaults to configured/first workspace).",
-        },
-      },
-      additionalProperties: false,
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
     },
   },
+
+  /* --- Pages, Notes & Hierarchy --- */
   {
     name: "trackr_search",
-    description:
-      "Full-text FTS5 BM25 search across all page titles, Markdown bodies, and properties in a Trackr workspace.",
+    description: "Full-text BM25 search across page titles, Markdown bodies, and properties.",
     inputSchema: {
       type: "object",
       properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
         query: { type: "string", description: "Search query text." },
-        workspace_id: { type: ["integer", "string"] },
-        limit: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+        limit: { type: "integer", description: "Max results (default 25)." },
       },
       required: ["query"],
-      additionalProperties: false,
     },
   },
   {
     name: "trackr_list_nodes",
-    description:
-      "List pages in a workspace with optional filters. view keeps pages with that view; has_children=true keeps pages that have child pages and false keeps the rest. Returns compact summaries (use trackr_get_node for full body_md).",
+    description: "List pages/items in a workspace with optional filters.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        view: { type: "string", enum: ["text", "canvas", "collection"] },
-        has_children: { type: "boolean" },
-        parent_id: { type: "integer" },
-        model: { type: "string" },
-        title_contains: { type: "string" },
-        include_trashed: { type: "boolean", default: false },
-        limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        parent_id: { type: "integer", description: "Filter by parent page ID." },
+        model: { type: "string", description: "Filter by model name." },
+        view: { type: "string", enum: ["text", "canvas", "collection"], description: "Filter by page view." },
+        has_children: { type: "boolean", description: "Only pages with/without sub-pages." },
+        include_body: { type: "boolean", description: "Include full body_md (default false)." },
+        limit: { type: "integer", description: "Max nodes (default 100)." },
       },
-      additionalProperties: false,
     },
   },
   {
     name: "trackr_get_node",
-    description:
-      "Get a single Trackr page by numeric id OR exact title (case-insensitive), including full Markdown body_md, properties, models, backlinks, attachments, and embedded collections.",
+    description: "Get a page by ID or exact title, including body, props, models, backlinks, attachments, and blocks.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        id: { type: "integer", description: "Numeric page ID." },
-        title: { type: "string", description: "Exact page title (used if id is omitted)." },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        id: { type: "integer", description: "Page ID." },
+        title: { type: "string", description: "Exact page title (case-insensitive) if ID is unknown." },
       },
-      additionalProperties: false,
     },
   },
   {
     name: "trackr_create_node",
     description:
-      "Create a page in Trackr. view picks what it shows: text (default), canvas or collection. Optionally pass collection_block_id to add it as a row of a specific collection.",
+      "Create a page (text, canvas, or collection) or add a row into an existing collection block (inheriting its tag, model, row view, and default template).",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        title: { type: "string" },
-        view: { type: "string", enum: ["text", "canvas", "collection"] },
-        parent_id: { type: "integer", description: "Parent page ID." },
-        body_md: { type: "string", default: "" },
-        models: { type: "array", items: { type: "string" } },
-        props: {
-          type: "object",
-          additionalProperties: { type: ["string", "number", "boolean"] },
-        },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        title: { type: "string", description: "Page title." },
+        view: { type: "string", enum: ["text", "canvas", "collection"], description: "Page view (default text)." },
+        parent_id: { type: "integer", description: "Optional parent page ID." },
         collection_block_id: {
           type: "integer",
-          description: "Optional collection block ID: the page becomes its row (its tag, model, row view, host page as parent and default row template).",
+          description: "Optional collection block ID to create this page as a row inside that collection.",
         },
+        body_md: { type: "string", description: "Markdown body (or JSON for canvas pages)." },
+        models: { type: "array", items: { type: "string" }, description: "Model names to attach." },
+        props: { type: "object", description: "Key-value properties (dates use YYYY-MM-DD or YYYY-MM-DD -> YYYY-MM-DD)." },
       },
       required: ["title"],
-      additionalProperties: false,
     },
   },
   {
     name: "trackr_update_node",
     description:
-      "Safely update a page's title, Markdown body (replace via body_md OR append via append_md), properties (merged by default), or attached models.",
+      "Update a page's title, view, Markdown body (full replace, append_md, or prepend_md), models, or properties (merges props by default; set a key to null to delete it).",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        id: { type: "integer" },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        id: { type: "integer", description: "Page ID." },
         title: { type: "string" },
-        body_md: { type: "string", description: "Replace entire Markdown body." },
-        append_md: {
-          type: "string",
-          description: "Append Markdown cleanly to the end of existing body_md.",
-        },
-        props: {
-          type: "object",
-          additionalProperties: { type: ["string", "number", "boolean"] },
-        },
-        merge_props: {
-          type: "boolean",
-          default: true,
-          description: "When true (default), merges props with existing props instead of dropping others.",
-        },
+        view: { type: "string", enum: ["text", "canvas", "collection"] },
+        body_md: { type: "string", description: "Full replacement body Markdown." },
+        append_md: { type: "string", description: "Markdown to append to the end of the body." },
+        prepend_md: { type: "string", description: "Markdown to prepend to the start of the body." },
         models: { type: "array", items: { type: "string" } },
+        props: { type: "object", description: "Properties to set (null clears a property)." },
+        merge_props: { type: "boolean", description: "Merge with existing props (default true)." },
       },
       required: ["id"],
-      additionalProperties: false,
+    },
+  },
+  {
+    name: "trackr_move_node",
+    description: "Move/reparent one or more pages under another page or directly into a collection block.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        ids: { type: "array", items: { type: "integer" }, description: "Page ID(s) to move." },
+        to_page_id: { type: "integer", description: "Target parent page ID (0 = top-level root)." },
+        to_collection_block_id: { type: "integer", description: "Target collection block ID (wins over to_page_id)." },
+        tile: { type: "boolean", description: "When moving under a page, also place a page tile in its text." },
+      },
+      required: ["ids"],
+    },
+  },
+  {
+    name: "trackr_insert_template",
+    description: "Insert a template page's Markdown body and block copies into an existing page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        node_id: { type: "integer", description: "Target page ID." },
+        template_id: { type: "integer", description: "Template page ID." },
+        at_offset: { type: "integer", description: "Optional character offset in body_md (default: append)." },
+      },
+      required: ["node_id", "template_id"],
     },
   },
   {
     name: "trackr_delete_node",
-    description:
-      "Delete a page: it goes to Trash with the pages under it, as the app's delete does, and the tiles showing those pages on other pages go too (their rows leave those pages' text). It can be restored from Trash, tiles and all. Deleting for good happens only from Trash in the app.",
+    description: "Move one or more pages (and their tiles) to restorable Trash.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        id: { type: "integer" },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        id: { type: "integer", description: "Single page ID to trash." },
+        ids: { type: "array", items: { type: "integer" }, description: "Multiple page IDs to trash as one undoable step." },
       },
-      required: ["id"],
-      additionalProperties: false,
     },
   },
   {
-    name: "trackr_query_collection",
-    description:
-      "List the pages a collection block shows (collection_block: the rows the app shows for it, by its tag, scope, models and linked collections), or run a structured backend query over pages by scope (global/subtree/local), container_id (the page to search under), has_children, model, or exact property match.",
+    name: "trackr_list_trash",
+    description: "List trashed pages and blocks in the workspace (with their restore stamps).",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+  {
+    name: "trackr_restore_trash",
+    description: "Restore a trashed batch by stamp, or a single trashed page/block by ID.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        collection_block: { type: "integer", description: "A collection block's id: list its rows. The other filters are ignored." },
-        scope: { type: "string", enum: ["global", "subtree", "local"], default: "global" },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        stamp: { type: "string", description: "Trash step stamp returned by delete or list_trash." },
+        node_id: { type: "integer", description: "Restore a specific trashed page ID." },
+        block_id: { type: "integer", description: "Restore a specific trashed block ID." },
+      },
+    },
+  },
+
+  /* --- Collections, Views, Labels & Blocks --- */
+  {
+    name: "trackr_query_collection",
+    description: "Query rows of a collection block (by collection_block ID) or run a structured query by scope/model/property.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        collection_block: { type: "integer", description: "Collection block ID to fetch its exact rows." },
+        scope: { type: "string", enum: ["global", "subtree", "local"] },
         container_id: { type: "integer" },
-        has_children: { type: "boolean" },
         model: { type: "string" },
         prop_key: { type: "string" },
         prop_eq: { type: "string" },
-        limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+        has_children: { type: "boolean" },
+        limit: { type: "integer" },
       },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "trackr_list_models",
-    description: "List all DCF 0.6 models and their schemas in a workspace.",
-    inputSchema: {
-      type: "object",
-      properties: { workspace_id: { type: ["integer", "string"] } },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "trackr_upsert_model",
-    description: "Create or update a DCF 0.6 model schema in a workspace.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        workspace_id: { type: ["integer", "string"] },
-        name: { type: "string" },
-        schema_dcf: { type: "string", description: "DCF 0.6 schema definition." },
-      },
-      required: ["name", "schema_dcf"],
-      additionalProperties: false,
     },
   },
   {
     name: "trackr_list_blocks",
-    description:
-      "List blocks (embedded collections, page tiles, buttons, linked bases) on a page.",
+    description: "List blocks (collections, buttons, queries, metrics, reports, automations, page tiles) on a page or across the workspace, with parsed config.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        node_id: {
-          type: "integer",
-          description: "Page ID. Omit to list all blocks in the workspace.",
-        },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        node_id: { type: "integer", description: "Optional host page ID; omit to list all workspace blocks." },
+        kind: { type: "string", description: "Optional filter by block kind (collection, automation, report, button, metric, query, page)." },
       },
-      additionalProperties: false,
     },
   },
   {
     name: "trackr_embed_collection",
     description:
-      "Embed a new collection inside any page: its own rows (scope local), every page with its model (scope global), or the pages under the host (scope subtree). It is placed in the host's text, at the end unless after_block or at_offset says where.",
+      "Create and embed a live Collection block inside a host page, supporting all 17 view types, custom fields, initial views, and status labels.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        host_node_id: { type: "integer", description: "Page ID." },
-        title: { type: "string", default: "Collection" },
-        view_type: {
-          type: "string",
-          enum: ["table", "list", "cards", "board", "calendar", "timeline", "tracker", "chart"],
-          default: "table",
-        },
-        scope: { type: "string", enum: ["local", "global", "subtree"], default: "local" },
-        after_block: { type: "integer", description: "Place it on the line after the row that holds this block." },
-        at_offset: { type: "integer", description: "Place it at this UTF-8 byte offset in the host's body." },
-        model: { type: "string", description: "Optional model name to bind/query." },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        host_node_id: { type: "integer", description: "Host page ID." },
+        title: { type: "string", description: "Collection title." },
+        view_type: { type: "string", enum: ALL_VIEW_TYPES, description: "Initial view type (default table)." },
+        scope: { type: "string", enum: ["local", "subtree", "global"], description: "Row scope (default local)." },
+        model: { type: "string", description: "Optional Model name for rows." },
         fields: {
           type: "array",
-          description: "Optional custom collection field specs ({ name, type, choices? }).",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              type: {
-                type: "string",
-                enum: ["text", "number", "select", "multiselect", "checkbox", "date", "url", "email", "relation"],
-              },
-              choices: { type: "array", items: { type: "string" } },
-            },
-            required: ["name", "type"],
-          },
+          description: "Optional local column specs ({ name, type, choices?, choiceColors?, currencySymbol? }).",
+          items: { type: "object" },
         },
+        group_by: { type: "string", description: "Optional groupBy field for initial view." },
+        group_by_granularity: { type: "string", enum: ["day", "week", "month"] },
+        date_field: { type: "string", description: "Date field for calendar/timeline/heatmap views." },
+        calendar_span: { type: "string", enum: ["month", "week", "day"] },
+        calendar_summary_col: { type: "string", description: "Numeric/duration column totaled in Calendar footer." },
+        calendar_summary_agg: { type: "string", enum: ["sum", "avg", "count", "min", "max"] },
+        labels: { type: "array", items: { type: "object" }, description: "Optional Collection status labels." },
+        after_block: { type: "integer" },
+        at_offset: { type: "integer" },
       },
       required: ["host_node_id"],
-      additionalProperties: false,
+    },
+  },
+  {
+    name: "trackr_upsert_block",
+    description:
+      "Create or update any block (collection, button, metric, query, report, page, automation). Accepts structured config map (auto-encoded to DCF) and merges with existing config when updating.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        container_id: { type: "integer", description: "Host page ID." },
+        block_id: { type: "integer", description: "Existing block ID to update (omit to create new)." },
+        kind: {
+          type: "string",
+          enum: ["collection", "button", "metric", "query", "report", "automation", "page"],
+          description: "Block kind.",
+        },
+        config: { type: "object", description: "Flat key-value config map (objects/arrays are JSON-stringified automatically)." },
+        merge_config: { type: "boolean", description: "When updating an existing block, merge into existing config (default true)." },
+        after_block: { type: "integer" },
+        at_offset: { type: "integer" },
+      },
+      required: ["container_id", "kind", "config"],
+    },
+  },
+  {
+    name: "trackr_delete_block",
+    description: "Move a block to restorable Trash.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        block_id: { type: "integer", description: "Block ID to trash." },
+      },
+      required: ["block_id"],
+    },
+  },
+  {
+    name: "trackr_manage_collection_views",
+    description:
+      "Add, update, activate, or delete saved Views on a collection block without manually editing views_json.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        block_id: { type: "integer", description: "Collection block ID." },
+        action: { type: "string", enum: ["list", "add", "update", "delete", "set_active"] },
+        view_id: { type: "string", description: "Target view ID (for update, delete, set_active)." },
+        view: {
+          type: "object",
+          description:
+            "View config (for add/update): { id?, name, type, filters?, sortField?, sortDir?, groupBy?, groupByGranularity?, dateField?, calendarSpan?, calendarSummaryCol?, calendarSummaryAgg?, chartKind?, chartGroupBy?, chartMetric?, chartValueField?, hiddenCols?, colSummaries?, ... }.",
+        },
+        activate: { type: "boolean", description: "For add: switch active_view to the new view (default true)." },
+      },
+      required: ["block_id", "action"],
+    },
+  },
+  {
+    name: "trackr_manage_collection_labels",
+    description:
+      "List, add, replace, or delete manual and live conditional Status Labels on a collection block (e.g. 'All Approved', 'Under 40h', 'Submitted').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        block_id: { type: "integer", description: "Collection block ID." },
+        action: { type: "string", enum: ["list", "add", "replace_all", "delete"] },
+        label: {
+          type: "object",
+          description:
+            "Label spec for add: { id?, text, color: 'red'|'amber'|'green'|'blue'|'purple'|'gray', condition: 'always'|'all_match'|'any_match'|'none_match'|'count_eq'|'count_lt'|'count_gte'|'sum_lt'|'sum_gte', field?, op?, value? }.",
+        },
+        labels: { type: "array", items: { type: "object" }, description: "Full array for replace_all." },
+        label_id: { type: "string", description: "Label ID to remove (for delete)." },
+      },
+      required: ["block_id", "action"],
+    },
+  },
+
+  /* --- Models --- */
+  {
+    name: "trackr_list_models",
+    description: "List all DCF 0.6 models in the workspace.",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+  {
+    name: "trackr_upsert_model",
+    description: "Create or update a DCF 0.6 model (global or page-scoped).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        name: { type: "string" },
+        schema_dcf: { type: "string", description: "DCF 0.6 schema block (e.g. 'model Task { ... }')." },
+        scope_node_id: { type: "integer", description: "Optional page ID to scope this model to a subtree." },
+      },
+      required: ["name", "schema_dcf"],
+    },
+  },
+  {
+    name: "trackr_delete_model",
+    description: "Delete a model by ID or name.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        id: { type: "integer", description: "Model ID (preferred for scoped models)." },
+        name: { type: "string", description: "Model name if ID not given." },
+      },
+    },
+  },
+
+  /* --- Automations, Recipes, Connections & Secrets --- */
+  {
+    name: "trackr_list_automations",
+    description: "List all automations in the workspace with their parsed v2 triggers, inputs, steps, and permissions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        container_id: { type: "integer", description: "Optional filter to one host page." },
+      },
+    },
+  },
+  {
+    name: "trackr_save_automation",
+    description:
+      "Create or update a v2 Automation (manual/pageContext, form, webhook, item_created, prop_changed, schedule, items_match, connection_event triggers; create_item with copyItemProps, update/trash/move with item/created/step/relation/matches targets, two-way send_webhook/import_url with managed connections, notify, generate_report).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        container_id: { type: "integer", description: "Host page ID where the automation lives." },
+        automation_id: { type: "integer", description: "Existing automation block ID to update (omit to create new)." },
+        name: { type: "string" },
+        description: { type: "string" },
+        enabled: { type: "boolean" },
+        trigger: { type: "object", description: "v2 trigger object (e.g. { kind: 'manual', pageContext: true })." },
+        inputs: { type: "array", items: { type: "object" } },
+        steps: { type: "array", items: { type: "object" } },
+        permissions: { type: "object", description: "Optional { run: 'inherit'|'editors'|'owners'|'viewers'|'users', users?: string[] }." },
+      },
+      required: ["container_id", "name", "trigger", "steps"],
+    },
+  },
+  {
+    name: "trackr_install_recipe",
+    description:
+      "Install a built-in 1-click automation recipe onto a page/collection: timesheet-approval, outlook-calendar-sync, outlook-mail-inbox, cross-table-sync, stamp-completed-date, or slack-new-item.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        recipe_id: {
+          type: "string",
+          enum: [
+            "timesheet-approval",
+            "outlook-calendar-sync",
+            "outlook-mail-inbox",
+            "cross-table-sync",
+            "stamp-completed-date",
+            "slack-new-item",
+          ],
+        },
+        container_id: { type: "integer", description: "Host page ID for the created automation(s)." },
+        collection_block_id: { type: "integer", description: "Optional target collection block ID." },
+        connection_name: { type: "string", description: "Optional managed Connection name (default: auto-detect Outlook or 'Outlook')." },
+      },
+      required: ["recipe_id", "container_id"],
+    },
+  },
+  {
+    name: "trackr_run_automation",
+    description:
+      "Execute an automation on the server now. Supports running without a page, on one item_id, or across multiple item_ids[] (bulk run with shared inputs).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        automation_id: { type: "integer", description: "Automation block ID." },
+        item_id: { type: "integer", description: "Single triggering page ID." },
+        item_ids: { type: "array", items: { type: "integer" }, description: "Multiple page IDs for a bulk run." },
+        inputs: { type: "object", description: "Key-value input map for manual/form/webhook inputs." },
+        token: { type: "string", description: "Optional secret token for token-gated form/webhook triggers." },
+      },
+      required: ["automation_id"],
+    },
+  },
+  {
+    name: "trackr_list_automation_runs",
+    description: "Fetch recent automation execution logs and step summaries.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        automation_id: { type: "integer", description: "Optional filter to one automation ID." },
+        limit: { type: "integer", description: "Max runs (default 25)." },
+      },
+    },
+  },
+  {
+    name: "trackr_preview_matches",
+    description: "Dry-run a page scope + filter specification to preview which pages match before saving an automation or running bulk changes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        spec: {
+          type: "object",
+          description: "Match spec: { collectionBlock?, containerId?, directChildren?, collection?, model?, filters?: [{ field, op, value }], limit? }.",
+        },
+      },
+      required: ["spec"],
+    },
+  },
+  {
+    name: "trackr_list_connections",
+    description: "List managed OAuth2 / Bearer connections (safe metadata only — tokens are never exposed).",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+  {
+    name: "trackr_upsert_connection",
+    description: "Create or update a managed external API connection (Outlook, Google, GitHub, Slack, or custom OAuth2/Bearer).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        name: { type: "string", description: "Connection name (letters, digits, _ - .)." },
+        provider: { type: "string", enum: ["outlook", "google", "github", "slack", "custom"] },
+        auth_kind: { type: "string", enum: ["oauth2", "bearer"] },
+        client_id: { type: "string" },
+        client_secret: { type: "string" },
+        authorize_url: { type: "string" },
+        token_url: { type: "string" },
+        scopes: { type: "string" },
+        access_token: { type: "string" },
+        refresh_token: { type: "string" },
+        account_label: { type: "string" },
+      },
+      required: ["name", "provider", "auth_kind"],
+    },
+  },
+  {
+    name: "trackr_refresh_connection",
+    description: "Force-refresh an OAuth2 connection's access token using its stored refresh token.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        name: { type: "string", description: "Connection name." },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "trackr_list_secrets",
+    description: "List configured automation secret names (names & timestamps only; values are never exposed).",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+
+  /* --- Reports, Attachments, Sharing & Events --- */
+  {
+    name: "trackr_list_reports",
+    description: "List all saved Report Studio blocks in the workspace with their formats and parameter definitions.",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+  {
+    name: "trackr_render_report",
+    description:
+      "Render a saved Report block with optional parameter values. Returns full text content for markdown/csv/json/html reports, or base64 (and optional disk save via output_path) for PDFs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        report_id: { type: "integer", description: "Report block ID." },
+        params: { type: "object", description: "Optional report parameter overrides." },
+        filename: { type: "string", description: "Optional output filename override." },
+        output_path: { type: "string", description: "Optional local filesystem path to save the rendered report file." },
+      },
+      required: ["report_id"],
     },
   },
   {
     name: "trackr_upload_attachment",
-    description:
-      "Upload a local file or image from disk to Trackr's content-addressed blob store and return its /api/v1/blobs/<hash> URL and Markdown embed snippet.",
+    description: "Upload a local file (file_path) or inline base64 payload (content_base64 + filename) as an attachment on a page.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        file_path: { type: "string", description: "Absolute path to local file on disk." },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
         node_id: { type: "integer", description: "Optional page ID to attach the file to." },
-        filename: { type: "string", description: "Optional display filename override." },
+        file_path: { type: "string", description: "Absolute local file path to upload." },
+        content_base64: { type: "string", description: "Alternative to file_path: base64-encoded file bytes." },
+        filename: { type: "string", description: "Display filename (required when using content_base64)." },
+        mime_type: { type: "string", description: "Optional MIME type override." },
       },
-      required: ["file_path"],
-      additionalProperties: false,
+    },
+  },
+  {
+    name: "trackr_manage_page_share",
+    description: "Check, create, or revoke a public read-only share link (/s/:token) for a page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        node_id: { type: "integer", description: "Page ID." },
+        action: { type: "string", enum: ["get", "create", "revoke"] },
+      },
+      required: ["node_id", "action"],
     },
   },
   {
     name: "trackr_list_events",
-    description: "List recent workspace events from events_log (including actor audit trail).",
+    description: "Read recent workspace audit/change events from events_log.",
     inputSchema: {
       type: "object",
       properties: {
-        workspace_id: { type: ["integer", "string"] },
-        since_seq: { type: "integer", default: 0 },
-        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        since_seq: { type: "integer" },
+        limit: { type: "integer" },
       },
-      additionalProperties: false,
     },
   },
 ];
 
+export const PROMPTS = [
+  {
+    name: "workspace-overview",
+    description: "Inspect the current Trackr vault blueprint, collections, automations, and recent activity.",
+    arguments: [{ name: "vault", description: "Optional vault name", required: false }],
+  },
+  {
+    name: "weekly-review",
+    description: "Summarize recent edits, open tasks, and upcoming calendar items across the workspace.",
+    arguments: [{ name: "vault", description: "Optional vault name", required: false }],
+  },
+  {
+    name: "build-workflow",
+    description: "Design and create a structured collection + views + status labels + automations for a workflow.",
+    arguments: [
+      { name: "goal", description: "What workflow to build (e.g. weekly timesheet approvals, project tracker)", required: true },
+      { name: "vault", description: "Optional vault name", required: false },
+    ],
+  },
+];
+
 /* ============================================================================
- * Tool Dispatch
+ * MCP Handler Factory (reusable in stdio main + automated tests)
  * ============================================================================ */
 
-async function callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
-  switch (name) {
-    case "trackr_list_workspaces": {
-      return await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces");
+export function createMcpServer(config: McpRuntimeConfig) {
+  const baseUrl = config.baseUrl.replace(/\/+$/, "");
+  const pinnedVaultMatch = baseUrl.match(/^(.*)\/v\/([^/]+)$/);
+  const rootOrigin = pinnedVaultMatch ? pinnedVaultMatch[1] : baseUrl;
+  const pinnedVaultName = pinnedVaultMatch ? decodeURIComponent(pinnedVaultMatch[2]) : "";
+
+  let cachedMultiVaultMode: boolean | null = pinnedVaultName ? true : null;
+  let cachedDefaultVault = config.defaultVault || pinnedVaultName;
+
+  function buildHeaders(extra?: Record<string, string>, hasBody = false): Record<string, string> {
+    const headers: Record<string, string> = {
+      "X-Trackr-Actor": config.actor,
+      ...(config.token ? { Authorization: `Bearer ${config.token}` } : {}),
+      ...(extra ?? {}),
+    };
+    if (hasBody && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+    return headers;
+  }
+
+  async function rawFetch(fullUrl: string, init?: RequestInit): Promise<Response> {
+    const res = await fetch(fullUrl, {
+      ...init,
+      headers: buildHeaders(
+        init?.headers as Record<string, string> | undefined,
+        init?.body !== undefined,
+      ),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let msg = text || `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // keep raw text
+      }
+      throw new Error(`Trackr API ${fullUrl} failed (${res.status}): ${msg}`);
+    }
+    return res;
+  }
+
+  async function rootRequest<T>(endpoint: string, init?: RequestInit): Promise<T> {
+    const res = await rawFetch(`${rootOrigin}${endpoint}`, init);
+    return (await res.json()) as T;
+  }
+
+  async function detectVaultMode(): Promise<{ multiVault: boolean; vaults: VaultSummary[] }> {
+    try {
+      const res = await rawFetch(`${rootOrigin}/api/v1/vaults`);
+      const data = (await res.json()) as { vaults?: VaultSummary[] };
+      if (Array.isArray(data.vaults)) {
+        cachedMultiVaultMode = true;
+        if (!cachedDefaultVault && data.vaults.length > 0) {
+          cachedDefaultVault = data.vaults[0].name;
+        }
+        return { multiVault: true, vaults: data.vaults };
+      }
+    } catch {
+      // single-vault server (no /api/v1/vaults endpoint)
+    }
+    cachedMultiVaultMode = false;
+    return { multiVault: false, vaults: [] };
+  }
+
+  async function vaultBaseUrl(explicitVault?: string): Promise<string> {
+    const want = (explicitVault || "").trim();
+    if (want) {
+      return `${rootOrigin}/v/${encodeURIComponent(want)}`;
+    }
+    if (cachedDefaultVault) {
+      if (cachedMultiVaultMode === null) {
+        await detectVaultMode();
+      }
+      if (cachedMultiVaultMode) {
+        return `${rootOrigin}/v/${encodeURIComponent(cachedDefaultVault)}`;
+      }
+      return rootOrigin;
+    }
+    if (cachedMultiVaultMode === null) {
+      await detectVaultMode();
+    }
+    if (cachedMultiVaultMode && cachedDefaultVault) {
+      return `${rootOrigin}/v/${encodeURIComponent(cachedDefaultVault)}`;
+    }
+    return rootOrigin;
+  }
+
+  async function apiRequest<T>(
+    endpoint: string,
+    opts?: RequestInit & { rawText?: boolean; vault?: string },
+  ): Promise<T> {
+    const vBase = await vaultBaseUrl(opts?.vault);
+    const { rawText, vault: _v, ...init } = opts ?? {};
+    const res = await rawFetch(`${vBase}${endpoint}`, init);
+    if (rawText) return (await res.text()) as unknown as T;
+    return (await res.json()) as T;
+  }
+
+  async function resolveWorkspaceId(explicit?: number | string, vault?: string): Promise<number> {
+    const want =
+      explicit !== undefined && explicit !== null && String(explicit).trim() !== ""
+        ? String(explicit).trim()
+        : config.defaultWorkspace;
+
+    if (want && /^\d+$/.test(want)) {
+      return Number(want);
     }
 
-    case "trackr_get_blueprint": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const blueprint = await apiRequest<string>(`/api/v1/workspaces/${wsId}/blueprint.dcf`, {
-        rawText: true,
-      });
-      return { workspace_id: wsId, blueprint_dcf: blueprint };
+    const { workspaces } = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces", { vault });
+    if (!workspaces || workspaces.length === 0) {
+      throw new Error(`No workspaces found on Trackr server at ${baseUrl}`);
     }
-
-    case "trackr_search": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const q = String(args.query || "").trim();
-      const limit = Number(args.limit || 25);
-      const res = await apiRequest<{ nodes: TrackrNode[] }>(
-        `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    if (want) {
+      const low = want.toLowerCase();
+      const matched = workspaces.find(
+        (w) => w.slug.toLowerCase() === low || w.name.toLowerCase() === low,
       );
-      const live = res.nodes.filter((n) => !isTrashed(n));
-      return {
-        workspace_id: wsId,
-        count: live.length,
-        nodes: live.map((n) => ({
+      if (!matched) {
+        throw new Error(
+          `Workspace "${want}" not found. Available: ${workspaces.map((w) => `${w.id}:${w.slug}`).join(", ")}`,
+        );
+      }
+      return matched.id;
+    }
+    return workspaces[0].id;
+  }
+
+  function strArg(args: Record<string, unknown>, key: string): string | undefined {
+    const v = args[key];
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  }
+
+  async function findBlock(wsId: number, blockId: number, vault?: string): Promise<ContainerBlock> {
+    const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`, {
+      vault,
+    });
+    const found = blocks.find((b) => b.id === blockId);
+    if (!found) throw new Error(`Block ${blockId} not found in workspace ${wsId}`);
+    return found;
+  }
+
+  async function callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    const vault = strArg(args, "vault");
+
+    switch (name) {
+      /* --- Vaults & Workspaces --- */
+      case "trackr_list_vaults": {
+        const info = await detectVaultMode();
+        if (!info.multiVault) {
+          return {
+            mode: "single_vault",
+            base_url: rootOrigin,
+            note: "Connected to a single-vault Trackr server; omit the `vault` argument on tools.",
+          };
+        }
+        return {
+          mode: "multi_vault",
+          default_vault: cachedDefaultVault || info.vaults[0]?.name || null,
+          vaults: info.vaults,
+        };
+      }
+
+      case "trackr_create_vault": {
+        const created = await rootRequest<Record<string, unknown>>("/api/v1/vaults", {
+          method: "POST",
+          body: JSON.stringify({ name: String(args.name) }),
+        });
+        cachedMultiVaultMode = true;
+        return { created };
+      }
+
+      case "trackr_list_workspaces": {
+        return await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces", { vault });
+      }
+
+      case "trackr_create_workspace": {
+        const payload: Record<string, unknown> = { name: String(args.name) };
+        if (typeof args.slug === "string" && args.slug.trim()) payload.slug = args.slug.trim();
+        return await apiRequest<Workspace>("/api/v1/workspaces", {
+          vault,
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
+
+      case "trackr_get_blueprint": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const [blueprint_dcf, blocksRes, connsRes] = await Promise.all([
+          apiRequest<string>(`/api/v1/workspaces/${wsId}/blueprint.dcf`, { vault, rawText: true }),
+          apiRequest<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`, { vault }).catch(() => ({
+            blocks: [],
+          })),
+          apiRequest<{ connections: unknown[] }>(`/api/v1/workspaces/${wsId}/connections`, { vault }).catch(() => ({
+            connections: [],
+          })),
+        ]);
+        const automationsCount = blocksRes.blocks.filter((b) => b.kind === "automation").length;
+        const reportsCount = blocksRes.blocks.filter((b) => b.kind === "report").length;
+        const collectionsCount = blocksRes.blocks.filter((b) => b.kind === "collection").length;
+        return {
+          vault: vault || cachedDefaultVault || null,
+          workspace_id: wsId,
+          counts: {
+            collections: collectionsCount,
+            automations: automationsCount,
+            reports: reportsCount,
+            connections: connsRes.connections.length,
+          },
+          blueprint_dcf,
+        };
+      }
+
+      /* --- Pages & Hierarchy --- */
+      case "trackr_search": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const q = String(args.query || "").trim();
+        const limit = Math.min(200, Math.max(1, Number(args.limit || 25)));
+        const res = await apiRequest<{ nodes: TrackrNode[] }>(
+          `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+          { vault },
+        );
+        return {
+          workspace_id: wsId,
+          query: q,
+          count: res.nodes.length,
+          results: res.nodes.map((n) => ({
             id: n.id,
-            view: viewOf(n),
             title: n.title,
+            view: viewOf(n),
             parent_id: n.parent_id,
             models: n.models,
             props: n.props,
-            excerpt: n.body_md.slice(0, 220),
+            snippet: (n.body_md || "").slice(0, 260),
             updated_at: n.updated_at,
           })),
-      };
-    }
-
-    case "trackr_list_nodes": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(
-        `/api/v1/workspaces/${wsId}/nodes`,
-      );
-      const view = typeof args.view === "string" ? args.view : "";
-      const hasChildren = typeof args.has_children === "boolean" ? args.has_children : undefined;
-      const parents = new Set<number>();
-      for (const n of nodes) if (n.parent_id !== null) parents.add(n.parent_id);
-      const parentId = args.parent_id as number | undefined;
-      const model = args.model as string | undefined;
-      const titleContains = typeof args.title_contains === "string"
-        ? args.title_contains.trim().toLowerCase()
-        : "";
-      const includeTrashed = Boolean(args.include_trashed);
-      const limit = Math.min(500, Math.max(1, Number(args.limit || 100)));
-
-      const filtered = nodes.filter((n) => {
-        if (!includeTrashed && isTrashed(n)) return false;
-        if (view && viewOf(n) !== view) return false;
-        if (hasChildren !== undefined && parents.has(n.id) !== hasChildren) return false;
-        if (parentId !== undefined && n.parent_id !== parentId) return false;
-        if (model && !n.models.includes(model)) return false;
-        if (titleContains && !n.title.toLowerCase().includes(titleContains)) return false;
-        return true;
-      });
-
-      return {
-        workspace_id: wsId,
-        total_matched: filtered.length,
-        nodes: filtered.slice(0, limit).map((n) => ({
-          id: n.id,
-          view: viewOf(n),
-          title: n.title,
-          parent_id: n.parent_id,
-          models: n.models,
-          props: n.props,
-          updated_at: n.updated_at,
-        })),
-      };
-    }
-
-    case "trackr_get_node": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(
-        `/api/v1/workspaces/${wsId}/nodes`,
-      );
-      let target: TrackrNode | undefined;
-      if (typeof args.id === "number") {
-        target = nodes.find((n) => n.id === args.id);
-      } else if (typeof args.title === "string" && args.title.trim()) {
-        const want = args.title.trim().toLowerCase();
-        target =
-          nodes.find((n) => !isTrashed(n) && n.title.trim().toLowerCase() === want) ??
-          nodes.find((n) => n.title.trim().toLowerCase() === want);
-      } else {
-        throw new Error("Provide either 'id' or 'title' to trackr_get_node.");
-      }
-      if (!target) throw new Error("Page not found.");
-
-      const [blocksRes, attRes] = await Promise.all([
-        apiRequest<{ blocks: ContainerBlock[] }>(
-          `/api/v1/workspaces/${wsId}/containers/${target.id}/blocks`,
-        ).catch(() => ({ blocks: [] })),
-        apiRequest<{ attachments: Attachment[] }>(
-          `/api/v1/workspaces/${wsId}/blobs?node_id=${target.id}`,
-        ).catch(() => ({ attachments: [] })),
-      ]);
-
-      return {
-        node: target,
-        backlinks: findBacklinks(target, nodes),
-        attachments: attRes.attachments,
-        blocks: blocksRes.blocks.map((b) => ({
-          id: b.id,
-          kind: b.kind,
-          config: parseFlatDcf(b.config_dcf),
-        })),
-      };
-    }
-
-    case "trackr_create_node": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      // The server's create_page gives the page the same defaults as the app:
-      // a row of collection_block_id gets the collection's tag, model, row
-      // view, host page and default row template.
-      const created = await apiRequest<TrackrNode & { made?: unknown }>(`/api/v1/workspaces/${wsId}/nodes`, {
-        method: "POST",
-        body: JSON.stringify({
-          title: String(args.title),
-          view_mode: typeof args.view === "string" ? args.view : "",
-          parent_id: typeof args.parent_id === "number" ? args.parent_id : null,
-          body_md: typeof args.body_md === "string" ? args.body_md : "",
-          models: Array.isArray(args.models) ? (args.models as string[]) : [],
-          props: (args.props as Record<string, string | number | boolean> | undefined) ?? {},
-          ...(typeof args.collection_block_id === "number" ? { collection_block: args.collection_block_id } : {}),
-        }),
-      });
-      delete created.made;
-      return { created };
-    }
-
-    case "trackr_update_node": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const id = Number(args.id);
-      const existing = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`);
-
-      const patch: Record<string, unknown> = {};
-      if (typeof args.title === "string") patch.title = args.title;
-      if (typeof args.body_md === "string") {
-        patch.body_md = args.body_md;
-      } else if (typeof args.append_md === "string" && args.append_md.length > 0) {
-        patch.body_md = existing.body_md.trim().length > 0
-          ? `${existing.body_md.replace(/\s+$/, "")}\n\n${args.append_md}`
-          : args.append_md;
-      }
-      if (Array.isArray(args.models)) patch.models = args.models;
-      if (args.props && typeof args.props === "object") {
-        const merge = args.merge_props !== false;
-        patch.props = merge
-          ? { ...existing.props, ...(args.props as Record<string, unknown>) }
-          : args.props;
+        };
       }
 
-      const updated = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
-      return { updated };
-    }
-
-    case "trackr_delete_node": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const id = Number(args.id);
-      // The server's delete, the one the app uses: to Trash, with the tiles
-      // showing the page (or a page under it) and their places in those pages' text.
-      const step = await apiRequest<{ stamp: string; blocks: number[]; nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/trash`, {
-        method: "POST",
-        body: JSON.stringify({ node_ids: [id] }),
-      });
-      if (!step.stamp) throw new Error(`Page ${id} is not in workspace ${wsId}, or is already in Trash`);
-      const root = step.nodes.find((n) => n.id === id);
-      const pages = step.nodes.filter((n) => n.props._trashed === "true").length;
-      return { trashed: true, id, title: root?.title ?? "", pages, tiles_removed: step.blocks.length, stamp: step.stamp };
-    }
-
-    case "trackr_query_collection": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      if (typeof args.collection_block === "number") {
-        return await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/blocks/${args.collection_block}/rows`);
+      case "trackr_list_nodes": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault });
+        const includeBody = Boolean(args.include_body);
+        const limit = Math.min(500, Math.max(1, Number(args.limit || 100)));
+        const parentIds = new Set<number>();
+        for (const n of nodes) {
+          if (!isTrashed(n) && n.parent_id !== null) parentIds.add(n.parent_id);
+        }
+        let filtered = nodes.filter((n) => !isTrashed(n));
+        if (typeof args.parent_id === "number") {
+          filtered = filtered.filter((n) => n.parent_id === args.parent_id);
+        }
+        if (typeof args.model === "string" && args.model.trim()) {
+          const want = args.model.trim().toLowerCase();
+          filtered = filtered.filter((n) => n.models.some((m) => m.toLowerCase() === want));
+        }
+        if (typeof args.view === "string" && args.view.trim()) {
+          filtered = filtered.filter((n) => viewOf(n) === args.view);
+        }
+        if (typeof args.has_children === "boolean") {
+          filtered = filtered.filter((n) => parentIds.has(n.id) === args.has_children);
+        }
+        const slice = filtered.slice(0, limit);
+        return {
+          workspace_id: wsId,
+          total: filtered.length,
+          returned: slice.length,
+          nodes: slice.map((n) => ({
+            id: n.id,
+            title: n.title,
+            view: viewOf(n),
+            parent_id: n.parent_id,
+            has_children: parentIds.has(n.id),
+            models: n.models,
+            props: n.props,
+            ...(includeBody ? { body_md: n.body_md } : {}),
+            updated_at: n.updated_at,
+          })),
+        };
       }
-      const payload: Record<string, unknown> = {
-        scope: (args.scope as string) || "global",
-        limit: Number(args.limit || 100),
-      };
-      if (typeof args.container_id === "number") payload.container_id = args.container_id;
-      if (typeof args.has_children === "boolean") payload.has_children = args.has_children;
-      if (typeof args.model === "string") payload.model = args.model;
-      if (typeof args.prop_key === "string") payload.prop_key = args.prop_key;
-      if (typeof args.prop_eq === "string") payload.prop_eq = args.prop_eq;
-      return await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/query`, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    }
 
-    case "trackr_list_models": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      return await apiRequest(`/api/v1/workspaces/${wsId}/models`);
-    }
+      case "trackr_get_node": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault });
+        let target: TrackrNode | undefined;
+        if (typeof args.id === "number") {
+          target = nodes.find((n) => n.id === args.id);
+        } else if (typeof args.title === "string" && args.title.trim()) {
+          const low = args.title.trim().toLowerCase();
+          target = nodes.find((n) => !isTrashed(n) && n.title.trim().toLowerCase() === low);
+        } else {
+          throw new Error("Provide either `id` or `title` to trackr_get_node.");
+        }
+        if (!target) {
+          throw new Error(`Page not found (${args.id ?? args.title}) in workspace ${wsId}`);
+        }
+        const [fullNode, blocksRes, attRes] = await Promise.all([
+          apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${target.id}`, { vault }),
+          apiRequest<{ blocks: ContainerBlock[] }>(
+            `/api/v1/workspaces/${wsId}/containers/${target.id}/blocks`,
+            { vault },
+          ).catch(() => ({ blocks: [] })),
+          apiRequest<{ attachments: Attachment[] }>(
+            `/api/v1/workspaces/${wsId}/blobs?node_id=${target.id}`,
+            { vault },
+          ).catch(() => ({ attachments: [] })),
+        ]);
+        return {
+          node: { ...fullNode, view: viewOf(fullNode) },
+          backlinks: findBacklinks(fullNode, nodes),
+          attachments: attRes.attachments,
+          blocks: blocksRes.blocks.map((b) => ({
+            ...b,
+            config: parseFlatDcf(b.config_dcf),
+          })),
+        };
+      }
 
-    case "trackr_upsert_model": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      return await apiRequest(`/api/v1/workspaces/${wsId}/models`, {
-        method: "POST",
-        body: JSON.stringify({
+      case "trackr_create_node": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const created = await apiRequest<TrackrNode & { made?: unknown }>(`/api/v1/workspaces/${wsId}/nodes`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({
+            title: String(args.title),
+            view_mode: typeof args.view === "string" ? args.view : "",
+            parent_id: typeof args.parent_id === "number" ? args.parent_id : null,
+            body_md: typeof args.body_md === "string" ? args.body_md : "",
+            models: Array.isArray(args.models) ? (args.models as string[]) : [],
+            props: (args.props as Record<string, string | number | boolean> | undefined) ?? {},
+            ...(typeof args.collection_block_id === "number"
+              ? { collection_block: args.collection_block_id }
+              : {}),
+          }),
+        });
+        delete created.made;
+        return { created };
+      }
+
+      case "trackr_update_node": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const id = Number(args.id);
+        const existing = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, { vault });
+        const patch: Record<string, unknown> = {};
+        if (typeof args.title === "string") patch.title = args.title;
+        if (typeof args.view === "string") patch.view_mode = args.view;
+        if (typeof args.body_md === "string") {
+          patch.body_md = args.body_md;
+        } else if (typeof args.append_md === "string" && args.append_md.length > 0) {
+          patch.body_md =
+            existing.body_md.trim().length > 0
+              ? `${existing.body_md.replace(/\s+$/, "")}\n\n${args.append_md}`
+              : args.append_md;
+        } else if (typeof args.prepend_md === "string" && args.prepend_md.length > 0) {
+          patch.body_md =
+            existing.body_md.trim().length > 0
+              ? `${args.prepend_md.replace(/\s+$/, "")}\n\n${existing.body_md}`
+              : args.prepend_md;
+        }
+        if (Array.isArray(args.models)) patch.models = args.models;
+        if (args.props && typeof args.props === "object") {
+          const merge = args.merge_props !== false;
+          if (merge) {
+            const merged: Record<string, unknown> = { ...existing.props };
+            for (const [k, v] of Object.entries(args.props as Record<string, unknown>)) {
+              merged[k] = v; // null signals server to clear prop
+            }
+            patch.props = merged;
+          } else {
+            patch.props = args.props;
+          }
+        }
+        const updated = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
+          vault,
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        return { updated };
+      }
+
+      case "trackr_move_node": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const ids = Array.isArray(args.ids) ? args.ids.map(Number).filter((n) => n > 0) : [];
+        if (ids.length === 0) throw new Error("`ids` must be a non-empty array of page IDs.");
+        const body: Record<string, unknown> = { ids };
+        if (typeof args.to_collection_block_id === "number" && args.to_collection_block_id > 0) {
+          body.collection_block = args.to_collection_block_id;
+        } else if (typeof args.to_page_id === "number") {
+          body.page = args.to_page_id;
+        }
+        if (typeof args.tile === "boolean") body.tile = args.tile;
+        return await apiRequest<Record<string, unknown>>(`/api/v1/workspaces/${wsId}/move-pages`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+      }
+
+      case "trackr_insert_template": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const nodeId = Number(args.node_id);
+        const body: Record<string, unknown> = { template: Number(args.template_id) };
+        if (typeof args.at_offset === "number") body.at_offset = args.at_offset;
+        return await apiRequest<Record<string, unknown>>(
+          `/api/v1/workspaces/${wsId}/nodes/${nodeId}/insert-template`,
+          { vault, method: "POST", body: JSON.stringify(body) },
+        );
+      }
+
+      case "trackr_delete_node": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const ids = Array.isArray(args.ids)
+          ? args.ids.map(Number).filter((n) => n > 0)
+          : typeof args.id === "number"
+            ? [args.id]
+            : [];
+        if (ids.length === 0) throw new Error("Provide `id` or `ids` to trackr_delete_node.");
+        const step = await apiRequest<{ stamp: string; blocks: number[]; nodes: TrackrNode[] }>(
+          `/api/v1/workspaces/${wsId}/trash`,
+          { vault, method: "POST", body: JSON.stringify({ node_ids: ids }) },
+        );
+        if (!step.stamp) throw new Error(`Page(s) ${ids.join(", ")} not found or already in Trash.`);
+        return {
+          trashed: true,
+          ids,
+          pages_trashed: step.nodes.filter((n) => n.props._trashed === "true").length,
+          tiles_removed: step.blocks.length,
+          stamp: step.stamp,
+        };
+      }
+
+      case "trackr_list_trash": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest<Record<string, unknown>>(`/api/v1/workspaces/${wsId}/trash`, { vault });
+      }
+
+      case "trackr_restore_trash": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const body: Record<string, unknown> = {};
+        if (typeof args.stamp === "string" && args.stamp.trim()) body.stamp = args.stamp.trim();
+        if (typeof args.node_id === "number" && args.node_id > 0) body.node_id = args.node_id;
+        if (typeof args.block_id === "number" && args.block_id > 0) body.block_id = args.block_id;
+        if (Object.keys(body).length === 0) {
+          throw new Error("Provide `stamp`, `node_id`, or `block_id` to trackr_restore_trash.");
+        }
+        return await apiRequest<Record<string, unknown>>(`/api/v1/workspaces/${wsId}/trash/restore`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+      }
+
+      /* --- Collections, Views, Labels & Blocks --- */
+      case "trackr_query_collection": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        if (typeof args.collection_block === "number") {
+          return await apiRequest<{ nodes: TrackrNode[] }>(
+            `/api/v1/workspaces/${wsId}/blocks/${args.collection_block}/rows`,
+            { vault },
+          );
+        }
+        const payload: Record<string, unknown> = {
+          scope: (args.scope as string) || "global",
+          limit: Number(args.limit || 100),
+        };
+        if (typeof args.container_id === "number") payload.container_id = args.container_id;
+        if (typeof args.has_children === "boolean") payload.has_children = args.has_children;
+        if (typeof args.model === "string") payload.model = args.model;
+        if (typeof args.prop_key === "string") payload.prop_key = args.prop_key;
+        if (typeof args.prop_eq === "string") payload.prop_eq = args.prop_eq;
+        return await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/query`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      }
+
+      case "trackr_list_blocks": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const endpoint =
+          typeof args.node_id === "number"
+            ? `/api/v1/workspaces/${wsId}/containers/${args.node_id}/blocks`
+            : `/api/v1/workspaces/${wsId}/blocks`;
+        const res = await apiRequest<{ blocks: ContainerBlock[] }>(endpoint, { vault });
+        const kindFilter = strArg(args, "kind");
+        const filtered = kindFilter ? res.blocks.filter((b) => b.kind === kindFilter) : res.blocks;
+        return {
+          workspace_id: wsId,
+          count: filtered.length,
+          blocks: filtered.map((b) => ({
+            ...b,
+            config: parseFlatDcf(b.config_dcf),
+          })),
+        };
+      }
+
+      case "trackr_embed_collection": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const hostId = Number(args.host_node_id);
+        const title = strArg(args, "title") || "Collection";
+        const viewType = strArg(args, "view_type") || "table";
+        const scope = args.scope === "global" || args.scope === "subtree" ? args.scope : "local";
+        const initialView: Record<string, unknown> = {
+          id: "default",
+          name: viewType.charAt(0).toUpperCase() + viewType.slice(1),
+          type: viewType,
+          filters: [],
+          sortField: "title",
+          sortDir: "asc",
+        };
+        if (strArg(args, "group_by")) initialView.groupBy = strArg(args, "group_by");
+        if (strArg(args, "group_by_granularity")) {
+          initialView.groupByGranularity = strArg(args, "group_by_granularity");
+        }
+        if (strArg(args, "date_field")) initialView.dateField = strArg(args, "date_field");
+        if (strArg(args, "calendar_span")) initialView.calendarSpan = strArg(args, "calendar_span");
+        if (strArg(args, "calendar_summary_col")) {
+          initialView.calendarSummaryCol = strArg(args, "calendar_summary_col");
+        }
+        if (strArg(args, "calendar_summary_agg")) {
+          initialView.calendarSummaryAgg = strArg(args, "calendar_summary_agg");
+        }
+
+        const cfg: Record<string, string> = {
+          title,
+          scope,
+          views_json: JSON.stringify([initialView]),
+          active_view: "default",
+        };
+        if (scope === "local") {
+          cfg.collection_tag = `ai_col_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        }
+        if (strArg(args, "model")) cfg.model = strArg(args, "model")!;
+        if (Array.isArray(args.fields) && args.fields.length > 0) {
+          cfg.fields_json = JSON.stringify(args.fields);
+        }
+        if (Array.isArray(args.labels) && args.labels.length > 0) {
+          cfg.labels_json = JSON.stringify(args.labels);
+        }
+        const place: Record<string, number> = {};
+        if (typeof args.after_block === "number") place.after_block = args.after_block;
+        if (typeof args.at_offset === "number") place.at_offset = args.at_offset;
+        const { page: _page, ...block } = await apiRequest<ContainerBlock & { page?: TrackrNode }>(
+          `/api/v1/workspaces/${wsId}/containers/${hostId}/blocks`,
+          {
+            vault,
+            method: "POST",
+            body: JSON.stringify({ kind: "collection", config_dcf: encodeFlatDcf(cfg), ...place }),
+          },
+        );
+        return { block, collection_tag: cfg.collection_tag ?? null };
+      }
+
+      case "trackr_upsert_block": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const containerId = Number(args.container_id);
+        const kind = String(args.kind);
+        const rawCfg = (args.config as Record<string, unknown> | undefined) ?? {};
+        let merged: Record<string, string> = {};
+        const blockId = typeof args.block_id === "number" && args.block_id > 0 ? args.block_id : undefined;
+        if (blockId && args.merge_config !== false) {
+          const existing = await findBlock(wsId, blockId, vault);
+          merged = parseFlatDcf(existing.config_dcf);
+        }
+        for (const [k, v] of Object.entries(rawCfg)) {
+          if (v === null || v === undefined || v === "") {
+            delete merged[k];
+          } else if (typeof v === "string") {
+            merged[k] = v;
+          } else {
+            merged[k] = JSON.stringify(v);
+          }
+        }
+        const payload: Record<string, unknown> = {
+          kind,
+          config_dcf: encodeFlatDcf(merged),
+        };
+        if (blockId) payload.id = blockId;
+        if (typeof args.after_block === "number") payload.after_block = args.after_block;
+        if (typeof args.at_offset === "number") payload.at_offset = args.at_offset;
+        const saved = await apiRequest<ContainerBlock & { page?: TrackrNode }>(
+          `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`,
+          { vault, method: "POST", body: JSON.stringify(payload) },
+        );
+        const { page: _p, ...block } = saved;
+        return { block, config: parseFlatDcf(block.config_dcf) };
+      }
+
+      case "trackr_delete_block": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const blockId = Number(args.block_id);
+        const step = await apiRequest<{ stamp: string; blocks: number[] }>(
+          `/api/v1/workspaces/${wsId}/trash`,
+          { vault, method: "POST", body: JSON.stringify({ node_ids: [], block_ids: [blockId] }) },
+        );
+        return { trashed: true, block_id: blockId, stamp: step.stamp };
+      }
+
+      case "trackr_manage_collection_views": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const block = await findBlock(wsId, Number(args.block_id), vault);
+        if (block.kind !== "collection") throw new Error(`Block ${block.id} is not a collection block.`);
+        const cfg = parseFlatDcf(block.config_dcf);
+        let views: Record<string, unknown>[] = [];
+        try {
+          const parsed = cfg.views_json ? JSON.parse(cfg.views_json) : [];
+          if (Array.isArray(parsed)) views = parsed as Record<string, unknown>[];
+        } catch {
+          views = [];
+        }
+        const action = String(args.action);
+        if (action === "list") {
+          return { block_id: block.id, active_view: cfg.active_view || views[0]?.id || "default", views };
+        }
+        let nextActive = cfg.active_view || String(views[0]?.id ?? "default");
+        if (action === "add") {
+          const v = { ...((args.view as Record<string, unknown>) ?? {}) };
+          const id = typeof v.id === "string" && v.id.trim() ? v.id.trim() : `v_${Date.now().toString(36)}`;
+          const type = typeof v.type === "string" && v.type.trim() ? v.type.trim() : "table";
+          const name =
+            typeof v.name === "string" && v.name.trim()
+              ? v.name.trim()
+              : type.charAt(0).toUpperCase() + type.slice(1);
+          const created = { filters: [], sortField: "title", sortDir: "asc", ...v, id, name, type };
+          views = [...views, created];
+          if (args.activate !== false) nextActive = id;
+        } else if (action === "update") {
+          const vid = strArg(args, "view_id") || nextActive;
+          const patch = (args.view as Record<string, unknown>) ?? {};
+          let matched = false;
+          views = views.map((v) => {
+            if (String(v.id) !== vid) return v;
+            matched = true;
+            return { ...v, ...patch, id: v.id };
+          });
+          if (!matched) throw new Error(`View "${vid}" not found on collection block ${block.id}.`);
+        } else if (action === "delete") {
+          const vid = strArg(args, "view_id");
+          if (!vid) throw new Error("`view_id` is required for delete.");
+          if (views.length <= 1) throw new Error("Cannot delete the last remaining view.");
+          views = views.filter((v) => String(v.id) !== vid);
+          if (nextActive === vid) nextActive = String(views[0]?.id ?? "default");
+        } else if (action === "set_active") {
+          const vid = strArg(args, "view_id");
+          if (!vid || !views.some((v) => String(v.id) === vid)) {
+            throw new Error(`View "${vid ?? ""}" not found on collection block ${block.id}.`);
+          }
+          nextActive = vid;
+        }
+        cfg.views_json = JSON.stringify(views);
+        cfg.active_view = nextActive;
+        await apiRequest(`/api/v1/workspaces/${wsId}/containers/${block.container_id}/blocks`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({ id: block.id, kind: "collection", config_dcf: encodeFlatDcf(cfg) }),
+        });
+        return { block_id: block.id, active_view: nextActive, views };
+      }
+
+      case "trackr_manage_collection_labels": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const block = await findBlock(wsId, Number(args.block_id), vault);
+        if (block.kind !== "collection") throw new Error(`Block ${block.id} is not a collection block.`);
+        const cfg = parseFlatDcf(block.config_dcf);
+        let labels: Record<string, unknown>[] = [];
+        try {
+          const parsed = cfg.labels_json ? JSON.parse(cfg.labels_json) : [];
+          if (Array.isArray(parsed)) labels = parsed as Record<string, unknown>[];
+        } catch {
+          labels = [];
+        }
+        const action = String(args.action);
+        if (action === "list") {
+          return { block_id: block.id, labels };
+        }
+        if (action === "add") {
+          const lbl = { ...((args.label as Record<string, unknown>) ?? {}) };
+          const text = typeof lbl.text === "string" ? lbl.text.trim() : "";
+          if (!text) throw new Error("`label.text` is required.");
+          const id =
+            typeof lbl.id === "string" && lbl.id.trim()
+              ? lbl.id.trim()
+              : `lbl_${Date.now().toString(36)}`;
+          labels = [...labels, { color: "blue", condition: "always", ...lbl, id, text }];
+        } else if (action === "replace_all") {
+          labels = Array.isArray(args.labels) ? (args.labels as Record<string, unknown>[]) : [];
+        } else if (action === "delete") {
+          const lid = strArg(args, "label_id");
+          if (!lid) throw new Error("`label_id` is required for delete.");
+          labels = labels.filter((l) => String(l.id) !== lid);
+        }
+        if (labels.length > 0) cfg.labels_json = JSON.stringify(labels);
+        else delete cfg.labels_json;
+        await apiRequest(`/api/v1/workspaces/${wsId}/containers/${block.container_id}/blocks`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({ id: block.id, kind: "collection", config_dcf: encodeFlatDcf(cfg) }),
+        });
+        return { block_id: block.id, labels };
+      }
+
+      /* --- Models --- */
+      case "trackr_list_models": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest(`/api/v1/workspaces/${wsId}/models`, { vault });
+      }
+
+      case "trackr_upsert_model": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const body: Record<string, unknown> = {
           name: String(args.name),
           schema_dcf: String(args.schema_dcf),
-        }),
-      });
-    }
+        };
+        if (typeof args.scope_node_id === "number" && args.scope_node_id > 0) {
+          body.scope_node_id = args.scope_node_id;
+        }
+        return await apiRequest(`/api/v1/workspaces/${wsId}/models`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+      }
 
-    case "trackr_list_blocks": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const endpoint =
-        typeof args.node_id === "number"
-          ? `/api/v1/workspaces/${wsId}/containers/${args.node_id}/blocks`
-          : `/api/v1/workspaces/${wsId}/blocks`;
-      const res = await apiRequest<{ blocks: ContainerBlock[] }>(endpoint);
-      return {
-        workspace_id: wsId,
-        blocks: res.blocks.map((b) => ({
-          ...b,
-          config: parseFlatDcf(b.config_dcf),
-        })),
-      };
-    }
+      case "trackr_delete_model": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        if (typeof args.id === "number" && args.id > 0) {
+          return await apiRequest(`/api/v1/workspaces/${wsId}/models/by-id/${args.id}`, {
+            vault,
+            method: "DELETE",
+          });
+        }
+        const mName = strArg(args, "name");
+        if (!mName) throw new Error("Provide `id` or `name` to trackr_delete_model.");
+        return await apiRequest(`/api/v1/workspaces/${wsId}/models/${encodeURIComponent(mName)}`, {
+          vault,
+          method: "DELETE",
+        });
+      }
 
-    case "trackr_embed_collection": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const hostId = Number(args.host_node_id);
-      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Collection";
-      const viewType = (args.view_type as string) || "table";
-      const scope = args.scope === "global" || args.scope === "subtree" ? args.scope : "local";
-      const cfg: Record<string, string> = {
-        title,
-        scope,
-        views_json: JSON.stringify([
+      /* --- Automations, Recipes, Connections & Secrets --- */
+      case "trackr_list_automations": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const endpoint =
+          typeof args.container_id === "number"
+            ? `/api/v1/workspaces/${wsId}/containers/${args.container_id}/blocks`
+            : `/api/v1/workspaces/${wsId}/blocks`;
+        const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(endpoint, { vault });
+        const automations = blocks
+          .filter((b) => b.kind === "automation")
+          .map((b) => {
+            const cfg = parseFlatDcf(b.config_dcf);
+            let parsed: Record<string, unknown> = {};
+            try {
+              if (cfg.automation_json) parsed = JSON.parse(cfg.automation_json) as Record<string, unknown>;
+            } catch {
+              // leave empty
+            }
+            return {
+              id: b.id,
+              container_id: b.container_id,
+              name: parsed.name ?? cfg.title ?? "Untitled automation",
+              description: parsed.description ?? "",
+              enabled: parsed.enabled !== false,
+              trigger: parsed.trigger ?? { kind: "manual" },
+              inputs: parsed.inputs ?? [],
+              steps: parsed.steps ?? [],
+              permissions: parsed.permissions,
+            };
+          });
+        return { workspace_id: wsId, count: automations.length, automations };
+      }
+
+      case "trackr_save_automation": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const containerId = Number(args.container_id);
+        const nameStr = String(args.name).trim();
+        if (!nameStr) throw new Error("`name` is required.");
+        const autoJson = {
+          version: 2,
+          name: nameStr,
+          description: typeof args.description === "string" ? args.description : "",
+          enabled: args.enabled !== false,
+          trigger: args.trigger,
+          inputs: Array.isArray(args.inputs) ? args.inputs : [],
+          steps: Array.isArray(args.steps) ? args.steps : [],
+          ...(args.permissions && typeof args.permissions === "object"
+            ? { permissions: args.permissions }
+            : {}),
+        };
+        const configDcf = encodeFlatDcf({
+          title: nameStr,
+          automation_json: JSON.stringify(autoJson),
+        });
+        const payload: Record<string, unknown> = { kind: "automation", config_dcf: configDcf };
+        if (typeof args.automation_id === "number" && args.automation_id > 0) {
+          payload.id = args.automation_id;
+        }
+        const saved = await apiRequest<ContainerBlock & { page?: TrackrNode }>(
+          `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`,
+          { vault, method: "POST", body: JSON.stringify(payload) },
+        );
+        return { id: saved.id, container_id: saved.container_id, automation: autoJson };
+      }
+
+      case "trackr_install_recipe": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const containerId = Number(args.container_id);
+        const recipeId = String(args.recipe_id);
+        let connName = strArg(args, "connection_name");
+        if (!connName) {
+          const conns = await apiRequest<{ connections: { name: string; provider: string }[] }>(
+            `/api/v1/workspaces/${wsId}/connections`,
+            { vault },
+          ).catch(() => ({ connections: [] }));
+          connName = conns.connections.find(
+            (c) => c.provider === "outlook" || c.name.toLowerCase().includes("outlook"),
+          )?.name;
+        }
+        const drafts = buildRecipeDrafts(recipeId, {
+          containerId,
+          collectionBlockId:
+            typeof args.collection_block_id === "number" ? args.collection_block_id : undefined,
+          connectionName: connName,
+        });
+        const created: { id: number; name: string }[] = [];
+        for (const d of drafts) {
+          const configDcf = encodeFlatDcf({
+            title: d.name,
+            automation_json: JSON.stringify({ version: 2, ...d }),
+          });
+          const saved = await apiRequest<ContainerBlock>(
+            `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`,
+            { vault, method: "POST", body: JSON.stringify({ kind: "automation", config_dcf: configDcf }) },
+          );
+          created.push({ id: saved.id, name: d.name });
+        }
+        return { recipe_id: recipeId, created };
+      }
+
+      case "trackr_run_automation": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const autoId = Number(args.automation_id);
+        const inputs = (args.inputs as Record<string, string> | undefined) ?? {};
+        const token = strArg(args, "token");
+        const bulkIds = Array.isArray(args.item_ids)
+          ? args.item_ids.map(Number).filter((n) => n > 0)
+          : [];
+        if (bulkIds.length > 0) {
+          const runs: unknown[] = [];
+          for (const itemId of bulkIds) {
+            const run = await apiRequest<Record<string, unknown>>(
+              `/api/v1/workspaces/${wsId}/automations/${autoId}/run`,
+              {
+                vault,
+                method: "POST",
+                body: JSON.stringify({ inputs, item_id: itemId, ...(token ? { token } : {}) }),
+              },
+            );
+            runs.push(run);
+          }
+          return { bulk: true, count: runs.length, runs };
+        }
+        const body: Record<string, unknown> = { inputs };
+        if (typeof args.item_id === "number" && args.item_id > 0) body.item_id = args.item_id;
+        if (token) body.token = token;
+        return await apiRequest<Record<string, unknown>>(
+          `/api/v1/workspaces/${wsId}/automations/${autoId}/run`,
+          { vault, method: "POST", body: JSON.stringify(body) },
+        );
+      }
+
+      case "trackr_list_automation_runs": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const q = new URLSearchParams();
+        if (typeof args.automation_id === "number") q.set("automation", String(args.automation_id));
+        q.set("limit", String(Math.min(200, Math.max(1, Number(args.limit || 25)))));
+        return await apiRequest(`/api/v1/workspaces/${wsId}/automation-runs?${q.toString()}`, { vault });
+      }
+
+      case "trackr_preview_matches": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest(`/api/v1/workspaces/${wsId}/automations/preview`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify(args.spec ?? {}),
+        });
+      }
+
+      case "trackr_list_connections": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest(`/api/v1/workspaces/${wsId}/connections`, { vault });
+      }
+
+      case "trackr_upsert_connection": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const connName = String(args.name).trim();
+        const { vault: _v, workspace_id: _w, name: _n, ...payload } = args;
+        return await apiRequest(
+          `/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(connName)}`,
+          { vault, method: "PUT", body: JSON.stringify(payload) },
+        );
+      }
+
+      case "trackr_refresh_connection": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const connName = String(args.name).trim();
+        return await apiRequest(
+          `/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(connName)}/refresh`,
+          { vault, method: "POST" },
+        );
+      }
+
+      case "trackr_list_secrets": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest(`/api/v1/workspaces/${wsId}/secrets`, { vault });
+      }
+
+      /* --- Reports, Attachments, Sharing & Events --- */
+      case "trackr_list_reports": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(`/api/v1/workspaces/${wsId}/blocks`, {
+          vault,
+        });
+        const reports = blocks
+          .filter((b) => b.kind === "report")
+          .map((b) => {
+            const cfg = parseFlatDcf(b.config_dcf);
+            let parsed: Record<string, unknown> = {};
+            try {
+              if (cfg.report_json) parsed = JSON.parse(cfg.report_json) as Record<string, unknown>;
+            } catch {
+              // ignore
+            }
+            const docSpec = parsed.docSpec as { params?: unknown[] } | undefined;
+            return {
+              id: b.id,
+              container_id: b.container_id,
+              name: parsed.name ?? cfg.title ?? "Untitled report",
+              kind: parsed.kind ?? "markdown",
+              params: docSpec?.params ?? [],
+            };
+          });
+        return { workspace_id: wsId, count: reports.length, reports };
+      }
+
+      case "trackr_render_report": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const reportId = Number(args.report_id);
+        const vBase = await vaultBaseUrl(vault);
+        const body: Record<string, unknown> = {};
+        if (args.params && typeof args.params === "object") body.params = args.params;
+        if (typeof args.filename === "string" && args.filename.trim()) body.filename = args.filename.trim();
+        const res = await rawFetch(`${vBase}/api/v1/workspaces/${wsId}/reports/${reportId}/render`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        const filename = res.headers.get("X-Trackr-Filename") || `report-${reportId}`;
+        const itemCount = Number(res.headers.get("X-Trackr-Item-Count") || 0);
+        const note = res.headers.get("X-Trackr-Note") || undefined;
+        const mime = res.headers.get("Content-Type") || "application/octet-stream";
+        const buf = Buffer.from(await res.arrayBuffer());
+        let savedPath: string | undefined;
+        if (typeof args.output_path === "string" && args.output_path.trim()) {
+          const target = path.resolve(args.output_path.trim());
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, buf);
+          savedPath = target;
+        }
+        const isText =
+          mime.startsWith("text/") || mime.includes("json") || mime.includes("csv") || mime.includes("xml");
+        return {
+          filename,
+          mime,
+          item_count: itemCount,
+          size_bytes: buf.length,
+          ...(note ? { note } : {}),
+          ...(savedPath ? { saved_path: savedPath } : {}),
+          ...(isText
+            ? { content: buf.toString("utf8") }
+            : { content_base64: buf.toString("base64") }),
+        };
+      }
+
+      case "trackr_upload_attachment": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        let bytes: Buffer;
+        let filename: string;
+        if (typeof args.file_path === "string" && args.file_path.trim()) {
+          const filePath = args.file_path.trim();
+          if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
+          bytes = fs.readFileSync(filePath);
+          filename = strArg(args, "filename") || path.basename(filePath);
+        } else if (typeof args.content_base64 === "string" && args.content_base64.trim()) {
+          bytes = Buffer.from(args.content_base64.trim(), "base64");
+          filename = strArg(args, "filename") || "attachment.bin";
+        } else {
+          throw new Error("Provide `file_path` or `content_base64` to trackr_upload_attachment.");
+        }
+        const mime = strArg(args, "mime_type") || inferMimeFromFilename(filename);
+        const params = new URLSearchParams({ filename });
+        if (typeof args.node_id === "number" && args.node_id > 0) {
+          params.set("node_id", String(args.node_id));
+        }
+        const res = await apiRequest<{ attachment: Attachment }>(
+          `/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
           {
-            id: "default",
-            name: viewType.charAt(0).toUpperCase() + viewType.slice(1),
-            type: viewType,
-            filters: [],
-            sortField: "title",
-            sortDir: "asc",
+            vault,
+            method: "POST",
+            headers: { "Content-Type": mime },
+            body: new Uint8Array(bytes),
           },
-        ]),
-        active_view: "default",
-      };
-      if (scope === "local") {
-        cfg.collection_tag = `ai_col_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      }
-      if (typeof args.model === "string" && args.model.trim()) {
-        cfg.model = args.model.trim();
-      }
-      if (Array.isArray(args.fields) && args.fields.length > 0) {
-        cfg.fields_json = JSON.stringify(args.fields);
+        );
+        const isImg = mime.startsWith("image/");
+        return {
+          attachment: res.attachment,
+          markdown: isImg
+            ? `![${res.attachment.filename}](${res.attachment.url})`
+            : `[${res.attachment.filename}](${res.attachment.url})`,
+        };
       }
 
-      // Core makes the block and places it in the host's text in one step.
-      const place: Record<string, number> = {};
-      if (typeof args.after_block === "number") place.after_block = args.after_block;
-      if (typeof args.at_offset === "number") place.at_offset = args.at_offset;
-      const { page: _page, ...block } = await apiRequest<ContainerBlock & { page: TrackrNode }>(
-        `/api/v1/workspaces/${wsId}/containers/${hostId}/blocks`,
-        {
-          method: "POST",
-          body: JSON.stringify({ kind: "collection", config_dcf: encodeFlatDcf(cfg), ...place }),
-        },
-      );
-      return {
-        block,
-        collection_tag: cfg.collection_tag ?? null,
-      };
+      case "trackr_manage_page_share": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const nodeId = Number(args.node_id);
+        const action = String(args.action);
+        const method = action === "create" ? "POST" : action === "revoke" ? "DELETE" : "GET";
+        const res = await apiRequest<{ shared: boolean; token?: string; created_at?: string }>(
+          `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+          { vault, method },
+        );
+        const vBase = await vaultBaseUrl(vault);
+        return {
+          ...res,
+          ...(res.shared && res.token ? { share_url: `${vBase}/s/${res.token}` } : {}),
+        };
+      }
+
+      case "trackr_list_events": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const since = Number(args.since_seq || 0);
+        const limit = Number(args.limit || 50);
+        return await apiRequest(`/api/v1/workspaces/${wsId}/events?since=${since}&limit=${limit}`, { vault });
+      }
+
+      default:
+        throw new Error(`Unknown tool: ${name}`);
     }
-
-    case "trackr_upload_attachment": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const filePath = String(args.file_path || "");
-      if (!fs.existsSync(filePath)) {
-        throw new Error(`File not found: ${filePath}`);
-      }
-      const bytes = fs.readFileSync(filePath);
-      const filename =
-        typeof args.filename === "string" && args.filename.trim()
-          ? args.filename.trim()
-          : path.basename(filePath);
-      const mime = inferMimeFromFilename(filename);
-      const params = new URLSearchParams({ filename });
-      if (typeof args.node_id === "number" && args.node_id > 0) {
-        params.set("node_id", String(args.node_id));
-      }
-      const res = await apiRequest<{ attachment: Attachment }>(
-        `/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": mime },
-          body: bytes,
-        },
-      );
-      const isImg = mime.startsWith("image/");
-      return {
-        attachment: res.attachment,
-        markdown: isImg
-          ? `![${res.attachment.filename}](${res.attachment.url})`
-          : `[${res.attachment.filename}](${res.attachment.url})`,
-      };
-    }
-
-    case "trackr_list_events": {
-      const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined);
-      const since = Number(args.since_seq || 0);
-      const limit = Number(args.limit || 50);
-      return await apiRequest(`/api/v1/workspaces/${wsId}/events?since=${since}&limit=${limit}`);
-    }
-
-    default:
-      throw new Error(`Unknown tool: ${name}`);
   }
+
+  async function handleRequest(req: {
+    jsonrpc?: string;
+    id?: string | number | null;
+    method?: string;
+    params?: Record<string, unknown>;
+  }): Promise<Record<string, unknown> | null> {
+    const id = req.id;
+    const method = req.method || "";
+    if (id === undefined || id === null) return null;
+
+    try {
+      if (method === "initialize") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: { tools: {}, resources: {}, prompts: {} },
+            serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+            instructions: SERVER_INSTRUCTIONS,
+          },
+        };
+      }
+
+      if (method === "ping") {
+        return { jsonrpc: "2.0", id, result: {} };
+      }
+
+      if (method === "tools/list") {
+        return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+      }
+
+      if (method === "tools/call") {
+        const toolName = String(req.params?.name || "");
+        const toolArgs = (req.params?.arguments as Record<string, unknown> | undefined) ?? {};
+        try {
+          const result = await callTool(toolName, toolArgs);
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+            },
+          };
+        }
+      }
+
+      if (method === "resources/list") {
+        const vaultInfo = await detectVaultMode();
+        const wsRes = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces").catch(() => ({
+          workspaces: [],
+        }));
+        const resources = [
+          ...(vaultInfo.multiVault
+            ? [
+                {
+                  uri: "trackr://vaults",
+                  name: "Trackr Vaults",
+                  description: "All vaults hosted on this Trackr server.",
+                  mimeType: "application/json",
+                },
+              ]
+            : []),
+          {
+            uri: "trackr://workspaces",
+            name: "Trackr Workspaces",
+            description: "Workspaces in the active Trackr vault.",
+            mimeType: "application/json",
+          },
+          ...wsRes.workspaces.flatMap((w) => [
+            {
+              uri: `trackr://workspace/${w.id}/blueprint.dcf`,
+              name: `${w.name} Blueprint (DCF)`,
+              description: `Full schema & page blueprint for workspace "${w.name}".`,
+              mimeType: "text/plain",
+            },
+            {
+              uri: `trackr://workspace/${w.id}/automations`,
+              name: `${w.name} Automations`,
+              description: `Configured automations in workspace "${w.name}".`,
+              mimeType: "application/json",
+            },
+          ]),
+        ];
+        return { jsonrpc: "2.0", id, result: { resources } };
+      }
+
+      if (method === "resources/read") {
+        const uri = String(req.params?.uri || "");
+        if (uri === "trackr://vaults") {
+          const info = await detectVaultMode();
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              contents: [{ uri, mimeType: "application/json", text: JSON.stringify(info, null, 2) }],
+            },
+          };
+        }
+        if (uri === "trackr://workspaces") {
+          const data = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces");
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              contents: [{ uri, mimeType: "application/json", text: JSON.stringify(data, null, 2) }],
+            },
+          };
+        }
+        const bpMatch = uri.match(/^trackr:\/\/workspace\/(\d+)\/blueprint\.dcf$/);
+        if (bpMatch) {
+          const text = await apiRequest<string>(`/api/v1/workspaces/${bpMatch[1]}/blueprint.dcf`, {
+            rawText: true,
+          });
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { contents: [{ uri, mimeType: "text/plain", text }] },
+          };
+        }
+        const autoMatch = uri.match(/^trackr:\/\/workspace\/(\d+)\/automations$/);
+        if (autoMatch) {
+          const data = await callTool("trackr_list_automations", { workspace_id: Number(autoMatch[1]) });
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              contents: [{ uri, mimeType: "application/json", text: JSON.stringify(data, null, 2) }],
+            },
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Unknown resource URI: ${uri}` },
+        };
+      }
+
+      if (method === "prompts/list") {
+        return { jsonrpc: "2.0", id, result: { prompts: PROMPTS } };
+      }
+
+      if (method === "prompts/get") {
+        const pName = String(req.params?.name || "");
+        const pArgs = (req.params?.arguments as Record<string, string> | undefined) ?? {};
+        const vaultHint = pArgs.vault ? ` in vault "${pArgs.vault}"` : "";
+        if (pName === "workspace-overview") {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              messages: [
+                {
+                  role: "user",
+                  content: {
+                    type: "text",
+                    text: `Inspect my Trackr workspace${vaultHint} by calling trackr_get_blueprint, trackr_list_automations, and trackr_list_events (limit 15), then give a concise overview of my pages, collections, models, automations, and recent activity.`,
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (pName === "weekly-review") {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              messages: [
+                {
+                  role: "user",
+                  content: {
+                    type: "text",
+                    text: `Run a weekly review of my Trackr workspace${vaultHint}: check recent events (trackr_list_events), inspect my collections and open items (trackr_get_blueprint + trackr_list_nodes), summarize what was completed vs. what still needs attention, and propose next actions.`,
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (pName === "build-workflow") {
+          const goal = pArgs.goal || "a structured tracker";
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              messages: [
+                {
+                  role: "user",
+                  content: {
+                    type: "text",
+                    text: `Build "${goal}" in my Trackr workspace${vaultHint}. First call trackr_get_blueprint to see existing structure, then create the needed page(s), embedded collection with appropriate fields, views (trackr_manage_collection_views), live status labels (trackr_manage_collection_labels), and automations (trackr_save_automation or trackr_install_recipe).`,
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Unknown prompt: ${pName}` },
+        };
+      }
+
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32000,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
+  }
+
+  return { handleRequest, callTool };
 }
 
 /* ============================================================================
- * JSON-RPC 2.0 Stdio Server Loop
+ * JSON-RPC 2.0 Stdio Server Loop (works in both Node.js and Bun)
  * ============================================================================ */
 
-function writeMessage(msg: unknown) {
-  process.stdout.write(`${JSON.stringify(msg)}\n`);
+async function runStdioServer() {
+  const server = createMcpServer(parseMcpConfig());
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const rawLine of rl) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    try {
+      const parsed = JSON.parse(line);
+      const reply = await server.handleRequest(parsed);
+      if (reply !== null) {
+        process.stdout.write(`${JSON.stringify(reply)}\n`);
+      }
+    } catch (err) {
+      process.stderr.write(`[trackr-mcp] parse error: ${String(err)}\n`);
+    }
+  }
 }
 
-async function handleRequest(req: {
-  jsonrpc?: string;
-  id?: string | number | null;
-  method?: string;
-  params?: Record<string, unknown>;
-}) {
-  const id = req.id;
-  const method = req.method || "";
-
-  // Notifications have no id and expect no response
-  if (id === undefined || id === null) {
-    return;
-  }
-
+const isEntrypoint = (() => {
   try {
-    if (method === "initialize") {
-      writeMessage({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: PROTOCOL_VERSION,
-          capabilities: {
-            tools: {},
-            resources: {},
-          },
-          serverInfo: {
-            name: SERVER_NAME,
-            version: SERVER_VERSION,
-          },
-          instructions: SERVER_INSTRUCTIONS,
-        },
-      });
-      return;
-    }
-
-    if (method === "ping") {
-      writeMessage({ jsonrpc: "2.0", id, result: {} });
-      return;
-    }
-
-    if (method === "tools/list") {
-      writeMessage({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
-      return;
-    }
-
-    if (method === "tools/call") {
-      const toolName = String(req.params?.name || "");
-      const toolArgs = (req.params?.arguments as Record<string, unknown> | undefined) ?? {};
-      try {
-        const result = await callTool(toolName, toolArgs);
-        writeMessage({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-          },
-        });
-      } catch (err) {
-        writeMessage({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            isError: true,
-            content: [
-              {
-                type: "text",
-                text: err instanceof Error ? err.message : String(err),
-              },
-            ],
-          },
-        });
-      }
-      return;
-    }
-
-    if (method === "resources/list") {
-      const wsRes = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces").catch(
-        () => ({ workspaces: [] }),
-      );
-      const resources = [
-        {
-          uri: "trackr://workspaces",
-          name: "Trackr Workspaces",
-          description: "List of all Trackr workspaces on the connected server.",
-          mimeType: "application/json",
-        },
-        ...wsRes.workspaces.map((w) => ({
-          uri: `trackr://workspace/${w.id}/blueprint.dcf`,
-          name: `${w.name} Blueprint (DCF)`,
-          description: `Full schema & page blueprint for workspace "${w.name}".`,
-          mimeType: "text/plain",
-        })),
-      ];
-      writeMessage({ jsonrpc: "2.0", id, result: { resources } });
-      return;
-    }
-
-    if (method === "resources/read") {
-      const uri = String(req.params?.uri || "");
-      if (uri === "trackr://workspaces") {
-        const data = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces");
-        writeMessage({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            contents: [{ uri, mimeType: "application/json", text: JSON.stringify(data, null, 2) }],
-          },
-        });
-        return;
-      }
-      const bpMatch = uri.match(/^trackr:\/\/workspace\/(\d+)\/blueprint\.dcf$/);
-      if (bpMatch) {
-        const text = await apiRequest<string>(`/api/v1/workspaces/${bpMatch[1]}/blueprint.dcf`, {
-          rawText: true,
-        });
-        writeMessage({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            contents: [{ uri, mimeType: "text/plain", text }],
-          },
-        });
-        return;
-      }
-      writeMessage({
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: `Unknown resource URI: ${uri}` },
-      });
-      return;
-    }
-
-    writeMessage({
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32601, message: `Method not found: ${method}` },
-    });
-  } catch (err) {
-    writeMessage({
-      jsonrpc: "2.0",
-      id,
-      error: {
-        code: -32000,
-        message: err instanceof Error ? err.message : String(err),
-      },
-    });
+    if (!process.argv[1]) return false;
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  } catch {
+    return true;
   }
-}
+})();
 
-async function main() {
-  const decoder = new TextDecoder();
-  let buf = "";
-  for await (const chunk of Bun.stdin.stream()) {
-    buf += decoder.decode(chunk, { stream: true });
-    let nl = buf.indexOf("\n");
-    while (nl >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (line) {
-        try {
-          const parsed = JSON.parse(line);
-          await handleRequest(parsed);
-        } catch (err) {
-          process.stderr.write(`[trackr-mcp] parse error: ${String(err)}\n`);
-        }
-      }
-      nl = buf.indexOf("\n");
-    }
-  }
+if (isEntrypoint) {
+  void runStdioServer();
 }
-
-void main();

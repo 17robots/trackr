@@ -9,6 +9,7 @@ import {
   type ReportOption,
 } from "./automations/model";
 import { InputField, inputDefaults, missingRequired, TokenField } from "./automations/fields";
+import { backdropCloser } from "./modals/backdropCloser";
 import { IconPlay } from "./Icons";
 
 export type { ReportOption } from "./automations/model";
@@ -19,6 +20,7 @@ export { AutomationsPage, PageAutomations, type AutomationsPageProps } from "./a
 
 export function RunAutomationModal(props: {
   automation: Automation;
+  itemCount?: number;
   reports?: ReportOption[];
   onClose: () => void;
   onRun: (inputs: Record<string, string>) => Promise<unknown>;
@@ -60,11 +62,16 @@ export function RunAutomationModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form class="modal" style="max-width: 480px" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
         <div class="modal-head">
           <div>
             <h3 style="display: inline-flex; align-items: center; gap: 6px"><IconPlay size={14} /> {props.automation.name}</h3>
+            <Show when={(props.itemCount ?? 0) > 1}>
+              <div class="subtle-tag" style="margin-top: 4px; width: fit-content">
+                Applies to {props.itemCount} selected items
+              </div>
+            </Show>
             <Show when={props.automation.description}>
               <div class="muted" style="margin-top: 2px">
                 {props.automation.description}

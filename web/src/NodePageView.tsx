@@ -78,6 +78,8 @@ export interface NodePageViewProps {
   onStartedEdit?: () => void;
   vimMode?: boolean;
   onEditModel?: (modelName: string) => void;
+  onNewModel?: () => void;
+  onCreatePresetModel?: (presetId: string, node: TrackrNode) => Promise<void> | void;
   onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
   onUpdateTitle: (node: TrackrNode, title: string) => void;
   onUpdateBody: (node: TrackrNode, body: string, how?: BodyChangeHow) => void;
@@ -462,10 +464,10 @@ export function NodePageView(props: NodePageViewProps) {
           t.closest("[contenteditable='true'], .cm-editor")),
     );
 
-    // Alt+← / Alt+→: step to the previous / next sibling page (works anytime but on a
-    // selected block, which they move: PageBody's onRowKey).
+    // Alt+← / Alt+→: step to the previous / next sibling page (works anytime outside
+    // an editor, text cell, selected block or collection, where they move text/columns/blocks).
     if (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      if (t?.classList.contains("cm-embed-slot")) return;
+      if (t?.closest(".cm-embed-slot, .base-wrap, .cm-editor")) return;
       if (stepSibling(e.key === "ArrowLeft" ? -1 : 1)) {
         e.preventDefault();
         e.stopPropagation();
@@ -750,6 +752,27 @@ export function NodePageView(props: NodePageViewProps) {
     return (props.docBlocks ?? []).find((b) => b.id === id) ?? null;
   });
 
+  // Auto-focus and select the title when switching onto a freshly created untitled empty note.
+  createEffect(
+    () => props.node.id,
+    () => {
+      if (
+        props.paneActive === false ||
+        isCanvasPageNode(props.node) ||
+        isCollectionPage(props.node) ||
+        !(props.node.title.startsWith("Untitled") || props.node.title === "New Template") ||
+        props.node.body_md.trim().length > 0
+      ) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (!titleInputEl || document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+        titleInputEl.focus();
+        titleInputEl.select();
+      });
+    },
+  );
+
   function flushTitle(owner = titlePage.owner()) {
     const d = titleDraft();
     setTitleDraft(null);
@@ -935,7 +958,7 @@ export function NodePageView(props: NodePageViewProps) {
         <button
           type="button"
           class="ghost-tool toolbar-truncate-btn edit-only"
-          title="Move or assign to a Collection / Base (Alt+M)"
+          title="Move or assign to a Collection (Alt+M)"
           onClick={() => {
             flushDrafts();
             props.onMoveToCollection?.(props.node);
@@ -1087,6 +1110,8 @@ export function NodePageView(props: NodePageViewProps) {
         coverPickerTick={coverPickerTick()}
         availableModels={props.availableModels}
         onEditModel={props.onEditModel}
+        onNewModel={props.onNewModel}
+        onCreatePresetModel={props.onCreatePresetModel}
         onUpdateModels={props.onUpdateModels}
         onModelAttached={() => setPropsCollapsed(false)}
         modelPickerTick={modelPickerTick()}

@@ -90,10 +90,17 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
         width: "286px",
         "max-height": "calc(100vh - 28px)",
         "overflow-y": "auto",
-        "z-index": "90",
+        "z-index": "95",
       }}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onClose();
+        }
+      }}
     >
       <Show when={isNarrowViewport()}>
         <div class="opt-picker-hint" style="padding: 2px 4px 6px">

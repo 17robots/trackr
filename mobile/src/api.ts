@@ -1,7 +1,10 @@
 import { File } from "expo-file-system";
 import type {
   Attachment,
+  AutomationRun,
+  ConnectionInfo,
   MadePage,
+  Model,
   NewPageInput,
   PageBlock,
   PropValue,
@@ -13,6 +16,7 @@ import type {
   TrashRestored,
   TrashStep,
   TrashedBlock,
+  UpsertConnectionInput,
   WorkspaceBootstrapResponse,
 } from "./types";
 
@@ -279,6 +283,174 @@ export const trackrApi = {
     return jsonRequest<{ nodes: TrackrNode[] }>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blocks/${blockId}/rows`,
       { token: server.token },
+    );
+  },
+
+  runAutomation(
+    server: SavedServer,
+    wsId: number,
+    automationId: number,
+    body: { item_id?: number; inputs?: Record<string, string>; token?: string } = {},
+  ): Promise<AutomationRun> {
+    return jsonRequest<AutomationRun>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/automations/${automationId}/run`,
+      {
+        method: "POST",
+        token: server.token,
+        body,
+        timeoutMs: 30000,
+      },
+    );
+  },
+
+  upsertBlock(
+    server: SavedServer,
+    wsId: number,
+    block: { id?: number; container_id: number; kind: string; config_dcf: string },
+  ): Promise<PageBlock & { page?: TrackrNode }> {
+    const payload: Record<string, unknown> = {
+      kind: block.kind,
+      config_dcf: block.config_dcf,
+    };
+    if (block.id && block.id > 0) payload.id = block.id;
+    return jsonRequest<PageBlock & { page?: TrackrNode }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/containers/${block.container_id}/blocks`,
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  trashBlock(server: SavedServer, wsId: number, blockId: number): Promise<TrashStep> {
+    return jsonRequest<TrashStep>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}/trash`, {
+      method: "POST",
+      token: server.token,
+      body: { node_ids: [], block_ids: [blockId] },
+    });
+  },
+
+  listAutomationRuns(
+    server: SavedServer,
+    wsId: number,
+    opts: { automationId?: number; limit?: number } = {},
+  ): Promise<{ runs: AutomationRun[] }> {
+    const q = new URLSearchParams();
+    if (opts.automationId) q.set("automation", String(opts.automationId));
+    if (opts.limit) q.set("limit", String(opts.limit));
+    return jsonRequest<{ runs: AutomationRun[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/automation-runs?${q.toString()}`,
+      { token: server.token },
+    );
+  },
+
+  listConnections(server: SavedServer, wsId: number): Promise<{ connections: ConnectionInfo[] }> {
+    return jsonRequest<{ connections: ConnectionInfo[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections`,
+      { token: server.token },
+    );
+  },
+
+  upsertConnection(
+    server: SavedServer,
+    wsId: number,
+    name: string,
+    input: UpsertConnectionInput,
+  ): Promise<ConnectionInfo> {
+    return jsonRequest<ConnectionInfo>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        token: server.token,
+        body: input,
+      },
+    );
+  },
+
+  deleteConnection(server: SavedServer, wsId: number, name: string): Promise<{ deleted: boolean }> {
+    return jsonRequest<{ deleted: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
+  refreshConnection(server: SavedServer, wsId: number, name: string): Promise<ConnectionInfo> {
+    return jsonRequest<ConnectionInfo>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/refresh`,
+      {
+        method: "POST",
+        token: server.token,
+      },
+    );
+  },
+
+  connectionOAuthStartUrl(server: SavedServer, wsId: number, name: string): string {
+    const q = server.token ? `?token=${encodeURIComponent(server.token)}` : "";
+    return `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/oauth/start${q}`;
+  },
+
+  upsertModel(
+    server: SavedServer,
+    wsId: number,
+    input: { name: string; schema_dcf: string; scope_node_id?: number | null },
+  ): Promise<Model> {
+    return jsonRequest<Model>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}/models`, {
+      method: "POST",
+      token: server.token,
+      body: input,
+    });
+  },
+
+  deleteModelById(server: SavedServer, wsId: number, modelId: number): Promise<{ deleted: boolean }> {
+    return jsonRequest<{ deleted: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/models/by-id/${modelId}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
+  getNodeShare(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+  ): Promise<{ shared: boolean; token?: string; created_at?: string }> {
+    return jsonRequest<{ shared: boolean; token?: string; created_at?: string }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { token: server.token },
+    );
+  },
+
+  createNodeShare(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+  ): Promise<{ shared: boolean; token: string; created_at: string }> {
+    return jsonRequest<{ shared: boolean; token: string; created_at: string }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      {
+        method: "POST",
+        token: server.token,
+      },
+    );
+  },
+
+  revokeNodeShare(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+  ): Promise<{ shared: boolean }> {
+    return jsonRequest<{ shared: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
     );
   },
 

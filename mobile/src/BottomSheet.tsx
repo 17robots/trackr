@@ -1,0 +1,262 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Animated,
+  Dimensions,
+  KeyboardAvoidingView,
+  Modal,
+  PanResponder,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useTheme } from "./theme";
+
+const SCREEN_H = Dimensions.get("window").height;
+
+export interface BottomSheetProps {
+  visible: boolean;
+  onClose: () => void;
+  title?: string;
+  headerLeft?: React.ReactNode;
+  headerRight?: React.ReactNode;
+  /** Max sheet height as fraction of viewport (default 0.86). */
+  maxHeightFraction?: number;
+  /** Fixed height as fraction of viewport when using FlatList inside. */
+  heightFraction?: number;
+  avoidKeyboard?: boolean;
+  contentStyle?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}
+
+export function BottomSheet({
+  visible,
+  onClose,
+  title,
+  headerLeft,
+  headerRight,
+  maxHeightFraction = 0.86,
+  heightFraction,
+  avoidKeyboard = true,
+  contentStyle,
+  children,
+}: BottomSheetProps) {
+  const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [rendered, setRendered] = useState(visible);
+  const progress = useRef(new Animated.Value(0)).current;
+  const dragY = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (visible) {
+      setRendered(true);
+      dragY.setValue(0);
+      Animated.spring(progress, {
+        toValue: 1,
+        useNativeDriver: true,
+        damping: 26,
+        stiffness: 290,
+        mass: 0.78,
+      }).start();
+    } else if (rendered) {
+      Animated.timing(progress, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) setRendered(false);
+      });
+    }
+  }, [visible, rendered, progress, dragY]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_evt, g) => g.dy > 4 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderMove: (_evt, g) => {
+        if (g.dy > 0) dragY.setValue(g.dy);
+      },
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dy > 75 || g.vy > 0.65) {
+          onClose();
+        } else {
+          Animated.spring(dragY, {
+            toValue: 0,
+            useNativeDriver: true,
+            damping: 24,
+            stiffness: 280,
+          }).start();
+        }
+      },
+    }),
+  ).current;
+
+  if (!rendered) return null;
+
+  const slideTranslate = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [Math.round(SCREEN_H * 0.5), 0],
+  });
+
+  const backdropOpacity = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 1],
+  });
+
+  const hasHeader = Boolean(title || headerLeft || headerRight);
+  const maxH = Math.round(SCREEN_H * maxHeightFraction);
+  const fixedH = heightFraction ? Math.round(SCREEN_H * heightFraction) : undefined;
+
+  const sheetBody = (
+    <Animated.View
+      style={[
+        styles.sheet,
+        {
+          backgroundColor: theme.surface,
+          borderTopColor: theme.borderStrong,
+          maxHeight: maxH,
+          height: fixedH,
+          paddingBottom: Math.max(14, insets.bottom + 8),
+          transform: [{ translateY: Animated.add(slideTranslate, dragY) }],
+        },
+        contentStyle,
+      ]}
+    >
+      {/* Drag Handle */}
+      <View {...panResponder.panHandlers} style={styles.handleZone}>
+        <View
+          style={[
+            styles.handlePill,
+            {
+              backgroundColor:
+                theme.mode === "light"
+                  ? "rgba(55, 53, 47, 0.22)"
+                  : "rgba(255, 255, 255, 0.22)",
+            },
+          ]}
+        />
+      </View>
+
+      {hasHeader && (
+        <View
+          {...panResponder.panHandlers}
+          style={[styles.header, { borderBottomColor: theme.border }]}
+        >
+          {headerLeft ? <View style={styles.headerSide}>{headerLeft}</View> : null}
+          {title ? (
+            <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
+              {title}
+            </Text>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          {headerRight ? <View style={styles.headerSide}>{headerRight}</View> : null}
+        </View>
+      )}
+
+      {children}
+    </Animated.View>
+  );
+
+  return (
+    <Modal
+      visible={rendered}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={styles.root}>
+        <Animated.View
+          style={[
+            styles.backdrop,
+            {
+              backgroundColor: theme.backdrop,
+              opacity: backdropOpacity,
+            },
+          ]}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        </Animated.View>
+
+        {avoidKeyboard ? (
+          <KeyboardAvoidingView
+            style={styles.kav}
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            pointerEvents="box-none"
+          >
+            {sheetBody}
+          </KeyboardAvoidingView>
+        ) : (
+          <View style={styles.kav} pointerEvents="box-none">
+            {sheetBody}
+          </View>
+        )}
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    justifyContent: "flex-end",
+  },
+  backdrop: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  kav: {
+    width: "100%",
+    justifyContent: "flex-end",
+  },
+  sheet: {
+    width: "100%",
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    borderTopWidth: 1,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOpacity: 0.45,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: -8 },
+    elevation: 16,
+  },
+  handleZone: {
+    alignItems: "center",
+    paddingTop: 8,
+    paddingBottom: 6,
+  },
+  handlePill: {
+    width: 36,
+    height: 4,
+    borderRadius: 999,
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  headerSide: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  title: {
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: "600",
+  },
+});

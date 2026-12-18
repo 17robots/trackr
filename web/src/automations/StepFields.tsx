@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type ReportOption, type ReportSaveTo, type StepTarget } from "./model";
+import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type HttpMethod, type ReportOption, type ReportSaveTo, type StepTarget } from "./model";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
 import type { MatchPreview } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "../pageView";
@@ -16,6 +16,7 @@ export function StepFields(props: {
   containers: PickOption[];
   collections: PickOption[];
   models: string[];
+  connections?: string[];
   reports: ReportOption[];
   pages: PickOption[];
   collectionBlocks: PickOption[];
@@ -91,6 +92,7 @@ export function StepFields(props: {
         value={targetValue()}
         options={[
           ...(props.itemScoped ? [{ value: "item", label: "The page that started the run" }] : []),
+          ...(props.itemScoped ? [{ value: "relation", label: "Page linked in a relation field…" }] : []),
           { value: "created", label: "The page an earlier step created" },
           ...props.stepPages,
           { value: "matches", label: "Pages that match…" },
@@ -108,6 +110,29 @@ export function StepFields(props: {
           })
         }
       />
+      <Show when={st().target === "relation"}>
+        <div class="auto-match">
+          <div class="field">
+            <label>
+              <span>Relation field on triggering page</span>
+              <span class="muted">stores linked page ID(s)</span>
+            </label>
+            <input
+              class="input compact"
+              list={`rel-fields-${st().uid}`}
+              placeholder="e.g. Source, Project, Parent Entry"
+              value={st().relationField ?? ""}
+              onInput={(e) => props.set((s) => void (s.relationField = e.currentTarget.value))}
+            />
+            <datalist id={`rel-fields-${st().uid}`}>
+              <For each={props.fields}>{(f) => <option value={f} />}</For>
+            </datalist>
+          </div>
+          <div class="muted auto-hint">
+            Follows the linked page ID(s) stored in that field on the triggering page (single or multi-relation).
+          </div>
+        </div>
+      </Show>
       <Show when={st().target === "matches"}>
         <div class="auto-match">
           <div class="field-grid">
@@ -170,7 +195,22 @@ export function StepFields(props: {
           />
         </div>
         <TextField label="Body" hint="Markdown, optional" multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
-        {propsEditor("Value")}
+        <Show when={props.itemScoped}>
+          <label class="auto-check" style="margin-top: 2px">
+            <input
+              type="checkbox"
+              checked={Boolean(st().copyItemProps)}
+              onChange={(e) => props.set((s) => void (s.copyItemProps = e.currentTarget.checked || undefined))}
+            />
+            <span>Copy all properties from the triggering page</span>
+          </label>
+          <Show when={st().copyItemProps}>
+            <div class="muted auto-hint">
+              Copies every custom field from the triggering page (and reuses its title if Title is left blank). Properties below override or add to the copied values.
+            </div>
+          </Show>
+        </Show>
+        {propsEditor(st().copyItemProps ? "Override / add value" : "Value")}
       </Show>
 
       <Show when={st().kind === "update_item"}>
@@ -217,36 +257,86 @@ export function StepFields(props: {
       </Show>
 
       <Show when={st().kind === "send_webhook"}>
-        <Select
-          label="Send to"
-          value={st().preset ?? "generic"}
-          options={[
-            { value: "slack", label: "Slack (incoming webhook)" },
-            { value: "discord", label: "Discord (webhook)" },
-            { value: "generic", label: "Any URL (JSON POST)" },
-          ]}
-          onChange={(v) => props.applyPreset(webhookPreset(v as "slack" | "discord" | "generic"))}
-        />
-        <TextField label="URL" mono value={st().url ?? ""} hint="keep it in a secret" onInput={(v) => props.set((s) => void (s.url = v))} />
+        <div class="field-grid">
+          <Select
+            label="Send to"
+            value={st().preset ?? "generic"}
+            options={[
+              { value: "slack", label: "Slack (incoming webhook)" },
+              { value: "discord", label: "Discord (webhook)" },
+              { value: "generic", label: "Any URL (HTTP request)" },
+            ]}
+            onChange={(v) => props.applyPreset(webhookPreset(v as "slack" | "discord" | "generic"))}
+          />
+          <Show when={st().preset === "generic"}>
+            <Select
+              label="Method"
+              value={st().method ?? "POST"}
+              options={[
+                { value: "POST", label: "POST" },
+                { value: "GET", label: "GET" },
+                { value: "PATCH", label: "PATCH" },
+                { value: "PUT", label: "PUT" },
+                { value: "DELETE", label: "DELETE" },
+              ]}
+              onChange={(v) => props.set((s) => void (s.method = v as HttpMethod))}
+            />
+            <Select
+              label="Connection"
+              hint="optional OAuth / Bearer"
+              value={st().connection ?? ""}
+              options={[
+                { value: "", label: "None (use headers/secret)" },
+                ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
+              ]}
+              onChange={(v) => props.set((s) => void (s.connection = v || undefined))}
+            />
+          </Show>
+        </div>
+        <TextField label="URL" mono value={st().url ?? ""} hint="keep tokens in secrets or a Connection" onInput={(v) => props.set((s) => void (s.url = v))} />
         <Show
           when={st().preset === "generic"}
           fallback={<TextField label="Message" multiline value={st().message ?? ""} placeholder="New item: {{item.title}}" onInput={(v) => props.set((s) => void (s.message = v))} />}
         >
-          <TextField label="JSON body" mono multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
+          <Show when={(st().method ?? "POST") !== "GET" && (st().method ?? "POST") !== "DELETE"}>
+            <TextField label="JSON body" mono multiline value={st().body ?? ""} onInput={(v) => props.set((s) => void (s.body = v))} />
+          </Show>
           {headersEditor()}
+          <div class="muted auto-hint">
+            Later steps can read the HTTP response with <code>{"{{steps.<n>.status}}"}</code> and{" "}
+            <code>{"{{steps.<n>.response.<path>}}"}</code> (e.g. saving an Outlook event ID back onto the page).
+          </div>
         </Show>
       </Show>
 
       <Show when={st().kind === "import_url"}>
-        <Select
-          label="Source"
-          value={st().preset === "github" ? "github" : "generic"}
-          options={[
-            { value: "github", label: "GitHub issues" },
-            { value: "generic", label: "Any JSON URL" },
-          ]}
-          onChange={(v) => props.applyPreset(importPreset(v as "github" | "generic"))}
-        />
+        <div class="field-grid">
+          <Select
+            label="Source"
+            value={st().preset ?? "generic"}
+            options={[
+              { value: "github", label: "GitHub issues" },
+              { value: "outlook_calendar", label: "Outlook calendar events" },
+              { value: "outlook_mail", label: "Outlook inbox emails" },
+              { value: "generic", label: "Any JSON URL" },
+            ]}
+            onChange={(v) =>
+              props.applyPreset(
+                importPreset(v as "github" | "outlook_calendar" | "outlook_mail" | "generic"),
+              )
+            }
+          />
+          <Select
+            label="Connection"
+            hint="optional OAuth / Bearer"
+            value={st().connection ?? ""}
+            options={[
+              { value: "", label: "None (use headers/secret)" },
+              ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
+            ]}
+            onChange={(v) => props.set((s) => void (s.connection = v || undefined))}
+          />
+        </div>
         <div class="muted auto-hint">Pages already imported (same unique id) are updated, not duplicated. “List at” is the path to the array when the response wraps it.</div>
         <TextField label="URL" mono value={st().url ?? ""} onInput={(v) => props.set((s) => void (s.url = v))} />
         {headersEditor()}

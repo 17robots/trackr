@@ -12,8 +12,15 @@ import {
 } from "react-native";
 import { authHeaders, resolveBlobUrl } from "./api";
 import { IconCheck, IconCheckSquare, IconCopy, IconSquare } from "./Icons";
+import {
+  CalloutBlock,
+  formatLatexMath,
+  MathBlock,
+  MermaidBlock,
+  TransclusionCard,
+} from "./RichMarkdownExtras";
 import { useTheme } from "./theme";
-import type { SavedServer } from "./types";
+import type { SavedServer, TrackrNode } from "./types";
 
 type ListItem = {
   lineIndex: number;
@@ -23,10 +30,12 @@ type ListItem = {
   task?: { checked: boolean };
 };
 
-type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
+type CalloutKind = "note" | "tip" | "important" | "warning" | "caution" | "info" | "todo" | "quote";
 
 type MdBlock =
   | { type: "code"; lang?: string; text: string }
+  | { type: "math"; latex: string }
+  | { type: "transclusion"; target: string }
   | { type: "table"; headers: string[]; rows: string[][] }
   | { type: "heading"; level: number; text: string }
   | { type: "callout"; kind: CalloutKind; title: string; text: string }
@@ -38,11 +47,12 @@ type MdBlock =
   | { type: "paragraph"; text: string };
 
 const IMG_LINE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/;
+const TRANSCLUSION_LINE_RE = /^!\[\[([^\]]+)\]\]\s*$/;
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
 const EMBED_LINE_RE = /^:::trackr-embed\s+(\d+):::$/;
 const ROW_LINE_RE = /^:::trackr-row\s+(.+?)(:::)?$/;
 const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
-const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i;
+const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|TODO|QUOTE)\](?:\s+(.*))?$/i;
 
 function parseTableRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -113,6 +123,38 @@ function parseBlocks(raw: string): MdBlock[] {
       }
       if (i < lines.length) i += 1;
       blocks.push({ type: "code", lang, text: buf.join("\n") });
+      continue;
+    }
+
+    // Display math block: $$...$$
+    if (trimmed.startsWith("$$")) {
+      if (trimmed.length > 4 && trimmed.endsWith("$$")) {
+        blocks.push({ type: "math", latex: trimmed.slice(2, -2).trim() });
+        i += 1;
+        continue;
+      }
+      const buf: string[] = [];
+      const firstRest = trimmed.slice(2).trim();
+      if (firstRest) buf.push(firstRest);
+      i += 1;
+      while (i < lines.length && !lines[i].trim().endsWith("$$")) {
+        buf.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) {
+        const lastRest = lines[i].trim().slice(0, -2).trim();
+        if (lastRest) buf.push(lastRest);
+        i += 1;
+      }
+      blocks.push({ type: "math", latex: buf.join("\n").trim() });
+      continue;
+    }
+
+    // Standalone ![[Page]] transclusion line
+    const transMatch = TRANSCLUSION_LINE_RE.exec(trimmed);
+    if (transMatch) {
+      blocks.push({ type: "transclusion", target: transMatch[1].trim() });
+      i += 1;
       continue;
     }
 
@@ -317,6 +359,8 @@ const CodeBlock = memo(function CodeBlock({ lang, code }: { lang?: string; code:
 export interface MarkdownViewProps {
   text: string;
   server?: SavedServer | null;
+  allNodes?: TrackrNode[];
+  onOpenNode?: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string) => void;
   onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
   onRenderEmbedBlock?: (blockId: number) => React.ReactNode;
@@ -325,6 +369,8 @@ export interface MarkdownViewProps {
 export const MarkdownView = memo(function MarkdownView({
   text,
   server,
+  allNodes,
+  onOpenNode,
   onOpenWikilink,
   onToggleTask,
   onRenderEmbedBlock,
@@ -335,9 +381,9 @@ export const MarkdownView = memo(function MarkdownView({
   if (blocks.length === 0) return null;
 
   const renderInline = (input: string): React.ReactNode[] => {
-    // Splits on [[wikilink]], [label](url), `code`, **bold**, ~~strike~~, *italic*
+    // Splits on [[wikilink]], [label](url), `code`, $inline math$, **bold**, ~~strike~~, *italic*
     const parts = input.split(
-      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*)/g,
+      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|`[^`]+`|\$[^$\n]+\$|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*)/g,
     );
     return parts.map((part, idx) => {
       if (!part) return null;
@@ -383,6 +429,21 @@ export const MarkdownView = memo(function MarkdownView({
             }}
           >
             {label}
+          </Text>
+        );
+      }
+
+      // $inline math$
+      if (part.startsWith("$") && part.endsWith("$") && part.length >= 3) {
+        return (
+          <Text
+            key={idx}
+            style={[
+              styles.inlineCode,
+              { backgroundColor: theme.bgCode, color: theme.accent },
+            ]}
+          >
+            {formatLatexMath(part.slice(1, -1))}
           </Text>
         );
       }
@@ -487,7 +548,27 @@ export const MarkdownView = memo(function MarkdownView({
             );
 
           case "code":
+            if (block.lang === "mermaid") {
+              return <MermaidBlock key={bIdx} code={block.text} />;
+            }
+            if (block.lang === "math" || block.lang === "latex" || block.lang === "katex") {
+              return <MathBlock key={bIdx} latex={block.text} />;
+            }
             return <CodeBlock key={bIdx} lang={block.lang} code={block.text} />;
+
+          case "math":
+            return <MathBlock key={bIdx} latex={block.latex} />;
+
+          case "transclusion":
+            return (
+              <TransclusionCard
+                key={bIdx}
+                target={block.target}
+                allNodes={allNodes ?? []}
+                onOpenNode={onOpenNode}
+                onOpenWikilink={onOpenWikilink}
+              />
+            );
 
           case "hr":
             return <View key={bIdx} style={[styles.hr, { backgroundColor: theme.border }]} />;
@@ -507,25 +588,16 @@ export const MarkdownView = memo(function MarkdownView({
               </View>
             );
 
-          case "callout": {
-            const ca = calloutAccent(block.kind);
+          case "callout":
             return (
-              <View
-                key={bIdx}
-                style={[
-                  styles.callout,
-                  { borderLeftColor: ca.border, backgroundColor: ca.bg, borderColor: theme.border },
-                ]}
-              >
-                <Text style={[styles.calloutTitle, { color: ca.fg }]}>{block.title}</Text>
+              <CalloutBlock key={bIdx} kind={block.kind} title={block.title}>
                 {block.text ? (
                   <Text selectable style={[styles.quoteText, { color: theme.textSoft }]}>
                     {renderInline(block.text)}
                   </Text>
                 ) : null}
-              </View>
+              </CalloutBlock>
             );
-          }
 
           case "list":
             return (

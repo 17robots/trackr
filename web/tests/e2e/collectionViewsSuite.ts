@@ -116,7 +116,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     assert(spotlightState.stackBar === "Stack 2 / 2", `expected Stack 2 / 2 bar, got ${JSON.stringify(spotlightState)}`);
     assert(Boolean(spotlightState.propsText?.includes("Harbor")), `expected Location property rendered: ${JSON.stringify(spotlightState)}`);
 
-    // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and View settings stay-open-until-Save flow
+    // 3. Test diagram-style zoom (+ button + Ctrl+Wheel) and instant-live View settings flow
     await cdp.eval(`(() => {
       document.querySelectorAll('.chr-zoom-btn')[1]?.click();
       const stage = document.querySelector('.chr-stage');
@@ -127,25 +127,24 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     })()`);
     await cdp.eval(`(async () => {
       for (let i = 0; i < 20 && !document.querySelector('.base-popover'); i++) await new Promise(r => setTimeout(r, 40));
-      const editBtn = document.querySelector('.base-popover button[title*="Edit"]');
+      const editBtn = document.querySelector('.base-popover .vs-configure-btn, .base-popover button[title*="Configure"]');
       editBtn?.click();
       await new Promise(r => setTimeout(r, 80));
       const vertBtn = [...document.querySelectorAll('.base-popover .segmented button')].find(b => b.textContent?.trim() === 'Vertical');
       vertBtn?.click();
-      await new Promise(r => setTimeout(r, 60));
-      // Clicking outside while editing must NOT close the view settings popover
-      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 60));
+      await new Promise(r => setTimeout(r, 120));
     })()`);
 
-    const stayedOpen = (await cdp.eval(`Boolean(document.querySelector('.base-popover .popover-subform'))`)) as boolean;
-    assert(stayedOpen, "expected View edit settings popover to stay open until Save/Cancel");
+    const appliedLive = (await cdp.eval(`({
+      orient: document.querySelector('.chr-root')?.getAttribute('data-orientation'),
+      popoverOpen: Boolean(document.querySelector('.base-popover .popover-subform')),
+    })`)) as { orient: string; popoverOpen: boolean };
+    assert(appliedLive.orient === "vertical" && appliedLive.popoverOpen, `expected Vertical to apply live while popover remains open: ${JSON.stringify(appliedLive)}`);
 
-    // Now click Save to apply Vertical layout and close the popover
+    // Clicking outside closes the instant-live popover cleanly
     await cdp.eval(`(async () => {
-      const saveBtn = [...document.querySelectorAll('.base-popover button')].find(b => b.textContent?.trim() === 'Save');
-      saveBtn?.click();
-      await new Promise(r => setTimeout(r, 150));
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      await new Promise(r => setTimeout(r, 120));
     })()`);
 
     const afterZoomAndVert = (await cdp.eval(`(() => ({
@@ -156,7 +155,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     }))()`)) as { orient: string; zoom: string; hasVertSpine: boolean; popoverClosed: boolean };
     assert(afterZoomAndVert.orient === "vertical", `expected vertical orientation: ${JSON.stringify(afterZoomAndVert)}`);
     assert(afterZoomAndVert.hasVertSpine, `expected vertical spine`);
-    assert(afterZoomAndVert.popoverClosed, `expected popover closed after Save`);
+    assert(afterZoomAndVert.popoverClosed, `expected popover closed after outside click`);
     assert(parseInt(afterZoomAndVert.zoom, 10) > 125, `expected zoomed > 125%, got ${afterZoomAndVert.zoom}`);
 
     // 4. Delete the spotlighted milestone directly from Chronicle view (4 -> 3 items)

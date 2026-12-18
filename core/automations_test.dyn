@@ -436,3 +436,106 @@ fn test_item_triggers_treat_every_page_alike_except_templates() {
     testing.expect(prop_of(eng, tpl.id, "seen").len == 0, "a saved template is skipped")
   }
 }
+
+fn test_create_item_copies_triggering_item_props_with_overrides() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    lock := sync.mutex()
+    ws := ensure_workspace(eng, "copy_props", "Copy Props") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    src_host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Table A", actor: "test" }) catch { break Node{} }
+    dst_host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Table B", actor: "test" }) catch { break Node{} }
+    src_props: [4]PropInput = [
+      PropInput{ key: "Status", val_type: .String, val_text: "Ready", val_dcf: "Ready" },
+      PropInput{ key: "Hours", val_type: .Float, val_text: "7.5", val_num: orm.some<f64>(7.5), val_dcf: "7.5" },
+      PropInput{ key: "Project", val_type: .String, val_text: "Trackr", val_dcf: "Trackr" },
+      PropInput{ key: "_collection", val_type: .String, val_text: "col_a", val_dcf: "col_a" },
+    ]
+    src := create_node(eng, CreateNode{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(src_host.id),
+      title: "Fix timesheet view",
+      props: src_props[..],
+      actor: "test",
+    }) catch { break Node{} }
+
+    auto_json := strings.format(
+      "{{\"version\": 2, \"name\": \"Submit to B\", \"trigger\": {{\"kind\": \"manual\", \"pageContext\": true}}, \"steps\": [{{\"kind\": \"create_item\", \"containerId\": {}, \"copyItemProps\": true, \"props\": {{\"Status\": \"Pending Approval\", \"Source\": \"{{{{item.id}}}}\"}}}}]}}",
+      dst_host.id,
+    )
+    blk := add_automation(eng, ws.id, src_host.id, auto_json)
+    def := parse_automation(blk) catch {
+      testing.expect(false, "parse_automation failed")
+      return
+    }
+    run := run_automation(eng, &lock, RunRequest{
+      workspace_id: ws.id,
+      def: def,
+      trigger_kind: "manual",
+      item_id: src.id,
+    })
+    testing.expect(run.status == "ok", "copyItemProps run succeeded")
+    kids := orm.query_sql<Node>(&eng.db, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} AND parent_id = {} ORDER BY id", ws.id, dst_host.id) catch []
+    testing.expect(kids.len == 1, "created one row in Table B")
+    created := kids[0]
+    testing.expect(created.title == "Fix timesheet view", "empty title inherits triggering page title")
+    testing.expect(prop_of(eng, created.id, "Hours") == "7.5", "Hours copied from triggering item")
+    testing.expect(prop_of(eng, created.id, "Project") == "Trackr", "Project copied from triggering item")
+    testing.expect(prop_of(eng, created.id, "Status") == "Pending Approval", "explicit prop overrides copied Status")
+    testing.expect(prop_of(eng, created.id, "Source") == strings.format("{}", src.id), "Source links back to triggering item")
+    testing.expect(prop_of(eng, created.id, "_collection").len == 0, "internal _collection prop is not copied")
+  }
+}
+
+fn test_update_item_targets_relation_field() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    lock := sync.mutex()
+    ws := ensure_workspace(eng, "rel_target", "Relation Target") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Hub", actor: "test" }) catch { break Node{} }
+    a1 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Entry 1", actor: "test" }) catch { break Node{} }
+    a2 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Entry 2", actor: "test" }) catch { break Node{} }
+    rel_val := strings.format("[{}, {}]", a1.id, a2.id)
+    b_props: [1]PropInput = [PropInput{ key: "Source", val_type: .String, val_text: rel_val, val_dcf: rel_val }]
+    b_row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Manager Row", props: b_props[..], actor: "test" }) catch { break Node{} }
+
+    auto_json := "{\"version\": 2, \"name\": \"Approve Linked\", \"trigger\": {\"kind\": \"manual\", \"pageContext\": true}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"relation\", \"relationField\": \"Source\", \"props\": {\"Status\": \"Approved\"}}]}"
+    blk := add_automation(eng, ws.id, host.id, auto_json)
+    def := parse_automation(blk) catch {
+      testing.expect(false, "parse_automation failed")
+      return
+    }
+    run := run_automation(eng, &lock, RunRequest{
+      workspace_id: ws.id,
+      def: def,
+      trigger_kind: "manual",
+      item_id: b_row.id,
+    })
+    testing.expect(run.status == "ok", "relation target update succeeded")
+    testing.expect(prop_of(eng, a1.id, "Status") == "Approved", "first linked page updated")
+    testing.expect(prop_of(eng, a2.id, "Status") == "Approved", "second linked page updated")
+
+    // Empty relation field cleanly succeeds with 0 matches.
+    empty_row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Unlinked", actor: "test" }) catch { break Node{} }
+    run2 := run_automation(eng, &lock, RunRequest{
+      workspace_id: ws.id,
+      def: def,
+      trigger_kind: "manual",
+      item_id: empty_row.id,
+    })
+    testing.expect(run2.status == "ok", "empty relation field does not fail the run")
+  }
+}

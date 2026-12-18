@@ -3,7 +3,7 @@
 
 import { createMemo, type Accessor, type Setter } from "solid-js";
 import { isInternalPropKey, isTemplateNode, isTrashedNode, parseFlatDcf, resolveBlobUrl, type MatchPreview, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
-import type { Automation } from "../automations/model";
+import type { Automation, AutomationDraft } from "../automations/model";
 import type { AutomationsPageProps } from "../AutomationsView";
 import type { createAutomationActions } from "./automationActions";
 import type { AutoModalState } from "./modalState";
@@ -70,9 +70,10 @@ export function createAutomationViews(deps: AutomationViewDeps) {
   const automationHookUrl = (a: Automation) => `${activeUrl().replace(/\/+$/, "")}/api/v1/workspaces/${workspace()?.id ?? 0}/hooks/${a.id}`;
   const automationFormUrl = (a: Automation) => `${window.location.origin}${window.location.pathname}#form=${a.id}`;
   /** containerId: where a new automation lives (default: the active container). */
-  function openAutomationEditor(initial: Automation | null, containerId?: number) {
+  function openAutomationEditor(initial: Automation | null, containerId?: number, initialDraft?: AutomationDraft | null) {
     void autoActions.refreshSecrets();
-    setAutoModal({ open: true, initial, containerId });
+    void autoActions.refreshConnections();
+    setAutoModal({ open: true, initial, initialDraft, containerId });
   }
   /** Pages a report file can be attached to. */
   const automationPages = createMemo(() =>
@@ -90,8 +91,15 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       get automations() { return automations(); },
       get runs() { return autoActions.runs(); },
       get secrets() { return autoActions.secrets(); },
+      get connections() { return autoActions.connections(); },
       get allNodes() { return nodes(); },
       get containerId() { return containerId(); },
+      get defaultCollectionBlockId() {
+        const cid = containerId();
+        if (!cid) return undefined;
+        const found = allBlocks().find((b) => b.kind === "collection" && b.container_id === cid);
+        return found?.id;
+      },
       containerTitle: (id) => nodesById().get(id)?.title,
       hookUrl: automationHookUrl,
       formUrl: automationFormUrl,
@@ -99,8 +107,31 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       onMount: () => {
         void autoActions.refreshRuns();
         void autoActions.refreshSecrets();
+        void autoActions.refreshConnections();
       },
       onNew: () => openAutomationEditor(null, containerId() ?? undefined),
+      onCustomizeRecipe: (draft) => openAutomationEditor(null, containerId() ?? undefined, draft),
+      onInstallRecipe: async (drafts, label) => {
+        const targetContainer = containerId() ?? treePages()[0]?.id ?? 0;
+        if (!targetContainer) {
+          showToast("Create a page first to hold automations");
+          return false;
+        }
+        let added = 0;
+        for (const d of drafts) {
+          const saved = await autoActions.save(d, null, targetContainer);
+          if (saved) added += 1;
+        }
+        if (added > 0) {
+          showToast(
+            added === 1
+              ? `Added “${drafts[0].name}”`
+              : `Added ${added} automations from “${label}”`,
+          );
+          return true;
+        }
+        return false;
+      },
       onEdit: (a) => openAutomationEditor(a),
       onRun: (a) => autoActions.runById(a.id),
       onToggle: (a) => void autoActions.toggle(a),
@@ -114,6 +145,10 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       },
       onSaveSecret: (name, value) => autoActions.saveSecret(name, value),
       onDeleteSecret: (name) => void autoActions.removeSecret(name),
+      onSaveConnection: (name, input) => autoActions.saveConnection(name, input),
+      onDeleteConnection: (name) => void autoActions.removeConnection(name),
+      onRefreshConnection: (name) => void autoActions.refreshConnectionToken(name),
+      connectionOAuthUrl: (name) => autoActions.connectionOAuthUrl(name),
       onNotify: (msg) => showToast(msg),
     };
   }

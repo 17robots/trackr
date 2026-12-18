@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CollectionExportFormat } from "../exporting";
 import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighlightRule } from "../api";
@@ -57,7 +57,14 @@ function SettingToggle(p: { label: string; checked: boolean; onChange: (checked:
 }
 
 export function ViewsPopover(props: ViewsPopoverProps) {
-  const initialEdit = props.startEditingActive ? { ...props.activeView } : null;
+  const cloneView = (v: SavedBaseView): SavedBaseView => ({
+    ...v,
+    filters: v.filters.map((f) => ({ ...f })),
+    sorts: v.sorts ? v.sorts.map((s) => ({ ...s })) : undefined,
+    hiddenCols: v.hiddenCols ? [...v.hiddenCols] : undefined,
+    highlightRules: v.highlightRules ? v.highlightRules.map((r) => ({ ...r })) : undefined,
+  });
+  const initialEdit = props.startEditingActive ? cloneView(props.activeView) : null;
   const [creatingView, setCreatingView] = createSignal(props.startCreating ?? false);
   const [newViewName, setNewViewName] = createSignal("");
   const [newViewType, setNewViewType] = createSignal<BaseViewStyle>("table");
@@ -66,34 +73,59 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const [newOptsOpen, setNewOptsOpen] = createSignal(false);
   const [editingViewId, setEditingViewId] = createSignal<string | null>(initialEdit?.id ?? null);
   const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(initialEdit);
+  const [editOriginal, setEditOriginal] = createSignal<SavedBaseView | null>(
+    initialEdit ? cloneView(initialEdit) : null,
+  );
   const [renameDraft, setRenameDraft] = createSignal(initialEdit?.name ?? "");
   const [layoutPickerOpen, setLayoutPickerOpen] = createSignal(false);
   const [highlightsOpen, setHighlightsOpen] = createSignal((initialEdit?.highlightRules?.length ?? 0) > 0);
-  if (initialEdit) props.onEditingChange?.(true);
+  const [highlightedIdx, setHighlightedIdx] = createSignal(
+    Math.max(0, props.viewsList.findIndex((v) => v.id === props.activeView.id)),
+  );
 
   const editedView = () => editDraft();
   const nonPageCols = () => props.allColumns.filter((c) => c !== "page");
   const viewTypeLabel = (t: BaseViewStyle) => VIEW_TYPES.find((vt) => vt.type === t)?.label ?? t;
 
   function beginEditView(v: SavedBaseView) {
+    // Switch to the view being configured so live edits are immediately visible behind the popover.
+    if (v.id !== props.activeView.id) {
+      props.onChangeViews(props.viewsList, v.id);
+    }
     setCreatingView(false);
     setEditingViewId(v.id);
-    setEditDraft({ ...v, highlightRules: v.highlightRules ? v.highlightRules.map((r) => ({ ...r })) : undefined });
+    const snap = cloneView(v);
+    setEditOriginal(cloneView(v));
+    setEditDraft(snap);
     setRenameDraft(v.name);
     setLayoutPickerOpen(false);
     setHighlightsOpen((v.highlightRules?.length ?? 0) > 0);
-    props.onEditingChange?.(true);
+    props.onEditingChange?.(false);
   }
 
-  function cancelEditView() {
+  function backToViewsList() {
     setEditingViewId(null);
     setEditDraft(null);
+    setEditOriginal(null);
     setLayoutPickerOpen(false);
     props.onEditingChange?.(false);
   }
 
+  function cancelEditView() {
+    const orig = editOriginal();
+    if (orig) {
+      const { id: _id, ...rest } = orig;
+      props.onPatchViewById(orig.id, rest);
+    }
+    backToViewsList();
+  }
+
   function patchDraft(patch: Partial<SavedBaseView>) {
-    setEditDraft((cur) => (cur ? { ...cur, ...patch } : cur));
+    const cur = editDraft();
+    if (!cur) return;
+    const next = { ...cur, ...patch };
+    setEditDraft(next);
+    props.onPatchViewById(cur.id, patch);
   }
 
   function addHighlightRule() {
@@ -155,15 +187,71 @@ export function ViewsPopover(props: ViewsPopoverProps) {
       name: trimmedName || draft.name,
     };
     props.onPatchViewById(draft.id, patch);
-    setEditingViewId(null);
-    setEditDraft(null);
-    setLayoutPickerOpen(false);
-    props.onEditingChange?.(false);
+    backToViewsList();
     if (closePopover) props.onClose();
   }
 
   onCleanup(() => {
     props.onEditingChange?.(false);
+  });
+
+  // Obsidian Bases-style keyboard navigation inside the Views dropdown
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      const inField = Boolean(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT"));
+      if (e.key === "Escape") {
+        if (layoutPickerOpen()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setLayoutPickerOpen(false);
+          return;
+        }
+        if (editedView() && !props.startEditingActive) {
+          e.preventDefault();
+          e.stopPropagation();
+          backToViewsList();
+          return;
+        }
+        if (creatingView() && !props.startCreating) {
+          e.preventDefault();
+          e.stopPropagation();
+          setCreatingView(false);
+          return;
+        }
+        return;
+      }
+      if (inSubPanel() || inField) return;
+      const list = props.viewsList;
+      if (list.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIdx((i) => (i + 1) % list.length);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIdx((i) => (i - 1 + list.length) % list.length);
+      } else if (e.key === "Enter") {
+        const picked = list[highlightedIdx()];
+        if (picked) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onChangeViews(list, picked.id);
+          props.onClose();
+        }
+      } else if (e.key === "ArrowRight") {
+        const picked = list[highlightedIdx()];
+        if (picked) {
+          e.preventDefault();
+          e.stopPropagation();
+          beginEditView(picked);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   });
 
   function createView(ev: SubmitEvent) {
@@ -224,16 +312,6 @@ export function ViewsPopover(props: ViewsPopoverProps) {
           <div class="vs-head-actions">
             <button
               type="button"
-              class="vs-head-add add-view-btn"
-              onClick={() => {
-                setEditingViewId(null);
-                setCreatingView(true);
-              }}
-            >
-              + New
-            </button>
-            <button
-              type="button"
               class="icon-btn"
               title="Close views menu"
               onClick={() => props.onClose()}
@@ -247,8 +325,18 @@ export function ViewsPopover(props: ViewsPopoverProps) {
           <For each={props.viewsList}>
             {(v, idx) => {
               const isCur = () => v.id === props.activeView.id;
+              const isHi = () => idx() === highlightedIdx();
               return (
-                <div class={isCur() ? "popover-view-row active" : "popover-view-row"}>
+                <div
+                  class={
+                    isCur()
+                      ? "popover-view-row active"
+                      : isHi()
+                        ? "popover-view-row kbd-highlighted"
+                        : "popover-view-row"
+                  }
+                  onMouseEnter={() => setHighlightedIdx(idx())}
+                >
                   <button
                     type="button"
                     class="popover-view-select view-row-main"
@@ -287,8 +375,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     </Show>
                     <button
                       type="button"
-                      class="icon-btn"
-                      title={`Edit "${v.name}" view`}
+                      class="vs-configure-btn"
+                      title={`Configure "${v.name}" view`}
+                      aria-label={`Configure "${v.name}" view`}
                       onClick={() => beginEditView(v)}
                     >
                       <IconPencil size={12} />
@@ -312,6 +401,19 @@ export function ViewsPopover(props: ViewsPopoverProps) {
             }}
           </For>
         </div>
+
+        <button
+          type="button"
+          class="vs-add-view-row add-view-btn"
+          onClick={() => {
+            setEditingViewId(null);
+            setCreatingView(true);
+          }}
+        >
+          <span class="vs-add-view-plus">+</span>
+          <span>Add view</span>
+          <span class="muted" style="margin-left: auto; font-size: 11px">Alt+V</span>
+        </button>
 
         <div class="popover-sep" />
         <div class="vs-io-bar">
@@ -350,7 +452,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 type="button"
                 class="vs-back-btn"
                 title="Back to views list"
-                onClick={() => cancelEditView()}
+                onClick={() => backToViewsList()}
               >
                 ← Views
               </button>
@@ -368,7 +470,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   class="icon-btn"
                   title="Close"
                   onClick={() => {
-                    cancelEditView();
+                    backToViewsList();
                     props.onClose();
                   }}
                 >
@@ -382,7 +484,12 @@ export function ViewsPopover(props: ViewsPopoverProps) {
               <input
                 class="input vs-input vs-name-input"
                 value={renameDraft()}
-                onInput={(e) => setRenameDraft(e.currentTarget.value)}
+                onInput={(e) => {
+                  const val = e.currentTarget.value;
+                  setRenameDraft(val);
+                  const trimmed = val.trim();
+                  if (trimmed) patchDraft({ name: trimmed });
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -445,6 +552,31 @@ export function ViewsPopover(props: ViewsPopoverProps) {
 
               {/* Calendar */}
               <Show when={ev().type === "calendar"}>
+                <SettingRow label="Range">
+                  <div class="segmented vs-seg">
+                    <button
+                      type="button"
+                      class={(ev().calendarSpan ?? "month") === "month" ? "active" : ""}
+                      onClick={() => patchDraft({ calendarSpan: "month" })}
+                    >
+                      Month
+                    </button>
+                    <button
+                      type="button"
+                      class={ev().calendarSpan === "week" ? "active" : ""}
+                      onClick={() => patchDraft({ calendarSpan: "week" })}
+                    >
+                      Week
+                    </button>
+                    <button
+                      type="button"
+                      class={ev().calendarSpan === "day" ? "active" : ""}
+                      onClick={() => patchDraft({ calendarSpan: "day" })}
+                    >
+                      Day
+                    </button>
+                  </div>
+                </SettingRow>
                 <SettingRow label="Date">
                   <select
                     class="input vs-select"

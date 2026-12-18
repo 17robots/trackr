@@ -1,6 +1,8 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { AutomationRun, SecretInfo, TrackrNode } from "../api";
-import { describeTrigger, runsByHand, STEP_META, TRIGGER_META, type Automation, type StepKind } from "./model";
+import type { AutomationRun, ConnectionInfo, SecretInfo, TrackrNode, UpsertConnectionInput } from "../api";
+import { describeTrigger, runsByHand, STEP_META, TRIGGER_META, type Automation, type AutomationDraft, type StepKind } from "./model";
+import { AUTOMATION_RECIPES, type AutomationRecipe } from "./recipes";
+import { ConnectionsPanel } from "./ConnectionsPanel";
 import { canManageAutomation, canRunAutomation, formatRunPermLabel, resolveAutomationPerms } from "../app/access";
 import { writeClipboardText } from "../clipboardText";
 import { formatWhen } from "./fields";
@@ -10,8 +12,10 @@ export interface AutomationsPageProps {
   automations: Automation[];
   runs: AutomationRun[];
   secrets: SecretInfo[];
+  connections?: ConnectionInfo[];
   allNodes?: TrackrNode[];
   containerId: number | null;
+  defaultCollectionBlockId?: number;
   containerTitle: (id: number) => string | undefined;
   hookUrl: (a: Automation) => string;
   formUrl: (a: Automation) => string;
@@ -19,6 +23,8 @@ export interface AutomationsPageProps {
   fileUrl: (url: string) => string;
   onMount: () => void;
   onNew: () => void;
+  onInstallRecipe?: (drafts: AutomationDraft[], recipeTitle: string) => Promise<boolean>;
+  onCustomizeRecipe?: (draft: AutomationDraft) => void;
   onEdit: (a: Automation) => void;
   onRun: (a: Automation) => void;
   onToggle: (a: Automation) => void;
@@ -29,17 +35,48 @@ export interface AutomationsPageProps {
   pageTitle: (id: number) => string | undefined;
   onSaveSecret: (name: string, value: string) => Promise<boolean>;
   onDeleteSecret: (name: string) => void;
+  onSaveConnection?: (name: string, input: UpsertConnectionInput) => Promise<boolean>;
+  onDeleteConnection?: (name: string) => void;
+  onRefreshConnection?: (name: string) => void;
+  connectionOAuthUrl?: (name: string) => string;
   onNotify: (msg: string) => void;
 }
 
-type PageTab = "list" | "history" | "secrets";
+type PageTab = "list" | "recipes" | "history" | "connections" | "secrets";
 
 export function AutomationsPage(props: AutomationsPageProps) {
   const [tab, setTab] = createSignal<PageTab>("list");
+  const [installingId, setInstallingId] = createSignal<string | null>(null);
   onSettled(() => props.onMount());
 
   const here = () => props.automations.filter((a) => a.containerId === props.containerId);
   const elsewhere = () => props.automations.filter((a) => a.containerId !== props.containerId);
+  const outlookConn = () =>
+    (props.connections ?? []).find((c) => c.provider === "outlook" || c.name.toLowerCase().includes("outlook"));
+
+  const recipeCtx = () => ({
+    containerId: props.containerId ?? undefined,
+    collectionBlockId: props.defaultCollectionBlockId,
+    outlookConnection: outlookConn()?.name,
+  });
+
+  async function installRecipe(recipe: AutomationRecipe) {
+    if (!props.onInstallRecipe || installingId()) return;
+    setInstallingId(recipe.id);
+    try {
+      const ok = await props.onInstallRecipe(recipe.buildDrafts(recipeCtx()), recipe.title);
+      if (ok) setTab("list");
+    } finally {
+      setInstallingId(null);
+    }
+  }
+
+  function customizeRecipe(recipe: AutomationRecipe) {
+    const drafts = recipe.buildDrafts(recipeCtx());
+    if (drafts[0] && props.onCustomizeRecipe) {
+      props.onCustomizeRecipe(drafts[0]);
+    }
+  }
 
   return (
     <div class="auto-page">
@@ -57,9 +94,19 @@ export function AutomationsPage(props: AutomationsPageProps) {
         <button type="button" class={tab() === "list" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("list")}>
           All <span class="muted">{props.automations.length}</span>
         </button>
+        <Show when={props.onInstallRecipe || props.onCustomizeRecipe}>
+          <button type="button" class={tab() === "recipes" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("recipes")}>
+            Recipes <span class="muted">{AUTOMATION_RECIPES.length}</span>
+          </button>
+        </Show>
         <button type="button" class={tab() === "history" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("history")}>
           History
         </button>
+        <Show when={props.onSaveConnection}>
+          <button type="button" class={tab() === "connections" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("connections")}>
+            Connections <span class="muted">{(props.connections ?? []).length}</span>
+          </button>
+        </Show>
         <button type="button" class={tab() === "secrets" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("secrets")}>
           Secrets <span class="muted">{props.secrets.length}</span>
         </button>
@@ -69,12 +116,25 @@ export function AutomationsPage(props: AutomationsPageProps) {
         <Show
           when={props.automations.length > 0}
           fallback={
-            <div class="empty-state">
-              <div>No automations yet.</div>
-              <div class="muted">For example: stamp a date when status becomes done, post new bugs to Slack, or pull GitHub issues every hour.</div>
-              <button type="button" class="btn primary" onClick={props.onNew}>
-                + New automation
-              </button>
+            <div class="auto-empty-wrap">
+              <div class="empty-state">
+                <div>No automations yet.</div>
+                <div class="muted">Start from a 1-click recipe below, or build one from scratch.</div>
+                <button type="button" class="btn primary" onClick={props.onNew}>
+                  + New automation
+                </button>
+              </div>
+              <Show when={props.onInstallRecipe || props.onCustomizeRecipe}>
+                <div class="auto-group-label">Starter recipes</div>
+                <RecipeGallery
+                  recipes={AUTOMATION_RECIPES.slice(0, 4)}
+                  hasOutlookConnection={Boolean(outlookConn())}
+                  installingId={installingId()}
+                  onInstall={(r) => void installRecipe(r)}
+                  onCustomize={props.onCustomizeRecipe ? customizeRecipe : undefined}
+                  onOpenConnections={props.onSaveConnection ? () => setTab("connections") : undefined}
+                />
+              </Show>
             </div>
           }
         >
@@ -93,8 +153,29 @@ export function AutomationsPage(props: AutomationsPageProps) {
         </Show>
       </Show>
 
+      <Show when={tab() === "recipes"}>
+        <RecipeGallery
+          recipes={AUTOMATION_RECIPES}
+          hasOutlookConnection={Boolean(outlookConn())}
+          installingId={installingId()}
+          onInstall={(r) => void installRecipe(r)}
+          onCustomize={props.onCustomizeRecipe ? customizeRecipe : undefined}
+          onOpenConnections={props.onSaveConnection ? () => setTab("connections") : undefined}
+        />
+      </Show>
+
       <Show when={tab() === "history"}>
         <RunHistory runs={props.runs} automations={props.automations} fileUrl={props.fileUrl} onOpenItem={props.onOpenItem} pageTitle={props.pageTitle} />
+      </Show>
+
+      <Show when={tab() === "connections" && props.onSaveConnection}>
+        <ConnectionsPanel
+          connections={props.connections ?? []}
+          onSave={props.onSaveConnection!}
+          onDelete={(n) => props.onDeleteConnection?.(n)}
+          onRefresh={(n) => props.onRefreshConnection?.(n)}
+          oauthUrl={(n) => props.connectionOAuthUrl?.(n) ?? ""}
+        />
       </Show>
 
       <Show when={tab() === "secrets"}>
@@ -348,7 +429,7 @@ function RunHistory(props: {
                             {(f) => (
                               <span class="row" style="gap: 4px; margin-left: auto">
                                 <a
-                                  class="ghost-tool run-log-file"
+                                  class="ghost-tool run-log-open"
                                   href={props.fileUrl(f().url)}
                                   target="_blank"
                                   rel="noopener noreferrer"
@@ -435,6 +516,69 @@ function SecretsPanel(props: { secrets: SecretInfo[]; onSave: (name: string, val
       <Show when={name() && !validName()}>
         <div class="muted">Use letters, digits, _ . or - (up to 64).</div>
       </Show>
+    </div>
+  );
+}
+
+function RecipeGallery(props: {
+  recipes: AutomationRecipe[];
+  hasOutlookConnection: boolean;
+  installingId: string | null;
+  onInstall: (r: AutomationRecipe) => void;
+  onCustomize?: (r: AutomationRecipe) => void;
+  onOpenConnections?: () => void;
+}) {
+  return (
+    <div class="auto-recipes-grid">
+      <For each={props.recipes}>
+        {(recipe) => {
+          const draftCount = recipe.buildDrafts({}).length;
+          const busy = () => props.installingId === recipe.id;
+          const needsConn = () => recipe.requiresConnection === "outlook" && !props.hasOutlookConnection;
+          return (
+            <div class="auto-recipe-card">
+              <div class="auto-recipe-head">
+                <span class="subtle-tag">{recipe.category}</span>
+                <Show when={draftCount > 1}>
+                  <span class="npill npill-blue">{draftCount} automations</span>
+                </Show>
+              </div>
+              <div class="auto-recipe-title">{recipe.title}</div>
+              <div class="auto-recipe-summary muted">{recipe.summary}</div>
+              <div class="auto-recipe-hint muted">{recipe.hint}</div>
+              <Show when={needsConn() && props.onOpenConnections}>
+                <button
+                  type="button"
+                  class="ghost-tool auto-recipe-conn-hint"
+                  onClick={() => props.onOpenConnections?.()}
+                >
+                  Set up Outlook connection →
+                </button>
+              </Show>
+              <div class="auto-recipe-actions">
+                <button
+                  type="button"
+                  class="btn primary compact"
+                  disabled={busy() || props.installingId !== null}
+                  onClick={() => props.onInstall(recipe)}
+                >
+                  {busy() ? "Adding…" : draftCount > 1 ? `Add ${draftCount} automations` : "Add recipe"}
+                </button>
+                <Show when={props.onCustomize && draftCount === 1}>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    disabled={props.installingId !== null}
+                    onClick={() => props.onCustomize?.(recipe)}
+                  >
+                    Customize…
+                  </button>
+                </Show>
+              </div>
+            </div>
+          );
+        }}
+      </For>
     </div>
   );
 }

@@ -117,6 +117,8 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
           left: `${props.left}px`,
           top: `${props.top}px`,
           "min-width": "238px",
+          "max-height": `${Math.max(160, window.innerHeight - props.top - 12)}px`,
+          "overflow-y": "auto",
           "z-index": "120",
         }}
         onClick={(e) => e.stopPropagation()}

@@ -13,6 +13,8 @@ web/dist/
 server/ui_bundle.bin
 core/report_renderer.mjs
 core/report_renderer.mjs.gz
+cli/mcp_server.mjs
+cli/mcp_server.mjs.gz
 .DS_Store
 .desk/
 *.db

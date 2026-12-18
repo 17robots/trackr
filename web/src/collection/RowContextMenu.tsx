@@ -21,7 +21,10 @@ export interface RowContextMenuProps {
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
   onDeleteNode?: (node: TrackrNode) => void;
   rowActions?: Automation[];
+  /** When multiple rows are selected and include this row, bulk-run actions across matching selected rows. */
+  selectedActionTargets?: (automation: Automation) => TrackrNode[];
   onRunRowAction?: (automation: Automation, node: TrackrNode) => void;
+  onRunRowActionBulk?: (automation: Automation, nodes: TrackrNode[]) => void;
 }
 
 export function RowContextMenu(props: RowContextMenuProps) {
@@ -174,23 +177,38 @@ export function RowContextMenu(props: RowContextMenuProps) {
           </div>
         </Show>
       </Show>
-      <Show when={props.onRunRowAction && (props.rowActions?.length ?? 0) > 0}>
+      <Show when={(props.onRunRowAction || props.onRunRowActionBulk) && (props.rowActions?.length ?? 0) > 0}>
         <div class="popover-divider" />
+        <div class="popover-label" style="padding: 4px 10px 2px">Automations</div>
         <For each={props.rowActions ?? []}>
-          {(a) => (
-            <button
-              type="button"
-              class="popover-item"
-              onClick={() => {
-                const n = props.node;
-                props.onClose();
-                props.onRunRowAction?.(a, n);
-              }}
-            >
-              <span>{rowActionNeedsIcon(a.name) ? <IconPlay size={12} /> : <IconZap size={12} />}</span>
-              <span>{a.name}</span>
-            </button>
-          )}
+          {(a) => {
+            const bulkTargets = () => props.selectedActionTargets?.(a) ?? [];
+            const isBulk = () => bulkTargets().length > 1 && Boolean(props.onRunRowActionBulk);
+            return (
+              <button
+                type="button"
+                class="popover-item"
+                onClick={() => {
+                  const n = props.node;
+                  const targets = bulkTargets();
+                  props.onClose();
+                  if (targets.length > 1 && props.onRunRowActionBulk) {
+                    props.onRunRowActionBulk(a, targets);
+                  } else {
+                    props.onRunRowAction?.(a, n);
+                  }
+                }}
+              >
+                <span>{rowActionNeedsIcon(a.name) ? <IconPlay size={12} /> : <IconZap size={12} />}</span>
+                <span style="flex: 1">{a.name}</span>
+                <Show when={isBulk()}>
+                  <span class="subtle-tag" style="font-size: 10px; padding: 0 5px">
+                    {bulkTargets().length}
+                  </span>
+                </Show>
+              </button>
+            );
+          }}
         </For>
       </Show>
       <Show when={props.onDeleteNode}>

@@ -312,7 +312,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
               </div>
               <Show when={props.templates.length > 0}>
                 <div class="muted" style="font-size: 12px; margin-top: 6px">
-                  Templates ({props.templates.length})
+                  Templates ({props.templates.length}) — one-time starter outlines (how a page starts).
                 </div>
                 <div class="run-log-list page-settings-templates">
                   <For each={props.templates}>
@@ -346,8 +346,8 @@ export function PageSettingsView(props: PageSettingsViewProps) {
           <div class="csettings-stack">
             <div class="row" style="justify-content: space-between; gap: 10px">
               <div class="muted" style="font-size: 13px">
-                DCF schemas scoped to <strong>{props.page.title}</strong> (isolated to this
-                page so repeated workflows never collide) or shared workspace-wide.
+                Live, shared fields across pages (<em>what a page is</em>) — edit a Model once and every page with it updates.
+                Scoped to <strong>{props.page.title}</strong> or shared workspace-wide.
               </div>
               <button type="button" class="btn primary" onClick={props.onNewModel}>
                 + New Model

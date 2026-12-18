@@ -85,12 +85,16 @@ export function fromEditStep(s: EditStep): AutomationStep {
   const { uid: _uid, props, headers, ...rest } = s;
   const out: AutomationStep = { ...rest };
   if (s.kind === "create_item" || s.kind === "update_item" || s.kind === "import_url") out.props = fromPairs(props);
+  if (s.kind !== "create_item" || !out.copyItemProps) delete out.copyItemProps;
   const targeted = s.kind === "update_item" || s.kind === "trash_item" || s.kind === "move_item";
   if (!targeted) {
     delete out.target;
+    delete out.relationField;
     delete out.match;
   }
   if (out.target !== "step") delete out.targetStep;
+  if (out.target !== "relation") delete out.relationField;
+  else out.relationField = out.relationField?.trim() || "";
   if (out.target !== "matches") delete out.match;
   else out.match = cleanMatch(out.match ?? {});
   if (s.kind !== "move_item") {
@@ -99,6 +103,13 @@ export function fromEditStep(s: EditStep): AutomationStep {
   } else if (out.toCollection) delete out.toPage;
   if (s.kind === "send_webhook" || s.kind === "import_url") {
     out.headers = headers.filter((h) => h.k.trim()).map((h) => ({ name: h.k.trim(), value: h.v }));
+    if (out.connection) out.connection = out.connection.trim() || undefined;
+  } else {
+    delete out.connection;
+    delete out.method;
+  }
+  if (s.kind !== "send_webhook" || out.preset !== "generic" || out.method === "POST") {
+    delete out.method;
   }
   for (const key of Object.keys(out) as (keyof AutomationStep)[]) {
     if (out[key] === "" || out[key] === undefined) delete out[key];
@@ -178,6 +189,18 @@ function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
   }
   if ((t.kind === "form" || t.kind === "webhook") && t.secret) out.secret = t.secret;
   if (t.kind === "manual" && t.pageContext) out.pageContext = true;
+  if (t.kind === "connection_event") {
+    out.providerEvent = t.providerEvent ?? "outlook_calendar";
+    if (t.connection?.trim()) out.connection = t.connection.trim();
+    out.pollInterval = Math.max(1, Math.round(Number(t.pollInterval) || 5));
+    if (out.providerEvent === "custom_poll") {
+      if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
+      if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
+      if (t.idField?.trim()) out.idField = t.idField.trim();
+      if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
+    }
+    if (t.runExisting) out.runExisting = true;
+  }
   return out;
 }
 
@@ -213,6 +236,9 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
   if (!d.name) return "Give the automation a name.";
   if (d.steps.length === 0) return "Add at least one step.";
   if (d.trigger.kind === "schedule" && d.trigger.every === "week" && !d.trigger.days) return "Pick at least one weekday.";
+  if (d.trigger.kind === "connection_event" && d.trigger.providerEvent === "custom_poll" && !d.trigger.pollUrl?.trim()) {
+    return "Enter the JSON endpoint URL to poll.";
+  }
   const ids = new Set<string>();
   for (const inp of d.inputs) {
     if (ids.has(inp.id)) return `Two fields share the name “${inp.id}”.`;
@@ -237,13 +263,15 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
   for (const [i, s] of d.steps.entries()) {
     const n = `Step ${i + 1}`;
     const before = d.steps.slice(0, i);
-    if (s.kind === "create_item" && !s.title?.trim()) return `${n}: the new page needs a title.`;
+    if (s.kind === "create_item" && !s.title?.trim() && !s.copyItemProps) return `${n}: the new page needs a title.`;
     if (s.kind === "create_item" && s.containerStep) {
       const host = before[s.containerStep - 1];
       if (!host || host.kind !== "create_item") return `${n}: step ${s.containerStep} no longer creates a page before it.`;
     }
     const targeted = s.kind === "update_item" || s.kind === "trash_item" || s.kind === "move_item";
     if (targeted && (s.target ?? "item") === "item" && !fromItem) return `${n}: no page starts this run; act on a page an earlier step created, or on pages that match.`;
+    if (targeted && s.target === "relation" && !fromItem) return `${n}: no page starts this run to follow a relation field from.`;
+    if (targeted && s.target === "relation" && !s.relationField?.trim()) return `${n}: choose which relation field points to the linked page.`;
     if (targeted && s.target === "created" && !before.some((b) => b.kind === "create_item")) return `${n}: no earlier step creates a page.`;
     if (targeted && s.target === "step" && before[(s.targetStep ?? 0) - 1]?.kind !== "create_item") return `${n}: step ${s.targetStep ?? "?"} does not create a page before this one.`;
     if (targeted && s.target === "matches") {

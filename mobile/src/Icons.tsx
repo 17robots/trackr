@@ -57,6 +57,14 @@ export function IconPlus(p: IconProps) {
   );
 }
 
+export function IconMinus(p: IconProps) {
+  return (
+    <Svg {...baseProps(p)}>
+      <Line x1="5" y1="12" x2="19" y2="12" />
+    </Svg>
+  );
+}
+
 export function IconCheck(p: IconProps) {
   return (
     <Svg {...baseProps(p)}>
@@ -483,6 +491,311 @@ export function IconAlertCircle(p: IconProps) {
       <Circle cx="12" cy="12" r="10" />
       <Line x1="12" y1="8" x2="12" y2="12" />
       <Line x1="12" y1="16" x2="12.01" y2="16" />
+    </Svg>
+  );
+}
+
+export function IconChevronLeft(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 16)}>
+      <Polyline points="15 18 9 12 15 6" />
+    </Svg>
+  );
+}
+
+export function IconMoreHorizontal(p: IconProps) {
+  return (
+    <Svg {...baseProps(p)}>
+      <Circle cx="5" cy="12" r="1.4" fill={p.color ?? "#f1f1f3"} stroke="none" />
+      <Circle cx="12" cy="12" r="1.4" fill={p.color ?? "#f1f1f3"} stroke="none" />
+      <Circle cx="19" cy="12" r="1.4" fill={p.color ?? "#f1f1f3"} stroke="none" />
+    </Svg>
+  );
+}
+
+export function IconChevronsUpDown(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="7 15 12 20 17 15" />
+      <Polyline points="7 9 12 4 17 9" />
+    </Svg>
+  );
+}
+
+export function IconPagesNav(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 19)}>
+      <Line x1="4" y1="6.5" x2="20" y2="6.5" />
+      <Line x1="4" y1="12" x2="20" y2="12" />
+      <Line x1="4" y1="17.5" x2="15" y2="17.5" />
+    </Svg>
+  );
+}
+
+export function IconDailyNav(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 19)}>
+      <Rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
+      <Line x1="8" y1="3" x2="8" y2="6.5" />
+      <Line x1="16" y1="3" x2="16" y2="6.5" />
+      <Line x1="3.5" y1="10" x2="20.5" y2="10" />
+      <Circle cx="12" cy="15" r="1.4" fill={p.color ?? "#f1f1f3"} stroke="none" />
+    </Svg>
+  );
+}
+
+export function IconClock(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Circle cx="12" cy="12" r="9" />
+      <Polyline points="12 7 12 12 15.5 14" />
+    </Svg>
+  );
+}
+
+export function IconArrowUpDown(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="7 15 4 18 1 15" />
+      <Line x1="4" y1="6" x2="4" y2="18" />
+      <Polyline points="17 9 20 6 23 9" />
+      <Line x1="20" y1="6" x2="20" y2="18" />
+    </Svg>
+  );
+}
+
+export function IconExternalLink(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 16)}>
+      <Path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+      <Polyline points="15 3 21 3 21 9" />
+      <Line x1="10" y1="14" x2="21" y2="3" />
+    </Svg>
+  );
+}
+
+export function IconFeed(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="3" y="4" width="18" height="6.5" rx="1.5" />
+      <Rect x="3" y="13.5" width="18" height="6.5" rx="1.5" />
+    </Svg>
+  );
+}
+
+export function IconFolderPlus(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 16)}>
+      <Path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+      <Line x1="12" y1="11" x2="12" y2="17" />
+      <Line x1="9" y1="14" x2="15" y2="14" />
+    </Svg>
+  );
+}
+
+export function IconFilter(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+    </Svg>
+  );
+}
+
+export function IconPlay(p: IconProps & { filled?: boolean }) {
+  return (
+    <Svg
+      width={p.size ?? 15}
+      height={p.size ?? 15}
+      viewBox="0 0 24 24"
+      fill={p.filled ? p.color ?? "#f1f1f3" : "none"}
+      stroke={p.color ?? "#f1f1f3"}
+      strokeWidth={p.strokeWidth ?? 1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <Polygon points="6 4 20 12 6 20 6 4" />
+    </Svg>
+  );
+}
+
+export function IconDownload(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <Polyline points="7 10 12 15 17 10" />
+      <Line x1="12" y1="15" x2="12" y2="3" />
+    </Svg>
+  );
+}
+
+export function IconLayout(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="3" y="3" width="18" height="18" rx="2" />
+      <Line x1="3" y1="9" x2="21" y2="9" />
+    </Svg>
+  );
+}
+
+export function IconSplit(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="3" y="3" width="18" height="18" rx="2" />
+      <Line x1="10" y1="3" x2="10" y2="21" />
+    </Svg>
+  );
+}
+
+export function IconTimeline(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Line x1="3" y1="6" x2="14" y2="6" strokeWidth={2.4} />
+      <Line x1="8" y1="12" x2="21" y2="12" strokeWidth={2.4} />
+      <Line x1="5" y1="18" x2="17" y2="18" strokeWidth={2.4} />
+    </Svg>
+  );
+}
+
+export function IconChronicle(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Line x1="7" y1="3" x2="7" y2="21" />
+      <Circle cx="7" cy="6" r="2" />
+      <Circle cx="7" cy="12" r="2" />
+      <Circle cx="7" cy="18" r="2" />
+      <Line x1="12" y1="6" x2="20" y2="6" />
+      <Line x1="12" y1="12" x2="20" y2="12" />
+      <Line x1="12" y1="18" x2="18" y2="18" />
+    </Svg>
+  );
+}
+
+export function IconMapPin(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+      <Circle cx="12" cy="10" r="3" />
+    </Svg>
+  );
+}
+
+export function IconMatrix(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="3" y="3" width="18" height="18" rx="2" />
+      <Line x1="3" y1="9" x2="21" y2="9" />
+      <Line x1="3" y1="15" x2="21" y2="15" />
+      <Line x1="9" y1="3" x2="9" y2="21" />
+      <Line x1="15" y1="3" x2="15" y2="21" />
+    </Svg>
+  );
+}
+
+export function IconTree(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Circle cx="6" cy="5" r="2" />
+      <Circle cx="18" cy="12" r="2" />
+      <Circle cx="18" cy="19" r="2" />
+      <Path d="M6 7v12h10" />
+      <Line x1="6" y1="12" x2="16" y2="12" />
+    </Svg>
+  );
+}
+
+export function IconGraph(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Circle cx="6" cy="6" r="2.5" />
+      <Circle cx="18" cy="7" r="2.5" />
+      <Circle cx="12" cy="18" r="2.5" />
+      <Line x1="8.2" y1="6.8" x2="15.5" y2="6.8" />
+      <Line x1="7.2" y1="8.2" x2="10.8" y2="15.8" />
+      <Line x1="16.8" y1="9.2" x2="13.2" y2="15.8" />
+    </Svg>
+  );
+}
+
+export function IconHeatmap(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="3" y="3" width="4.5" height="4.5" rx="1" />
+      <Rect x="9.75" y="3" width="4.5" height="4.5" rx="1" fill={p.color ?? "#f1f1f3"} fillOpacity="0.45" />
+      <Rect x="16.5" y="3" width="4.5" height="4.5" rx="1" />
+      <Rect x="3" y="9.75" width="4.5" height="4.5" rx="1" fill={p.color ?? "#f1f1f3"} fillOpacity="0.3" />
+      <Rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1" fill={p.color ?? "#f1f1f3"} fillOpacity="0.85" />
+      <Rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1" fill={p.color ?? "#f1f1f3"} fillOpacity="0.5" />
+      <Rect x="3" y="16.5" width="4.5" height="4.5" rx="1" />
+      <Rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1" />
+      <Rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1" fill={p.color ?? "#f1f1f3"} fillOpacity="0.7" />
+    </Svg>
+  );
+}
+
+export function IconTracker(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Circle cx="12" cy="12" r="9" />
+      <Polyline points="8.5 12.5 11 15 16 9.5" />
+    </Svg>
+  );
+}
+
+export function IconChart(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Line x1="18" y1="20" x2="18" y2="10" />
+      <Line x1="12" y1="20" x2="12" y2="4" />
+      <Line x1="6" y1="20" x2="6" y2="14" />
+    </Svg>
+  );
+}
+
+export function IconLayers(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polygon points="12 2 2 7 12 12 22 7 12 2" />
+      <Polyline points="2 17 12 22 22 17" />
+      <Polyline points="2 12 12 17 22 12" />
+    </Svg>
+  );
+}
+
+export function IconUpload(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <Polyline points="17 8 12 3 7 8" />
+      <Line x1="12" y1="3" x2="12" y2="15" />
+    </Svg>
+  );
+}
+
+export function IconShield(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </Svg>
+  );
+}
+
+export function IconMove(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="17 1 21 5 17 9" />
+      <Path d="M3 11V9a4 4 0 0 1 4-4h14" />
+      <Polyline points="7 23 3 19 7 15" />
+      <Path d="M21 13v2a4 4 0 0 1-4 4H3" />
+    </Svg>
+  );
+}
+
+export function IconCanvas(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="3" y="3" width="7" height="6" rx="1.5" />
+      <Rect x="14" y="15" width="7" height="6" rx="1.5" />
+      <Path d="M10 6h4a2 2 0 0 1 2 2v7" />
     </Svg>
   );
 }

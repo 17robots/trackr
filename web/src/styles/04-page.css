@@ -608,6 +608,23 @@
   flex-wrap: nowrap;
   gap: 10px;
   min-height: 34px;
+  transition: opacity 150ms ease;
+}
+
+.page-header.is-quiet .page-header-bar {
+  opacity: 0.36;
+}
+
+.page-header.is-quiet:hover .page-header-bar,
+.page-header.is-quiet:focus-within .page-header-bar,
+.page-header.is-quiet .page-header-bar:has(.active) {
+  opacity: 1;
+}
+
+@media (max-width: 780px), (hover: none) {
+  .page-header.is-quiet .page-header-bar {
+    opacity: 1;
+  }
 }
 
 .page-header-bar-left,
@@ -687,6 +704,62 @@
 /* Backlinks and unlinked mentions after a collection page's rows. */
 .page-links-footer {
   margin-top: 12px;
+}
+
+/* Quiet ghost starter bar on a blank text page (disappears on first keystroke). */
+.blank-page-ghost {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  font-size: 12.5px;
+  opacity: 0.78;
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+
+.blank-page-ghost:hover {
+  opacity: 1;
+  border-color: var(--border-strong);
+}
+
+.blank-page-ghost-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.blank-page-ghost-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.blank-page-ghost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease, background 110ms ease;
+}
+
+.blank-page-ghost-chip:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+  background: var(--surface-hover);
 }
 
 /* The ⋯ menu scrolls as one list; its sections must not shrink into their own scrollers. */
@@ -1041,8 +1114,26 @@
  * ============================================================================ */
 
 .obsidian-cm-host {
+  position: relative;
   width: 100%;
   min-height: 36px;
+}
+
+.editor-block-drop-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-soft);
+  pointer-events: none;
+  z-index: 25;
+  transform: translateY(-1px);
+}
+
+.obsidian-tail-pad.block-drop-tail {
+  border-top: 3px solid var(--accent);
 }
 
 .obsidian-cm-host.expanded {

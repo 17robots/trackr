@@ -25,13 +25,15 @@ import { type PageView } from "../pageView";
 import type { PageKeyActions } from "../pageKeys";
 import { IconLock } from "../Icons";
 import {
+  canEdit,
   collectionCanCreate,
   collectionCanEditNode,
   currentUser,
   formatCollectionPermsSummary,
   resolveCollectionPerms,
 } from "../app/access";
-import { parseRowActionIds, resolveRowActionAutomations } from "../collection/rowActions";
+import { parseRowActionIds, resolveContextRowAutomations, resolveRowActionAutomations } from "../collection/rowActions";
+import { encodeCollectionLabels, parseCollectionLabels } from "../collection/collectionLabels";
 
 // Renders a collection block's body on any page: the CollectionViews
 // with its header, actions and create/paste/template wiring, or the collapsed
@@ -45,6 +47,8 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     isFullPageDb,
     openBlockMenuAt,
     openBlockMenuFromButton,
+    beginBlockDrag,
+    endBlockDrag,
     collections,
     blockExit,
     pageKeys,
@@ -95,6 +99,10 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const rowActions = createMemo(() =>
       resolveRowActionAutomations(rowActionIds(), props.automations ?? [], undefined, props.allNodes),
     );
+    const contextRowActions = createMemo(() =>
+      resolveContextRowAutomations(rowActionIds(), props.automations ?? [], undefined, props.allNodes),
+    );
+    const collectionLabels = createMemo(() => parseCollectionLabels(cfg()));
     const fallbackType: BaseViewStyle = "table";
 
     const views = createMemo(() => parseSavedViews(cfg(), fallbackType));
@@ -249,6 +257,22 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         headerLeft={
           !expanded ? (
             <span class="block-title notion-db-title">
+              <Show when={props.editMode && !isFullPageDb()}>
+                <span
+                  class="block-inline-grip"
+                  draggable="true"
+                  title="Drag collection to reorder or drop beside another block for columns"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.stopPropagation();
+                    beginBlockDrag(menuTarget().id, e);
+                  }}
+                  onDragEnd={() => endBlockDrag()}
+                >
+                  ⋮⋮
+                </span>
+              </Show>
               <Show when={canCollapse()}>
                 <button
                   type="button"
@@ -563,9 +587,37 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
           props.onOpenBlockNewTab ? () => props.onOpenBlockNewTab?.(liveBlock()) : undefined
         }
         rowActions={rowActions()}
+        contextRowActions={contextRowActions()}
         onRunRowAction={
           props.onRunRowAutomation
             ? (a, node) => props.onRunRowAutomation?.(a.id, node.id)
+            : undefined
+        }
+        onRunRowActionBulk={
+          props.onRunRowAutomationBulk
+            ? (a, items) => props.onRunRowAutomationBulk?.(a.id, items.map((n) => n.id))
+            : undefined
+        }
+        collectionLabels={collectionLabels()}
+        onChangeCollectionLabels={
+          canEdit()
+            ? (nextLabels) => {
+                const live = liveBlock();
+                const next = { ...parseFlatDcf(live.config_dcf) };
+                const encoded = encodeCollectionLabels(nextLabels);
+                if (encoded) next.labels_json = encoded;
+                else delete next.labels_json;
+                props.onCommitBlock({ ...live, config_dcf: encodeFlatDcf(next) });
+              }
+            : undefined
+        }
+        onPromoteToModel={
+          canEdit() && !primaryModel() && props.onPromoteCollectionToModel
+            ? (modelName, localCols) =>
+                props.onPromoteCollectionToModel?.(liveBlock(), modelName, {
+                  fields: mergedForm()?.fields,
+                  extraCols: localCols,
+                })
             : undefined
         }
       />
@@ -584,6 +636,8 @@ interface CollectionBaseDeps {
   isFullPageDb: () => boolean;
   openBlockMenuAt: (block: PageBlock, left: number, top: number) => void;
   openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
+  beginBlockDrag: (blockId: number, e: DragEvent) => void;
+  endBlockDrag: () => void;
   collections: CollectionBlockActions;
   /**
    * Where j past a collection's last row (dir 1) or k past its first (dir -1) goes on

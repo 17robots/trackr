@@ -260,6 +260,19 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 404, encode_error("this automation does not accept webhooks"))
       return
     }
+    // Native Microsoft Graph / provider webhook subscription handshake:
+    // POST /hooks/:id?validationToken=... expects 200 text/plain echoing the token.
+    if def.trigger_kind == "webhook" && def.enabled {
+      vbuf := #alloc([]u8, 512)
+      vtok := http.query_or(req, "validationToken", vbuf, "") catch ""
+      if vtok.len > 0 {
+        try http.respond(res, vtok, http.ResponseOptions{
+          status: 200,
+          content_type: "text/plain; charset=utf-8",
+        })
+        return
+      }
+    }
     body := json.parse_borrowed_bytes(req.body) catch &json.Nil
     if !token_ok(app, req, body, ws_id, &def) {
       try send_json(res, 401, encode_error("missing or wrong token"))
@@ -666,6 +679,7 @@ fn step_app_automations(
       }
       if need_sched {
         _ = core.dispatch_schedules(app.engine, &app.lock, ws.id, now)
+        _ = core.dispatch_connection_events(app.engine, &app.lock, ws.id, now)
       }
       if need_match {
         clock := core.system_clock()
