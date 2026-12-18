@@ -86,16 +86,20 @@ fn send_resend_email(to_email: str, subject: str, html_body: str) bool in region
   return reply.status >= 200 && reply.status < 300
 }
 
-fn dir_bytes_shallow(dir_path: str) i64 in region {
-  entries := fs.list(dir_path) catch { return 0 }
-  total: i64 = 0
-  for e in entries {
-    if e.name.len == 0 || e.name[0] == '.' { continue }
-    full := strings.format("{}/{}", dir_path, e.name)
-    meta := fs.metadata(full) catch { continue }
-    total += #cast(i64, meta.size)
+fn dir_bytes_shallow(dir_path: str) i64 {
+  region {
+    entries := fs.list(dir_path) catch { return 0 }
+    total: i64 = 0
+    for e in entries {
+      if e.name.len == 0 || e.name[0] == '.' { continue }
+      region scratch {
+        full := strings.format("{}/{}", dir_path, e.name)
+        meta := fs.metadata(full) catch { continue }
+        total += #cast(i64, meta.size)
+      }
+    }
+    return total
   }
-  return total
 }
 
 // Total disk bytes (.trackr SQLite DB + .blobs/ dir) across all vaults owned by user_id.
@@ -112,7 +116,8 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
   }
   sync.unlock(&accounts_lock)
 
-  total: i64 = 0
+  paths := #alloc([]str, owned_n)
+  path_n: usize = 0
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
     if vault_host.slots[i].removed { continue }
@@ -124,14 +129,24 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
       }
     }
     if !mine { continue }
-    meta := fs.metadata(vault_host.slots[i].full_path) catch { continue }
-    total += #cast(i64, meta.size)
-    blobs := strings.format("{}.blobs", vault_host.slots[i].full_path)
-    if fs.exists(blobs) {
-      total += dir_bytes_shallow(blobs)
+    if path_n < paths.len {
+      paths[path_n] = #clone(vault_host.slots[i].full_path)
+      path_n += 1
     }
   }
   sync.unlock(&vault_host.lock)
+
+  total: i64 = 0
+  for i in 0..path_n {
+    region scratch {
+      meta := fs.metadata(paths[i]) catch { continue }
+      total += #cast(i64, meta.size)
+      blobs := strings.format("{}.blobs", paths[i])
+      if fs.exists(blobs) {
+        total += dir_bytes_shallow(blobs)
+      }
+    }
+  }
   return total
 }
 
@@ -772,9 +787,7 @@ fn query_param_simple(query: str, name: str) str {
     amp := strings.find_byte(rest, '&') catch rest.len
     part := rest[..amp]
     eq := strings.find_byte(part, '=') catch part.len
-    if eq < part.len && part[..eq] == name {
-      return part[eq + 1..]
-    }
+    if eq < part.len && part[..eq] == name { return part[eq + 1..] }
     if amp >= rest.len { break }
     rest = rest[amp + 1..]
   }

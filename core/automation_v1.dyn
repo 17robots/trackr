@@ -195,7 +195,7 @@ fn note_once(notes: *[..]str, note: str) in region {
 // The v1 steps in order, as version-2 steps. A create_container step is a
 // create_item step, and a create_item step without a page goes inside the
 // page the latest create_container step made.
-fn v1_steps(steps: *const json.Value) V1Steps in region {
+fn v1_steps(steps: *const json.Value) V1Steps in region dst {
   b := strings.make_builder(256)
   notes: [..]str
   // created[k] is the version-2 step (1-based) that made the (k+1)th item.
@@ -210,20 +210,28 @@ fn v1_steps(steps: *const json.Value) V1Steps in region {
       "create_item", "create_container" => {
         is_container := kind == "create_container"
         if is_container && v1_num(s, "templateId") > 0 { note_once(&notes, "its block template is no longer applied") }
-        title := rewrite_v1_template(v1_str(s, "title"), created[..])
-        if title.len == 0 { title = "New Page" }
-        if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"create_item\",\"title\":{},\"body\":{},\"props\":", json.write_string(title), json.write_string(rewrite_v1_template(v1_str(s, "body"), created[..])))
-        push_v1_props(&b, json.object_get(s, "props"), created[..])
-        container := v1_num(s, "containerId")
-        if container > 0 {
-          strings.push_format(&b, ",\"containerId\":{}", container)
-        } else if !is_container && last_container > 0 {
-          strings.push_format(&b, ",\"containerStep\":{}", last_container)
+        region scratch {
+          title := rewrite_v1_template(v1_str(s, "title"), created[..])
+          if title.len == 0 { title = "New Page" }
+          title_j := json.write_string(title)
+          body_j := json.write_string(rewrite_v1_template(v1_str(s, "body"), created[..]))
+          model := v1_str(s, "model")
+          model_j: str = ""
+          if model.len > 0 { model_j = json.write_string(model) }
+          in dst {
+            if out > 0 { strings.push(&b, ",") }
+            strings.push_format(&b, "{{\"kind\":\"create_item\",\"title\":{},\"body\":{},\"props\":", title_j, body_j)
+            push_v1_props(&b, json.object_get(s, "props"), created[..])
+            container := v1_num(s, "containerId")
+            if container > 0 {
+              strings.push_format(&b, ",\"containerId\":{}", container)
+            } else if !is_container && last_container > 0 {
+              strings.push_format(&b, ",\"containerStep\":{}", last_container)
+            }
+            if model_j.len > 0 { strings.push_format(&b, ",\"model\":{}", model_j) }
+            strings.push(&b, "}")
+          }
         }
-        model := v1_str(s, "model")
-        if model.len > 0 { strings.push_format(&b, ",\"model\":{}", json.write_string(model)) }
-        strings.push(&b, "}")
         out += 1
         #push(&created, out)
         if is_container { last_container = out }
@@ -296,17 +304,19 @@ pub fn upgrade_v1_automations(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    raw := config_text(blk.config_dcf, "automation_json")
-    if raw.len == 0 { continue }
-    doc := json.parse_borrowed(raw) catch { continue }
-    if !json.is_object(doc) { continue }
-    if (json.get<i64>(doc, "version") catch 0) == 2 { continue }
-    upgraded := upgrade_v1_automation_json(doc)
-    name := v1_str(doc, "name")
-    if name.len == 0 { name = "Automation" }
-    next := config_with(blk.config_dcf, "automation_json", dcf_str_lit(upgraded))
-    next = config_with(next, "title", dcf_str_lit(name))
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+    region scratch {
+      raw := config_text(blk.config_dcf, "automation_json")
+      if raw.len == 0 { continue }
+      doc := json.parse_borrowed(raw) catch { continue }
+      if !json.is_object(doc) { continue }
+      if (json.get<i64>(doc, "version") catch 0) == 2 { continue }
+      upgraded := upgrade_v1_automation_json(doc)
+      name := v1_str(doc, "name")
+      if name.len == 0 { name = "Automation" }
+      next := config_with(blk.config_dcf, "automation_json", dcf_str_lit(upgraded))
+      next = config_with(next, "title", dcf_str_lit(name))
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+    }
   }
   _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_automations'")
   try orm.commit(&tx)

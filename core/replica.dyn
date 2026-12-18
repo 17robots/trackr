@@ -160,7 +160,9 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   try add_column_if_missing(db, "sync_devices", "account_id", "INTEGER NOT NULL DEFAULT 0")
   try add_column_if_missing(db, "sync_self", "access", "TEXT NOT NULL DEFAULT ''")
   for t in synced_tables {
-    try install_triggers(db, t.name)
+    region scratch {
+      try install_triggers(db, t.name)
+    }
   }
   // Changes logged for a table that is no longer synced (views, dropped by
   // migration 8) have no row to send.
@@ -392,22 +394,24 @@ fn delete_row(db: *const orm.Db, table: str, pk: str) !io.IoErr in region {
 
 // After applying rows with foreign keys deferred: a page whose parent is gone
 // moves to the unfiled tray; any other row whose parent is gone is dropped.
-fn repair_foreign_keys(db: *const orm.Db) !io.IoErr in region {
+fn repair_foreign_keys(db: *const orm.Db) !io.IoErr {
   for pass in 0..8 {
     _ = pass
-    bad := orm.query_sql<FkRow>(db, "SELECT \"table\" AS tbl, rowid AS rid FROM pragma_foreign_key_check") catch []
-    if bad.len == 0 { return }
-    for b in bad {
-      if b.tbl == "nodes" {
-        _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
-        _ = orm.exec_sql(db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
-      } else if b.tbl == "attachments" {
-        _ = try orm.exec_sql(db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
-        _ = orm.exec_sql(db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
-      } else if is_synced_table(b.tbl) {
-        _ = try orm.exec_sql(db, strings.format("DELETE FROM {} WHERE rowid = {{}}", b.tbl), b.rid)
-      } else {
-        fail .InvalidInput
+    region scratch {
+      bad := orm.query_sql<FkRow>(db, "SELECT \"table\" AS tbl, rowid AS rid FROM pragma_foreign_key_check") catch []
+      if bad.len == 0 { return }
+      for b in bad {
+        if b.tbl == "nodes" {
+          _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
+          _ = orm.exec_sql(db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+        } else if b.tbl == "attachments" {
+          _ = try orm.exec_sql(db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
+          _ = orm.exec_sql(db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+        } else if is_synced_table(b.tbl) {
+          _ = try orm.exec_sql(db, strings.format("DELETE FROM {} WHERE rowid = {{}}", b.tbl), b.rid)
+        } else {
+          fail .InvalidInput
+        }
       }
     }
   }
@@ -593,27 +597,29 @@ fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: st
     )
   }
   for table in copied_with_page {
-    columns := table_columns(&eng.db, table)
-    names: [..]str
-    picks: [..]str
-    #reserve(&names, columns.len)
-    #reserve(&picks, columns.len)
-    for c in columns {
-      #push(&names, c.name)
-      if c.name == "node_id" {
-        #push(&picks, "{}")
-      } else {
-        #push(&picks, c.name)
+    region scratch {
+      columns := table_columns(&eng.db, table)
+      names: [..]str
+      picks: [..]str
+      #reserve(&names, columns.len)
+      #reserve(&picks, columns.len)
+      for c in columns {
+        #push(&names, c.name)
+        if c.name == "node_id" {
+          #push(&picks, "{}")
+        } else {
+          #push(&picks, c.name)
+        }
       }
+      sql := strings.format(
+        "INSERT OR IGNORE INTO {} ({}) SELECT {} FROM {} WHERE node_id = {{}}",
+        table,
+        strings.join(names[..], ", "),
+        strings.join(picks[..], ", "),
+        table,
+      )
+      _ = try orm.exec_sql(&eng.db, sql, id, orig)
     }
-    sql := strings.format(
-      "INSERT OR IGNORE INTO {} ({}) SELECT {} FROM {} WHERE node_id = {{}}",
-      table,
-      strings.join(names[..], ", "),
-      strings.join(picks[..], ", "),
-      table,
-    )
-    _ = try orm.exec_sql(&eng.db, sql, id, orig)
   }
 }
 
@@ -764,9 +770,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool) Pus
     try reshape_after_push(eng)
   }
 
-  if !want_results {
-    return PushOutcome{ json: "", conflicts: conflicts }
-  }
+  if !want_results { return PushOutcome{ json: "", conflicts: conflicts } }
 
   out := strings.make_builder(4096)
   strings.push(&out, "{\"results\":[")
@@ -895,26 +899,28 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
     if idx < 0 { continue }
     u := #cast(usize, idx)
     ensure_table_schema(&eng.db, &cache, u)
-    pk := json.encode(json.object_get(item, "pk"))
-    local := orm.query_sql<NumRow>(&eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
-    if pushed {
-      sent := json.get<i64>(item, "seq") catch 0
-      if local.len > 0 && local[0].seq > sent { continue }
-      _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
-      _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
-    } else if local.len > 0 { continue }
-    was := row_json_cached(&eng.db, &cache, table, pk)
-    row := json.object_get(item, "row")
-    if json.kind(row) == .Object {
-      if was.len == 0 || !same_json_row(was, row, cache.cols[u]) {
-        try upsert_row_cached(&eng.db, &cache, table, json.encode(row))
+    region scratch {
+      pk := json.encode(json.object_get(item, "pk"))
+      local := orm.query_sql<NumRow>(&eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
+      if pushed {
+        sent := json.get<i64>(item, "seq") catch 0
+        if local.len > 0 && local[0].seq > sent { continue }
+        _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
+        _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
+      } else if local.len > 0 { continue }
+      was := row_json_cached(&eng.db, &cache, table, pk)
+      row := json.object_get(item, "row")
+      if json.kind(row) == .Object {
+        if was.len == 0 || !same_json_row(was, row, cache.cols[u]) {
+          try upsert_row_cached(&eng.db, &cache, table, json.encode(row))
+          changed += 1
+          if table == "attachments" { touched_blobs = true }
+        }
+      } else if was.len > 0 {
+        try delete_row_cached(&eng.db, &cache, table, pk)
         changed += 1
         if table == "attachments" { touched_blobs = true }
       }
-    } else if was.len > 0 {
-      try delete_row_cached(&eng.db, &cache, table, pk)
-      changed += 1
-      if table == "attachments" { touched_blobs = true }
     }
   }
   try repair_foreign_keys(&eng.db)
@@ -977,8 +983,12 @@ pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
   for r in rows {
     if out.len >= limit { break }
     if !is_valid_blob_hash(r.t) { continue }
-    path := strings.format("{}/{}", blobs_dir(eng), r.t)
-    if !fs.exists(path) { #push(&out, r.t) }
+    missing := false
+    region scratch {
+      path := strings.format("{}/{}", blobs_dir(eng), r.t)
+      missing = !fs.exists(path)
+    }
+    if missing { #push(&out, r.t) }
   }
   if out.len == 0 {
     eng.blobs_dirty = false

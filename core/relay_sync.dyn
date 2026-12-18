@@ -116,36 +116,40 @@ pub fn update_relay_sync_progress(
 
 // Serializes the entire synced state of this vault as one changeset JSON so a
 // freshly connected vault can seed an encrypted Relay vault with all existing data.
-pub fn relay_export_full_batch(eng: *const Engine) str!io.IoErr in region {
+pub fn relay_export_full_batch(eng: *const Engine) str!io.IoErr in region dst {
   out := strings.make_builder(8192)
   strings.push(&out, "{\"changes\":[")
   wrote: i64 = 0
   for t in synced_tables {
-    columns := table_columns(&eng.db, t.name)
-    if columns.len == 0 { continue }
-    keys := strings.split(t.keys, ",")
-    pk_expr := strings.make_builder(64)
-    strings.push(&pk_expr, "json_array(")
-    for k_i in 0..keys.len {
-      if k_i > 0 { strings.push(&pk_expr, ",") }
-      strings.push(&pk_expr, keys[k_i])
-    }
-    strings.push(&pk_expr, ")")
-    sql := strings.format("SELECT {} AS pk, {} AS row FROM {}", strings.text(&pk_expr), json_row(t.name, columns), t.name)
-    rows := orm.query_sql<RelayExportRow>(&eng.db, sql) catch []
-    tbl_json := json.write_string(t.name)
-    for r in rows {
-      if r.row.len == 0 { continue }
-      if wrote > 0 { strings.push(&out, ",") }
-      wrote += 1
-      strings.push_format(
-        &out,
-        "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"at\":1,\"row\":{},\"base\":null,\"new\":true}}",
-        tbl_json,
-        r.pk,
-        wrote,
-        r.row,
-      )
+    region scratch {
+      columns := table_columns(&eng.db, t.name)
+      if columns.len == 0 { continue }
+      keys := strings.split(t.keys, ",")
+      pk_expr := strings.make_builder(64)
+      strings.push(&pk_expr, "json_array(")
+      for k_i in 0..keys.len {
+        if k_i > 0 { strings.push(&pk_expr, ",") }
+        strings.push(&pk_expr, keys[k_i])
+      }
+      strings.push(&pk_expr, ")")
+      sql := strings.format("SELECT {} AS pk, {} AS row FROM {}", strings.text(&pk_expr), json_row(t.name, columns), t.name)
+      rows := orm.query_sql<RelayExportRow>(&eng.db, sql) catch []
+      tbl_json := json.write_string(t.name)
+      for r in rows {
+        if r.row.len == 0 { continue }
+        in dst {
+          if wrote > 0 { strings.push(&out, ",") }
+          wrote += 1
+          strings.push_format(
+            &out,
+            "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"at\":1,\"row\":{},\"base\":null,\"new\":true}}",
+            tbl_json,
+            r.pk,
+            wrote,
+            r.row,
+          )
+        }
+      }
     }
   }
   strings.push(&out, "],\"events\":[]}")

@@ -249,11 +249,13 @@ fn integration_automation(m: *SecretMover, blk: LegacyBlockRow, p: *const json.V
 
 // The automation that already replaced block `id` in an earlier client
 // upgrade, or 0.
-fn replaced_by(autos: []const LegacyBlockRow, id: i64) i64 in region {
+fn replaced_by(autos: []const LegacyBlockRow, id: i64) i64 {
   for a in autos {
-    doc := json.parse_borrowed(config_text(a.config_dcf, "automation_json")) catch { continue }
-    if !json.is_object(doc) { continue }
-    if (json.get<i64>(doc, "migratedFrom") catch 0) == id { return a.id }
+    region scratch {
+      doc := json.parse_borrowed(config_text(a.config_dcf, "automation_json")) catch { continue }
+      if !json.is_object(doc) { continue }
+      if (json.get<i64>(doc, "migratedFrom") catch 0) == id { return a.id }
+    }
   }
   return 0
 }
@@ -263,17 +265,19 @@ fn replaced_by(autos: []const LegacyBlockRow, id: i64) i64 in region {
 fn repoint_buttons(eng: *Engine, workspace_id: i64, from: i64, to: i64) !io.IoErr in region {
   buttons := try orm.query_sql<LegacyBlockRow>(&eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'button'", workspace_id)
   for btn in buttons {
-    action := strings.trim(config_text(btn.config_dcf, "action"))
-    key: str = ""
-    if action == "integration" { key = "integration_id" }
-    if action == "report" { key = "report_id" }
-    if key.len == 0 { continue }
-    if config_int(btn.config_dcf, key) != from { continue }
-    next := config_with(btn.config_dcf, "action", "automation")
-    next = config_with(next, "automation_id", strings.format("{}", to))
-    next = config_without(next, "integration_id")
-    next = config_without(next, "report_id")
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, btn.id)
+    region scratch {
+      action := strings.trim(config_text(btn.config_dcf, "action"))
+      key: str = ""
+      if action == "integration" { key = "integration_id" }
+      if action == "report" { key = "report_id" }
+      if key.len == 0 { continue }
+      if config_int(btn.config_dcf, key) != from { continue }
+      next := config_with(btn.config_dcf, "action", "automation")
+      next = config_with(next, "automation_id", strings.format("{}", to))
+      next = config_without(next, "integration_id")
+      next = config_without(next, "report_id")
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, btn.id)
+    }
   }
 }
 
@@ -284,21 +288,23 @@ fn give_inline_tiles_pages(eng: *Engine) !io.IoErr in region {
   now := now_iso()
   for tile in tiles {
     if config_int(tile.config_dcf, "node_id") > 0 { continue }
-    page_id := try next_id(eng, "nodes")
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, 'text', {})",
-      page_id,
-      tile.workspace_id,
-      tile.container_id,
-      PageKind,
-      or_text(strings.trim(config_text(tile.config_dcf, "title")), "Notes"),
-      config_text(tile.config_dcf, "body"),
-      now,
-    )
-    next := config_with(tile.config_dcf, "node_id", strings.format("{}", page_id))
-    next = config_without(next, "body")
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, tile.id)
+    region scratch {
+      page_id := try next_id(eng, "nodes")
+      _ = try orm.exec_sql(
+        &eng.db,
+        "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, 'text', {})",
+        page_id,
+        tile.workspace_id,
+        tile.container_id,
+        PageKind,
+        or_text(strings.trim(config_text(tile.config_dcf, "title")), "Notes"),
+        config_text(tile.config_dcf, "body"),
+        now,
+      )
+      next := config_with(tile.config_dcf, "node_id", strings.format("{}", page_id))
+      next = config_without(next, "body")
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, tile.id)
+    }
   }
 }
 
@@ -306,7 +312,7 @@ fn give_inline_tiles_pages(eng: *Engine) !io.IoErr in region {
 // and gives every page tile a page, once, when migration 9 asks for it. Blocks whose settings don't parse are
 // left alone. Runs when a vault opens on its home copy; a synced device gets
 // the result by sync.
-pub fn upgrade_legacy_blocks(eng: *Engine) !io.IoErr in region {
+pub fn upgrade_legacy_blocks(eng: *Engine) !io.IoErr in region dst {
   if eng.device != 0 { return }
   pending := try orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'legacy_blocks'")
   if pending.len == 0 { return }
@@ -316,37 +322,39 @@ pub fn upgrade_legacy_blocks(eng: *Engine) !io.IoErr in region {
   defer orm.rollback_if_open(&tx)
   moved: [..]MovedSecret
   for blk in found {
-    key := strings.format("{}_json", blk.kind)
-    p := json.parse_borrowed(config_text(blk.config_dcf, key)) catch { continue }
-    if !json.is_object(p) { continue }
-    if blk.kind == "report" && !is_webhook_output(p) { continue }
-    target := replaced_by(autos, blk.id)
-    if target == 0 {
-      m := SecretMover{ eng: eng, workspace_id: blk.workspace_id, moved: &moved }
-      doc: str = ""
-      if blk.kind == "input" {
-        doc = input_automation(blk, p)
-      } else if blk.kind == "integration" {
-        doc = try integration_automation(&m, blk, p)
-      } else {
-        doc = try output_automation(&m, blk, p)
+    region scratch {
+      key := strings.format("{}_json", blk.kind)
+      p := json.parse_borrowed(config_text(blk.config_dcf, key)) catch { continue }
+      if !json.is_object(p) { continue }
+      if blk.kind == "report" && !is_webhook_output(p) { continue }
+      target := replaced_by(autos, blk.id)
+      if target == 0 {
+        m := SecretMover{ eng: eng, workspace_id: blk.workspace_id, moved: &moved }
+        doc: str = ""
+        if blk.kind == "input" {
+          doc = input_automation(blk, p)
+        } else if blk.kind == "integration" {
+          in dst { doc = try integration_automation(&m, blk, p) }
+        } else {
+          in dst { doc = try output_automation(&m, blk, p) }
+        }
+        if doc.len > 0 {
+          name := json.get<str>(json.parse_borrowed(doc) catch &json.Nil, "name") catch "Automation"
+          target = try next_id(eng, "container_blocks")
+          cfg := strings.format("title = {}\nautomation_json = {}", dcf_str_lit(name), dcf_str_lit(doc))
+          _ = try orm.exec_sql(
+            &eng.db,
+            "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'automation', {}, 0, 0, 1, 1)",
+            target,
+            blk.workspace_id,
+            blk.container_id,
+            cfg,
+          )
+        }
       }
-      if doc.len > 0 {
-        name := json.get<str>(json.parse_borrowed(doc) catch &json.Nil, "name") catch "Automation"
-        target = try next_id(eng, "container_blocks")
-        cfg := strings.format("title = {}\nautomation_json = {}", dcf_str_lit(name), dcf_str_lit(doc))
-        _ = try orm.exec_sql(
-          &eng.db,
-          "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'automation', {}, 0, 0, 1, 1)",
-          target,
-          blk.workspace_id,
-          blk.container_id,
-          cfg,
-        )
-      }
+      if target > 0 { try repoint_buttons(eng, blk.workspace_id, blk.id, target) }
+      _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
     }
-    if target > 0 { try repoint_buttons(eng, blk.workspace_id, blk.id, target) }
-    _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
   }
   try give_inline_tiles_pages(eng)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'legacy_blocks'")

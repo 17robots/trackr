@@ -149,10 +149,12 @@ fn sweep_tile_display(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for r in rows {
-    next := with_one_display(r.config_dcf)
-    if next == r.config_dcf { continue }
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, r.id)
-    try emit_event(eng, r.workspace_id, "block.updated", orm.some<i64>(r.container_id), "migration", "{}")
+    region scratch {
+      next := with_one_display(r.config_dcf)
+      if next == r.config_dcf { continue }
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, r.id)
+      try emit_event(eng, r.workspace_id, "block.updated", orm.some<i64>(r.container_id), "migration", "{}")
+    }
   }
   try orm.commit(&tx)
 }
@@ -210,6 +212,7 @@ pub fn fold_block_into_body(body: str, id: i64, pieces: []const Folded) str in r
         alone := cols.len == 1 && cols[0].items.len == 1
         if alone { return splice_lines(parts, pi, folded_lines(pieces)) }
         items: [..]RowItem
+        #reserve(&items, cols[ci].items.len)
         for k in 0..cols[ci].items.len {
           if k != j {
             #push(&items, cols[ci].items[k])
@@ -275,6 +278,126 @@ fn notes_page(eng: *Engine, workspace_id: i64, parent: i64, f: Folded) !io.IoErr
   try emit_event(eng, workspace_id, "node.created", orm.some<i64>(id), "migration", "{}")
 }
 
+struct FoldedSection {
+  id: i64,
+  piece: Folded,
+}
+
+fn fold_sections_into_body(body: str, targets: []const FoldedSection) str in region dst {
+  if targets.len == 0 { return body }
+  by_id: map[i64]usize
+  #reserve(&by_id, targets.len)
+  for ti in 0..targets.len {
+    by_id[targets[ti].id] = ti
+  }
+  matched := #alloc([]bool, targets.len)
+  parts := parse_body(body)
+  out: [..]str
+  #reserve(&out, parts.len + targets.len * 4)
+  any_inline := false
+  for pi in 0..parts.len {
+    if !parts[pi].is_row {
+      #push(&out, parts[pi].text)
+      continue
+    }
+    cols := parts[pi].cols
+    if cols.len == 1 && cols[0].items.len == 1 && !cols[0].items[0].is_text {
+      ti := by_id[cols[0].items[0].block] catch targets.len
+      if ti < targets.len && !matched[ti] {
+        matched[ti] = true
+        any_inline = true
+        piece: [1]Folded = [targets[ti].piece]
+        lines := folded_lines(piece[..])
+        if lines.len > 0 {
+          if out.len > 0 && !is_blank(out[out.len - 1]) { #push(&out, "") }
+          for l in lines { #push(&out, l) }
+          if pi + 1 < parts.len && !is_blank(parts[pi + 1].text) { #push(&out, "") }
+        }
+        continue
+      }
+    }
+    row_changed := false
+    for ci in 0..cols.len {
+      col_changed := false
+      for j in 0..cols[ci].items.len {
+        x := cols[ci].items[j]
+        if x.is_text { continue }
+        ti := by_id[x.block] catch targets.len
+        if ti < targets.len && !matched[ti] {
+          col_changed = true
+          break
+        }
+      }
+      if !col_changed { continue }
+      items: [..]RowItem
+      #reserve(&items, cols[ci].items.len)
+      for j in 0..cols[ci].items.len {
+        x := cols[ci].items[j]
+        if !x.is_text {
+          ti := by_id[x.block] catch targets.len
+          if ti < targets.len && !matched[ti] {
+            matched[ti] = true
+            row_changed = true
+            any_inline = true
+            f := targets[ti].piece
+            #push(&items, text_item(folded_heading(f)))
+            for b in f.blocks { #push(&items, block_item(b)) }
+            continue
+          }
+        }
+        #push(&items, x)
+      }
+      cols[ci].items = items[..]
+    }
+    if row_changed {
+      #push(&out, format_block_row(cols))
+    } else {
+      #push(&out, parts[pi].text)
+    }
+  }
+  base := body
+  if any_inline {
+    base = strings.join(out[..], "\n")
+  }
+  has_unmatched := false
+  for ti in 0..targets.len {
+    if !matched[ti] {
+      has_unmatched = true
+      break
+    }
+  }
+  if !has_unmatched { return base }
+  trimmed := trim_trailing_newlines(base)
+  b := strings.make_builder(trimmed.len + targets.len * 128)
+  has_content := strings.trim(trimmed).len > 0
+  if has_content {
+    strings.push(&b, trimmed)
+  }
+  for ti in 0..targets.len {
+    if matched[ti] { continue }
+    region scratch {
+      piece: [1]Folded = [targets[ti].piece]
+      lines := folded_lines(piece[..])
+      if lines.len == 0 { continue }
+      in dst {
+        if has_content {
+          strings.push(&b, "\n\n")
+        }
+        for li in 0..lines.len {
+          if li > 0 { strings.push(&b, "\n") }
+          strings.push(&b, lines[li])
+        }
+      }
+      has_content = true
+    }
+  }
+  if has_content {
+    strings.push(&b, "\n")
+    return strings.text(&b)
+  }
+  return base
+}
+
 // Folds the live sections on page `page_id` into its rows (see the top of
 // this file). The caller holds the transaction.
 pub fn fold_sections_on_page(eng: *Engine, workspace_id: i64, page_id: i64) !io.IoErr in region {
@@ -287,32 +410,43 @@ pub fn fold_sections_on_page(eng: *Engine, workspace_id: i64, page_id: i64) !io.
   if sections.len == 0 { return }
   page := try get_node(eng, workspace_id, page_id)
   text_page := is_text_view(page.view_mode)
-  body := page.body_md
+  inner := try orm.query_sql<ShapeChildRow>(
+    &eng.db,
+    "SELECT id, config_dcf, y FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND kind != 'section' AND trashed = '' ORDER BY y, id",
+    workspace_id,
+    page_id,
+  )
+  all_kids: [..]i64
+  #reserve(&all_kids, inner.len)
+  folded: [..]FoldedSection
+  #reserve(&folded, sections.len)
   for s in sections {
-    inner := try orm.query_sql<ShapeChildRow>(
-      &eng.db,
-      "SELECT id, config_dcf, y FROM container_blocks WHERE workspace_id = {} AND container_id = {} AND kind != 'section' AND trashed = '' ORDER BY y, id",
-      workspace_id,
-      page_id,
-    )
     kids: [..]i64
     #reserve(&kids, inner.len)
     for c in inner {
       if config_int(c.config_dcf, "section_id") != s.id { continue }
       #push(&kids, c.id)
-      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", config_without(c.config_dcf, "section_id"), c.id)
+      #push(&all_kids, c.id)
+      region scratch {
+        _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", config_without(c.config_dcf, "section_id"), c.id)
+      }
     }
-    piece := #alloc([]Folded, 1)
-    piece[0] = Folded{ title: config_text(s.config_dcf, "title"), notes: config_text(s.config_dcf, "body"), blocks: kids[..] }
+    f := Folded{ title: config_text(s.config_dcf, "title"), notes: config_text(s.config_dcf, "body"), blocks: kids[..] }
     if text_page {
-      // A section's blocks drew in it, not where the body may still name them.
-      for k in kids[..] { body = remove_block_from_body(body, k) }
-      body = fold_block_into_body(body, s.id, piece)
+      #push(&folded, FoldedSection{ id: s.id, piece: f })
     } else {
-      try notes_page(eng, workspace_id, page_id, piece[0])
+      region scratch {
+        try notes_page(eng, workspace_id, page_id, f)
+      }
     }
     _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", s.id)
     try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(page_id), "migration", "{}")
+  }
+  body := page.body_md
+  if text_page {
+    // A section's blocks drew in it, not where the body may still name them.
+    body = remove_blocks_from_body(body, all_kids[..])
+    body = fold_sections_into_body(body, folded[..])
   }
   if body != page.body_md {
     _ = try orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(), page_id)
@@ -367,14 +501,16 @@ fn sweep_collection_pages(eng: *Engine) !io.IoErr in region {
   // place as a block.
   shown := try orm.query_sql<ShapeBlockRow>(&eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE kind = 'collection' AND trashed = '' AND (config_dcf LIKE '%display%' OR config_dcf LIKE '%inline%') ORDER BY id")
   for r in shown {
-    if strings.trim(config_raw(r.config_dcf, "display")) == "page" {
-      _ = promote_collection_block(eng, r.workspace_id, r.id, "migration") catch { break Node{} }
+    region scratch {
+      if strings.trim(config_raw(r.config_dcf, "display")) == "page" {
+        _ = promote_collection_block(eng, r.workspace_id, r.id, "migration") catch { break Node{} }
+      }
+      blk := get_block(eng, r.workspace_id, r.id) catch { continue }
+      next := config_without(config_without(blk.config_dcf, "display"), "inline")
+      if next == blk.config_dcf { continue }
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
+      try emit_event(eng, blk.workspace_id, "block.updated", orm.some<i64>(blk.container_id), "migration", "{}")
     }
-    blk := get_block(eng, r.workspace_id, r.id) catch { continue }
-    next := config_without(config_without(blk.config_dcf, "display"), "inline")
-    if next == blk.config_dcf { continue }
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
-    try emit_event(eng, blk.workspace_id, "block.updated", orm.some<i64>(blk.container_id), "migration", "{}")
   }
 
   // Collection pages with no collection block get their table.
@@ -386,16 +522,18 @@ fn sweep_collection_pages(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for p in bare {
-    cfg := page_table_config(p.title, shared_child_model(eng, p.workspace_id, p.id), "center", "local")
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'collection', {}, 0, 0, 12, 4)",
-      try next_id(eng, "container_blocks"),
-      p.workspace_id,
-      p.id,
-      cfg,
-    )
-    try emit_event(eng, p.workspace_id, "block.updated", orm.some<i64>(p.id), "migration", "{}")
+    region scratch {
+      cfg := page_table_config(p.title, shared_child_model(eng, p.workspace_id, p.id), "center", "local")
+      _ = try orm.exec_sql(
+        &eng.db,
+        "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'collection', {}, 0, 0, 12, 4)",
+        try next_id(eng, "container_blocks"),
+        p.workspace_id,
+        p.id,
+        cfg,
+      )
+      try emit_event(eng, p.workspace_id, "block.updated", orm.some<i64>(p.id), "migration", "{}")
+    }
   }
   try orm.commit(&tx)
 }

@@ -301,7 +301,7 @@ fn sort_for_copy(list: []ContainerBlock, body: str) in region {
 }
 
 fn copy_rank(at: *const map[i64]usize, b: ContainerBlock) i64 {
-  if (b.id in at) { return #cast(i64, (at[b.id] catch 0)) }
+  if b.id in at { return #cast(i64, (at[b.id] catch 0)) }
   return (1 << 40) + b.id
 }
 
@@ -402,8 +402,12 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
   for src in sources[..] {
     cfg := src.config_dcf
     if src.kind == "collection" {
-      scope := strings.trim(config_text(cfg, "scope"))
-      if strings.trim(config_text(cfg, "collection_tag")).len > 0 && scope != "global" {
+      retag := false
+      region scratch {
+        scope := strings.trim(config_text(cfg, "scope"))
+        retag = strings.trim(config_text(cfg, "collection_tag")).len > 0 && scope != "global"
+      }
+      if retag {
         cfg = config_with(cfg, "collection_tag", dcf_str_lit(strings.format("col_{}_{}", target_id, src.id)))
       }
     }
@@ -504,14 +508,16 @@ pub struct MoveResult {
   made: []ContainerBlock,
 }
 
-fn is_inside(eng: *const Engine, workspace_id: i64, id: i64, root: i64) bool in region {
+fn is_inside(eng: *const Engine, workspace_id: i64, id: i64, root: i64) bool {
   cur := id
   hops := 0
   for cur > 0 && hops < 128 {
     if cur == root { return true }
-    n := get_node(eng, workspace_id, cur) catch { return false }
-    if !n.parent_id.valid { return false }
-    cur = n.parent_id.value
+    region scratch {
+      n := get_node(eng, workspace_id, cur) catch { return false }
+      if !n.parent_id.valid { return false }
+      cur = n.parent_id.value
+    }
     hops += 1
   }
   return false
@@ -525,6 +531,7 @@ struct TileRow {
 // The live tiles that show one of these pages.
 fn tiles_showing(eng: *const Engine, workspace_id: i64, ids: []const i64) []i64 in region {
   wanted: map[i64]bool
+  #reserve(&wanted, ids.len)
   for id in ids { wanted[id] = true }
   out: [..]i64
   rows := orm.query_sql<TileRow>(
@@ -580,6 +587,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
   going: [..]i64
   #reserve(&going, ids.len)
   seen: map[i64]bool
+  #reserve(&seen, ids.len)
   for id in ids {
     if (id in seen) || id == host { continue }
     seen[id] = true
@@ -813,13 +821,31 @@ fn template_text(body: str, ctx: *const CloneCtx, page_id: i64) str in region {
 // `body` with a row at the end for each block copied onto page `page_id`
 // that it does not name yet.
 fn place_copies(body: str, ctx: *const CloneCtx, page_id: i64) str in region {
-  text := body
+  missing: [..]i64
+  #reserve(&missing, ctx.blocks.len)
+  seen: map[i64]bool
+  #reserve(&seen, ctx.blocks.len)
   for b in ctx.blocks[..] {
     if b.container_id != page_id || !is_row_block_kind(b.kind) { continue }
-    if names_block(text, b.id) { continue }
-    text = place_new_block(text, b.id, BlockPlace{})
+    if (b.id in seen) || names_block(body, b.id) { continue }
+    seen[b.id] = true
+    #push(&missing, b.id)
   }
-  return text
+  if missing.len == 0 { return body }
+  end := body.len
+  for end > 0 && (body[end - 1] == '\n' || body[end - 1] == ' ' || body[end - 1] == '\t' || body[end - 1] == '\r') { end -= 1 }
+  out := strings.make_builder(end + missing.len * 32)
+  if end > 0 {
+    strings.push(&out, body[..end])
+  }
+  for i in 0..missing.len {
+    if end > 0 || i > 0 {
+      strings.push(&out, "\n\n")
+    }
+    strings.push_format(&out, "{} {}{}", EmbedPrefix, missing[i], MarkerEnd)
+  }
+  strings.push(&out, "\n")
+  return strings.text(&out)
 }
 
 // The body with `text` on lines of its own at byte offset `offset` (inside

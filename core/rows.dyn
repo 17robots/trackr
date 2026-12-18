@@ -374,6 +374,7 @@ struct BodyPart {
 fn parse_body(body: str) []BodyPart in region {
   lines := strings.split(body, "\n")
   out: [..]BodyPart
+  #reserve(&out, lines.len)
   fence := Fence{}
   i: usize = 0
   for i < lines.len {
@@ -675,6 +676,7 @@ fn rows_from_grid(blocks: []const GridBlock) [][]RowColumn in region {
   for i in 0..blocks.len { sorted[i] = blocks[i] }
   sorting.sort_by(sorted, grid_less)
   all: map[i64]bool
+  #reserve(&all, sorted.len)
   for b in sorted { all[b.id] = true }
   seen: map[i64]bool
   rows: [..][]RowColumn
@@ -801,6 +803,7 @@ struct NormalizedBody {
 // block.
 fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in region {
   valid: map[i64]bool
+  #reserve(&valid, blocks.len)
   for b in blocks { valid[b.id] = true }
   parts := read_body(body, &valid, true)
   seen: map[i64]bool
@@ -1013,6 +1016,17 @@ pub fn remove_block_from_body(body: str, id: i64) str in region {
   return write_entries(entries, body)
 }
 
+pub fn remove_blocks_from_body(body: str, ids: []const i64) str in region {
+  if ids.len == 0 { return body }
+  entries := load_entries(body)
+  changed := false
+  for id in ids {
+    if take_block(entries, id) { changed = true }
+  }
+  if !changed { return body }
+  return write_entries(entries, body)
+}
+
 struct FoldPage {
   id: i64,
   workspace_id: i64,
@@ -1036,27 +1050,29 @@ pub fn fold_layout_pages(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for p in pages {
-    layout := p.view_mode == "layout"
-    blocks := body_blocks(try list_grid_blocks(eng, p.workspace_id, p.id))
-    source := p.body_md
-    if layout {
-      has_row := false
-      for part in parse_body(source) {
-        if part.is_row { has_row = true }
+    region scratch {
+      layout := p.view_mode == "layout"
+      blocks := body_blocks(try list_grid_blocks(eng, p.workspace_id, p.id))
+      source := p.body_md
+      if layout {
+        has_row := false
+        for part in parse_body(source) {
+          if part.is_row { has_row = true }
+        }
+        if has_row { source = strip_block_markers(source) }
       }
-      if has_row { source = strip_block_markers(source) }
+      next := normalize_body_rows(source, blocks)
+      if !layout && next.missing == 0 { continue }
+      view := p.view_mode
+      if layout { view = "text" }
+      _ = try orm.exec_sql(
+        &eng.db,
+        "UPDATE nodes SET body_md = {}, view_mode = {} WHERE id = {}",
+        next.text,
+        view,
+        p.id,
+      )
     }
-    next := normalize_body_rows(source, blocks)
-    if !layout && next.missing == 0 { continue }
-    view := p.view_mode
-    if layout { view = "text" }
-    _ = try orm.exec_sql(
-      &eng.db,
-      "UPDATE nodes SET body_md = {}, view_mode = {} WHERE id = {}",
-      next.text,
-      view,
-      p.id,
-    )
   }
   try orm.commit(&tx)
 }
@@ -1114,21 +1130,23 @@ pub fn split_columns_blocks(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    texts := columns_of(blk.config_dcf)
-    pieces := #alloc([]Folded, texts.len)
-    for i in 0..texts.len { pieces[i] = Folded{ title: texts[i].title, notes: texts[i].body } }
-    host := try get_node(eng, blk.workspace_id, blk.container_id)
-    if is_text_view(host.view_mode) {
-      _ = try orm.exec_sql(
-        &eng.db,
-        "UPDATE nodes SET body_md = {} WHERE id = {}",
-        fold_block_into_body(host.body_md, blk.id, pieces),
-        host.id,
-      )
-    } else {
-      for p in pieces { try notes_page(eng, blk.workspace_id, host.id, p) }
+    region scratch {
+      texts := columns_of(blk.config_dcf)
+      pieces := #alloc([]Folded, texts.len)
+      for i in 0..texts.len { pieces[i] = Folded{ title: texts[i].title, notes: texts[i].body } }
+      host := try get_node(eng, blk.workspace_id, blk.container_id)
+      if is_text_view(host.view_mode) {
+        _ = try orm.exec_sql(
+          &eng.db,
+          "UPDATE nodes SET body_md = {} WHERE id = {}",
+          fold_block_into_body(host.body_md, blk.id, pieces),
+          host.id,
+        )
+      } else {
+        for p in pieces { try notes_page(eng, blk.workspace_id, host.id, p) }
+      }
+      _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
     }
-    _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
   }
   try orm.commit(&tx)
 }

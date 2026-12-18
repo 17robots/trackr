@@ -725,13 +725,15 @@ fn prop_text(props: []NodeProp, key: str) str {
   return ""
 }
 
-fn inside_container(eng: *const Engine, workspace_id: i64, node: Node, container_id: i64) bool in region {
+fn inside_container(eng: *const Engine, workspace_id: i64, node: Node, container_id: i64) bool {
   cur := node.parent_id
   hops := 0
   for cur.valid && hops < 64 {
     if cur.value == container_id { return true }
-    parent := get_node(eng, workspace_id, cur.value) catch { return false }
-    cur = parent.parent_id
+    region scratch {
+      parent := get_node(eng, workspace_id, cur.value) catch { return false }
+      cur = parent.parent_id
+    }
     hops += 1
   }
   return false
@@ -747,9 +749,7 @@ pub fn item_in_scope(eng: *const Engine, workspace_id: i64, trigger: *const json
   if container_id > 0 {
     if json.get<bool>(trigger, "directChildren") catch false {
       if !node.parent_id.valid || node.parent_id.value != container_id { return false }
-    } else if !inside_container(eng, workspace_id, node, container_id) {
-      return false
-    }
+    } else if !inside_container(eng, workspace_id, node, container_id) { return false }
   }
   collection := strings.trim(json.get<str>(trigger, "collection") catch "")
   if collection.len > 0 {
@@ -1671,21 +1671,23 @@ pub fn dispatch_events(eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 i
       if ev.actor.len > 0 && ev.actor != "api" && !strings.starts_with(ev.actor, "automation") {
         actor_user = ev.actor
       }
-      sync.lock(lock)
-      in_scope := item_in_scope(eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds_for_user(eng, workspace_id, &def, ev.node_id.value, &clock, actor_user)
-      sync.unlock(lock)
-      if !in_scope { continue }
-      _ = run_automation(eng, lock, RunRequest{
-        workspace_id: workspace_id,
-        def: def,
-        trigger_kind: def.trigger_kind,
-        item_id: ev.node_id.value,
-        triggered_by: actor_user,
-        change_key: change.key,
-        change_from: change.from,
-        change_to: change.to,
-      })
-      runs += 1
+      region scratch {
+        sync.lock(lock)
+        in_scope := item_in_scope(eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds_for_user(eng, workspace_id, &def, ev.node_id.value, &clock, actor_user)
+        sync.unlock(lock)
+        if !in_scope { continue }
+        _ = run_automation(eng, lock, RunRequest{
+          workspace_id: workspace_id,
+          def: def,
+          trigger_kind: def.trigger_kind,
+          item_id: ev.node_id.value,
+          triggered_by: actor_user,
+          change_key: change.key,
+          change_from: change.from,
+          change_to: change.to,
+        })
+        runs += 1
+      }
     }
   }
   sync.lock(lock)
@@ -1707,24 +1709,26 @@ pub fn dispatch_schedules(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, no
   runs: i64 = 0
   for def in autos {
     if !def.enabled || def.trigger_kind != "schedule" { continue }
-    sync.lock(lock)
-    last := schedule_last_run(eng, def.block_id)
-    if last < 0 { set_schedule_last_run(eng, def.block_id, now_unix) }
-    sync.unlock(lock)
-    if last < 0 { continue }
-    slot := latest_schedule_slot(def.trigger, &tz, now_unix, last)
-    if slot <= last { continue }
-    sync.lock(lock)
-    set_schedule_last_run(eng, def.block_id, now_unix)
-    holds := only_if_holds(eng, workspace_id, &def, 0, &clock)
-    sync.unlock(lock)
-    if !holds { continue }
-    _ = run_automation(eng, lock, RunRequest{
-      workspace_id: workspace_id,
-      def: def,
-      trigger_kind: "schedule",
-    })
-    runs += 1
+    region scratch {
+      sync.lock(lock)
+      last := schedule_last_run(eng, def.block_id)
+      if last < 0 { set_schedule_last_run(eng, def.block_id, now_unix) }
+      sync.unlock(lock)
+      if last < 0 { continue }
+      slot := latest_schedule_slot(def.trigger, &tz, now_unix, last)
+      if slot <= last { continue }
+      sync.lock(lock)
+      set_schedule_last_run(eng, def.block_id, now_unix)
+      holds := only_if_holds(eng, workspace_id, &def, 0, &clock)
+      sync.unlock(lock)
+      if !holds { continue }
+      _ = run_automation(eng, lock, RunRequest{
+        workspace_id: workspace_id,
+        def: def,
+        trigger_kind: "schedule",
+      })
+      runs += 1
+    }
   }
   return runs
 }

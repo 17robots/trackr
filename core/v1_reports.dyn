@@ -247,25 +247,27 @@ pub fn upgrade_v1_reports(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    raw := config_text(blk.config_dcf, "report_json")
-    if raw.len == 0 { continue }
-    doc := json.parse_borrowed(raw) catch { continue }
-    if !json.is_object(doc) { continue }
-    kind := v1_str(doc, "kind")
-    if !is_document_kind(kind) || has_doc_spec(doc) { continue }
-    name := v1_str(doc, "name")
-    if name.len == 0 { name = config_text(blk.config_dcf, "title") }
-    if name.len == 0 { name = "Untitled report" }
-    layout := v1_str(doc, "layout")
-    is_table := layout != "cards" && layout != "document"
-    keys: []str
-    if is_table && v1_chosen_props(doc).len == 0 {
-      keys = try v1_table_keys(eng, blk.container_id, strings.trim(v1_str(doc, "sourceCollectionTag")))
+    region scratch {
+      raw := config_text(blk.config_dcf, "report_json")
+      if raw.len == 0 { continue }
+      doc := json.parse_borrowed(raw) catch { continue }
+      if !json.is_object(doc) { continue }
+      kind := v1_str(doc, "kind")
+      if !is_document_kind(kind) || has_doc_spec(doc) { continue }
+      name := v1_str(doc, "name")
+      if name.len == 0 { name = config_text(blk.config_dcf, "title") }
+      if name.len == 0 { name = "Untitled report" }
+      layout := v1_str(doc, "layout")
+      is_table := layout != "cards" && layout != "document"
+      keys: []str
+      if is_table && v1_chosen_props(doc).len == 0 {
+        keys = try v1_table_keys(eng, blk.container_id, strings.trim(v1_str(doc, "sourceCollectionTag")))
+      }
+      spec := v1_report_spec(doc, keys)
+      stored := strings.format("{{\"name\":{},\"kind\":{},\"docSpec\":{}}}", json.write_string(name), json.write_string(kind), spec)
+      next := config_with(blk.config_dcf, "report_json", dcf_str_lit(stored))
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
     }
-    spec := v1_report_spec(doc, keys)
-    stored := strings.format("{{\"name\":{},\"kind\":{},\"docSpec\":{}}}", json.write_string(name), json.write_string(kind), spec)
-    next := config_with(blk.config_dcf, "report_json", dcf_str_lit(stored))
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
   }
   _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'v1_reports'")
   try orm.commit(&tx)

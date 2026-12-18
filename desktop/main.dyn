@@ -265,9 +265,7 @@ fn server_has_exited(server: *LocalServer) bool {
 // The folder to serve: the default vaults folder when nothing is given,
 // FOLDER, or a vault file's folder (opening that vault).
 fn resolve_opening(given: str) Opening!io.IoErr in region {
-  if given.len == 0 {
-    return Opening{ folder: try platform_default_folder(), page: "" }
-  }
+  if given.len == 0 { return Opening{ folder: try platform_default_folder(), page: "" } }
   path := try absolute_path(given)
   info := fs.metadata(path) catch fs.Metadata{}
   is_vault_file := strings.ends_with(path, vaultname.Extension) && !fs.is_directory(info)
@@ -299,7 +297,9 @@ fn resolve_opening(given: str) Opening!io.IoErr in region {
   }
   for i in 0..files.len {
     if files[i] == file && picked[i].len == 0 {
-      tell(strings.format("{} has the same vault name ({}) as another file in its folder, which opens instead. Rename one of them.", path, name))
+      region scratch {
+        tell(strings.format("{} has the same vault name ({}) as another file in its folder, which opens instead. Rename one of them.", path, name))
+      }
       fail .AlreadyExists
     }
   }
@@ -339,12 +339,8 @@ fn directory_of(path: str) str {
 // compiled into the binary.
 fn optional_ui_directory(exe_dir: str) str in region {
   env := process.environment_or("TRACKR_UI_DIR", "")
-  if env.len > 0 && fs.exists(strings.format("{}/index.html", env)) {
-    return env
-  }
-  if srv.has_embedded_ui() {
-    return ""
-  }
+  if env.len > 0 && fs.exists(strings.format("{}/index.html", env)) { return env }
+  if srv.has_embedded_ui() { return "" }
   candidates: [2]str = [
     strings.format("{}/../share/trackr/web", exe_dir),
     strings.format("{}/../web/dist", exe_dir),
@@ -380,11 +376,13 @@ fn port_is_free(port: u16) bool {
 
 // Waits up to 15 seconds for the server to accept connections; fails early
 // if it exits (a vault it can't open, say).
-fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr in region {
+fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
   for _ in 0..1500 {
     status := try process.wait(child, true)
     if status.finished {
-      tell(strings.format("trackr serve exited (code {}, signal {}); see the console for why", status.code, status.signal))
+      region scratch {
+        tell(strings.format("trackr serve exited (code {}, signal {}); see the console for why", status.code, status.signal))
+      }
       fail .Unsupported
     }
     if accepts_connections(port) { return }

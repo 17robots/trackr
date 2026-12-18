@@ -840,11 +840,19 @@ pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str i
     if found.id == 0 { return base }
   }
   for i in 2..1000 {
-    cand := strings.format("{}-{}", base, i)
-    if cand.len > 32 { cand = cand[..32] }
-    if valid_username(cand) {
-      found := user_by_name(acc, cand) catch { break User{} }
-      if found.id == 0 { return cand }
+    ok := false
+    region scratch {
+      cand := strings.format("{}-{}", base, i)
+      if cand.len > 32 { cand = cand[..32] }
+      if valid_username(cand) {
+        found := user_by_name(acc, cand) catch { break User{} }
+        if found.id == 0 { ok = true }
+      }
+    }
+    if ok {
+      cand := strings.format("{}-{}", base, i)
+      if cand.len > 32 { cand = cand[..32] }
+      return cand
     }
   }
   return strings.format("user-{}", now_iso())

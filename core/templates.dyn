@@ -132,103 +132,112 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for tpl in found {
-    doc := json.parse_borrowed(config_text(tpl.config_dcf, "template_json")) catch &json.Nil
-    name := strings.trim(json.get<str>(doc, "name") catch "")
-    if name.len == 0 { name = strings.trim(config_text(tpl.config_dcf, "title")) }
-    if name.len == 0 { name = "Untitled Template" }
-    page_id := try next_id(eng, "nodes")
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, {}, {}, '', '', {})",
-      page_id,
-      tpl.workspace_id,
-      PageKind,
-      name,
-      now,
-    )
-    try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
-    about := strings.trim(json.get<str>(doc, "description") catch "")
-    if about.len > 0 {
-      try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, PropInput{ key: "description", val_type: .String, val_text: about })
-    }
-
-    specs := json.object_get(doc, "blocks")
-    spec_count := json.count(specs)
-    ids: map[i64]i64
-    made: [..]NewSpecBlock
-    #reserve(&made, spec_count)
-    for i in 0..spec_count {
-      spec := json.at(specs, i)
-      kind := strings.trim(json.get<str>(spec, "kind") catch "")
-      // Columns, section and hoist blocks take their one shape in the sweeps
-      // after this one (unify.dyn, split_columns_blocks).
-      if kind.len == 0 || kind == "template" { continue }
-      older := kind == "columns" || kind == "section" || kind == "hoist"
-      if is_retired_block_kind(kind) && !older { continue }
-      cfg := json.get<str>(spec, "config_dcf") catch ""
-      block_id := try next_id(eng, "container_blocks")
-      // A tile saved as a copy (no page id) gets its own page under the
-      // template; one with a page id keeps linking to it.
-      if kind == "page" && config_int(cfg, "node_id") == 0 {
-        title := strings.trim(json.get<str>(spec, "doc_title") catch "")
-        if title.len == 0 { title = strings.trim(config_text(cfg, "title")) }
-        if title.len == 0 { title = "Page" }
-        body := json.get<str>(spec, "doc_body") catch ""
-        child := try next_id(eng, "nodes")
-        _ = try orm.exec_sql(
-          &eng.db,
-          "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-          child,
-          tpl.workspace_id,
-          page_id,
-          PageKind,
-          title,
-          body,
-          normalize_view(json.get<str>(spec, "doc_view") catch ""),
-          now,
-        )
-        cfg = config_with(cfg, "node_id", strings.format("{}", child))
-      }
-      // A collection of its own rows gets its own tag, so the template
-      // page doesn't list the saved page's rows.
-      if kind == "collection" {
-        scope := strings.trim(config_text(cfg, "scope"))
-        if config_text(cfg, "collection_tag").len > 0 && scope != "global" {
-          cfg = config_with(cfg, "collection_tag", strings.format("col_tpl_{}", block_id))
-        }
-      }
+    region scratch {
+      doc := json.parse_borrowed(config_text(tpl.config_dcf, "template_json")) catch &json.Nil
+      name := strings.trim(json.get<str>(doc, "name") catch "")
+      if name.len == 0 { name = strings.trim(config_text(tpl.config_dcf, "title")) }
+      if name.len == 0 { name = "Untitled Template" }
+      page_id := try next_id(eng, "nodes")
       _ = try orm.exec_sql(
         &eng.db,
-        "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
-        block_id,
-        tpl.workspace_id,
+        "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, {}, {}, '', '', {})",
         page_id,
-        kind,
-        cfg,
-        json_int(spec, "x"),
-        json_int(spec, "y"),
-        json_int(spec, "w"),
-        json_int(spec, "h"),
+        tpl.workspace_id,
+        PageKind,
+        name,
+        now,
       )
-      source := json_int(spec, "source_id")
-      if source > 0 { ids[source] = block_id }
-      #push(&made, NewSpecBlock{ id: block_id, source_id: source })
-    }
-
-    for nb in made[..] {
-      blk := try get_block(eng, tpl.workspace_id, nb.id)
-      next := remap_spec_refs(blk.config_dcf, &ids)
-      if next != blk.config_dcf {
-        _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, nb.id)
+      try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
+      about := strings.trim(json.get<str>(doc, "description") catch "")
+      if about.len > 0 {
+        try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, PropInput{ key: "description", val_type: .String, val_text: about })
       }
-    }
 
-    blocks := body_blocks(try list_grid_blocks(eng, tpl.workspace_id, page_id))
-    if blocks.len > 0 {
-      body := normalize_body_rows("", blocks)
-      _ = try orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body.text, page_id)
+      specs := json.object_get(doc, "blocks")
+      spec_count := json.count(specs)
+      ids: map[i64]i64
+      #reserve(&ids, spec_count)
+      made: [..]NewSpecBlock
+      #reserve(&made, spec_count)
+      for i in 0..spec_count {
+        region spec_scratch {
+          spec := json.at(specs, i)
+          kind := strings.trim(json.get<str>(spec, "kind") catch "")
+          // Columns, section and hoist blocks take their one shape in the sweeps
+          // after this one (unify.dyn, split_columns_blocks).
+          if kind.len == 0 || kind == "template" { continue }
+          older := kind == "columns" || kind == "section" || kind == "hoist"
+          if is_retired_block_kind(kind) && !older { continue }
+          cfg := json.get<str>(spec, "config_dcf") catch ""
+          block_id := try next_id(eng, "container_blocks")
+          // A tile saved as a copy (no page id) gets its own page under the
+          // template; one with a page id keeps linking to it.
+          if kind == "page" && config_int(cfg, "node_id") == 0 {
+            title := strings.trim(json.get<str>(spec, "doc_title") catch "")
+            if title.len == 0 { title = strings.trim(config_text(cfg, "title")) }
+            if title.len == 0 { title = "Page" }
+            body := json.get<str>(spec, "doc_body") catch ""
+            child := try next_id(eng, "nodes")
+            _ = try orm.exec_sql(
+              &eng.db,
+              "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+              child,
+              tpl.workspace_id,
+              page_id,
+              PageKind,
+              title,
+              body,
+              normalize_view(json.get<str>(spec, "doc_view") catch ""),
+              now,
+            )
+            cfg = config_with(cfg, "node_id", strings.format("{}", child))
+          }
+          // A collection of its own rows gets its own tag, so the template
+          // page doesn't list the saved page's rows.
+          if kind == "collection" {
+            scope := strings.trim(config_text(cfg, "scope"))
+            if config_text(cfg, "collection_tag").len > 0 && scope != "global" {
+              cfg = config_with(cfg, "collection_tag", strings.format("col_tpl_{}", block_id))
+            }
+          }
+          _ = try orm.exec_sql(
+            &eng.db,
+            "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
+            block_id,
+            tpl.workspace_id,
+            page_id,
+            kind,
+            cfg,
+            json_int(spec, "x"),
+            json_int(spec, "y"),
+            json_int(spec, "w"),
+            json_int(spec, "h"),
+          )
+          source := json_int(spec, "source_id")
+          if source > 0 {
+            in scratch { ids[source] = block_id }
+          }
+          in scratch { #push(&made, NewSpecBlock{ id: block_id, source_id: source }) }
+        }
+      }
+
+      for nb in made[..] {
+        region nb_scratch {
+          blk := try get_block(eng, tpl.workspace_id, nb.id)
+          next := remap_spec_refs(blk.config_dcf, &ids)
+          if next != blk.config_dcf {
+            _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, nb.id)
+          }
+        }
+      }
+
+      blocks := body_blocks(try list_grid_blocks(eng, tpl.workspace_id, page_id))
+      if blocks.len > 0 {
+        body := normalize_body_rows("", blocks)
+        _ = try orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body.text, page_id)
+      }
+      _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", tpl.id)
     }
-    _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", tpl.id)
   }
   try orm.commit(&tx)
 }
@@ -271,58 +280,62 @@ pub fn fold_row_presets(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    presets := json.parse_borrowed(config_text(blk.config_dcf, "item_templates_json")) catch &json.Nil
-    default_id := strings.trim(config_text(blk.config_dcf, "default_template_id"))
-    new_default: str = ""
-    scope := strings.format("{}", blk.id)
-    for i in 0..json.count(presets) {
-      preset := json.at(presets, i)
-      name := strings.trim(json.get<str>(preset, "name") catch "")
-      if name.len == 0 { continue }
-      page_id := try next_id(eng, "nodes")
-      _ = try orm.exec_sql(
-        &eng.db,
-        "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-        page_id,
-        blk.workspace_id,
-        blk.container_id,
-        PageKind,
-        name,
-        json.get<str>(preset, "body_md") catch "",
-        normalize_view(json.get<str>(preset, "view") catch ""),
-        now,
-      )
-      props := json.object_get(preset, "props")
-      member := props.first
-      for json.is_object(props) && member != nil {
-        key := strings.trim(member.key)
-        if key.len > 0 && !is_template_marker(key) {
-          text := json_value_text(member)
-          p := PropInput{ key: key, val_type: .String, val_text: text }
-          if json.kind(member) == .Number || json.kind(member) == .Bool { p = prop_from_text(key, text) }
-          try upsert_prop_in_tx(eng, blk.workspace_id, page_id, p)
+    region scratch {
+      presets := json.parse_borrowed(config_text(blk.config_dcf, "item_templates_json")) catch &json.Nil
+      default_id := strings.trim(config_text(blk.config_dcf, "default_template_id"))
+      new_default: str = ""
+      scope := strings.format("{}", blk.id)
+      for i in 0..json.count(presets) {
+        preset := json.at(presets, i)
+        name := strings.trim(json.get<str>(preset, "name") catch "")
+        if name.len == 0 { continue }
+        page_id := try next_id(eng, "nodes")
+        _ = try orm.exec_sql(
+          &eng.db,
+          "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+          page_id,
+          blk.workspace_id,
+          blk.container_id,
+          PageKind,
+          name,
+          json.get<str>(preset, "body_md") catch "",
+          normalize_view(json.get<str>(preset, "view") catch ""),
+          now,
+        )
+        props := json.object_get(preset, "props")
+        member := props.first
+        for json.is_object(props) && member != nil {
+          region prop_scratch {
+            key := strings.trim(member.key)
+            if key.len > 0 && !is_template_marker(key) {
+              text := json_value_text(member)
+              p := PropInput{ key: key, val_type: .String, val_text: text }
+              if json.kind(member) == .Number || json.kind(member) == .Bool { p = prop_from_text(key, text) }
+              try upsert_prop_in_tx(eng, blk.workspace_id, page_id, p)
+            }
+          }
+          member = member.next
         }
-        member = member.next
+        icon := strings.trim(json.get<str>(preset, "icon") catch "")
+        if icon.len > 0 {
+          try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "icon", val_type: .String, val_text: icon })
+        }
+        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
+        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "_template_collection", val_type: .String, val_text: scope })
+        preset_id := strings.trim(json.get<str>(preset, "id") catch "")
+        if preset_id.len > 0 && preset_id == default_id {
+          new_default = strings.format("node_{}", page_id)
+        }
       }
-      icon := strings.trim(json.get<str>(preset, "icon") catch "")
-      if icon.len > 0 {
-        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "icon", val_type: .String, val_text: icon })
+      next := config_without(blk.config_dcf, "item_templates_json")
+      if new_default.len > 0 {
+        next = config_with(next, "default_template_id", new_default)
+      } else if default_id.len > 0 && !strings.starts_with(default_id, "node_") {
+        // A default naming a preset that is gone falls back to a blank row.
+        next = config_without(next, "default_template_id")
       }
-      try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
-      try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "_template_collection", val_type: .String, val_text: scope })
-      preset_id := strings.trim(json.get<str>(preset, "id") catch "")
-      if preset_id.len > 0 && preset_id == default_id {
-        new_default = strings.format("node_{}", page_id)
-      }
+      _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
     }
-    next := config_without(blk.config_dcf, "item_templates_json")
-    if new_default.len > 0 {
-      next = config_with(next, "default_template_id", new_default)
-    } else if default_id.len > 0 && !strings.starts_with(default_id, "node_") {
-      // A default naming a preset that is gone falls back to a blank row.
-      next = config_without(next, "default_template_id")
-    }
-    _ = try orm.exec_sql(&eng.db, "UPDATE container_blocks SET config_dcf = {} WHERE id = {}", next, blk.id)
   }
   _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = 'row_presets'")
   try orm.commit(&tx)

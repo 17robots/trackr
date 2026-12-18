@@ -85,9 +85,7 @@ fn has_flag(args: []const str, name: str) bool {
 fn flag_value(args: []const str, name: str, fallback: str) str {
   i: usize = 0
   for i + 1 < args.len {
-    if args[i] == name {
-      return args[i + 1]
-    }
+    if args[i] == name { return args[i + 1] }
     i += 1
   }
   return fallback
@@ -108,23 +106,17 @@ fn flag_values(args: []const str, name: str) []const str in region {
 }
 
 fn positional_db(args: []const str, fallback: str) str {
-  if args.len > 0 && args[0].len > 0 && args[0][0] != '-' {
-    return args[0]
-  }
+  if args.len > 0 && args[0].len > 0 && args[0][0] != '-' { return args[0] }
   return fallback
 }
 
 fn resolve_workspace(eng: *core.Engine, args: []const str) core.Workspace!io.IoErr in region {
   ws_flag := flag_value(args, "--workspace", "")
-  if ws_flag.len == 0 {
-    return try core.ensure_workspace(eng, "default", "Personal")
-  }
+  if ws_flag.len == 0 { return try core.ensure_workspace(eng, "default", "Personal") }
   all := try core.list_workspaces(eng)
   want_id := parse.value<i64>(ws_flag) catch 0
   for w in all {
-    if (want_id > 0 && w.id == want_id) || w.slug == ws_flag || w.name == ws_flag {
-      return w
-    }
+    if (want_id > 0 && w.id == want_id) || w.slug == ws_flag || w.name == ws_flag { return w }
   }
   fail .NotFound
 }
@@ -924,10 +916,12 @@ fn cmd_user(args: []const str) i32 in region {
     users := core.list_users(acc) catch []
     if users.len == 0 { console.println("no accounts; the server is open on this computer only") }
     for u in users {
-      vaults := core.member_vaults(acc, u.id)
-      state: str = ""
-      if u.disabled != 0 { state = " (disabled)" }
-      console.println("{}  {}{}  admin {}, creates vaults {}, MCP {}, vaults: {}", u.id, u.username, state, yes_no(u.is_admin), yes_no(u.can_create_vaults), yes_no(u.mcp_allowed), strings.join(vaults, ", "))
+      region scratch {
+        vaults := core.member_vaults(acc, u.id)
+        state: str = ""
+        if u.disabled != 0 { state = " (disabled)" }
+        console.println("{}  {}{}  admin {}, creates vaults {}, MCP {}, vaults: {}", u.id, u.username, state, yes_no(u.is_admin), yes_no(u.can_create_vaults), yes_no(u.mcp_allowed), strings.join(vaults, ", "))
+      }
     }
     return 0
   }
@@ -1301,8 +1295,10 @@ fn cmd_relay(args: []const str) i32 in region {
       defer core.close_relay_store(store)
       accs := core.relay_list_accounts(store) catch []
       for a in accs {
-        used := core.relay_account_bytes_used(store, a.id)
-        console.println("{}  plan={}  used={}/{} bytes", a.email, a.plan, used, a.storage_limit_bytes)
+        region scratch {
+          used := core.relay_account_bytes_used(store, a.id)
+          console.println("{}  plan={}  used={}/{} bytes", a.email, a.plan, used, a.storage_limit_bytes)
+        }
       }
       return 0
     }
@@ -1411,9 +1407,7 @@ pub fn run(args: []const str) i32 in region {
     console.println("trackr {}", srv.Version)
     return 0
   }
-  if cmd == "help" || cmd == "--help" || cmd == "-h" {
-    return print_help()
-  }
+  if cmd == "help" || cmd == "--help" || cmd == "-h" { return print_help() }
   console.eprintln("trackr: unknown command \"{}\"", cmd)
   return 2
 }

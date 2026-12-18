@@ -57,22 +57,24 @@ fn upload_encrypted_blobs_for(
   cfg: *const core.RelaySyncConfig,
   keys: *const core.VaultKeys,
   hashes: []const str,
-) !io.IoErr in region {
+) !io.IoErr {
   for h in hashes {
     if h.len != 64 { continue }
-    fpath: str = ""
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      fpath = core.blob_file_path(app.engine, h) catch ""
+    region scratch {
+      fpath: str = ""
+      {
+        sync.lock(&app.lock)
+        defer sync.unlock(&app.lock)
+        fpath = core.blob_file_path(app.engine, h) catch ""
+      }
+      if fpath.len == 0 || !fs.exists(fpath) { continue }
+      plain := fs.read_all(fpath, 16 * (1024 * 1024)) catch { continue }
+      enc := try core.seal_blob(keys, cfg.vault_uid, h, plain)
+      bid := core.blind_blob_id(keys, h)
+      path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
+      resp := try relay_http_call(cfg.relay_url, cfg.token, "PUT", path, "application/octet-stream", enc)
+      if resp.status != 200 { fail .PermissionDenied }
     }
-    if fpath.len == 0 || !fs.exists(fpath) { continue }
-    plain := fs.read_all(fpath, 16 * (1024 * 1024)) catch { continue }
-    enc := try core.seal_blob(keys, cfg.vault_uid, h, plain)
-    bid := core.blind_blob_id(keys, h)
-    path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
-    resp := try relay_http_call(cfg.relay_url, cfg.token, "PUT", path, "application/octet-stream", enc)
-    if resp.status != 200 { fail .PermissionDenied }
   }
 }
 
@@ -88,14 +90,16 @@ fn download_missing_encrypted_blobs(
     miss = core.missing_blobs(app.engine, 20)
   }
   for h in miss {
-    bid := core.blind_blob_id(keys, h)
-    path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
-    resp := relay_http_call(cfg.relay_url, cfg.token, "GET", path, "application/octet-stream", "") catch { continue }
-    if resp.status != 200 || resp.body.len == 0 { continue }
-    plain := core.open_blob(keys, cfg.vault_uid, h, resp.body) catch { continue }
-    sync.lock(&app.lock)
-    _ = core.store_blob_bytes(app.engine, h, plain) catch {}
-    sync.unlock(&app.lock)
+    region scratch {
+      bid := core.blind_blob_id(keys, h)
+      path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
+      resp := relay_http_call(cfg.relay_url, cfg.token, "GET", path, "application/octet-stream", "") catch { continue }
+      if resp.status != 200 || resp.body.len == 0 { continue }
+      plain := core.open_blob(keys, cfg.vault_uid, h, resp.body) catch { continue }
+      sync.lock(&app.lock)
+      _ = core.store_blob_bytes(app.engine, h, plain) catch {}
+      sync.unlock(&app.lock)
+    }
   }
 }
 
@@ -131,38 +135,47 @@ fn relay_hydrate_snapshot(app: *ServerApp, cfg: *const core.RelaySyncConfig, key
   return ""
 }
 
-fn relay_pull_deltas(app: *ServerApp, cfg: *const core.RelaySyncConfig, keys: *const core.VaultKeys, pulled: *i64) str in region {
+fn relay_pull_deltas(app: *ServerApp, cfg: *const core.RelaySyncConfig, keys: *const core.VaultKeys, pulled: *i64) str in region dst {
   for _ in 0..20 {
-    pull_path := strings.format("/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled.*)
-    resp := relay_http_call(cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
-      return record_relay_sync_err(app, pulled.*, strings.format("relay unreachable ({})", err))
-    }
-    if resp.status != 200 {
-      return record_relay_sync_err(app, pulled.*, relay_err_msg("pull failed", &resp))
-    }
-    doc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
-    deltas := json.object_get(doc, "deltas")
-    count := json.count(deltas)
-    if count == 0 { break }
-    for i in 0..count {
-      d := json.at(deltas, i)
-      seq := json.get<i64>(d, "seq") catch 0
-      sender_dev := json.get<i64>(d, "device_id") catch 0
-      env_b64 := json.get<str>(d, "envelope_b64") catch ""
-      if sender_dev != cfg.device_id && env_b64.len > 0 {
-        plain := core.open_envelope_b64(keys, cfg.vault_uid, sender_dev, env_b64) catch {
-          return record_relay_sync_err(app, pulled.*, "decryption failed (wrong passphrase or corrupted delta)")
-        }
-        sync.lock(&app.lock)
-        _ = core.relay_apply_remote_batch(app.engine, sender_dev, plain) catch {
-          sync.unlock(&app.lock)
-          return "failed to apply remote delta"
-        }
-        sync.unlock(&app.lock)
+    done := false
+    region page_scratch {
+      pull_path := strings.format("/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled.*)
+      resp := relay_http_call(cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
+        in dst { return record_relay_sync_err(app, pulled.*, strings.format("relay unreachable ({})", err)) }
       }
-      if seq > pulled.* { pulled.* = seq }
+      if resp.status != 200 {
+        in dst { return record_relay_sync_err(app, pulled.*, relay_err_msg("pull failed", &resp)) }
+      }
+      doc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+      deltas := json.object_get(doc, "deltas")
+      count := json.count(deltas)
+      if count == 0 {
+        done = true
+      } else {
+        for i in 0..count {
+          region delta_scratch {
+            d := json.at(deltas, i)
+            seq := json.get<i64>(d, "seq") catch 0
+            sender_dev := json.get<i64>(d, "device_id") catch 0
+            env_b64 := json.get<str>(d, "envelope_b64") catch ""
+            if sender_dev != cfg.device_id && env_b64.len > 0 {
+              plain := core.open_envelope_b64(keys, cfg.vault_uid, sender_dev, env_b64) catch {
+                in dst { return record_relay_sync_err(app, pulled.*, "decryption failed (wrong passphrase or corrupted delta)") }
+              }
+              sync.lock(&app.lock)
+              _ = core.relay_apply_remote_batch(app.engine, sender_dev, plain) catch {
+                sync.unlock(&app.lock)
+                return "failed to apply remote delta"
+              }
+              sync.unlock(&app.lock)
+            }
+            if seq > pulled.* { pulled.* = seq }
+          }
+        }
+        if count < 50 { done = true }
+      }
     }
-    if count < 50 { break }
+    if done { break }
   }
   return ""
 }

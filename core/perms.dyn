@@ -153,7 +153,13 @@ fn resolve_page_policy_known(eng: *const Engine, ws_id: i64, start_page_id: i64,
   cur := start_page_id
   for _ in 0..64 {
     if cur <= 0 { break }
-    parent_id := get_node_parent_id(eng, ws_id, cur) catch { break }
+    parent_id := orm.none<i64>()
+    ok := false
+    region scratch {
+      parent_id = get_node_parent_id(eng, ws_id, cur) catch { break }
+      ok = true
+    }
+    if !ok { break }
     raw := strings.trim(current_prop_text(eng, cur, "_perm_policy"))
     if raw.len > 0 {
       pol := parse_page_policy_json(raw, cur)
@@ -177,9 +183,7 @@ fn effective_collection_perms_known(eng: *const Engine, ws_id: i64, blk: *const 
   if local.mode == "custom" { return local }
   if has_policies {
     pol := resolve_page_policy_known(eng, ws_id, blk.container_id, true)
-    if pol.found && pol.row_enabled {
-      return pol.row
-    }
+    if pol.found && pol.row_enabled { return pol.row }
   }
   return CollectionPerms{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
 }
@@ -190,9 +194,7 @@ pub fn effective_collection_perms(eng: *const Engine, ws_id: i64, blk: *const Co
   local := parse_collection_perms(blk.config_dcf)
   if local.mode == "custom" { return local }
   pol := resolve_page_policy(eng, ws_id, blk.container_id)
-  if pol.found && pol.row_enabled {
-    return pol.row
-  }
+  if pol.found && pol.row_enabled { return pol.row }
   return CollectionPerms{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
 }
 
@@ -218,9 +220,7 @@ pub fn check_automation_run_allowed(
       eff_users = ""
     }
   }
-  if run_perm_allows_caller(eff_perm, eff_users, role, username, is_admin) {
-    return ""
-  }
+  if run_perm_allows_caller(eff_perm, eff_users, role, username, is_admin) { return "" }
   if eff_perm == "owners" { return "Only vault owners can run this automation" }
   if eff_perm == "users" { return "Only specific authorized users can run this automation" }
   return "You don't have permission to run this automation"
@@ -255,9 +255,7 @@ pub fn collection_allows_create(
   username: str,
   is_admin: bool,
 ) str in region {
-  if p.create == "automations" {
-    return "This collection only allows adding items via automations"
-  }
+  if p.create == "automations" { return "This collection only allows adding items via automations" }
   if p.create == "owners" && !is_owner_or_local(role, is_admin) {
     return "Only vault owners (or automations) can add items to this collection"
   }
@@ -297,9 +295,7 @@ pub fn collection_allows_edit(
   username: str,
   is_admin: bool,
 ) str in region {
-  if p.edit == "automations" {
-    return "This collection can only be edited via automations"
-  }
+  if p.edit == "automations" { return "This collection can only be edited via automations" }
   if p.edit == "owners" && !is_owner_or_local(role, is_admin) {
     return "Only vault owners (or automations) can edit items in this collection"
   }
@@ -356,9 +352,7 @@ fn collection_tag_of_props(props: []const NodeProp) str {
 fn block_matches_target(blk: *const ContainerBlock, tag: str, parent_id: orm.Null<i64>) bool in region {
   if blk.kind != "collection" { return false }
   btag := strings.trim(config_text(blk.config_dcf, "collection_tag"))
-  if tag.len > 0 {
-    return btag == tag
-  }
+  if tag.len > 0 { return btag == tag }
   if btag.len == 0 && parent_id.valid && blk.container_id == parent_id.value {
     scope := strings.trim(config_text(blk.config_dcf, "scope"))
     return scope.len == 0 || scope == "local"
@@ -420,15 +414,11 @@ pub fn check_and_prepare_create_in_collection(
     }
   }
   tag := collection_tag_of_inputs(props)
-  if tag.len == 0 && !parent_id.valid {
-    return CreatePermsResult{ owner_field: owner_field }
-  }
+  if tag.len == 0 && !parent_id.valid { return CreatePermsResult{ owner_field: owner_field } }
   blocks := list_collection_blocks(eng, ws_id) catch {
     return CreatePermsResult{ owner_field: owner_field }
   }
-  if blocks.len == 0 {
-    return CreatePermsResult{ owner_field: owner_field }
-  }
+  if blocks.len == 0 { return CreatePermsResult{ owner_field: owner_field } }
   if !has_pol_checked {
     has_pol = has_any_perm_policy(eng, ws_id)
     has_pol_checked = true
@@ -531,9 +521,7 @@ pub fn check_edit_node_collections_with_ctx(
     }
   }
   need_move_policy := moving_parent && !is_owner_or_local(role, is_admin) && ctx.has_policies
-  if ctx.collection_blocks.len == 0 && !need_move_policy {
-    return ""
-  }
+  if ctx.collection_blocks.len == 0 && !need_move_policy { return "" }
   parent_id := get_node_parent_id(eng, ws_id, node_id) catch { return "" }
   // Prevent non-owners from reparenting a page to escape an active policy scope.
   if need_move_policy {
@@ -542,9 +530,7 @@ pub fn check_edit_node_collections_with_ctx(
       return "Only vault owners can move a page inside a protected policy scope"
     }
   }
-  if ctx.collection_blocks.len == 0 {
-    return ""
-  }
+  if ctx.collection_blocks.len == 0 { return "" }
   props := list_props(eng, node_id) catch []
   // Template pages are edited by vault editors/owners as templates, not rows.
   for p in props {

@@ -47,9 +47,7 @@ fn sanitize_filename(raw: str) str in region {
     out = out[1..]
   }
   if out.len == 0 { return "Untitled" }
-  if out[0] == '.' {
-    return strings.format("_{}", out)
-  }
+  if out[0] == '.' { return strings.format("_{}", out) }
   return out
 }
 
@@ -312,9 +310,7 @@ struct CanvasBodyParts {
 // Splits a Trackr canvas page body into optional Markdown prose + raw JSON Canvas 1.0 text.
 fn split_canvas_body(body: str) CanvasBodyParts {
   trimmed := strings.trim(body)
-  if trimmed.len == 0 {
-    return CanvasBodyParts{ prose: "", diagram: "" }
-  }
+  if trimmed.len == 0 { return CanvasBodyParts{ prose: "", diagram: "" } }
   fence := "```trackr-canvas"
   // Scan backwards for the last ```trackr-canvas line
   last_open: usize = 0
@@ -353,9 +349,7 @@ fn split_canvas_body(body: str) CanvasBodyParts {
       diagram: strings.trim(body[after_open..close_start]),
     }
   }
-  if trimmed[0] == '{' {
-    return CanvasBodyParts{ prose: "", diagram: trimmed }
-  }
+  if trimmed[0] == '{' { return CanvasBodyParts{ prose: "", diagram: trimmed } }
   return CanvasBodyParts{ prose: trimmed, diagram: "" }
 }
 
@@ -391,9 +385,7 @@ fn format_collection_dcf(
 
 fn find_primary_collection_config(all_blocks: []const ContainerBlock, node_id: i64) str {
   for blk in all_blocks {
-    if blk.container_id == node_id && blk.kind == "collection" {
-      return blk.config_dcf
-    }
+    if blk.container_id == node_id && blk.kind == "collection" { return blk.config_dcf }
   }
   return ""
 }
@@ -405,9 +397,7 @@ fn find_embedded_col_folder(
 ) str {
   if tag.len == 0 { return "" }
   for c in cols {
-    if c.host_id == host_id && c.tag == tag {
-      return c.segment
-    }
+    if c.host_id == host_id && c.tag == tag { return c.segment }
   }
   return ""
 }
@@ -427,9 +417,7 @@ fn node_collection_tag_from(props: []const NodeProp, node_id: i64) str {
   }
   for i in lo..props.len {
     if props[i].node_id != node_id { break }
-    if props[i].key == "_collection" {
-      return strings.trim(props[i].val_text)
-    }
+    if props[i].key == "_collection" { return strings.trim(props[i].val_text) }
   }
   return ""
 }
@@ -530,6 +518,7 @@ pub fn export_workspace_dir(
     emb_cols: [..]EmbeddedColFolder
     col_page_primary_seen: map[i64]bool
     used_col_seg: map[str]bool
+    #reserve(&used_col_seg, nodes.len)
     for i in 0..nodes.len {
       n := nodes[i]
       pid: i64 = 0
@@ -626,7 +615,7 @@ pub fn export_workspace_dir(
           report.nodes_exported += 1
         }
 
-        if (n.id in has_folder) {
+        if n.id in has_folder {
           fdir := strings.format("{}/{}", target_dir, names.segments[i])
           try fs.make_directory_all(fdir)
           entry_line := strings.format(
@@ -682,7 +671,7 @@ pub fn export_workspace_dir(
           if !fs.exists(src_path) { continue }
           base_name := sanitize_filename(att.filename)
           fname := base_name
-          if (strings.ascii_lower(fname) in used_asset) {
+          if strings.ascii_lower(fname) in used_asset {
             fname = strings.format("{}-{}", att.id, base_name)
           }
           lower_fname := strings.ascii_lower(fname)
@@ -968,6 +957,7 @@ fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
   root := dcf.parse_value(src) catch { return #take(&out) }
   list := dcf.get(root, "folders")
   count := dcf.length(list)
+  #reserve(&out, count)
   for i in 0..count {
     item := dcf.at(list, i)
     p := strings.trim(dcf.text(dcf.get(item, "path")))
@@ -1085,10 +1075,12 @@ fn ensure_collection_block_config(
       target_id = b.id
       break
     }
-    cfg := dcf.parse_value(b.config_dcf) catch { continue }
-    if strings.trim(dcf.text(dcf.get(cfg, "collection_tag"))) == collection_tag {
-      target_id = b.id
-      break
+    region scratch {
+      cfg := dcf.parse_value(b.config_dcf) catch { continue }
+      if strings.trim(dcf.text(dcf.get(cfg, "collection_tag"))) == collection_tag {
+        target_id = b.id
+        break
+      }
     }
   }
   _ = upsert_block(eng, UpsertBlock{
@@ -1284,12 +1276,8 @@ fn walk_import_dir(
         has_sibling_md := fs.exists(sibling_md_path)
 
         // Skip root assets/ (mirrored attachments) and legacy root models/ (if not a real user page).
-        if is_root && name == "assets" && !meta.found && !has_sibling_md {
-          continue
-        }
-        if is_root && name == "models" && !meta.found && !has_sibling_md {
-          continue
-        }
+        if is_root && name == "assets" && !meta.found && !has_sibling_md { continue }
+        if is_root && name == "models" && !meta.found && !has_sibling_md { continue }
 
         // Embedded collection subfolder (e.g. Home/Tasks.collection.dcf + Home/Tasks/):
         // ensure its collection block exists on parent_container_id, then import its items with _collection = tag.
@@ -1389,7 +1377,7 @@ fn walk_import_dir(
       if !strings.ends_with(name, ".collection.dcf") { continue }
       stem := name[..name.len - 15]
       region scratch {
-        if (strings.ascii_lower(stem) in handled_col) { continue }
+        if strings.ascii_lower(stem) in handled_col { continue }
         full := strings.format("{}/{}", dir_path, name)
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
@@ -1470,7 +1458,7 @@ fn walk_import_dir(
       if !is_root && name == "_page.md" { continue }
       stem := name[..name.len - 3]
       region scratch {
-        if (strings.ascii_lower(stem) in handled_md) { continue }
+        if strings.ascii_lower(stem) in handled_md { continue }
         full := strings.format("{}/{}", dir_path, name)
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
@@ -1570,34 +1558,38 @@ fn fnv1a_i64(h_in: u64, v: i64) u64 {
   return mix_u64(h_in, #cast(u64, v) ^ 0xbf58476d1ce4e5b9)
 }
 
-fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 in region {
+fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
   if depth > 32 || !fs.exists(dir_path) { return 0 }
-  entries := fs.list(dir_path) catch { return 0 }
-  acc: u64 = 0
-  for entry in entries {
-    name := entry.name
-    if name.len == 0 || name[0] == '.' { continue }
-    full := strings.format("{}/{}", dir_path, name)
-    rel := name
-    if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
-    info := fs.metadata(full) catch { continue }
-    if fs.is_directory(info) {
-      acc ^= walk_dir_fingerprint(full, rel, depth + 1)
-    } else if strings.ends_with(name, ".md") || strings.ends_with(name, ".dcf") || strings.ends_with(name, ".canvas") {
-      // Order-independent hash of relative path + file size + modification timestamp.
-      fh: u64 = 14695981039346656037
-      fh = fnv1a_str(fh, rel)
-      fh = fnv1a_i64(fh, #cast(i64, info.size))
-      fh = fnv1a_i64(fh, info.modified_seconds)
-      fh = fnv1a_i64(fh, info.modified_nanoseconds)
-      acc ^= fh
+  region {
+    entries := fs.list(dir_path) catch { return 0 }
+    acc: u64 = 0
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      region scratch {
+        full := strings.format("{}/{}", dir_path, name)
+        rel := name
+        if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
+        info := fs.metadata(full) catch { continue }
+        if fs.is_directory(info) {
+          acc ^= walk_dir_fingerprint(full, rel, depth + 1)
+        } else if strings.ends_with(name, ".md") || strings.ends_with(name, ".dcf") || strings.ends_with(name, ".canvas") {
+          // Order-independent hash of relative path + file size + modification timestamp.
+          fh: u64 = 14695981039346656037
+          fh = fnv1a_str(fh, rel)
+          fh = fnv1a_i64(fh, #cast(i64, info.size))
+          fh = fnv1a_i64(fh, info.modified_seconds)
+          fh = fnv1a_i64(fh, info.modified_nanoseconds)
+          acc ^= fh
+        }
+      }
     }
+    return acc
   }
-  return acc
 }
 
 // Fast metadata-only fingerprint of every .md / .dcf file in a synced folder.
-pub fn sync_dir_fingerprint(dir_path: str) u64 in region {
+pub fn sync_dir_fingerprint(dir_path: str) u64 {
   return walk_dir_fingerprint(dir_path, "", 0)
 }
 

@@ -197,14 +197,10 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
 fn expand_user_path(raw: str) str in region {
   s := strings.trim(raw)
   if s.len == 0 { return "" }
-  if s == "~" {
-    return strip_trailing_slashes(process.environment_or("HOME", ""))
-  }
+  if s == "~" { return strip_trailing_slashes(process.environment_or("HOME", "")) }
   if strings.starts_with(s, "~/") {
     home := strip_trailing_slashes(process.environment_or("HOME", ""))
-    if home.len > 0 {
-      return strip_trailing_slashes(strings.format("{}{}", home, s[1..]))
-    }
+    if home.len > 0 { return strip_trailing_slashes(strings.format("{}{}", home, s[1..])) }
   }
   return strip_trailing_slashes(s)
 }
@@ -333,26 +329,28 @@ fn load_linked_vaults() in region {
   if !json.is_array(arr) { return }
   count := json.count(arr)
   for i in 0..count {
-    item := json.at(arr, i)
-    if !json.is_string(item) { continue }
-    p := item.text
-    if p.len == 0 || !strings.ends_with(p, vaultname.Extension) || !fs.exists(p) { continue }
-    sync.lock(&vault_host.lock)
-    already := find_slot_by_path_locked(p)
-    if already != NoVault {
-      sync.unlock(&vault_host.lock)
-      continue
-    }
-    stem := vaultname.stem_of(path_basename(p))
-    slug := unique_vault_slug_locked(stem)
-    if slug.len > 0 {
-      _ = open_vault_path_locked(slug, stem, p, stem, true) catch err {
-        console.eprintln("trackr: skipping linked vault {}: {}", p, err)
+    region scratch {
+      item := json.at(arr, i)
+      if !json.is_string(item) { continue }
+      p := item.text
+      if p.len == 0 || !strings.ends_with(p, vaultname.Extension) || !fs.exists(p) { continue }
+      sync.lock(&vault_host.lock)
+      already := find_slot_by_path_locked(p)
+      if already != NoVault {
         sync.unlock(&vault_host.lock)
         continue
       }
+      stem := vaultname.stem_of(path_basename(p))
+      slug := unique_vault_slug_locked(stem)
+      if slug.len > 0 {
+        _ = open_vault_path_locked(slug, stem, p, stem, true) catch err {
+          console.eprintln("trackr: skipping linked vault {}: {}", p, err)
+          sync.unlock(&vault_host.lock)
+          continue
+        }
+      }
+      sync.unlock(&vault_host.lock)
     }
-    sync.unlock(&vault_host.lock)
   }
 }
 
@@ -390,11 +388,13 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     opened_n: usize = 0
     for e in entries {
       if !strings.ends_with(e.name, vaultname.Extension) { continue }
-      fpath := strings.format("{}/{}", full_path, e.name)
-      s := open_or_find_external_vault(fpath, false) catch { continue }
-      if opened_n < MaxVaults {
-        opened[opened_n] = s
-        opened_n += 1
+      region scratch {
+        fpath := strings.format("{}/{}", full_path, e.name)
+        s := open_or_find_external_vault(fpath, false) catch { continue }
+        if opened_n < MaxVaults {
+          opened[opened_n] = s
+          opened_n += 1
+        }
       }
     }
     if opened_n == 0 {
@@ -672,9 +672,7 @@ fn desktop_root_redirect(first_vault: str) str in region {
     sync.unlock(&desktop_state_lock)
     if strings.starts_with(lv, "/v/") {
       name := strip_trailing_slashes(lv[3..])
-      if name.len > 0 && find_vault(name) != NoVault {
-        return strings.format("/v/{}/", name)
-      }
+      if name.len > 0 && find_vault(name) != NoVault { return strings.format("/v/{}/", name) }
     }
     if strings.starts_with(lv, "http://") || strings.starts_with(lv, "https://") {
       return strings.format("/v/{}/?restore_remote=1", first_vault)

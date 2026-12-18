@@ -656,19 +656,21 @@ fn step_app_automations(
   }
 
   for i in 0..workspaces.len {
-    ws := &workspaces[i]
-    if events_dirty {
-      _ = core.dispatch_events(app.engine, &app.lock, ws.id)
-    }
-    if need_mirror && app.has_mirror && ticks % 2 == 0 {
-      step_workspace_mirror(app, ws, mirrors, now)
-    }
-    if need_sched {
-      _ = core.dispatch_schedules(app.engine, &app.lock, ws.id, now)
-    }
-    if need_match {
-      clock := core.system_clock()
-      _ = core.dispatch_matches(app.engine, &app.lock, ws.id, &clock)
+    region scratch {
+      ws := &workspaces[i]
+      if events_dirty {
+        _ = core.dispatch_events(app.engine, &app.lock, ws.id)
+      }
+      if need_mirror && app.has_mirror && ticks % 2 == 0 {
+        step_workspace_mirror(app, ws, mirrors, now)
+      }
+      if need_sched {
+        _ = core.dispatch_schedules(app.engine, &app.lock, ws.id, now)
+      }
+      if need_match {
+        clock := core.system_clock()
+        _ = core.dispatch_matches(app.engine, &app.lock, ws.id, &clock)
+      }
     }
   }
   if need_relay {
@@ -704,9 +706,7 @@ fn automation_worker(app: *ServerApp) {
     in tick_reg {
       ok = step_app_automations(app, mirrors[..], ticks, match_every, now)
     }
-    if !ok {
-      return
-    }
+    if !ok { return }
     ticks += 1
     time.sleep(time.Second)
   }

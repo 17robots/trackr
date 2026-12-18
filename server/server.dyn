@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.20.23"
+pub const Version: str = "0.20.24"
 
 const MaxPresence: usize = 64
 
@@ -340,17 +340,11 @@ fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool 
 fn try_serve_ui_path(res: *http.Response, req: *const http.Request, p: str, immutable: bool) bool !io.IoErr in region {
   if !ui_enabled { return false }
   if ui_root.len > 0 {
-    if try try_serve_static_file(res, strings.format("{}{}", ui_root, p), immutable) {
-      return true
-    }
+    if try try_serve_static_file(res, strings.format("{}{}", ui_root, p), immutable) { return true }
   }
-  if try try_serve_embedded_ui(res, req, p, immutable) {
-    return true
-  }
+  if try try_serve_embedded_ui(res, req, p, immutable) { return true }
   if ui_root.len == 0 {
-    if try try_serve_static_file(res, strings.format("web/dist{}", p), immutable) {
-      return true
-    }
+    if try try_serve_static_file(res, strings.format("web/dist{}", p), immutable) { return true }
   }
   return false
 }
@@ -367,14 +361,10 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
       p := req.path
       if !strings.contains(p, "..") && !strings.contains(p, "\\") && !strings.contains(p, "\x00") {
         is_asset := strings.starts_with(p, "/assets/")
-        if try try_serve_ui_path(res, req, p, is_asset) {
-          return
-        }
+        if try try_serve_ui_path(res, req, p, is_asset) { return }
         // SPA fallback to index.html for client-side routes without a file extension
         if !strings.contains(p, ".") {
-          if try try_serve_ui_path(res, req, "/index.html", false) {
-            return
-          }
+          if try try_serve_ui_path(res, req, "/index.html", false) { return }
         }
       }
     }
@@ -427,9 +417,7 @@ fn request_actor(req: *const http.Request) str {
 fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if ui_enabled {
     region {
-      if try try_serve_ui_path(res, req, "/index.html", false) {
-        return
-      }
+      if try try_serve_ui_path(res, req, "/index.html", false) { return }
     }
   }
   try handle_meta(res, req, app)
@@ -2069,13 +2057,19 @@ pub const BackupsKept: usize = 7
 fn ensure_daily_backup_today(app: *ServerApp) {
   day := time.realtime_now().seconds / 86400
   if app.backup_day == day { return }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  if app.backup_day == day { return }
-  app.backup_day = day
   region {
-    if core.ensure_daily_backup(app.engine, BackupsKept) {
-      console.println("created daily backup snapshot in {}", core.backups_dir(app.engine))
+    created := false
+    dir: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      if app.backup_day == day { return }
+      app.backup_day = day
+      created = core.ensure_daily_backup(app.engine, BackupsKept)
+      if created { dir = core.backups_dir(app.engine) }
+    }
+    if created {
+      console.println("created daily backup snapshot in {}", dir)
     }
   }
 }

@@ -590,6 +590,7 @@ fn test_model_scope_vectors_match_the_web_client() {
     testing.expect(json.count(cases_j) >= 8, "model scope vectors load")
 
     node_ids: map[i64]i64
+    #reserve(&node_ids, json.count(nodes_j))
     for i in 0..json.count(nodes_j) {
       nj := json.at(nodes_j, i)
       vid := json.get<i64>(nj, "id") catch 0
@@ -605,6 +606,7 @@ fn test_model_scope_vectors_match_the_web_client() {
     }
 
     model_key_by_id: map[i64]str
+    #reserve(&model_key_by_id, json.count(models_j))
     for i in 0..json.count(models_j) {
       mj := json.at(models_j, i)
       key := json.get<str>(mj, "key") catch ""

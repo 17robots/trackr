@@ -172,23 +172,26 @@ fn test_row_vectors_read_and_write_as_the_web_client_does() {
     doc := json.parse_borrowed_bytes(#load("testdata/row_vectors.json")) catch &json.Nil
     testing.expect(json.is_array(doc) && json.count(doc) >= 20, "the vectors load")
     for i in 0..json.count(doc) {
-      v := json.at(doc, i)
-      name := json.get<str>(v, "name") catch ""
-      body := json.get<str>(v, "body") catch ""
-      want_parsed := json.get<str>(v, "parsed") catch ""
-      want_written := json.get<str>(v, "written") catch ""
-      ids := json.object_get(v, "valid")
-      valid: map[i64]bool
-      for k in 0..json.count(ids) { valid[json.as<i64>(json.at(ids, k)) catch 0] = true }
-      check := json.is_array(ids)
-      parts := read_body(body, &valid, check)
-      got_parsed := describe_body(parts)
-      got_written := write_body(parts)
-      testing.expect(got_parsed == want_parsed, strings.format("{}: reads as\n{}", name, got_parsed))
-      testing.expect(got_written == want_written, strings.format("{}: writes as\n{}", name, got_written))
-      again := read_body(got_written, &valid, check)
-      testing.expect(describe_body(again) == want_parsed, strings.format("{}: reads the same once written", name))
-      testing.expect(write_body(again) == got_written, strings.format("{}: writes the same once written", name))
+      region scratch {
+        v := json.at(doc, i)
+        name := json.get<str>(v, "name") catch ""
+        body := json.get<str>(v, "body") catch ""
+        want_parsed := json.get<str>(v, "parsed") catch ""
+        want_written := json.get<str>(v, "written") catch ""
+        ids := json.object_get(v, "valid")
+        valid: map[i64]bool
+        #reserve(&valid, json.count(ids))
+        for k in 0..json.count(ids) { valid[json.as<i64>(json.at(ids, k)) catch 0] = true }
+        check := json.is_array(ids)
+        parts := read_body(body, &valid, check)
+        got_parsed := describe_body(parts)
+        got_written := write_body(parts)
+        testing.expect(got_parsed == want_parsed, strings.format("{}: reads as\n{}", name, got_parsed))
+        testing.expect(got_written == want_written, strings.format("{}: writes as\n{}", name, got_written))
+        again := read_body(got_written, &valid, check)
+        testing.expect(describe_body(again) == want_parsed, strings.format("{}: reads the same once written", name))
+        testing.expect(write_body(again) == got_written, strings.format("{}: writes the same once written", name))
+      }
     }
   }
 }
@@ -252,7 +255,9 @@ fn test_text_cells_are_searched_and_mirrored() {
     // The Markdown mirror writes the row as it is and reads it back unchanged.
     dir := "/tmp/trackr_text_cells_sync_test"
     _ = fs.remove_tree_in(dir) catch {}
-    defer { _ = fs.remove_tree_in(dir) catch {} }
+    defer {
+      _ = fs.remove_tree_in(dir) catch {}
+    }
     _ = export_workspace_dir(eng, ws.id, dir) catch {
       testing.expect(false, "export_workspace_dir failed")
       return

@@ -278,7 +278,7 @@ fn lists_untagged(gn: *const GraphNode, row_view: str) bool {
 }
 
 fn add_members(g: *const Graph, blk: *const ContainerBlock, visited: *map[i64]bool, out: *map[i64]bool) in region {
-  if (blk.id in visited) { return }
+  if blk.id in visited { return }
   visited[blk.id] = true
   cfg := blk.config_dcf
   linked := ids_of_csv(config_raw(cfg, "source_collections"))
@@ -386,9 +386,7 @@ pub fn in_scope(g: *const Graph, s: *const PickScope, gn: *const GraphNode) bool
   if s.container_id > 0 {
     if s.direct {
       if !child_of(gn, s.container_id) { return false }
-    } else if !under(g, gn, s.container_id) {
-      return false
-    }
+    } else if !under(g, gn, s.container_id) { return false }
   }
   if s.tag.len > 0 && gn.tag != s.tag { return false }
   if s.model.len > 0 && !has_name(gn.models, s.model) { return false }
@@ -503,19 +501,30 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
   if !runs_automations(eng) { return 0 }
   sync.lock(lock)
   autos := list_automations(eng, workspace_id)
+  sync.unlock(lock)
+
   wanted := false
   need_times := false
   need_created := false
+  to_forget: [..]i64
+  #reserve(&to_forget, autos.len)
   for def in autos {
     if def.trigger_kind != "items_match" { continue }
     if def.enabled {
       wanted = true
-      frows := parse_filters(json.object_get(def.trigger, "filters"))
-      if filters_need_times(frows) { need_times = true }
-      if filters_need_created(frows) { need_created = true }
+      region scratch {
+        frows := parse_filters(json.object_get(def.trigger, "filters"))
+        if filters_need_times(frows) { need_times = true }
+        if filters_need_created(frows) { need_created = true }
+      }
     } else {
-      forget_rule(eng, def.block_id)
+      #push(&to_forget, def.block_id)
     }
+  }
+  if !wanted && to_forget.len == 0 { return 0 }
+  sync.lock(lock)
+  for bid in to_forget[..] {
+    forget_rule(eng, bid)
   }
   if !wanted {
     sync.unlock(lock)
@@ -541,6 +550,7 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
       matched: [..]i64
       #reserve(&matched, g.nodes.len)
       seen: map[i64]bool
+      #reserve(&seen, g.nodes.len)
       for i in 0..g.nodes.len {
         gn := &g.nodes[i]
         if gn.trashed { continue }
@@ -561,10 +571,11 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
       first := stored_rule(eng, def.block_id) != rule
       noted: map[i64]bool
       noted_list := noted_matches(eng, def.block_id)
+      #reserve(&noted, noted_list.len)
       #reserve(&to_drop, noted_list.len)
       for id in noted_list { noted[id] = true }
       for id in matched[..] {
-        if (id in noted) { continue }
+        if id in noted { continue }
         if first && !run_existing {
           #push(&to_note, id)
           continue
@@ -575,7 +586,7 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
         #push(&fires, id)
       }
       for id in noted {
-        if (id in seen) { continue }
+        if id in seen { continue }
         gn := node_at(&g, id)
         // A page in Trash keeps its row; a page gone for good loses it by cascade.
         if gn != nil && gn.trashed { continue }

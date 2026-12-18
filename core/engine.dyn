@@ -192,9 +192,7 @@ fn slugify_workspace(raw: str) str in region {
   for n > 0 && buf[n - 1] == '-' {
     n -= 1
   }
-  if n == 0 {
-    return "workspace"
-  }
+  if n == 0 { return "workspace" }
   return #cast(str, buf[0..n])
 }
 
@@ -464,13 +462,15 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   node_id := id_row.id
 
   for model_name in in.models {
-    m := try resolve_model_for_scope(eng, in.workspace_id, in.parent_id, model_name)
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
-      node_id,
-      m.id,
-    )
+    region scratch {
+      m := try resolve_model_for_scope(eng, in.workspace_id, in.parent_id, model_name)
+      _ = try orm.exec_sql(
+        &eng.db,
+        "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
+        node_id,
+        m.id,
+      )
+    }
   }
 
   for p in validated {
@@ -527,7 +527,7 @@ pub fn update_node(eng: *Engine, in: UpdateNode) Node!io.IoErr in region {
 }
 
 // The parent a node ends up under after `in`, checking that a move is legal.
-fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!io.IoErr in region {
+fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!io.IoErr {
   if !in.set_parent { return existing.parent_id }
   if !in.parent_id.valid { return orm.none<i64>() }
   pid := in.parent_id.value
@@ -538,16 +538,18 @@ fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!i
   cur_id := pid
   hops: i64 = 0
   for hops < 128 {
-    anc := get_node(eng, in.workspace_id, cur_id) catch {
-      set_last_error(eng, "target parent not found")
-      fail .InvalidInput
+    region scratch {
+      anc := get_node(eng, in.workspace_id, cur_id) catch {
+        set_last_error(eng, "target parent not found")
+        fail .InvalidInput
+      }
+      if anc.id == in.id {
+        set_last_error(eng, "cannot move a node inside its own descendant")
+        fail .InvalidInput
+      }
+      if !anc.parent_id.valid { break }
+      cur_id = anc.parent_id.value
     }
-    if anc.id == in.id {
-      set_last_error(eng, "cannot move a node inside its own descendant")
-      fail .InvalidInput
-    }
-    if !anc.parent_id.valid { break }
-    cur_id = anc.parent_id.value
     hops += 1
   }
   return orm.some<i64>(pid)
@@ -711,9 +713,11 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
     try upsert_prop_in_tx(eng, ws_id, node_id, wp)
   }
   for i in 0..in.props.len {
-    k := in.props[i].key
-    after := current_prop_text(eng, node_id, k)
-    try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, befores[i], after))
+    region scratch {
+      k := in.props[i].key
+      after := current_prop_text(eng, node_id, k)
+      try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, befores[i], after))
+    }
   }
   try orm.commit(&tx)
 
@@ -967,29 +971,36 @@ fn append_i64_list(b: *strings.Builder, ids: []const i64) in region {
   }
 }
 
-pub fn list_nodes_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64) []Node!io.IoErr in region {
+pub fn list_nodes_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64) []Node!io.IoErr in region dst {
   if ids.len == 0 { return [] }
   out: [..]Node
+  #reserve(&out, ids.len)
   chunk_start: usize = 0
   for chunk_start < ids.len {
     chunk_end := chunk_start + 500
     if chunk_end > ids.len { chunk_end = ids.len }
     chunk := ids[chunk_start..chunk_end]
-    b := strings.make_builder(160 + chunk.len * 8)
-    if eng.db.dialect == .Sqlite {
-      strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ? AND id IN (")
-      append_i64_list(&b, chunk)
-      strings.push(&b, ") ORDER BY id ASC")
-      params: [1]orm.Value = [orm.val(workspace_id)]
-      part := try sqlite_scan_nodes(eng, strings.text(&b), params[..])
-      for n in part { #push(&out, n) }
-    } else {
-      strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} AND id IN (")
-      append_i64_list(&b, chunk)
-      strings.push(&b, ") ORDER BY id ASC")
-      params: [1]orm.Value = [orm.val(workspace_id)]
-      part := try orm.query_expr<Node>(&eng.db, orm.Expr{ sql: strings.text(&b), params: params[..] })
-      for n in part { #push(&out, n) }
+    region scratch {
+      b := strings.make_builder(160 + chunk.len * 8)
+      if eng.db.dialect == .Sqlite {
+        strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ? AND id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY id ASC")
+        params: [1]orm.Value = [orm.val(workspace_id)]
+        in dst {
+          part := try sqlite_scan_nodes(eng, strings.text(&b), params[..])
+          for n in part { #push(&out, n) }
+        }
+      } else {
+        strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} AND id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY id ASC")
+        params: [1]orm.Value = [orm.val(workspace_id)]
+        in dst {
+          part := try orm.query_expr<Node>(&eng.db, orm.Expr{ sql: strings.text(&b), params: params[..] })
+          for n in part { #push(&out, n) }
+        }
+      }
     }
     chunk_start = chunk_end
   }
@@ -1266,13 +1277,15 @@ pub fn set_node_models(
 
   _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
   for name in model_names {
-    m := try resolve_model_for_scope(eng, workspace_id, scope_start, name)
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
-      node_id,
-      m.id,
-    )
+    region scratch {
+      m := try resolve_model_for_scope(eng, workspace_id, scope_start, name)
+      _ = try orm.exec_sql(
+        &eng.db,
+        "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
+        node_id,
+        m.id,
+      )
+    }
   }
   try orm.commit(&tx)
 }

@@ -175,9 +175,11 @@ pub fn move_to_removed(dir: str, name: str) str!io.IoErr in region {
     if !taken { break }
   }
   for suffix in removed_suffixes {
-    from := strings.format("{}/{}{}", dir, name, suffix)
-    if !fs.exists(from) { continue }
-    try fs.rename_exclusive(from, strings.format("{}/{}{}", into, target, suffix))
+    region scratch {
+      from := strings.format("{}/{}{}", dir, name, suffix)
+      if !fs.exists(from) { continue }
+      try fs.rename_exclusive(from, strings.format("{}/{}{}", into, target, suffix))
+    }
   }
   return strings.format("{}/{}.trackr", into, target)
 }

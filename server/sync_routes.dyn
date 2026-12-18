@@ -279,25 +279,25 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       seq = core.last_seq(app.engine)
-      snap_ok := true
       core.write_snapshot(app.engine, path) catch err {
-        snap_ok = false
         err_msg = strings.format("could not copy the vault: {}", err)
       }
-      if snap_ok {
-        info_ok := true
-        info := fs.metadata(path) catch {
-          info_ok = false
-          err_msg = "could not read the vault copy"
-          break fs.Metadata{}
-        }
-        if info_ok {
-          file_size = info.size
-          joined = core.add_device(app.engine, name, account) catch {
-            err_msg = "could not add the device"
-            break core.JoinedDevice{}
-          }
-        }
+    }
+    if err_msg.len > 0 {
+      try send_json(res, 500, encode_error(err_msg))
+      return
+    }
+    info := fs.metadata(path) catch {
+      try send_json(res, 500, encode_error("could not read the vault copy"))
+      return
+    }
+    file_size = info.size
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      joined = core.add_device(app.engine, name, account) catch {
+        err_msg = "could not add the device"
+        break core.JoinedDevice{}
       }
     }
     if err_msg.len > 0 {
@@ -504,7 +504,7 @@ fn round_problem(problem: str) SyncRound {
 
 // One ping, push, pull and file round. The ping tells whether home still
 // lets this copy in, and its account's role: a viewer's copy only receives.
-fn sync_once(app: *ServerApp) SyncRound in region {
+fn sync_once(app: *ServerApp) SyncRound in region dst {
   me: core.SyncSelf
   {
     sync.lock(&app.lock)
@@ -537,64 +537,83 @@ fn sync_once(app: *ServerApp) SyncRound in region {
   for round in 0..50 {
     _ = round
     if !sends { break }
-    batch: core.PushBatch
-    hashes: []str
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      limit := PushLimit
-      batch = core.push_batch(app.engine, limit) catch { return round_problem("could not read local changes") }
-      for batch.json.len > PushMaxBytes && limit > 1 {
-        limit = limit / 8
-        if limit < 1 { limit = 1 }
+    done := false
+    region push_scratch {
+      batch: core.PushBatch
+      hashes: []str
+      {
+        sync.lock(&app.lock)
+        defer sync.unlock(&app.lock)
+        limit := PushLimit
         batch = core.push_batch(app.engine, limit) catch { return round_problem("could not read local changes") }
+        for batch.json.len > PushMaxBytes && limit > 1 {
+          limit = limit / 8
+          if limit < 1 { limit = 1 }
+          batch = core.push_batch(app.engine, limit) catch { return round_problem("could not read local changes") }
+        }
+        hashes = core.pending_blob_hashes(app.engine)
       }
-      hashes = core.pending_blob_hashes(app.engine)
-    }
-    if batch.count == 0 { break }
-    for h in hashes {
-      path := strings.format("{}/{}", core.blobs_dir(app.engine), h)
-      data := fs.read_all(path, 64 * (1024 * 1024)) catch { continue }
-      sent := home_call(&me, "PUT", strings.format("/api/v1/sync/blobs/{}", h), data) catch err {
-        return round_problem(strings.format("can't reach home ({})", err))
+      if batch.count == 0 {
+        done = true
+      } else {
+        for h in hashes {
+          region blob_scratch {
+            path := strings.format("{}/{}", core.blobs_dir(app.engine), h)
+            data := fs.read_all(path, 64 * (1024 * 1024)) catch { continue }
+            sent := home_call(&me, "PUT", strings.format("/api/v1/sync/blobs/{}", h), data) catch err {
+              in dst { return round_problem(strings.format("can't reach home ({})", err)) }
+            }
+            if sent.status != 200 {
+              in dst { return round_problem(reply_error("sending a file", &sent)) }
+            }
+          }
+        }
+        reply := home_call(&me, "POST", "/api/v1/sync/push", batch.json) catch err {
+          in dst { return round_problem(strings.format("can't reach home ({})", err)) }
+        }
+        if reply.status != 200 {
+          in dst { return round_problem(reply_error("sending changes", &reply)) }
+        }
+        answer := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
+        {
+          sync.lock(&app.lock)
+          defer sync.unlock(&app.lock)
+          core.apply_home_rows(app.engine, json.object_get(answer, "results"), true) catch { return round_problem("could not take home's merged rows") }
+          core.set_events_pushed(app.engine, batch.last_event) catch {}
+          app.sync.conflicts += json.get<i64>(answer, "conflicts") catch 0
+        }
       }
-      if sent.status != 200 { return round_problem(reply_error("sending a file", &sent)) }
     }
-    reply := home_call(&me, "POST", "/api/v1/sync/push", batch.json) catch err {
-      return round_problem(strings.format("can't reach home ({})", err))
-    }
-    if reply.status != 200 { return round_problem(reply_error("sending changes", &reply)) }
-    answer := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      core.apply_home_rows(app.engine, json.object_get(answer, "results"), true) catch { return round_problem("could not take home's merged rows") }
-      core.set_events_pushed(app.engine, batch.last_event) catch {}
-      app.sync.conflicts += json.get<i64>(answer, "conflicts") catch 0
-    }
+    if done { break }
   }
 
   // Pull everything home has that this device has not seen.
   for page in 0..10000 {
     _ = page
-    since: i64 = 0
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      since = core.sync_self(app.engine).pulled_seq
+    more := false
+    region pull_scratch {
+      since: i64 = 0
+      {
+        sync.lock(&app.lock)
+        defer sync.unlock(&app.lock)
+        since = core.sync_self(app.engine).pulled_seq
+      }
+      reply := home_call(&me, "GET", strings.format("/api/v1/sync/pull?since={}&limit=500", since), "") catch err {
+        in dst { return round_problem(strings.format("can't reach home ({})", err)) }
+      }
+      if reply.status != 200 {
+        in dst { return round_problem(reply_error("getting changes", &reply)) }
+      }
+      doc := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
+      {
+        sync.lock(&app.lock)
+        defer sync.unlock(&app.lock)
+        core.apply_home_rows(app.engine, json.object_get(doc, "changes"), false) catch { return round_problem("could not take home's changes") }
+        core.set_pulled_seq(app.engine, json.get<i64>(doc, "seq") catch since) catch {}
+      }
+      more = json.get<bool>(doc, "more") catch false
     }
-    reply := home_call(&me, "GET", strings.format("/api/v1/sync/pull?since={}&limit=500", since), "") catch err {
-      return round_problem(strings.format("can't reach home ({})", err))
-    }
-    if reply.status != 200 { return round_problem(reply_error("getting changes", &reply)) }
-    doc := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      core.apply_home_rows(app.engine, json.object_get(doc, "changes"), false) catch { return round_problem("could not take home's changes") }
-      core.set_pulled_seq(app.engine, json.get<i64>(doc, "seq") catch since) catch {}
-    }
-    if !(json.get<bool>(doc, "more") catch false) { break }
+    if !more { break }
   }
 
   // Fetch files the vault refers to that are not here yet.
@@ -605,11 +624,13 @@ fn sync_once(app: *ServerApp) SyncRound in region {
     missing = core.missing_blobs(app.engine, 20)
   }
   for h in missing {
-    reply := home_call(&me, "GET", strings.format("/api/v1/blobs/{}", h), "") catch { continue }
-    if reply.status != 200 { continue }
-    sync.lock(&app.lock)
-    core.store_blob_bytes(app.engine, h, reply.body) catch {}
-    sync.unlock(&app.lock)
+    region scratch {
+      reply := home_call(&me, "GET", strings.format("/api/v1/blobs/{}", h), "") catch { continue }
+      if reply.status != 200 { continue }
+      sync.lock(&app.lock)
+      core.store_blob_bytes(app.engine, h, reply.body) catch {}
+      sync.unlock(&app.lock)
+    }
   }
   if !sends {
     pending: i64 = 0
@@ -664,13 +685,11 @@ fn sync_worker(app: *ServerApp) {
 
 // Starts the vault's sync worker. arena must outlive the worker.
 pub fn start_sync_worker(app: *ServerApp) !io.IoErr in region {
-  {
+  region {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
     if app.sync.running { return }
-    region {
-      core.set_sync_access(&app.sync, core.sync_self(app.engine).access)
-    }
+    core.set_sync_access(&app.sync, core.sync_self(app.engine).access)
     app.sync.stop = false
     app.sync.running = true
   }
