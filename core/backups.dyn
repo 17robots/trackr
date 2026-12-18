@@ -101,6 +101,7 @@ pub fn list_backups(eng: *const Engine) []BackupInfo!io.IoErr in region {
   if bdir.len == 0 || !fs.exists(bdir) { return [] }
   entries := fs.list(bdir) catch { return [] }
   out: [..]BackupInfo
+  #reserve(&out, entries.len)
   for entry in entries {
     name := entry.name
     kind: str = ""

@@ -227,15 +227,13 @@ fn linked_registry_path() str in region {
 fn save_linked_vaults_locked() in region {
   size: usize = 128
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
-    if !s.removed && s.external { size += 16 + s.full_path.len * 6 }
+    if !vault_host.slots[i].removed && vault_host.slots[i].external { size += 16 + vault_host.slots[i].full_path.len * 6 }
   }
   w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
-    if !s.removed && s.external && s.full_path.len > 0 {
-      json.text(&w, s.full_path)
+    if !vault_host.slots[i].removed && vault_host.slots[i].external && vault_host.slots[i].full_path.len > 0 {
+      json.text(&w, vault_host.slots[i].full_path)
     }
   }
   json.array_end(&w)
@@ -271,17 +269,26 @@ fn unique_vault_slug_locked(stem: str) str in region {
   return ""
 }
 
-// Finds a live slot already serving full_path, or nil. Call with vault_host.lock held.
-fn find_slot_by_path_locked(full_path: str) *VaultSlot {
+// Finds a live slot already serving full_path, or NoVault. Call with vault_host.lock held.
+fn find_slot_by_path_locked(full_path: str) usize {
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
-    if !s.removed && s.full_path == full_path { return s }
+    if !vault_host.slots[i].removed && vault_host.slots[i].full_path == full_path { return i }
   }
-  return nil
+  return NoVault
+}
+
+fn finish_open_external_slot(slot: *VaultSlot, full_path: str) {
+  ensure_daily_backup_today(&slot.app)
+  if core.is_device(slot.app.engine) {
+    in slot.mem {
+      start_sync_worker(&slot.app) catch {}
+    }
+  }
+  console.println("trackr: opened external vault {} at /v/{}/ ({})", slot.title, slot.name, full_path)
 }
 
 // Opens an external .trackr file (or returns its existing slot). Starts its workers if new.
-fn open_or_find_external_vault(full_path: str, allow_create: bool) *VaultSlot!io.IoErr in region {
+fn open_or_find_external_vault(full_path: str, allow_create: bool) usize!io.IoErr in region {
   if !strings.ends_with(full_path, vaultname.Extension) { fail .InvalidInput }
   if !allow_create && !fs.exists(full_path) { fail .NotFound }
   if fs.exists(full_path) {
@@ -291,7 +298,7 @@ fn open_or_find_external_vault(full_path: str, allow_create: bool) *VaultSlot!io
 
   sync.lock(&vault_host.lock)
   existing := find_slot_by_path_locked(full_path)
-  if existing != nil {
+  if existing != NoVault {
     sync.unlock(&vault_host.lock)
     return existing
   }
@@ -306,21 +313,15 @@ fn open_or_find_external_vault(full_path: str, allow_create: bool) *VaultSlot!io
     sync.unlock(&vault_host.lock)
     fail .Capacity
   }
-  slot := open_vault_path_locked(slug, stem, full_path, stem, true) catch err {
+  slot_idx := open_vault_path_locked(slug, stem, full_path, stem, true) catch err {
     sync.unlock(&vault_host.lock)
     fail err
   }
   save_linked_vaults_locked()
   sync.unlock(&vault_host.lock)
 
-  ensure_daily_backup_today(&slot.app)
-  if core.is_device(slot.app.engine) {
-    in slot.mem {
-      start_sync_worker(&slot.app) catch {}
-    }
-  }
-  console.println("trackr: opened external vault {} at /v/{}/ ({})", slot.title, slot.name, full_path)
-  return slot
+  finish_open_external_slot(vault_host.slots[slot_idx], full_path)
+  return slot_idx
 }
 
 // Loads previously linked external vaults from DIR/.trackr-linked.json on startup.
@@ -338,7 +339,7 @@ fn load_linked_vaults() in region {
     if p.len == 0 || !strings.ends_with(p, vaultname.Extension) || !fs.exists(p) { continue }
     sync.lock(&vault_host.lock)
     already := find_slot_by_path_locked(p)
-    if already != nil {
+    if already != NoVault {
       sync.unlock(&vault_host.lock)
       continue
     }
@@ -385,7 +386,7 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
       try send_json(res, 400, "{\"error\":\"could not read that folder\"}")
       return
     }
-    opened: [MaxVaults]*VaultSlot
+    opened: [MaxVaults]usize
     opened_n: usize = 0
     for e in entries {
       if !strings.ends_with(e.name, vaultname.Extension) { continue }
@@ -403,11 +404,11 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     w := json.writer(#alloc([]u8, 512 + opened_n * 512))
     json.object_begin(&w)
     json.key(&w, "vault")
-    write_vault_summary_json(&w, opened[0])
+    write_vault_summary_json(&w, vault_host.slots[opened[0]])
     json.key(&w, "vaults")
     json.array_begin(&w)
     for i in 0..opened_n {
-      write_vault_summary_json(&w, opened[i])
+      write_vault_summary_json(&w, vault_host.slots[opened[i]])
     }
     json.array_end(&w)
     json.object_end(&w)
@@ -419,7 +420,7 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     try send_json(res, 400, "{\"error\":\"pick a .trackr vault file or a folder containing vaults\"}")
     return
   }
-  slot := open_or_find_external_vault(full_path, allow_create) catch err {
+  slot_idx := open_or_find_external_vault(full_path, allow_create) catch err {
     if err == .NotFound {
       try send_json(res, 404, "{\"error\":\"that .trackr file doesn't exist\"}")
       return
@@ -427,10 +428,10 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     try send_json(res, 400, encode_error(strings.format("could not open that vault: {}", err)))
     return
   }
-  w := json.writer(#alloc([]u8, 512 + slot.full_path.len * 6))
+  w := json.writer(#alloc([]u8, 512 + vault_host.slots[slot_idx].full_path.len * 6))
   json.object_begin(&w)
   json.key(&w, "vault")
-  write_vault_summary_json(&w, slot)
+  write_vault_summary_json(&w, vault_host.slots[slot_idx])
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
@@ -442,25 +443,24 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str)
     return
   }
   sync.lock(&vault_host.lock)
-  found: *VaultSlot = nil
+  found: usize = NoVault
   for i in 0..vault_host.count {
-    s := &vault_host.slots[i]
-    if !s.removed && s.name == name {
-      found = s
+    if !vault_host.slots[i].removed && vault_host.slots[i].name == name {
+      found = i
       break
     }
   }
-  if found == nil {
+  if found == NoVault {
     sync.unlock(&vault_host.lock)
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
-  if !found.external {
+  if !vault_host.slots[found].external {
     sync.unlock(&vault_host.lock)
     try send_json(res, 400, "{\"error\":\"only external vaults can be unlinked\"}")
     return
   }
-  found.removed = true
+  vault_host.slots[found].removed = true
   save_linked_vaults_locked()
   sync.unlock(&vault_host.lock)
   try send_json(res, 200, "{\"ok\":true}")
@@ -672,7 +672,7 @@ fn desktop_root_redirect(first_vault: str) str in region {
     sync.unlock(&desktop_state_lock)
     if strings.starts_with(lv, "/v/") {
       name := strip_trailing_slashes(lv[3..])
-      if name.len > 0 && find_vault(name) != nil {
+      if name.len > 0 && find_vault(name) != NoVault {
         return strings.format("/v/{}/", name)
       }
     }
@@ -758,9 +758,8 @@ fn count_local_host_vaults() usize {
   defer sync.unlock(&vault_host.lock)
   n: usize = 0
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
-    if slot.removed { continue }
-    if core.is_device(slot.app.engine) { continue }
+    if vault_host.slots[i].removed { continue }
+    if core.is_device(vault_host.slots[i].app.engine) { continue }
     n += 1
   }
   return n

@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
-pub const Version: str = "0.20.22"
+pub const Version: str = "0.20.23"
 
 const MaxPresence: usize = 64
 
@@ -451,10 +451,15 @@ fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   region {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    list := core.list_backups(app.engine) catch []
-    try send_json(res, 200, encode_backups(core.backups_dir(app.engine), list))
+    list: []core.BackupInfo
+    bdir: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      list = core.list_backups(app.engine) catch []
+      bdir = core.backups_dir(app.engine)
+    }
+    try send_json(res, 200, encode_backups(bdir, list))
   }
 }
 
@@ -517,12 +522,22 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
 fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   region {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    info := core.create_backup_kind(app.engine, .Manual, BackupsKept) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to create backup" }
-      try send_json(res, 500, encode_error(msg))
+    info: core.BackupInfo
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      info = core.create_backup_kind(app.engine, .Manual, BackupsKept) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to create backup" }
+        err_msg = #clone(msg)
+        break core.BackupInfo{}
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error(err_msg))
       return
     }
     try send_json(res, 201, encode_backup(info))
@@ -532,9 +547,17 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
 fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   region {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    workspaces := core.list_workspaces(app.engine) catch {
+    workspaces: []core.Workspace
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      workspaces = core.list_workspaces(app.engine) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list workspaces"))
       return
     }
@@ -554,12 +577,22 @@ fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *
       try send_json(res, 400, encode_error("workspace name is required"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    ws := core.create_workspace(app.engine, name, slug) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to create workspace" }
-      try send_json(res, 422, encode_error(msg))
+    ws: core.Workspace
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      ws = core.create_workspace(app.engine, name, slug) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to create workspace" }
+        err_msg = #clone(msg)
+        break core.Workspace{}
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
       return
     }
     try send_json(res, 201, encode_workspace(ws))
@@ -584,33 +617,49 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
       try send_json(res, 400, encode_error("name or settings_dcf is required"))
       return
     }
+    name: str = ""
+    if has_name {
+      name = json.get<str>(doc, "name") catch ""
+      if strings.trim(name).len == 0 {
+        try send_json(res, 400, encode_error("workspace name is required"))
+        return
+      }
+    }
+    settings_dcf: str = ""
+    if has_settings {
+      settings_dcf = json.get<str>(doc, "settings_dcf") catch ""
+    }
     ws: core.Workspace = core.Workspace{}
+    err_msg: str = ""
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       if has_name {
-        name := json.get<str>(doc, "name") catch ""
-        if strings.trim(name).len == 0 {
-          try send_json(res, 400, encode_error("workspace name is required"))
-          return
-        }
         ws = core.rename_workspace(app.engine, ws_id, name) catch {
+          ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "workspace not found" }
-          try send_json(res, 404, encode_error(msg))
-          return
+          err_msg = #clone(msg)
+          break core.Workspace{}
         }
       }
-      if has_settings {
-        settings_dcf := json.get<str>(doc, "settings_dcf") catch ""
+      if ok && has_settings {
         ws = core.update_workspace_settings(app.engine, ws_id, settings_dcf) catch {
+          ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "workspace not found" }
-          try send_json(res, 404, encode_error(msg))
-          return
+          err_msg = #clone(msg)
+          break core.Workspace{}
         }
-        app.mirror_checked = false
+        if ok {
+          app.mirror_checked = false
+        }
       }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
+      return
     }
     if has_name {
       sync_vault_title_for_app(app, ws.slug, ws.name)
@@ -625,12 +674,20 @@ fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.delete_workspace(app.engine, ws_id) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to delete workspace" }
-      try send_json(res, 422, encode_error(msg))
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.delete_workspace(app.engine, ws_id) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to delete workspace" }
+        err_msg = #clone(msg)
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
       return
     }
     try send_json(res, 200, "{\"deleted\":true}")
@@ -643,9 +700,17 @@ fn handle_list_models(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    models := core.list_models(app.engine, ws_id) catch {
+    models: []core.Model
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      models = core.list_models(app.engine, ws_id) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list models"))
       return
     }
@@ -676,17 +741,27 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
       return
     }
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    model := core.upsert_model( app.engine, core.CreateModel{
-      workspace_id: ws_id,
-      scope_node_id: scope_node_id,
-      name: name,
-      schema_dcf: schema_dcf,
-    }) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to upsert model" }
-      try send_json(res, 422, encode_error(msg))
+    model: core.Model
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      model = core.upsert_model( app.engine, core.CreateModel{
+        workspace_id: ws_id,
+        scope_node_id: scope_node_id,
+        name: name,
+        schema_dcf: schema_dcf,
+      }) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to upsert model" }
+        err_msg = #clone(msg)
+        break core.Model{}
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
       return
     }
     try send_json(res, 200, encode_model(model))
@@ -715,12 +790,22 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
       return
     }
     scope_id := parse_scope_query(req)
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    form := core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "model not found" }
-      try send_json(res, 404, encode_error(msg))
+    form: core.ModelForm
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      form = core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "model not found" }
+        err_msg = #clone(msg)
+        break core.ModelForm{}
+      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
       return
     }
     try send_json(res, 200, encode_model_form(form))
@@ -737,12 +822,20 @@ fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app:
       try send_json(res, 400, encode_error("invalid model id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.delete_model_by_id(app.engine, ws_id, model_id) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "model not found" }
-      try send_json(res, 404, encode_error(msg))
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.delete_model_by_id(app.engine, ws_id, model_id) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "model not found" }
+        err_msg = #clone(msg)
+      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
       return
     }
     try send_json(res, 200, "{\"deleted\":true}")
@@ -762,22 +855,30 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
       return
     }
     scope_id := parse_scope_query(req)
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    if scope_id.valid {
-      core.delete_model_scoped(app.engine, ws_id, scope_id, name) catch {
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "model not found" }
-        try send_json(res, 404, encode_error(msg))
-        return
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      if scope_id.valid {
+        core.delete_model_scoped(app.engine, ws_id, scope_id, name) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "model not found" }
+          err_msg = #clone(msg)
+        }
+      } else {
+        core.delete_model(app.engine, ws_id, name) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "model not found" }
+          err_msg = #clone(msg)
+        }
       }
-    } else {
-      core.delete_model(app.engine, ws_id, name) catch {
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "model not found" }
-        try send_json(res, 404, encode_error(msg))
-        return
-      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
+      return
     }
     try send_json(res, 200, "{\"deleted\":true}")
   }
@@ -789,9 +890,17 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    bp := core.export_blueprint_dcf(app.engine, ws_id) catch {
+    bp: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      bp = core.export_blueprint_dcf(app.engine, ws_id) catch {
+        ok = false
+        break ""
+      }
+    }
+    if !ok {
       try send_json(res, 404, encode_error("workspace not found"))
       return
     }
@@ -840,58 +949,71 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     forms: []core.ModelForm
     form_count: usize = 0
     max_body_bytes: i64 = -1
+    load_err: i64 = 0
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       workspaces = core.list_workspaces(app.engine) catch {
-        try send_json(res, 500, encode_error("failed to list workspaces"))
-        return
+        load_err = 1
+        break []
       }
-      if preferred_ws_id > 0 {
-        for ws in workspaces {
-          if ws.id == preferred_ws_id {
-            ws_id = ws.id
-            break
+      if load_err == 0 {
+        if preferred_ws_id > 0 {
+          for ws in workspaces {
+            if ws.id == preferred_ws_id {
+              ws_id = ws.id
+              break
+            }
+          }
+        }
+        if ws_id == 0 && workspaces.len > 0 {
+          ws_id = workspaces[0].id
+        }
+        if ws_id > 0 {
+          models = core.list_models(app.engine, ws_id) catch []
+          if models.len > 0 {
+            form_ids = #alloc([]i64, models.len)
+            forms = #alloc([]core.ModelForm, models.len)
+            for m in models {
+              f := core.describe_model_form_scoped(app.engine, ws_id, m.scope_node_id, m.name) catch { continue }
+              form_ids[form_count] = m.id
+              forms[form_count] = f
+              form_count += 1
+            }
+          }
+          max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
+          cap_bytes: i64 = 0
+          if max_body_bytes > 0 { cap_bytes = max_body_bytes }
+          res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
+            workspace_id: ws_id,
+            scope: .Global,
+            omit_bodies: max_body_bytes == 0,
+            max_body_bytes: cap_bytes,
+            limit: core.NoLimit,
+          }) catch {
+            load_err = 2
+            break core.NodesWithOmitted{}
+          }
+          if load_err == 0 {
+            nodes = res_nodes.nodes
+            body_omitted = res_nodes.body_omitted
+            if nodes.len > 0 {
+              all_models = core.list_workspace_node_models(app.engine, ws_id) catch []
+              all_props = core.list_workspace_props(app.engine, ws_id) catch []
+            }
+            blocks = core.list_all_blocks(app.engine, ws_id) catch []
+            event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
           }
         }
       }
-      if ws_id == 0 && workspaces.len > 0 {
-        ws_id = workspaces[0].id
-      }
-      if ws_id > 0 {
-        models = core.list_models(app.engine, ws_id) catch []
-        if models.len > 0 {
-          form_ids = #alloc([]i64, models.len)
-          forms = #alloc([]core.ModelForm, models.len)
-          for m in models {
-            f := core.describe_model_form_scoped(app.engine, ws_id, m.scope_node_id, m.name) catch { continue }
-            form_ids[form_count] = m.id
-            forms[form_count] = f
-            form_count += 1
-          }
-        }
-        max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
-        cap_bytes: i64 = 0
-        if max_body_bytes > 0 { cap_bytes = max_body_bytes }
-        res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
-          workspace_id: ws_id,
-          scope: .Global,
-          omit_bodies: max_body_bytes == 0,
-          max_body_bytes: cap_bytes,
-          limit: core.NoLimit,
-        }) catch {
-          try send_json(res, 500, encode_error("failed to query nodes"))
-          return
-        }
-        nodes = res_nodes.nodes
-        body_omitted = res_nodes.body_omitted
-        if nodes.len > 0 {
-          all_models = core.list_workspace_node_models(app.engine, ws_id) catch []
-          all_props = core.list_workspace_props(app.engine, ws_id) catch []
-        }
-        blocks = core.list_all_blocks(app.engine, ws_id) catch []
-        event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
-      }
+    }
+    if load_err == 1 {
+      try send_json(res, 500, encode_error("failed to list workspaces"))
+      return
+    }
+    if load_err == 2 {
+      try send_json(res, 500, encode_error("failed to query nodes"))
+      return
     }
     try send_json(res, 200, encode_bootstrap_preloaded_with_omitted(
       Version,
@@ -942,6 +1064,7 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
     max_body_bytes: i64 = -1
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
@@ -955,15 +1078,21 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
         max_body_bytes: cap_bytes,
         limit: core.NoLimit,
       }) catch {
-        try send_json(res, 500, encode_error("failed to query nodes"))
-        return
+        ok = false
+        break core.NodesWithOmitted{}
       }
-      nodes = res_nodes.nodes
-      body_omitted = res_nodes.body_omitted
-      if nodes.len > 0 {
-        all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
-        all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
+      if ok {
+        nodes = res_nodes.nodes
+        body_omitted = res_nodes.body_omitted
+        if nodes.len > 0 {
+          all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
+          all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
+        }
       }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to query nodes"))
+      return
     }
     try send_json(res, 200, encode_nodes_preloaded_with_omitted(nodes, all_models, all_props, max_body_bytes, body_omitted))
   }
@@ -1005,7 +1134,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     table_open_in := json.get<str>(table, "open_in") catch ""
     table_scope := json.get<str>(table, "scope") catch ""
 
-    payload: str = ""
+    preloaded: PreloadedMadePage
     err_status: u16 = 0
     err_msg: str = ""
     {
@@ -1020,6 +1149,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
         create_props := props
         if perm.owner_field.len > 0 {
           stamped: [..]core.PropInput
+          #reserve(&stamped, props.len + 1)
           for p in props { #push(&stamped, p) }
           #push(&stamped, core.PropInput{
             key: perm.owner_field,
@@ -1052,7 +1182,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
           break core.MadePage{}
         }
         if err_status == 0 {
-          payload = encode_made_page(app.engine, made)
+          preloaded = preload_made_page(app.engine, made)
         }
       }
     }
@@ -1060,21 +1190,52 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    try send_json(res, 201, payload)
+    try send_json(res, 201, encode_made_page_preloaded(preloaded))
+  }
+}
+
+struct PreloadedMadePage {
+  made: core.MadePage,
+  node_models: []const str,
+  node_props: []const core.NodeProp,
+  pages_models: []const core.NodeModelRow,
+  pages_props: []const core.NodeProp,
+}
+
+fn preload_made_page(eng: *const core.Engine, made: core.MadePage) PreloadedMadePage in region {
+  nm := core.list_node_models(eng, made.node.id) catch []
+  np := core.list_props(eng, made.node.id) catch []
+  pm: []const core.NodeModelRow
+  pp: []const core.NodeProp
+  if made.pages.len > 0 {
+    pws := made.pages[0].workspace_id
+    pm = core.list_node_models_for_nodes(eng, pws, made.pages) catch []
+    pp = core.list_props_for_nodes(eng, pws, made.pages) catch []
+  }
+  return PreloadedMadePage{
+    made: made,
+    node_models: nm,
+    node_props: np,
+    pages_models: pm,
+    pages_props: pp,
   }
 }
 
 // The page, with what was made along with it (its collection's table, a
 // template's blocks and pages) in "made" when there is any.
-fn encode_made_page(eng: *const core.Engine, made: core.MadePage) str in region {
-  whole := encode_node(eng, made.node)
-  if made.blocks.len == 0 && made.pages.len == 0 { return whole }
+fn encode_made_page_preloaded(pm: PreloadedMadePage) str in region {
+  whole := encode_node_parts(pm.made.node, pm.node_models, pm.node_props)
+  if pm.made.blocks.len == 0 && pm.made.pages.len == 0 { return whole }
   return strings.format(
     "{},\"made\":{{\"blocks\":{},\"pages\":{}}}}}",
     whole[0..whole.len - 1],
-    member_array(encode_blocks(made.blocks)),
-    member_array(encode_nodes(eng, made.pages)),
+    member_array(encode_blocks(pm.made.blocks)),
+    member_array(encode_nodes_preloaded_opts(pm.made.pages, pm.pages_models, pm.pages_props, -1)),
   )
+}
+
+fn encode_made_page(eng: *const core.Engine, made: core.MadePage) str in region {
+  return encode_made_page_preloaded(preload_made_page(eng, made))
 }
 
 fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -1262,17 +1423,22 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     nodes: []const core.Node
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       nodes = core.query_collection(app.engine, q) catch {
-        try send_json(res, 500, encode_error("query failed"))
-        return
+        ok = false
+        break []
       }
-      if nodes.len > 0 {
+      if ok && nodes.len > 0 {
         all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
         all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
       }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("query failed"))
+      return
     }
     try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
   }
@@ -1285,13 +1451,18 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
       return
     }
     blocks: []const core.ContainerBlock
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       blocks = core.list_all_blocks(app.engine, ws_id) catch {
-        try send_json(res, 500, encode_error("failed to list blocks"))
-        return
+        ok = false
+        break []
       }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list blocks"))
+      return
     }
     try send_json(res, 200, encode_blocks(blocks))
   }
@@ -1307,9 +1478,17 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid container id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    blocks := core.list_blocks(app.engine, ws_id, cid) catch {
+    blocks: []const core.ContainerBlock
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      blocks = core.list_blocks(app.engine, ws_id, cid) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list blocks"))
       return
     }
@@ -1340,47 +1519,69 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
     kind := json.get<str>(doc, "kind") catch "collection"
     config_dcf := json.get<str>(doc, "config_dcf") catch ""
     id := json.get<i64>(doc, "id") catch 0
+    offset := json.get<i64>(doc, "at_offset") catch -1
+    after_block := json.get<i64>(doc, "after_block") catch 0
+    actor := request_actor(req)
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    blk_perm_err := core.check_block_permission_change(app.engine, ws_id, id, kind, config_dcf, vault_access, vault_is_admin)
-    if blk_perm_err.len > 0 {
-      try send_json(res, 403, encode_error(blk_perm_err))
+    err_status: u16 = 0
+    err_msg: str = ""
+    updated_blk: core.ContainerBlock
+    added: core.AddedBlock
+    page_models: []const str
+    page_props: []const core.NodeProp
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      blk_perm_err := core.check_block_permission_change(app.engine, ws_id, id, kind, config_dcf, vault_access, vault_is_admin)
+      if blk_perm_err.len > 0 {
+        err_status = 403
+        err_msg = blk_perm_err
+      } else if id > 0 {
+        updated_blk = core.upsert_block( app.engine, core.UpsertBlock{
+          id: id,
+          workspace_id: ws_id,
+          container_id: cid,
+          kind: kind,
+          config_dcf: config_dcf,
+        }, actor) catch {
+          err_status = 400
+          err_msg = "failed to upsert block"
+          break core.ContainerBlock{}
+        }
+      } else {
+        added = core.add_block( app.engine, core.NewBlock{
+          workspace_id: ws_id,
+          page: cid,
+          kind: kind,
+          config_dcf: config_dcf,
+          place: core.BlockPlace{
+            after_block: after_block,
+            at_offset: offset >= 0,
+            offset: offset,
+          },
+        }, actor) catch {
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to add the block" }
+          err_status = 400
+          err_msg = #clone(msg)
+          break core.AddedBlock{}
+        }
+        if err_status == 0 {
+          page_models = core.list_node_models(app.engine, added.page.id) catch []
+          page_props = core.list_props(app.engine, added.page.id) catch []
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     if id > 0 {
-      blk := core.upsert_block( app.engine, core.UpsertBlock{
-        id: id,
-        workspace_id: ws_id,
-        container_id: cid,
-        kind: kind,
-        config_dcf: config_dcf,
-      }, request_actor(req)) catch {
-        try send_json(res, 400, encode_error("failed to upsert block"))
-        return
-      }
-      try send_json(res, 200, encode_block(blk))
-      return
-    }
-    offset := json.get<i64>(doc, "at_offset") catch -1
-    added := core.add_block( app.engine, core.NewBlock{
-      workspace_id: ws_id,
-      page: cid,
-      kind: kind,
-      config_dcf: config_dcf,
-      place: core.BlockPlace{
-        after_block: json.get<i64>(doc, "after_block") catch 0,
-        at_offset: offset >= 0,
-        offset: offset,
-      },
-    }, request_actor(req)) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to add the block" }
-      try send_json(res, 400, encode_error(msg))
+      try send_json(res, 200, encode_block(updated_blk))
       return
     }
     whole := encode_block(added.block)
-    try send_json(res, 200, strings.format("{},\"page\":{}}}", whole[..whole.len - 1], encode_node(app.engine, added.page)))
+    try send_json(res, 200, strings.format("{},\"page\":{}}}", whole[..whole.len - 1], encode_node_parts(added.page, page_models, page_props)))
   }
 }
 
@@ -1438,22 +1639,38 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid JSON body"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    made := core.insert_template(
-      app.engine,
-      ws_id,
-      id,
-      json.get<i64>(doc, "template") catch 0,
-      json.get<i64>(doc, "at_offset") catch -1,
-      request_actor(req),
-    ) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to insert the template" }
-      try send_json(res, 400, encode_error(msg))
+    tmpl_id := json.get<i64>(doc, "template") catch 0
+    at_offset := json.get<i64>(doc, "at_offset") catch -1
+    actor := request_actor(req)
+    preloaded: PreloadedMadePage
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      made := core.insert_template(
+        app.engine,
+        ws_id,
+        id,
+        tmpl_id,
+        at_offset,
+        actor,
+      ) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to insert the template" }
+        err_msg = #clone(msg)
+        break core.MadePage{}
+      }
+      if ok {
+        preloaded = preload_made_page(app.engine, made)
+      }
+    }
+    if !ok {
+      try send_json(res, 400, encode_error(err_msg))
       return
     }
-    try send_json(res, 200, encode_made_page(app.engine, made))
+    try send_json(res, 200, encode_made_page_preloaded(preloaded))
   }
 }
 
@@ -1469,15 +1686,32 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
       try send_json(res, 400, encode_error("invalid block id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    page := core.promote_collection_block(app.engine, ws_id, bid, request_actor(req)) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to turn the block into a page" }
-      try send_json(res, 400, encode_error(msg))
+    actor := request_actor(req)
+    page: core.Node
+    pmodels: []const str
+    pprops: []const core.NodeProp
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      page = core.promote_collection_block(app.engine, ws_id, bid, actor) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to turn the block into a page" }
+        err_msg = #clone(msg)
+        break core.Node{}
+      }
+      if ok {
+        pmodels = core.list_node_models(app.engine, page.id) catch []
+        pprops = core.list_props(app.engine, page.id) catch []
+      }
+    }
+    if !ok {
+      try send_json(res, 400, encode_error(err_msg))
       return
     }
-    try send_json(res, 201, encode_node(app.engine, page))
+    try send_json(res, 201, encode_node_parts(page, pmodels, pprops))
   }
 }
 
@@ -1495,17 +1729,22 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
     nodes: []const core.Node
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       nodes = core.search_nodes(app.engine, ws_id, q, limit) catch {
-        try send_json(res, 500, encode_error("search failed"))
-        return
+        ok = false
+        break []
       }
-      if nodes.len > 0 {
+      if ok && nodes.len > 0 {
         all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
         all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
       }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("search failed"))
+      return
     }
     try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
   }
@@ -1527,19 +1766,26 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
     if limit <= 0 || limit > 500 { limit = 100 }
     obuf := #alloc([]u8, 16)
     order := http.query_or(req, "order", obuf, "asc") catch "asc"
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
     events: []const core.EventRecord
-    if order == "desc" {
-      events = core.list_recent_events(app.engine, ws_id, limit) catch {
-        try send_json(res, 500, encode_error("failed to list events"))
-        return
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      if order == "desc" {
+        events = core.list_recent_events(app.engine, ws_id, limit) catch {
+          ok = false
+          break []
+        }
+      } else {
+        events = core.list_events(app.engine, ws_id, since_seq, limit) catch {
+          ok = false
+          break []
+        }
       }
-    } else {
-      events = core.list_events(app.engine, ws_id, since_seq, limit) catch {
-        try send_json(res, 500, encode_error("failed to list events"))
-        return
-      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list events"))
+      return
     }
     try send_json(res, 200, encode_events(events))
   }
@@ -1566,61 +1812,72 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
     now := time.realtime_now().seconds
     exp := now + 30
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
+    viewers: [MaxPresence]PresenceEntry
+    viewer_count: usize = 0
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
 
-    // Prune expired slots and find caller's existing slot or a free slot.
-    matched: i64 = -1
-    free_slot: i64 = -1
-    for i in 0..MaxPresence {
-      slot := &app.presence[i]
-      if slot.expires_at > 0 && slot.expires_at <= now {
-        slot.expires_at = 0
-        slot.node_id = 0
-        slot.client_len = 0
-        slot.name_len = 0
+      // Prune expired slots and find caller's existing slot or a free slot.
+      matched: i64 = -1
+      free_slot: i64 = -1
+      for i in 0..MaxPresence {
+        slot := &app.presence[i]
+        if slot.expires_at > 0 && slot.expires_at <= now {
+          slot.expires_at = 0
+          slot.node_id = 0
+          slot.client_len = 0
+          slot.name_len = 0
+        }
+        if slot.expires_at > now && slot.ws_id == ws_id && #cast(str, slot.client_buf[..slot.client_len]) == raw_cid {
+          matched = #cast(i64, i)
+        } else if slot.expires_at == 0 && free_slot < 0 {
+          free_slot = #cast(i64, i)
+        }
       }
-      if slot.expires_at > now && slot.ws_id == ws_id && #cast(str, slot.client_buf[..slot.client_len]) == raw_cid {
-        matched = #cast(i64, i)
-      } else if slot.expires_at == 0 && free_slot < 0 {
-        free_slot = #cast(i64, i)
+
+      if node_id <= 0 {
+        if matched >= 0 {
+          s := &app.presence[#cast(usize, matched)]
+          s.expires_at = 0
+          s.node_id = 0
+          s.client_len = 0
+          s.name_len = 0
+        }
+      } else {
+        target_idx := matched
+        if target_idx < 0 { target_idx = free_slot }
+        if target_idx >= 0 {
+          s := &app.presence[#cast(usize, target_idx)]
+          s.ws_id = ws_id
+          s.node_id = node_id
+          s.expires_at = exp
+          s.client_len = slice.copy(s.client_buf[..], raw_cid)
+          s.name_len = slice.copy(s.name_buf[..], raw_name)
+        }
+        for i in 0..MaxPresence {
+          s := &app.presence[i]
+          if s.expires_at <= now || s.ws_id != ws_id || s.node_id != node_id { continue }
+          cid := #cast(str, s.client_buf[..s.client_len])
+          if cid == raw_cid { continue }
+          viewers[viewer_count] = s.*
+          viewer_count += 1
+        }
       }
     }
 
     if node_id <= 0 {
-      if matched >= 0 {
-        s := &app.presence[#cast(usize, matched)]
-        s.expires_at = 0
-        s.node_id = 0
-        s.client_len = 0
-        s.name_len = 0
-      }
       try send_json(res, 200, "{\"viewers\":[]}")
       return
     }
-
-    target_idx := matched
-    if target_idx < 0 { target_idx = free_slot }
-    if target_idx >= 0 {
-      s := &app.presence[#cast(usize, target_idx)]
-      s.ws_id = ws_id
-      s.node_id = node_id
-      s.expires_at = exp
-      s.client_len = slice.copy(s.client_buf[..], raw_cid)
-      s.name_len = slice.copy(s.name_buf[..], raw_name)
-    }
-
     w := json.writer(#alloc([]u8, 8192))
     json.object_begin(&w)
     json.key(&w, "viewers")
     json.array_begin(&w)
-    for i in 0..MaxPresence {
-      s := &app.presence[i]
-      if s.expires_at <= now || s.ws_id != ws_id || s.node_id != node_id { continue }
-      cid := #cast(str, s.client_buf[..s.client_len])
-      if cid == raw_cid { continue }
+    for i in 0..viewer_count {
+      s := &viewers[i]
       json.object_begin(&w)
-      json.field(&w, "client_id", cid)
+      json.field(&w, "client_id", #cast(str, s.client_buf[..s.client_len]))
       json.field(&w, "name", #cast(str, s.name_buf[..s.name_len]))
       json.object_end(&w)
     }
@@ -1654,12 +1911,22 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
 
     header_ct := http.header(req.raw[..req.header_length], "Content-Type") catch ""
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    att := core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
-      msg := core.last_error(app.engine)
-      if msg.len == 0 { msg = "failed to save attachment" }
-      try send_json(res, 400, encode_error(msg))
+    att: core.Attachment
+    err_msg: str = ""
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to save attachment" }
+        err_msg = #clone(msg)
+        break core.Attachment{}
+      }
+    }
+    if !ok {
+      try send_json(res, 400, encode_error(err_msg))
       return
     }
     try send_json(res, 201, encode_attachment(att))
@@ -1679,9 +1946,17 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
       nid := parse.value<i64>(nstr) catch 0
       if nid > 0 { node_opt = orm.some<i64>(nid) }
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    list := core.list_attachments(app.engine, ws_id, node_opt) catch {
+    list: []core.Attachment
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      list = core.list_attachments(app.engine, ws_id, node_opt) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list attachments"))
       return
     }
@@ -1699,9 +1974,15 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid attachment id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.delete_attachment(app.engine, ws_id, att_id) catch {
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.delete_attachment(app.engine, ws_id, att_id) catch {
+        ok = false
+      }
+    }
+    if !ok {
       try send_json(res, 404, encode_error("attachment not found"))
       return
     }

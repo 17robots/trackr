@@ -165,6 +165,7 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   // Changes logged for a table that is no longer synced (views, dropped by
   // migration 8) have no row to send.
   names: [..]str
+  #reserve(&names, synced_tables.len)
   for t in synced_tables {
     #push(&names, strings.format("'{}'", t.name))
   }
@@ -182,6 +183,7 @@ fn add_column_if_missing(db: *const orm.Db, table: str, column: str, decl: str) 
 
 fn json_args(prefix: str, names: []const str) str in region {
   parts: [..]str
+  #reserve(&parts, names.len)
   for n in names {
     #push(&parts, strings.format("{}.{}", prefix, n))
   }
@@ -190,6 +192,7 @@ fn json_args(prefix: str, names: []const str) str in region {
 
 fn json_row(prefix: str, columns: []ColumnRow) str in region {
   parts: [..]str
+  #reserve(&parts, columns.len)
   for c in columns {
     #push(&parts, strings.format("'{}', {}.{}", c.name, prefix, c.name))
   }
@@ -264,6 +267,7 @@ pub fn next_id(eng: *const Engine, table: str) i64!io.IoErr in region {
 
 fn key_match(keys: []const str) str in region {
   parts: [..]str
+  #reserve(&parts, keys.len)
   for i in 0..keys.len {
     #push(&parts, strings.format("{} = json_extract({{}}, '$[{}]')", keys[i], i))
   }
@@ -300,6 +304,9 @@ fn ensure_table_schema(db: *const orm.Db, cache: *SyncSchemaCache, idx: usize) i
   names: [..]str
   values: [..]str
   sets: [..]str
+  #reserve(&names, columns.len)
+  #reserve(&values, columns.len)
+  #reserve(&sets, columns.len)
   for c in columns {
     #push(&names, c.name)
     #push(&values, strings.format("json_extract(j, '$.{}')", c.name))
@@ -589,6 +596,8 @@ fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: st
     columns := table_columns(&eng.db, table)
     names: [..]str
     picks: [..]str
+    #reserve(&names, columns.len)
+    #reserve(&picks, columns.len)
     for c in columns {
       #push(&names, c.name)
       if c.name == "node_id" {

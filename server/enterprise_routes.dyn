@@ -115,19 +115,18 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
   total: i64 = 0
   sync.lock(&vault_host.lock)
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
-    if slot.removed { continue }
+    if vault_host.slots[i].removed { continue }
     mine := false
     for j in 0..owned_n {
-      if owned_only[j] == slot.name {
+      if owned_only[j] == vault_host.slots[i].name {
         mine = true
         break
       }
     }
     if !mine { continue }
-    meta := fs.metadata(slot.full_path) catch { continue }
+    meta := fs.metadata(vault_host.slots[i].full_path) catch { continue }
     total += #cast(i64, meta.size)
-    blobs := strings.format("{}.blobs", slot.full_path)
+    blobs := strings.format("{}.blobs", vault_host.slots[i].full_path)
     if fs.exists(blobs) {
       total += dir_bytes_shallow(blobs)
     }
@@ -487,22 +486,35 @@ fn handle_orgs(
   // Collection: /api/v1/orgs
   if rest.len == 0 {
     if req.method == "GET" {
-      sync.lock(&accounts_lock)
-      orgs := core.list_orgs_for_user(accounts_holder.acc, user.id, user.is_admin != 0) catch []
+      orgs: []core.Org
+      roles: []str
+      counts: []i64
+      vault_lists: [][]str
+      {
+        sync.lock(&accounts_lock)
+        defer sync.unlock(&accounts_lock)
+        orgs = core.list_orgs_for_user(accounts_holder.acc, user.id, user.is_admin != 0) catch []
+        roles = #alloc([]str, orgs.len)
+        counts = #alloc([]i64, orgs.len)
+        vault_lists = #alloc([][]str, orgs.len)
+        for i in 0..orgs.len {
+          o := orgs[i]
+          role := core.org_member_role(accounts_holder.acc, o.id, user.id)
+          if role.len == 0 && user.is_admin != 0 { role = "admin" }
+          roles[i] = role
+          counts[i] = core.org_member_count(accounts_holder.acc, o.id)
+          vault_lists[i] = core.list_org_vaults(accounts_holder.acc, o.id)
+        }
+      }
       w := json.writer(#alloc([]u8, 2048 + orgs.len * 512))
       json.object_begin(&w)
       json.key(&w, "orgs")
       json.array_begin(&w)
-      for o in orgs {
-        role := core.org_member_role(accounts_holder.acc, o.id, user.id)
-        if role.len == 0 && user.is_admin != 0 { role = "admin" }
-        mc := core.org_member_count(accounts_holder.acc, o.id)
-        vs := core.list_org_vaults(accounts_holder.acc, o.id)
-        write_org(&w, o, role, mc, vs)
+      for i in 0..orgs.len {
+        write_org(&w, orgs[i], roles[i], counts[i], vault_lists[i])
       }
       json.array_end(&w)
       json.object_end(&w)
-      sync.unlock(&accounts_lock)
       try send_json(res, 200, json.finish(&w) catch EncodeFailed)
       return
     }
@@ -566,6 +578,7 @@ fn handle_orgs(
     if req.method == "GET" {
       members := core.list_org_members(accounts_holder.acc, org.id) catch []
       vaults := core.list_org_vaults(accounts_holder.acc, org.id)
+      sync.unlock(&accounts_lock)
       w := json.writer(#alloc([]u8, 2048 + members.len * 192 + vaults.len * 64))
       json.object_begin(&w)
       json.key(&w, "org")
@@ -582,7 +595,6 @@ fn handle_orgs(
       }
       json.array_end(&w)
       json.object_end(&w)
-      sync.unlock(&accounts_lock)
       try send_json(res, 200, json.finish(&w) catch EncodeFailed)
       return
     }

@@ -347,6 +347,7 @@ fn handle_vault_relay_join(
     try send_json(res, 403, encode_error("wrong sync passphrase for this encrypted vault"))
     return
   }
+  saved := true
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
@@ -361,10 +362,15 @@ fn handle_vault_relay_join(
       master_key_hex: core.master_key_hex(&keys),
       pulled_seq: 0,
     }) catch {
-      try send_json(res, 500, encode_error("failed to save local relay sync config"))
-      return
+      saved = false
     }
-    app.relay_state = 0
+    if saved {
+      app.relay_state = 0
+    }
+  }
+  if !saved {
+    try send_json(res, 500, encode_error("failed to save local relay sync config"))
+    return
   }
   err_msg := run_relay_sync_round(app)
   if err_msg.len > 0 {
@@ -444,22 +450,28 @@ fn handle_vault_relay_create(
     master_key_hex: core.master_key_hex(&keys),
     pulled_seq: 0,
   }
+  saved := true
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
     core.configure_relay_sync(app.engine, seed_cfg) catch {
-      try send_json(res, 500, encode_error("failed to save local relay sync config"))
-      return
+      saved = false
     }
-    app.relay_state = 0
-    seed_json = core.relay_export_full_batch(app.engine) catch ""
-    ws_list := core.list_workspaces(app.engine) catch []
-    for ws in ws_list {
-      atts := core.list_attachments(app.engine, ws.id, orm.none<i64>()) catch []
-      for a in atts {
-        #push(&seed_hashes, a.hash)
+    if saved {
+      app.relay_state = 0
+      seed_json = core.relay_export_full_batch(app.engine) catch ""
+      ws_list := core.list_workspaces(app.engine) catch []
+      for ws in ws_list {
+        atts := core.list_attachments(app.engine, ws.id, orm.none<i64>()) catch []
+        for a in atts {
+          #push(&seed_hashes, a.hash)
+        }
       }
     }
+  }
+  if !saved {
+    try send_json(res, 500, encode_error("failed to save local relay sync config"))
+    return
   }
 
   if seed_hashes.len > 0 {

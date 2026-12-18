@@ -102,7 +102,9 @@ pub struct ItemFacts {
 pub fn parse_filters(list: *const json.Value) []FilterRow in region {
   out: [..]FilterRow
   if !json.is_array(list) { return out[..] }
-  for i in 0..json.count(list) {
+  n := json.count(list)
+  #reserve(&out, n)
+  for i in 0..n {
     row := json.at(list, i)
     if json.get<bool>(row, "disabled") catch false { continue }
     field := strings.trim(json.get<str>(row, "field") catch "")

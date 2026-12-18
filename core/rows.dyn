@@ -348,10 +348,12 @@ fn fill_texts(cols: []RowColumn, texts: []const str) []RowColumn in region {
   }
   if extra.len == 0 { return cols }
   out: [..]RowColumn
+  #reserve(&out, cols.len + 1)
   for c in cols { #push(&out, c) }
   if out.len == 0 { #push(&out, RowColumn{}) }
   last := out.len - 1
   items: [..]RowItem
+  #reserve(&items, out[last].items.len + extra.len)
   for x in out[last].items { #push(&items, x) }
   for x in extra[..] { #push(&items, x) }
   out[last].items = items[..]
@@ -450,8 +452,10 @@ fn settle_widths(cols: []RowColumn) {
 // when no block is left (its text is then plain text).
 fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool, seen: *map[i64]bool) []RowColumn in region {
   cols: [..]RowColumn
+  #reserve(&cols, raw.len)
   for c in raw {
     items: [..]RowItem
+    #reserve(&items, c.items.len)
     for x in c.items {
       if x.is_text {
         #push(&items, x)
@@ -704,6 +708,7 @@ fn body_blocks(blocks: []const GridBlock) []GridBlock in region {
     if b.kind == "section" { sections[b.id] = true }
   }
   out: [..]GridBlock
+  #reserve(&out, blocks.len)
   for b in blocks {
     if !was_body_block_kind(b.kind) { continue }
     if b.kind != "section" {
@@ -755,8 +760,10 @@ fn trim_trailing_newlines(text: str) str {
 // marker lines go and their text cells stay, each a paragraph where its row
 // was; runs of blank lines squeezed to one and the ends trimmed.
 fn strip_block_markers(body: str) str in region {
+  parts := parse_body(body)
   kept: [..]str
-  for p in parse_body(body) {
+  #reserve(&kept, parts.len * 3)
+  for p in parts {
     if !p.is_row {
       #push(&kept, p.text)
       continue
@@ -812,8 +819,10 @@ fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in r
   }
   if missing.len > 0 {
     trimmed := trim_trailing_newlines(out)
+    grid_rows := rows_from_grid(missing[..])
     lines: [..]str
-    for row in rows_from_grid(missing[..]) { #push(&lines, format_block_row(row)) }
+    #reserve(&lines, grid_rows.len)
+    for row in grid_rows { #push(&lines, format_block_row(row)) }
     markers := strings.join(lines[..], "\n\n")
     if trimmed.len > 0 {
       out = strings.format("{}\n\n{}\n", trimmed, markers)

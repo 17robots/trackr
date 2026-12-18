@@ -183,6 +183,7 @@ pub fn create_page(eng: *Engine, in: NewPage) MadePage!io.IoErr in region {
   view := normalize_view(in.view)
   template := in.template
   props: [..]PropInput
+  #reserve(&props, in.props.len + 1)
   for p in in.props { #push(&props, p) }
   models: [..]str
   for m in in.models {
@@ -385,8 +386,10 @@ fn copy_page(eng: *Engine, ctx: *CloneCtx, page: Node, parent_id: i64, props: []
 // this file), recording each copy in ctx.
 fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, depth: i64) !io.IoErr in region {
   if depth > MaxCopyDepth { return }
+  raw_blocks := try list_blocks(eng, ctx.workspace_id, source_id)
   sources: [..]ContainerBlock
-  for b in try list_blocks(eng, ctx.workspace_id, source_id) {
+  #reserve(&sources, raw_blocks.len)
+  for b in raw_blocks {
     if b.kind == "automation" || b.kind == "report" { continue }
     #push(&sources, b)
   }
@@ -395,6 +398,7 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
   sort_for_copy(sources[..], source_page.body_md)
 
   made: [..]ContainerBlock
+  #reserve(&made, sources.len)
   for src in sources[..] {
     cfg := src.config_dcf
     if src.kind == "collection" {
@@ -458,8 +462,10 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
     for row in rows {
       tpl := live_page(eng, ctx.workspace_id, row.node_id) catch { continue }
       if !is_template_page(eng, tpl.id) { continue }
+      raw_tpl_props := try list_props(eng, tpl.id)
       tpl_props: [..]PropInput
-      for p in try list_props(eng, tpl.id) {
+      #reserve(&tpl_props, raw_tpl_props.len + 1)
+      for p in raw_tpl_props {
         if p.key == "_template_collection" { continue }
         #push(&tpl_props, stored_prop_to_input(p))
       }
@@ -572,6 +578,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
   }
 
   going: [..]i64
+  #reserve(&going, ids.len)
   seen: map[i64]bool
   for id in ids {
     if (id in seen) || id == host { continue }
@@ -586,6 +593,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
   }
 
   befores: [..]PageBefore
+  #reserve(&befores, going.len)
   for id in going[..] {
     n := try get_node(eng, workspace_id, id)
     #push(&befores, PageBefore{
@@ -626,6 +634,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
       }
       if !has_one {
         next: [..]str
+        #reserve(&next, b.models.len + 1)
         for m in b.models { #push(&next, m) }
         #push(&next, models[0])
         patch.set_models = true

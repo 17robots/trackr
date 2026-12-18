@@ -414,12 +414,14 @@ fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr
   try send_session(res, user, token)
 }
 
-fn create_personal_vault_for_user(username: str) *VaultSlot in region {
+fn create_personal_vault_for_user(username: str) usize in region {
   base := vaultname.from_title(username)
   if !vaultname.valid(base) { base = "personal" }
   sync.lock(&vault_host.lock)
+  vnames := vault_names_locked()
   taken: [..]str
-  for n in vault_names_locked() {
+  #reserve(&taken, vnames.len)
+  for n in vnames {
     #push(&taken, n)
   }
   name := core.free_vault_name(taken[..], base)
@@ -427,12 +429,12 @@ fn create_personal_vault_for_user(username: str) *VaultSlot in region {
     #push(&taken, name)
     name = core.free_vault_name(taken[..], base)
   }
-  slot := open_vault_locked(name, name, "Personal") catch {
+  slot_idx := open_vault_locked(name, name, "Personal") catch {
     sync.unlock(&vault_host.lock)
-    return nil
+    return NoVault
   }
   sync.unlock(&vault_host.lock)
-  return slot
+  return slot_idx
 }
 
 fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in region {
@@ -550,7 +552,7 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
   assigned_vault := false
   landing_vault: str = ""
   if used_invite && inv.vault.len > 0 {
-    if find_vault(inv.vault) != nil {
+    if find_vault(inv.vault) != NoVault {
       role := inv.role
       if !core.valid_role(role) { role = "editor" }
       sync.lock(&accounts_lock)
@@ -582,12 +584,13 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     sync.unlock(&accounts_lock)
   }
   if !assigned_vault {
-    slot := create_personal_vault_for_user(user.username)
-    if slot != nil {
+    slot_idx := create_personal_vault_for_user(user.username)
+    if slot_idx != NoVault {
+      slot_name := #clone(vault_host.slots[slot_idx].name)
       sync.lock(&accounts_lock)
-      core.set_member(accounts_holder.acc, slot.name, user.id, "owner") catch {}
+      core.set_member(accounts_holder.acc, slot_name, user.id, "owner") catch {}
       sync.unlock(&accounts_lock)
-      landing_vault = #clone(slot.name)
+      landing_vault = slot_name
     }
   }
   console.println("trackr: registered account {}", user.username)
@@ -636,7 +639,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
       invite_email := strings.trim(json.get<str>(body, "email") catch "")
       can_create := body_bool(body, "can_create_vaults")
       max_uses := json.get<i64>(body, "max_uses") catch 1
-      if vault.len > 0 && find_vault(vault) == nil {
+      if vault.len > 0 && find_vault(vault) == NoVault {
         try send_json(res, 404, "{\"error\":\"no such vault\"}")
         return
       }
@@ -933,33 +936,41 @@ fn same_origin(req: *const http.Request) bool {
 }
 
 fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
-  sync.lock(&vault_host.lock)
+  vnames: [..]str
+  vtitles: [..]str
+  vroles: [..]str
   size: usize = 1024 + 6 * user.username.len
-  for i in 0..vault_host.count {
-    size += 128 + 12 * (vault_host.slots[i].name.len + vault_host.slots[i].title.len)
+  {
+    sync.lock(&vault_host.lock)
+    defer sync.unlock(&vault_host.lock)
+    #reserve(&vnames, vault_host.count)
+    #reserve(&vtitles, vault_host.count)
+    #reserve(&vroles, vault_host.count)
+    for i in 0..vault_host.count {
+      if vault_host.slots[i].removed { continue }
+      sync.lock(&accounts_lock)
+      role := core.vault_role(accounts_holder.acc, vault_host.slots[i].name, user.id)
+      sync.unlock(&accounts_lock)
+      if role.len == 0 && user.is_admin == 0 { continue }
+      #push(&vnames, #clone(vault_host.slots[i].name))
+      #push(&vtitles, #clone(vault_host.slots[i].title))
+      #push(&vroles, role)
+      size += 128 + 12 * (vault_host.slots[i].name.len + vault_host.slots[i].title.len)
+    }
   }
-  sync.unlock(&vault_host.lock)
   w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
   json.key(&w, "user")
   write_user(&w, user)
   json.key(&w, "vaults")
   json.array_begin(&w)
-  sync.lock(&vault_host.lock)
-  for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
-    if slot.removed { continue }
-    sync.lock(&accounts_lock)
-    role := core.vault_role(accounts_holder.acc, slot.name, user.id)
-    sync.unlock(&accounts_lock)
-    if role.len == 0 && user.is_admin == 0 { continue }
+  for i in 0..vnames.len {
     json.object_begin(&w)
-    json.field(&w, "name", slot.name)
-    json.field(&w, "title", slot.title)
-    json.field(&w, "role", role)
+    json.field(&w, "name", vnames[i])
+    json.field(&w, "title", vtitles[i])
+    json.field(&w, "role", vroles[i])
     json.object_end(&w)
   }
-  sync.unlock(&vault_host.lock)
   json.array_end(&w)
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
@@ -1005,18 +1016,26 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
   cur_tok := bearer_token(req)
   if cur_tok.len == 0 && !foreign_origin { cur_tok = http.cookie(req, SessionCookie) catch "" }
   cur_hash := core.session_hash(cur_tok)
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
   if req.method == "DELETE" {
     if rest.len > 1 && rest[0] == '/' {
-      core.revoke_session_prefix(accounts_holder.acc, user.id, rest[1..]) catch {
+      revoked := true
+      {
+        sync.lock(&accounts_lock)
+        defer sync.unlock(&accounts_lock)
+        core.revoke_session_prefix(accounts_holder.acc, user.id, rest[1..]) catch { revoked = false }
+      }
+      if !revoked {
         try send_json(res, 404, "{\"error\":\"session not found\"}")
         return
       }
       try send_json(res, 200, "{\"ok\":true}")
       return
     }
-    core.revoke_other_sessions(accounts_holder.acc, user.id, cur_tok) catch {}
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      core.revoke_other_sessions(accounts_holder.acc, user.id, cur_tok) catch {}
+    }
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -1024,7 +1043,12 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  list := core.list_sessions(accounts_holder.acc, user.id) catch []
+  list: []core.SessionInfo
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    list = core.list_sessions(accounts_holder.acc, user.id) catch []
+  }
   w := json.writer(#alloc([]u8, 256 + list.len * 256))
   json.object_begin(&w)
   json.key(&w, "sessions")
@@ -1048,26 +1072,45 @@ fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !
     try send_json(res, 403, "{\"error\":\"this account may not use API keys; an admin can allow it\"}")
     return
   }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
   if req.method == "POST" {
     name := strings.trim(json.get<str>(body_json(req), "name") catch "")
-    key := core.create_api_key(accounts_holder.acc, user.id, name) catch {
+    key: str = ""
+    ok := true
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      key = core.create_api_key(accounts_holder.acc, user.id, name) catch {
+        ok = false
+        break ""
+      }
+      if ok {
+        core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
+      }
+    }
+    if !ok {
       try send_json(res, 400, "{\"error\":\"give the key a name (up to 48 characters)\"}")
       return
     }
     try send_json(res, 201, strings.format("{{\"name\":{},\"key\":\"{}\"}}", json.write_string(name), key))
-    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
     return
   }
   if req.method == "DELETE" {
     name := strings.trim(json.get<str>(body_json(req), "name") catch "")
-    core.revoke_api_key(accounts_holder.acc, user.id, name) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      core.revoke_api_key(accounts_holder.acc, user.id, name) catch {}
+      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
+    }
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
-  keys := core.list_api_keys(accounts_holder.acc, user.id) catch []
+  keys: []core.ApiKey
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    keys = core.list_api_keys(accounts_holder.acc, user.id) catch []
+  }
   w := json.writer(#alloc([]u8, 256 + keys.len * 512))
   json.object_begin(&w)
   json.key(&w, "keys")
@@ -1177,10 +1220,13 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
       return
     }
   }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
   if rest.len == 0 {
-    users := core.list_users(accounts_holder.acc) catch []
+    users: []core.User
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      users = core.list_users(accounts_holder.acc) catch []
+    }
     w := json.writer(#alloc([]u8, 256 + users.len * 1024))
     json.object_begin(&w)
     json.key(&w, "users")
@@ -1198,7 +1244,17 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
   end: usize = 0
   for end < seg.len && seg[end] != '/' { end += 1 }
   id := parse.value<i64>(seg[..end]) catch 0
-  target := core.user_by_id(accounts_holder.acc, id) catch {
+  target: core.User
+  found := true
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    target = core.user_by_id(accounts_holder.acc, id) catch {
+      found = false
+      break core.User{}
+    }
+  }
+  if !found {
     try send_json(res, 404, "{\"error\":\"no such account\"}")
     return
   }
@@ -1211,31 +1267,41 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     vaults_ov := json.get<i64>(body, "max_vaults") catch -1
     members_ov := json.get<i64>(body, "max_members") catch -1
     b_email := strings.trim(json.get<str>(body, "billing_email") catch "")
-    updated := core.set_account_plan(
-      accounts_holder.acc,
-      target.id,
-      plan_id,
-      seats,
-      quota_ov,
-      vaults_ov,
-      members_ov,
-      b_email,
-      "",
-      "",
-    ) catch {
+    updated: core.AccountPlan
+    ok := true
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      updated = core.set_account_plan(
+        accounts_holder.acc,
+        target.id,
+        plan_id,
+        seats,
+        quota_ov,
+        vaults_ov,
+        members_ov,
+        b_email,
+        "",
+        "",
+      ) catch {
+        ok = false
+        break core.AccountPlan{}
+      }
+      if ok {
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.plan_updated", target.username, strings.format("{} ({} seats)", updated.plan, updated.seats), request_client_ip(req))
+      }
+    }
+    if !ok {
       try send_json(res, 400, "{\"error\":\"plan must be free, pro, team, or enterprise\"}")
       return
     }
     w := json.writer(#alloc([]u8, 512))
     write_account_plan(&w, updated)
-    core.record_audit(accounts_holder.acc, user.id, user.username, "user.plan_updated", target.username, strings.format("{} ({} seats)", updated.plan, updated.seats), request_client_ip(req))
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
   if tail == "/reset-link" && req.method == "POST" {
-    sync.unlock(&accounts_lock)
     try handle_admin_user_reset_link(res, req, user, target.id)
-    sync.lock(&accounts_lock)
     return
   }
   if tail.len == 0 && req.method == "PATCH" {
@@ -1244,20 +1310,40 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     create := json.get<bool>(body, "can_create_vaults") catch target.can_create_vaults != 0
     mcp := json.get<bool>(body, "mcp_allowed") catch target.mcp_allowed != 0
     disabled := json.get<bool>(body, "disabled") catch target.disabled != 0
-    core.set_user_flags(accounts_holder.acc, target.id, admin, create, mcp, disabled) catch {
+    ok := true
+    fresh := target
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      core.set_user_flags(accounts_holder.acc, target.id, admin, create, mcp, disabled) catch {
+        ok = false
+      }
+      if ok {
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.updated", target.username, "updated account flags", request_client_ip(req))
+        fresh = core.user_by_id(accounts_holder.acc, target.id) catch target
+      }
+    }
+    if !ok {
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "user.updated", target.username, "updated account flags", request_client_ip(req))
-    try send_json(res, 200, encode_user(core.user_by_id(accounts_holder.acc, target.id) catch target))
+    try send_json(res, 200, encode_user(fresh))
     return
   }
   if tail.len == 0 && req.method == "DELETE" {
-    core.delete_user(accounts_holder.acc, target.id) catch {
+    ok := true
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      core.delete_user(accounts_holder.acc, target.id) catch { ok = false }
+      if ok {
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.deleted", target.username, "admin deleted user", request_client_ip(req))
+      }
+    }
+    if !ok {
       try send_json(res, 400, "{\"error\":\"the server must keep at least one active admin\"}")
       return
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "user.deleted", target.username, "admin deleted user", request_client_ip(req))
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -1265,67 +1351,95 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
 }
 
 fn handle_members(res: *http.Response, req: *const http.Request, user: core.User, vault: str, rest: str) !io.IoErr in region {
-  if find_vault(vault) == nil {
+  if find_vault(vault) == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
-  is_owner := core.vault_role(accounts_holder.acc, vault, user.id) == "owner"
-  if user.is_admin == 0 && !is_owner {
-    try send_json(res, 403, "{\"error\":\"only the vault's owners and admins manage its members\"}")
-    return
-  }
+  // Parse request inputs outside accounts_lock.
+  put_uname: str = ""
+  put_role: str = "editor"
   if rest.len == 0 && req.method == "PUT" {
     body := body_json(req)
-    who := core.user_by_name(accounts_holder.acc, strings.trim(json.get<str>(body, "username") catch "")) catch {
-      try send_json(res, 404, "{\"error\":\"no account with that username\"}")
-      return
-    }
-    role := json.get<str>(body, "role") catch "editor"
-    existing_role := core.vault_role(accounts_holder.acc, vault, who.id)
-    if existing_role.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) {
-      vplan := core.vault_owner_plan(accounts_holder.acc, vault)
-      cur_members := core.vault_member_count(accounts_holder.acc, vault)
-      if vplan.max_members > 0 && cur_members >= vplan.max_members {
-        try send_json(
-          res,
-          402,
-          strings.format(
-            "{{\"error\":\"Vault member limit reached ({}/{}) on {} plan. Upgrade to Team or Enterprise for more seats.\",\"code\":\"plan_member_limit\",\"plan\":\"{}\",\"limit\":{},\"current\":{}}}",
-            cur_members,
-            vplan.max_members,
-            vplan.plan,
-            vplan.plan,
-            vplan.max_members,
-            cur_members,
-          ),
-        )
-        return
+    put_uname = strings.trim(json.get<str>(body, "username") catch "")
+    put_role = json.get<str>(body, "role") catch "editor"
+  }
+  del_id: i64 = 0
+  if rest.len > 1 && req.method == "DELETE" {
+    del_id = parse.value<i64>(rest[1..]) catch 0
+  }
+
+  err_status: u16 = 0
+  err_body: str = ""
+  members: []core.Member
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    is_owner := core.vault_role(accounts_holder.acc, vault, user.id) == "owner"
+    if user.is_admin == 0 && !is_owner {
+      err_status = 403
+      err_body = "{\"error\":\"only the vault's owners and admins manage its members\"}"
+    } else if rest.len == 0 && req.method == "PUT" {
+      who_found := true
+      who := core.user_by_name(accounts_holder.acc, put_uname) catch {
+        who_found = false
+        break core.User{}
       }
+      if !who_found {
+        err_status = 404
+        err_body = "{\"error\":\"no account with that username\"}"
+      } else {
+        existing_role := core.vault_role(accounts_holder.acc, vault, who.id)
+        if existing_role.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) {
+          vplan := core.vault_owner_plan(accounts_holder.acc, vault)
+          cur_members := core.vault_member_count(accounts_holder.acc, vault)
+          if vplan.max_members > 0 && cur_members >= vplan.max_members {
+            err_status = 402
+            err_body = strings.format(
+              "{{\"error\":\"Vault member limit reached ({}/{}) on {} plan. Upgrade to Team or Enterprise for more seats.\",\"code\":\"plan_member_limit\",\"plan\":\"{}\",\"limit\":{},\"current\":{}}}",
+              cur_members,
+              vplan.max_members,
+              vplan.plan,
+              vplan.plan,
+              vplan.max_members,
+              cur_members,
+            )
+          }
+        }
+        if err_status == 0 && existing_role == "owner" && put_role != "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
+          err_status = 400
+          err_body = "{\"error\":\"a vault keeps at least one owner\"}"
+        }
+        if err_status == 0 {
+          set_ok := true
+          core.set_member(accounts_holder.acc, vault, who.id, put_role) catch { set_ok = false }
+          if !set_ok {
+            err_status = 400
+            err_body = "{\"error\":\"role is owner, editor or viewer\"}"
+          } else {
+            core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_set", vault, strings.format("{} -> {}", who.username, put_role), request_client_ip(req))
+          }
+        }
+      }
+    } else if rest.len > 1 && req.method == "DELETE" {
+      if core.vault_role(accounts_holder.acc, vault, del_id) == "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
+        err_status = 400
+        err_body = "{\"error\":\"a vault keeps at least one owner\"}"
+      } else {
+        core.remove_member(accounts_holder.acc, vault, del_id) catch {}
+        core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", del_id), request_client_ip(req))
+      }
+    } else if req.method != "GET" {
+      err_status = 405
+      err_body = "{\"error\":\"method not allowed\"}"
     }
-    if existing_role == "owner" && role != "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
-      try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
-      return
+    if err_status == 0 {
+      members = core.list_members(accounts_holder.acc, vault) catch []
     }
-    core.set_member(accounts_holder.acc, vault, who.id, role) catch {
-      try send_json(res, 400, "{\"error\":\"role is owner, editor or viewer\"}")
-      return
-    }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_set", vault, strings.format("{} -> {}", who.username, role), request_client_ip(req))
-  } else if rest.len > 1 && req.method == "DELETE" {
-    id := parse.value<i64>(rest[1..]) catch 0
-    if core.vault_role(accounts_holder.acc, vault, id) == "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
-      try send_json(res, 400, "{\"error\":\"a vault keeps at least one owner\"}")
-      return
-    }
-    core.remove_member(accounts_holder.acc, vault, id) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", id), request_client_ip(req))
-  } else if req.method != "GET" {
-    try send_json(res, 405, "{\"error\":\"method not allowed\"}")
+  }
+  if err_status != 0 {
+    try send_json(res, err_status, err_body)
     return
   }
-  members := core.list_members(accounts_holder.acc, vault) catch []
   w := json.writer(#alloc([]u8, 256 + members.len * 512))
   json.object_begin(&w)
   json.key(&w, "members")

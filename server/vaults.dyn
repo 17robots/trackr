@@ -32,6 +32,7 @@ use core "../core"
 use vaultname "../core/vaultname"
 
 const MaxVaults: usize = 512
+const NoVault: usize = MaxVaults
 
 // One open vault. app and table live here for the whole run, so their
 // addresses stay valid for the workers that hold them; a removed copy keeps
@@ -56,8 +57,9 @@ struct VaultSlot {
 struct VaultHost {
   dir: str,
   lock: sync.Mutex,
+  slot_mem: region,
   count: usize,
-  slots: [MaxVaults]VaultSlot,
+  slots: [MaxVaults]*VaultSlot,
 }
 
 vault_host: VaultHost
@@ -65,14 +67,12 @@ vault_host: VaultHost
 // Opens DIR/file.trackr as the vault name (creating it when new, with one
 // workspace called title) and adds it to the table. Call with the host lock
 // held.
-fn open_vault_locked(name: str, file: str, title: str) *VaultSlot!io.IoErr in region {
+fn open_vault_locked(name: str, file: str, title: str) usize!io.IoErr in region {
   path := strings.format("{}/{}.trackr", vault_host.dir, file)
   return try open_vault_path_locked(name, file, path, title, false)
 }
 
-fn open_vault_path_locked(name: str, file: str, full_path: str, title: str, external: bool) *VaultSlot!io.IoErr {
-  if vault_host.count >= MaxVaults { fail .Capacity }
-  slot := &vault_host.slots[vault_host.count]
+fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title: str, external: bool) !io.IoErr {
   slot.removed = false
   slot.external = external
   slot.last_used_at = time.realtime_now().seconds
@@ -111,18 +111,30 @@ fn open_vault_path_locked(name: str, file: str, full_path: str, title: str, exte
     #clear(&slot.mem)
     fail slot.table.failure
   }
-  vault_host.count += 1
-  return slot
 }
 
-// The open vault called name, or nil.
-fn find_vault(name: str) *VaultSlot {
+fn open_vault_path_locked(name: str, file: str, full_path: str, title: str, external: bool) usize!io.IoErr {
+  if vault_host.count >= MaxVaults { fail .Capacity }
+  idx := vault_host.count
+  if vault_host.slots[idx] == nil {
+    vh := &vault_host
+    in vh.slot_mem {
+      vh.slots[idx] = #alloc(VaultSlot)
+    }
+  }
+  try init_vault_slot(vault_host.slots[idx], name, file, full_path, title, external)
+  vault_host.count += 1
+  return idx
+}
+
+// The open vault called name, or NoVault.
+fn find_vault(name: str) usize {
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
   for i in 0..vault_host.count {
-    if !vault_host.slots[i].removed && vault_host.slots[i].name == name { return &vault_host.slots[i] }
+    if !vault_host.slots[i].removed && vault_host.slots[i].name == name { return i }
   }
-  return nil
+  return NoVault
 }
 
 // The open vaults' names (removed copies left out). Call with the host lock held.
@@ -137,6 +149,55 @@ fn vault_names_locked() []str in region {
   return out[..n]
 }
 
+struct VaultSnapshot {
+  name: str,
+  title: str,
+  full_path: str,
+  external: bool,
+  role: str,
+  shared: bool,
+  is_copy: bool,
+  copy_of: str,
+  pending: i64,
+  last_ok: i64,
+  last_try: i64,
+  sync_error: str,
+  conflicts: i64,
+  refused: bool,
+  sync_access: str,
+}
+
+fn snapshot_vault_slot(slot: *VaultSlot, active: bool, user: core.User) VaultSnapshot in region {
+  snap := VaultSnapshot{
+    name: #clone(slot.name),
+    title: #clone(slot.title),
+    full_path: #clone(slot.full_path),
+    external: slot.external,
+  }
+  if active {
+    sync.lock(&accounts_lock)
+    snap.role = core.vault_role(accounts_holder.acc, snap.name, user.id)
+    snap.shared = core.member_count(accounts_holder.acc, snap.name) > 1
+    sync.unlock(&accounts_lock)
+  }
+  if core.is_device(slot.app.engine) {
+    snap.is_copy = true
+    sync.lock(&slot.app.lock)
+    defer sync.unlock(&slot.app.lock)
+    me := core.sync_self(slot.app.engine)
+    st := &slot.app.sync
+    snap.copy_of = me.remote
+    snap.pending = core.pending_count(slot.app.engine)
+    snap.last_ok = st.last_ok
+    snap.last_try = st.last_try
+    snap.sync_error = #clone(core.sync_error(st))
+    snap.conflicts = st.conflicts
+    snap.refused = st.refused
+    snap.sync_access = #clone(core.sync_access(st))
+  }
+  return snap
+}
+
 // The server and the vaults this request's account may open: all of them
 // while the server has no accounts.
 fn encode_vaults(req: *const http.Request, meta: bool) str in region {
@@ -149,11 +210,22 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
     sync.unlock(&accounts_lock)
   }
   user := request_user(req)
-  sync.lock(&vault_host.lock)
-  defer sync.unlock(&vault_host.lock)
+  snaps: [..]VaultSnapshot
   size: usize = 1024 + 6 * user.username.len
-  for i in 0..vault_host.count {
-    size += 2048 + 6 * (vault_host.slots[i].name.len * 2 + vault_host.slots[i].title.len + vault_host.slots[i].full_path.len)
+  {
+    sync.lock(&vault_host.lock)
+    defer sync.unlock(&vault_host.lock)
+    #reserve(&snaps, vault_host.count)
+    for i in 0..vault_host.count {
+      if vault_host.slots[i].removed { continue }
+      if active && (user.id == 0 || !can_see_vault(user, vault_host.slots[i].name)) { continue }
+      // A page on another origin sees vaults only with a token, even on an
+      // open local server: other websites can't list this computer's vaults.
+      if foreign_origin && user.id == 0 { continue }
+      snap := snapshot_vault_slot(vault_host.slots[i], active, user)
+      size += 2048 + 6 * (snap.name.len * 2 + snap.title.len + snap.full_path.len + snap.copy_of.len + snap.sync_error.len)
+      #push(&snaps, snap)
+    }
   }
   w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
@@ -179,62 +251,37 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
   }
   json.key(&w, "vaults")
   json.array_begin(&w)
-  for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
-    if slot.removed { continue }
-    if active && (user.id == 0 || !can_see_vault(user, slot.name)) { continue }
-    // A page on another origin sees vaults only with a token, even on an
-    // open local server: other websites can't list this computer's vaults.
-    if foreign_origin && user.id == 0 { continue }
-    // The account's role there ("" for an admin who isn't a member) and
-    // whether others share it; the switcher marks vaults with them.
-    role: str = ""
-    shared := false
-    if active {
-      sync.lock(&accounts_lock)
-      role = core.vault_role(accounts_holder.acc, slot.name, user.id)
-      shared = core.member_count(accounts_holder.acc, slot.name) > 1
-      sync.unlock(&accounts_lock)
-    }
+  for snap in snaps[..] {
     json.object_begin(&w)
-    json.field(&w, "name", slot.name)
-    json.field(&w, "title", slot.title)
-    json.field(&w, "path", strings.format("/v/{}", slot.name))
-    json.field(&w, "role", role)
-    json.field(&w, "shared", shared)
+    json.field(&w, "name", snap.name)
+    json.field(&w, "title", snap.title)
+    json.field(&w, "path", strings.format("/v/{}", snap.name))
+    json.field(&w, "role", snap.role)
+    json.field(&w, "shared", snap.shared)
     if !exposed && !foreign_origin {
-      if slot.external {
+      if snap.external {
         json.field(&w, "external", true)
-        json.field(&w, "file_path", slot.full_path)
+        json.field(&w, "file_path", snap.full_path)
       }
     }
-    write_copy_fields(&w, slot)
+    if snap.is_copy {
+      json.field(&w, "copy_of", snap.copy_of)
+      json.key(&w, "sync")
+      json.object_begin(&w)
+      json.field(&w, "pending", snap.pending)
+      json.field(&w, "last_ok", snap.last_ok)
+      json.field(&w, "last_try", snap.last_try)
+      json.field(&w, "error", snap.sync_error)
+      json.field(&w, "conflicts", snap.conflicts)
+      json.field(&w, "refused", snap.refused)
+      json.field(&w, "access", snap.sync_access)
+      json.object_end(&w)
+    }
     json.object_end(&w)
   }
   json.array_end(&w)
   json.object_end(&w)
   return json.finish(&w) catch EncodeFailed
-}
-
-// For an offline copy: copy_of (its home's address) and its sync state.
-// (Lock order: the vault table, then the vault.)
-fn write_copy_fields(w: *json.Writer, slot: *VaultSlot) in region {
-  if !core.is_device(slot.app.engine) { return }
-  sync.lock(&slot.app.lock)
-  defer sync.unlock(&slot.app.lock)
-  me := core.sync_self(slot.app.engine)
-  st := &slot.app.sync
-  json.field(w, "copy_of", me.remote)
-  json.key(w, "sync")
-  json.object_begin(w)
-  json.field(w, "pending", core.pending_count(slot.app.engine))
-  json.field(w, "last_ok", st.last_ok)
-  json.field(w, "last_try", st.last_try)
-  json.field(w, "error", core.sync_error(st))
-  json.field(w, "conflicts", st.conflicts)
-  json.field(w, "refused", st.refused)
-  json.field(w, "access", core.sync_access(st))
-  json.object_end(w)
 }
 
 fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr {
@@ -291,27 +338,42 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
         return
       }
     }
-    slot := open_vault_locked(name, name, title) catch err {
+    slot_idx := open_vault_locked(name, name, title) catch err {
       sync.unlock(&vault_host.lock)
       console.eprintln("trackr: create vault {}: {}", name, err)
       try send_json(res, 500, "{\"error\":\"could not create the vault\"}")
       return
     }
+    slot_name := #clone(vault_host.slots[slot_idx].name)
+    slot_title := #clone(vault_host.slots[slot_idx].title)
     sync.unlock(&vault_host.lock)
     if creator.id != 0 {
       sync.lock(&accounts_lock)
-      core.set_member(accounts_holder.acc, slot.name, creator.id, "owner") catch {}
+      core.set_member(accounts_holder.acc, slot_name, creator.id, "owner") catch {}
       sync.unlock(&accounts_lock)
     }
-    console.println("trackr: created vault {} at /v/{}", slot.title, slot.name)
-    w := json.writer(#alloc([]u8, 256 + 6 * (2 * name.len + slot.title.len)))
+    console.println("trackr: created vault {} at /v/{}", slot_title, slot_name)
+    w := json.writer(#alloc([]u8, 256 + 6 * (2 * name.len + slot_title.len)))
     json.object_begin(&w)
-    json.field(&w, "name", slot.name)
-    json.field(&w, "title", slot.title)
-    json.field(&w, "path", strings.format("/v/{}", slot.name))
+    json.field(&w, "name", slot_name)
+    json.field(&w, "title", slot_title)
+    json.field(&w, "path", strings.format("/v/{}", slot_name))
     json.object_end(&w)
     try send_json(res, 201, json.finish(&w) catch EncodeFailed)
   }
+}
+
+fn sync_vault_title_slot(slot: *VaultSlot, app: *ServerApp, ws_slug: str, new_title: str) bool {
+  if slot.removed { return false }
+  if &slot.app == app {
+    if ws_slug == "default" || slot.title.len == 0 {
+      in slot.mem {
+        slot.title = #clone(new_title)
+      }
+    }
+    return true
+  }
+  return false
 }
 
 // Updates a vault slot's cached display title when its primary workspace is
@@ -321,16 +383,7 @@ fn sync_vault_title_for_app(app: *ServerApp, ws_slug: str, new_title: str) {
   sync.lock(&vault_host.lock)
   defer sync.unlock(&vault_host.lock)
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
-    if slot.removed { continue }
-    if &slot.app == app {
-      if ws_slug == "default" || slot.title.len == 0 {
-        in slot.mem {
-          slot.title = #clone(new_title)
-        }
-      }
-      return
-    }
+    if sync_vault_title_slot(vault_host.slots[i], app, ws_slug, new_title) { return }
   }
 }
 
@@ -339,11 +392,15 @@ fn sync_vault_title_for_app(app: *ServerApp, ws_slug: str, new_title: str) {
 // while keeping its URL slug /v/NAME/, file path, memberships, and offline
 // copy links intact.
 fn handle_rename_vault(res: *http.Response, req: *const http.Request, vault_name: str) !io.IoErr in region {
-  slot := find_vault(vault_name)
-  if slot == nil {
+  idx := find_vault(vault_name)
+  if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  try handle_rename_vault_slot(res, req, vault_host.slots[idx])
+}
+
+fn handle_rename_vault_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot) !io.IoErr in region {
   if accounts_active() {
     user := request_user(req)
     if user.id == 0 {
@@ -373,36 +430,50 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, vault_name
     try send_json(res, 400, "{\"error\":\"give the vault a name (1-120 characters)\"}")
     return
   }
+  err_status: u16 = 0
+  err_body: str = ""
   {
     sync.lock(&slot.app.lock)
     defer sync.unlock(&slot.app.lock)
     if core.is_device(slot.app.engine) && core.sync_access(&slot.app.sync) == "viewer" {
-      try send_json(res, 403, "{\"error\":\"this offline copy is view only\"}")
-      return
-    }
-    list := core.list_workspaces(slot.app.engine) catch {
-      try send_json(res, 500, "{\"error\":\"could not read vault workspaces\"}")
-      return
-    }
-    if list.len == 0 {
-      ws := core.ensure_workspace(slot.app.engine, "default", new_title) catch {
-        try send_json(res, 500, "{\"error\":\"could not rename the vault\"}")
-        return
-      }
-      _ = ws
+      err_status = 403
+      err_body = "{\"error\":\"this offline copy is view only\"}"
     } else {
-      target_id: i64 = list[0].id
-      for w in list {
-        if w.slug == "default" {
-          target_id = w.id
-          break
+      list_ok := true
+      list := core.list_workspaces(slot.app.engine) catch {
+        list_ok = false
+        err_status = 500
+        err_body = "{\"error\":\"could not read vault workspaces\"}"
+        break []
+      }
+      if list_ok {
+        if list.len == 0 {
+          ws := core.ensure_workspace(slot.app.engine, "default", new_title) catch {
+            err_status = 500
+            err_body = "{\"error\":\"could not rename the vault\"}"
+            break core.Workspace{}
+          }
+          _ = ws
+        } else {
+          target_id: i64 = list[0].id
+          for w in list {
+            if w.slug == "default" {
+              target_id = w.id
+              break
+            }
+          }
+          _ = core.rename_workspace(slot.app.engine, target_id, new_title) catch {
+            err_status = 500
+            err_body = "{\"error\":\"could not rename the vault\"}"
+            break core.Workspace{}
+          }
         }
       }
-      _ = core.rename_workspace(slot.app.engine, target_id, new_title) catch {
-        try send_json(res, 500, "{\"error\":\"could not rename the vault\"}")
-        return
-      }
     }
+  }
+  if err_status != 0 {
+    try send_json(res, err_status, err_body)
+    return
   }
   {
     sync.lock(&vault_host.lock)
@@ -425,11 +496,15 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, vault_name
 // DIR/.removed/ (never permanently deleted). Refuses if it is the last vault,
 // an offline copy, or an external linked file.
 fn handle_archive_vault(res: *http.Response, req: *const http.Request, vault_name: str) !io.IoErr in region {
-  slot := find_vault(vault_name)
-  if slot == nil {
+  idx := find_vault(vault_name)
+  if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  try handle_archive_vault_slot(res, req, vault_host.slots[idx])
+}
+
+fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot) !io.IoErr in region {
   if accounts_active() {
     user := request_user(req)
     if user.id == 0 {
@@ -511,11 +586,15 @@ fn handle_archive_vault(res: *http.Response, req: *const http.Request, vault_nam
 // GET /api/v1/vaults/NAME/download: returns a consistent WAL-safe SQLite
 // snapshot of the vault as a downloadable .trackr file.
 fn handle_download_vault(res: *http.Response, req: *const http.Request, vault_name: str) !io.IoErr in region {
-  slot := find_vault(vault_name)
-  if slot == nil {
+  idx := find_vault(vault_name)
+  if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  try handle_download_vault_slot(res, req, vault_host.slots[idx])
+}
+
+fn handle_download_vault_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot) !io.IoErr in region {
   active := accounts_active()
   if active {
     user := request_user(req)
@@ -536,14 +615,18 @@ fn handle_download_vault(res: *http.Response, req: *const http.Request, vault_na
     fs.make_directory_all(incoming) catch {}
     temp := strings.format("{}/dl-{}.trackr", incoming, core.random_token() catch "snap")
     defer fs.remove(temp) catch {}
+    snap_ok := true
     {
       sync.lock(&slot.app.lock)
       defer sync.unlock(&slot.app.lock)
       core.write_snapshot(slot.app.engine, temp) catch err {
         console.eprintln("trackr: download snapshot {}: {}", slot.name, err)
-        try send_json(res, 500, "{\"error\":\"could not create vault snapshot\"}")
-        return
+        snap_ok = false
       }
+    }
+    if !snap_ok {
+      try send_json(res, 500, "{\"error\":\"could not create vault snapshot\"}")
+      return
     }
     data := fs.read_all(temp, 256 * (1024 * 1024)) catch {
       try send_json(res, 500, "{\"error\":\"could not read vault snapshot\"}")
@@ -595,17 +678,16 @@ fn trimmed_url(url: str) str {
   return u
 }
 
-// The open copy of the vault at url, or nil. Call with the host lock held.
-fn copy_of_locked(url: str) *VaultSlot in region {
+// The open copy of the vault at url, or NoVault. Call with the host lock held.
+fn copy_of_locked(url: str) usize in region {
   for i in 0..vault_host.count {
-    slot := &vault_host.slots[i]
-    if slot.removed || !core.is_device(slot.app.engine) { continue }
-    sync.lock(&slot.app.lock)
-    remote := core.sync_self(slot.app.engine).remote
-    sync.unlock(&slot.app.lock)
-    if ascii_equal_ci(trimmed_url(remote), url) { return slot }
+    if vault_host.slots[i].removed || !core.is_device(vault_host.slots[i].app.engine) { continue }
+    sync.lock(&vault_host.slots[i].app.lock)
+    remote := core.sync_self(vault_host.slots[i].app.engine).remote
+    sync.unlock(&vault_host.slots[i].app.lock)
+    if ascii_equal_ci(trimmed_url(remote), url) { return i }
   }
-  return nil
+  return NoVault
 }
 
 fn remove_side_files(path: str) in region {
@@ -641,14 +723,18 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
     try send_json(res, 400, "{\"error\":\"that vault is already on this computer\"}")
     return
   }
+  dup_name: str = ""
   {
     sync.lock(&vault_host.lock)
     defer sync.unlock(&vault_host.lock)
     have := copy_of_locked(url)
-    if have != nil {
-      try send_json(res, 409, strings.format("{{\"error\":\"this computer already keeps a copy of that vault\",\"name\":{}}}", json.write_string(have.name)))
-      return
+    if have != NoVault {
+      dup_name = #clone(vault_host.slots[have].name)
     }
+  }
+  if dup_name.len > 0 {
+    try send_json(res, 409, strings.format("{{\"error\":\"this computer already keeps a copy of that vault\",\"name\":{}}}", json.write_string(dup_name)))
+    return
   }
 
   // Join into a file of its own first: the network may take a while, and
@@ -666,12 +752,15 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
   base := vaultname.from_title(title)
   if !vaultname.valid(base) { base = vaultname.from_title(core.vault_url_name(url)) }
   if !vaultname.valid(base) { base = "copy" }
-  slot: *VaultSlot = nil
+  slot_idx: usize = NoVault
+  open_failed := false
   {
     sync.lock(&vault_host.lock)
     defer sync.unlock(&vault_host.lock)
+    vnames := vault_names_locked()
     taken: [..]str
-    for n in vault_names_locked() {
+    #reserve(&taken, vnames.len)
+    for n in vnames {
       #push(&taken, n)
     }
     name := core.free_vault_name(taken[..], base)
@@ -684,12 +773,20 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
       from := strings.format("{}{}", temp, suffix)
       if fs.exists(from) { fs.rename_exclusive(from, strings.format("{}{}", path, suffix)) catch {} }
     }
-    slot = open_vault_locked(name, name, "") catch err {
+    slot_idx = open_vault_locked(name, name, "") catch err {
       console.eprintln("trackr: open the copy {}: {}", name, err)
-      try send_json(res, 500, "{\"error\":\"the copy was made but could not be opened\"}")
-      return
+      open_failed = true
+      break (NoVault)
     }
   }
+  if open_failed {
+    try send_json(res, 500, "{\"error\":\"the copy was made but could not be opened\"}")
+    return
+  }
+  try finish_make_copy(res, vault_host.slots[slot_idx], creator, url, joined.access)
+}
+
+fn finish_make_copy(res: *http.Response, slot: *VaultSlot, creator: core.User, url: str, access: str) !io.IoErr in region {
   if creator.id != 0 {
     sync.lock(&accounts_lock)
     core.set_member(accounts_holder.acc, slot.name, creator.id, "owner") catch {}
@@ -707,7 +804,7 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
   json.field(&w, "title", slot.title)
   json.field(&w, "path", strings.format("/v/{}", slot.name))
   json.field(&w, "copy_of", url)
-  json.field(&w, "access", joined.access)
+  json.field(&w, "access", access)
   json.object_end(&w)
   try send_json(res, 201, json.finish(&w) catch EncodeFailed)
 }
@@ -716,11 +813,15 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
 // unsent it refuses unless force. Then the copy's files move into
 // DIR/.removed/ (never deleted) and its worker stops.
 fn remove_copy(res: *http.Response, req: *const http.Request, name: str) !io.IoErr in region {
-  slot := find_vault(name)
-  if slot == nil {
+  idx := find_vault(name)
+  if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  try remove_copy_slot(res, req, vault_host.slots[idx])
+}
+
+fn remove_copy_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot) !io.IoErr in region {
   if !core.is_device(slot.app.engine) {
     try send_json(res, 400, "{\"error\":\"that vault lives here, it is not an offline copy\"}")
     return
@@ -814,6 +915,48 @@ fn send_redirect(res: *http.Response, location: str) !io.IoErr {
   try http.respond(res, "", http.ResponseOptions{ status: 302, content_type: "text/plain", headers: headers[..] })
 }
 
+fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) !io.IoErr {
+  if sub.len == 0 {
+    region {
+      try send_redirect(res, strings.format("/v/{}/", slot.name))
+      return
+    }
+  }
+  if strings.starts_with(sub, "/api/") {
+    if !accept_origin(req, sub, false) && req.method != "GET" && req.method != "HEAD" {
+      cors_origin = ""
+      try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
+      return
+    }
+    ok := try check_vault_access(res, req, slot, sub)
+    if ok && req.method == "POST" && strings.ends_with(sub, "/blobs") {
+      q_ok := false
+      region {
+        q_ok = try check_blob_storage_quota(res, slot, #cast(i64, req.body.len))
+      }
+      if !q_ok {
+        cors_origin = ""
+        reset_vault_caller()
+        return
+      }
+    }
+    cors_origin = ""
+    if !ok { return }
+  }
+  slot.last_used_at = time.realtime_now().seconds
+  // The vault's own routes see the path without /v/NAME.
+  region {
+    inner := req.*
+    inner.path = sub
+    inner.target = sub
+    if req.query.len > 0 {
+      inner.target = strings.format("{}?{}", sub, req.query)
+    }
+    try cors_dispatch(res, &inner, &slot.table)
+  }
+  reset_vault_caller()
+}
+
 fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHost) !io.IoErr {
   _ = host
   path := req.path
@@ -821,14 +964,14 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     rest := path[3..]
     end: usize = 0
     for end < rest.len && rest[end] != '/' { end += 1 }
-    slot := find_vault(rest[..end])
-    if slot == nil {
+    idx := find_vault(rest[..end])
+    if idx == NoVault {
       // /v/Personal/ is the vault personal: pages go to its address.
       region {
         same := find_vault(vaultname.canonical(rest[..end]))
         reads := req.method == "GET" || req.method == "HEAD"
-        if same != nil && reads && !strings.starts_with(rest[end..], "/api/") {
-          try send_redirect(res, strings.format("/v/{}{}", same.name, rest[end..]))
+        if same != NoVault && reads && !strings.starts_with(rest[end..], "/api/") {
+          try send_redirect(res, strings.format("/v/{}{}", vault_host.slots[same].name, rest[end..]))
           return
         }
       }
@@ -837,46 +980,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       try send_json(res, 404, "{\"error\":\"no such vault\"}")
       return
     }
-    sub := rest[end..]
-    if sub.len == 0 {
-      region {
-        try send_redirect(res, strings.format("/v/{}/", slot.name))
-        return
-      }
-    }
-    if strings.starts_with(sub, "/api/") {
-      if !accept_origin(req, sub, false) && req.method != "GET" && req.method != "HEAD" {
-        cors_origin = ""
-        try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
-        return
-      }
-      ok := try check_vault_access(res, req, slot, sub)
-      if ok && req.method == "POST" && strings.ends_with(sub, "/blobs") {
-        q_ok := false
-        region {
-          q_ok = try check_blob_storage_quota(res, slot, #cast(i64, req.body.len))
-        }
-        if !q_ok {
-          cors_origin = ""
-          reset_vault_caller()
-          return
-        }
-      }
-      cors_origin = ""
-      if !ok { return }
-    }
-    slot.last_used_at = time.realtime_now().seconds
-    // The vault's own routes see the path without /v/NAME.
-    region {
-      inner := req.*
-      inner.path = sub
-      inner.target = sub
-      if req.query.len > 0 {
-        inner.target = strings.format("{}?{}", sub, req.query)
-      }
-      try cors_dispatch(res, &inner, &slot.table)
-    }
-    reset_vault_caller()
+    try dispatch_vault_slot(res, req, vault_host.slots[idx], rest[end..])
     return
   }
 
@@ -957,6 +1061,26 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
   }
 }
 
+fn offbox_backup_slot(slot: *VaultSlot, s3_cfg: *const core.RelayS3Config, day_str: []const u8) bool {
+  if slot.removed { return false }
+  region {
+    sync.lock(&slot.app.lock)
+    snap := core.create_backup(slot.app.engine, BackupsKept) catch {
+      sync.unlock(&slot.app.lock)
+      return false
+    }
+    sync.unlock(&slot.app.lock)
+    data := fs.read_all(snap.path, 256 * (1024 * 1024)) catch {
+      return false
+    }
+    key := strings.format("backups/{}/{}.trackr", slot.name, day_str)
+    core.s3_put_object(s3_cfg, key, data) catch {
+      return false
+    }
+    return true
+  }
+}
+
 // Uploads a consistent SQLite snapshot of every open vault to S3 / Cloudflare R2
 // under `backups/<vault>/<YYYY-MM-DD>.trackr` when TRACKR_BACKUP_S3_* (or TRACKR_RELAY_S3_*) is set.
 fn handle_offbox_backup_all(res: *http.Response, user: core.User) !io.IoErr in region {
@@ -980,26 +1104,11 @@ fn handle_offbox_backup_all(res: *http.Response, user: core.User) !io.IoErr in r
   uploaded: i64 = 0
   failed: i64 = 0
   for i in 0..count {
-    slot := &vault_host.slots[i]
-    if slot.removed { continue }
-    region {
-      sync.lock(&slot.app.lock)
-      snap := core.create_backup(slot.app.engine, BackupsKept) catch {
-        sync.unlock(&slot.app.lock)
-        failed += 1
-        continue
-      }
-      sync.unlock(&slot.app.lock)
-      data := fs.read_all(snap.path, 256 * (1024 * 1024)) catch {
-        failed += 1
-        continue
-      }
-      key := strings.format("backups/{}/{}.trackr", slot.name, day_str)
-      core.s3_put_object(&s3_cfg, key, data) catch {
-        failed += 1
-        continue
-      }
+    if vault_host.slots[i].removed { continue }
+    if offbox_backup_slot(vault_host.slots[i], &s3_cfg, day_str) {
       uploaded += 1
+    } else {
+      failed += 1
     }
   }
   w := json.writer(#alloc([]u8, 256))
@@ -1010,6 +1119,28 @@ fn handle_offbox_backup_all(res: *http.Response, user: core.User) !io.IoErr in r
   json.field(&w, "date", day_str)
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+}
+
+fn background_tick_slot(slot: *VaultSlot, tick_reg: *region, ticks: i64, match_every: i64, now: i64) {
+  if slot.removed { return }
+  #clear(tick_reg)
+  if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
+    ensure_daily_backup_today(&slot.app)
+  }
+  if core.runs_automations(slot.app.engine) {
+    in tick_reg.* {
+      _ = step_app_automations(&slot.app, slot.mirrors[..], ticks, match_every, now)
+    }
+  }
+  if ticks > 0 && ticks % 300 == 0 && now - slot.last_used_at >= 300 {
+    sync.lock(&slot.app.lock)
+    if !slot.app.auto_stop {
+      in tick_reg.* {
+        core.shrink_memory(slot.app.engine)
+      }
+    }
+    sync.unlock(&slot.app.lock)
+  }
 }
 
   // One shared background worker for all vaults: runs automations, folder
@@ -1028,30 +1159,24 @@ fn vaults_background_worker(_host: *VaultHost) {
     count := vault_host.count
     sync.unlock(&vault_host.lock)
     for i in 0..count {
-      slot := &vault_host.slots[i]
-      if slot.removed { continue }
-      #clear(&tick_reg)
-      if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
-        ensure_daily_backup_today(&slot.app)
-      }
-      if core.runs_automations(slot.app.engine) {
-        in tick_reg {
-          _ = step_app_automations(&slot.app, slot.mirrors[..], ticks, match_every, now)
-        }
-      }
-      if ticks > 0 && ticks % 300 == 0 && now - slot.last_used_at >= 300 {
-        sync.lock(&slot.app.lock)
-        if !slot.app.auto_stop {
-          in tick_reg {
-            core.shrink_memory(slot.app.engine)
-          }
-        }
-        sync.unlock(&slot.app.lock)
-      }
+      background_tick_slot(vault_host.slots[i], &tick_reg, ticks, match_every, now)
     }
     ticks += 1
     time.sleep(time.Second)
   }
+}
+
+fn startup_vault_slot(slot: *VaultSlot) !io.IoErr in region {
+  core.shrink_memory(slot.app.engine)
+  if core.is_device(slot.app.engine) {
+    in slot.mem {
+      try start_sync_worker(&slot.app)
+    }
+    me := core.sync_self(slot.app.engine)
+    console.println("trackr: vault {} at /v/{}/ (offline copy of {})", slot.title, slot.name, me.remote)
+    return
+  }
+  console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
 }
 
 // Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
@@ -1119,17 +1244,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     load_desktop_state()
 
     for i in 0..vault_host.count {
-      slot := &vault_host.slots[i]
-      core.shrink_memory(slot.app.engine)
-      if core.is_device(slot.app.engine) {
-        in slot.mem {
-          try start_sync_worker(&slot.app)
-        }
-        me := core.sync_self(slot.app.engine)
-        console.println("trackr: vault {} at /v/{}/ (offline copy of {})", slot.title, slot.name, me.remote)
-        continue
-      }
-      console.println("trackr: vault {} at /v/{}/", slot.title, slot.name)
+      try startup_vault_slot(vault_host.slots[i])
     }
     _ = try thread.spawn<VaultHost>(vaults_background_worker, &vault_host, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
     try start_parent_watch(&vault_host.slots[0].app)

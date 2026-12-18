@@ -477,215 +477,232 @@ pub fn export_workspace_dir(
   eng: *const Engine,
   workspace_id: i64,
   dir_path: str,
-) SyncReport!io.IoErr in region {
-  try fs.make_directory_all(dir_path)
-  meta_dir := strings.format("{}/.trackr", dir_path)
-  models_dir := strings.format("{}/.trackr/models", dir_path)
-  try fs.make_directory_all(models_dir)
+) SyncReport!io.IoErr {
+  region work {
+    try fs.make_directory_all(dir_path)
+    meta_dir := strings.format("{}/.trackr", dir_path)
+    models_dir := strings.format("{}/.trackr/models", dir_path)
+    try fs.make_directory_all(models_dir)
 
-  report := SyncReport{}
+    report := SyncReport{}
 
-  // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
-  bp := try export_blueprint_dcf(eng, workspace_id)
-  try fs.write_text(strings.format("{}/workspace.dcf", meta_dir), bp)
+    // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
+    region scratch {
+      bp := try export_blueprint_dcf(eng, workspace_id)
+      try fs.write_text(strings.format("{}/workspace.dcf", meta_dir), bp)
 
-  sb := strings.make_builder(96)
-  strings.push_format(&sb, "origin = {}\n", dcf_str_lit(workspace_origin(eng, workspace_id)))
-  try fs.write_text(strings.format("{}/sync.dcf", meta_dir), strings.text(&sb))
-
-  // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
-  models := try list_models(eng, workspace_id)
-  for m in models {
-    mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
-    try fs.write_text(mpath, m.schema_dcf)
-    report.models_synced += 1
-  }
-
-  // 3. Gather all active nodes, props, and embedded collection blocks.
-  nodes := try query_collection(eng, CollectionQuery{
-    workspace_id: workspace_id,
-    scope: .Global,
-    limit: NoLimit,
-  })
-  all_models := list_workspace_node_models(eng, workspace_id) catch []
-  all_props := list_workspace_props(eng, workspace_id) catch []
-  all_blocks := list_all_blocks(eng, workspace_id) catch []
-  names := build_export_names(nodes)
-
-  // Track which nodes own a folder: any page with children, any collection page
-  // (even when empty), and any page hosting embedded collection subfolders.
-  has_folder: map[i64]bool
-  for n in nodes {
-    if n.parent_id.valid { has_folder[n.parent_id.value] = true }
-    if n.view_mode == "collection" { has_folder[n.id] = true }
-  }
-
-  // Identify embedded collection blocks that deserve their own subfolder under their host page.
-  // (A collection page's own primary collection already lives directly in that page's folder.)
-  emb_cols: [..]EmbeddedColFolder
-  col_page_primary_seen: map[i64]bool
-  used_col_seg: map[str]bool
-  for i in 0..nodes.len {
-    n := nodes[i]
-    pid: i64 = 0
-    if n.parent_id.valid { pid = n.parent_id.value }
-    k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
-    used_col_seg[k] = true
-  }
-  for blk in all_blocks {
-    if blk.kind != "collection" || blk.container_id <= 0 { continue }
-    cfg := dcf.parse_value(blk.config_dcf) catch { continue }
-    tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
-    if tag.len == 0 { continue }
-    // Skip primary collection block of a collection page (its rows live directly inside the page's folder).
-    hidx := names.index_of[blk.container_id] catch { continue }
-    host := nodes[hidx]
-    if host.view_mode == "collection" && !(host.id in col_page_primary_seen) {
-      col_page_primary_seen[host.id] = true
-      continue
+      sb := strings.make_builder(96)
+      strings.push_format(&sb, "origin = {}\n", dcf_str_lit(workspace_origin(eng, workspace_id)))
+      try fs.write_text(strings.format("{}/sync.dcf", meta_dir), strings.text(&sb))
     }
-    raw_title := strings.trim(dcf.text(dcf.get(cfg, "title")))
-    if raw_title.len == 0 { raw_title = "Collection" }
-    base := sanitize_filename(raw_title)
-    seg := base
-    attempt: i64 = 0
-    for {
-      k := strings.format("{}/{}", host.id, strings.ascii_lower(seg))
-      if !(k in used_col_seg) {
-        used_col_seg[k] = true
-        break
+
+    // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
+    models := try list_models(eng, workspace_id)
+    for m in models {
+      region scratch {
+        mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
+        try fs.write_text(mpath, m.schema_dcf)
+        report.models_synced += 1
       }
-      attempt += 1
-      seg = strings.format("{} ({})", base, blk.id)
-      if attempt > 1 { seg = strings.format("{} ({}-{})", base, blk.id, attempt) }
     }
-    #push(&emb_cols, EmbeddedColFolder{
-      host_id: host.id,
-      block_id: blk.id,
-      tag: tag,
-      title: raw_title,
-      segment: seg,
-      config_dcf: blk.config_dcf,
+
+    // 3. Gather all active nodes, props, and embedded collection blocks.
+    nodes := try query_collection(eng, CollectionQuery{
+      workspace_id: workspace_id,
+      scope: .Global,
+      limit: NoLimit,
     })
-    has_folder[host.id] = true
-  }
+    all_models := list_workspace_node_models(eng, workspace_id) catch []
+    all_props := list_workspace_props(eng, workspace_id) catch []
+    all_blocks := list_all_blocks(eng, workspace_id) catch []
+    names := build_export_names(nodes)
 
-  // 4. Write clean, self-describing files:
-  //    - Regular pages & items  -> <Name>.md (+ <Name>/ folder if it has sub-pages/collections)
-  //    - Collection pages       -> <Name>.collection.dcf + <Name>/ folder
-  //    - Canvas pages           -> <Name>.canvas (JSON Canvas 1.0; + <Name>.md only if it also has prose/props)
-  //    - Embedded collections   -> <Host>/<ColName>.collection.dcf + <Host>/<ColName>/ folder
-  fb := strings.make_builder(512)
-  strings.push(&fb, "folders = [\n")
-
-  for i in 0..nodes.len {
-    n := nodes[i]
-    parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], n)
-    target_dir := dir_path
-    node_rel := names.segments[i]
-    if parent_rel.len > 0 {
-      target_dir = strings.format("{}/{}", dir_path, parent_rel)
-      node_rel = strings.format("{}/{}", parent_rel, names.segments[i])
-      try fs.make_directory_all(target_dir)
+    // Track which nodes own a folder: any page with children, any collection page
+    // (even when empty), and any page hosting embedded collection subfolders.
+    has_folder: map[i64]bool
+    for n in nodes {
+      if n.parent_id.valid { has_folder[n.parent_id.value] = true }
+      if n.view_mode == "collection" { has_folder[n.id] = true }
     }
 
-    if n.view_mode == "collection" {
-      col_cfg := find_primary_collection_config(all_blocks, n.id)
-      col_path := strings.format("{}/{}.collection.dcf", target_dir, names.segments[i])
-      try fs.write_text(
-        col_path,
-        format_collection_dcf(n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md),
-      )
-      report.nodes_exported += 1
-    } else if n.view_mode == "canvas" {
-      sp := split_canvas_body(n.body_md)
-      diag := sp.diagram
-      if diag.len == 0 { diag = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}\n" }
-      cpath := strings.format("{}/{}.canvas", target_dir, names.segments[i])
-      try fs.write_text(cpath, diag)
-      if sp.prose.len > 0 {
-        n_prose := n
-        n_prose.body_md = sp.prose
-        fname := strings.format("{}/{}.md", target_dir, names.segments[i])
-        try fs.write_text(fname, format_node_markdown(n_prose, all_models, all_props))
+    // Identify embedded collection blocks that deserve their own subfolder under their host page.
+    // (A collection page's own primary collection already lives directly in that page's folder.)
+    emb_cols: [..]EmbeddedColFolder
+    col_page_primary_seen: map[i64]bool
+    used_col_seg: map[str]bool
+    for i in 0..nodes.len {
+      n := nodes[i]
+      pid: i64 = 0
+      if n.parent_id.valid { pid = n.parent_id.value }
+      k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
+      used_col_seg[k] = true
+    }
+    for blk in all_blocks {
+      if blk.kind != "collection" || blk.container_id <= 0 { continue }
+      region scratch {
+        cfg := dcf.parse_value(blk.config_dcf) catch { continue }
+        tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
+        if tag.len == 0 { continue }
+        // Skip primary collection block of a collection page (its rows live directly inside the page's folder).
+        hidx := names.index_of[blk.container_id] catch { continue }
+        host := nodes[hidx]
+        if host.view_mode == "collection" && !(host.id in col_page_primary_seen) {
+          in work { col_page_primary_seen[host.id] = true }
+          continue
+        }
+        raw_title := strings.trim(dcf.text(dcf.get(cfg, "title")))
+        if raw_title.len == 0 { raw_title = "Collection" }
+        base := sanitize_filename(raw_title)
+        seg := base
+        attempt: i64 = 0
+        for {
+          k := strings.format("{}/{}", host.id, strings.ascii_lower(seg))
+          if !(k in used_col_seg) {
+            in work { used_col_seg[#clone(k)] = true }
+            break
+          }
+          attempt += 1
+          seg = strings.format("{} ({})", base, blk.id)
+          if attempt > 1 { seg = strings.format("{} ({}-{})", base, blk.id, attempt) }
+        }
+        in work {
+          #push(&emb_cols, EmbeddedColFolder{
+            host_id: host.id,
+            block_id: blk.id,
+            tag: #clone(tag),
+            title: #clone(raw_title),
+            segment: #clone(seg),
+            config_dcf: blk.config_dcf,
+          })
+          has_folder[host.id] = true
+        }
       }
-      report.nodes_exported += 1
-    } else {
-      fname := strings.format("{}/{}.md", target_dir, names.segments[i])
-      try fs.write_text(fname, format_node_markdown(n, all_models, all_props))
-      report.nodes_exported += 1
     }
 
-    if (n.id in has_folder) {
-      fdir := strings.format("{}/{}", target_dir, names.segments[i])
-      try fs.make_directory_all(fdir)
-      strings.push_format(
-        &fb,
-        "  {{ path = {}, id = {}, title = {}, view_mode = {} }},\n",
-        dcf_str_lit(node_rel),
-        n.id,
-        dcf_str_lit(n.title),
-        dcf_str_lit(n.view_mode),
-      )
-    }
-  }
+    // 4. Write clean, self-describing files:
+    //    - Regular pages & items  -> <Name>.md (+ <Name>/ folder if it has sub-pages/collections)
+    //    - Collection pages       -> <Name>.collection.dcf + <Name>/ folder
+    //    - Canvas pages           -> <Name>.canvas (JSON Canvas 1.0; + <Name>.md only if it also has prose/props)
+    //    - Embedded collections   -> <Host>/<ColName>.collection.dcf + <Host>/<ColName>/ folder
+    fb := strings.make_builder(512)
+    strings.push(&fb, "folders = [\n")
 
-  for c in emb_cols[..] {
-    hidx := names.index_of[c.host_id] catch { continue }
-    host := nodes[hidx]
-    h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
-    h_rel := names.segments[hidx]
-    if h_parent_rel.len > 0 { h_rel = strings.format("{}/{}", h_parent_rel, names.segments[hidx]) }
-    col_rel := strings.format("{}/{}", h_rel, c.segment)
-    col_dir := strings.format("{}/{}", dir_path, col_rel)
-    try fs.make_directory_all(col_dir)
-    col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, col_rel)
-    try fs.write_text(
-      col_dcf_path,
-      format_collection_dcf(0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, ""),
-    )
-    strings.push_format(
-      &fb,
-      "  {{ path = {}, host_id = {}, collection_tag = {}, title = {} }},\n",
-      dcf_str_lit(col_rel),
-      c.host_id,
-      dcf_str_lit(c.tag),
-      dcf_str_lit(c.title),
-    )
-  }
+    for i in 0..nodes.len {
+      n := nodes[i]
+      region scratch {
+        parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], n)
+        target_dir := dir_path
+        node_rel := names.segments[i]
+        if parent_rel.len > 0 {
+          target_dir = strings.format("{}/{}", dir_path, parent_rel)
+          node_rel = strings.format("{}/{}", parent_rel, names.segments[i])
+          try fs.make_directory_all(target_dir)
+        }
 
-  strings.push(&fb, "]\n")
-  try fs.write_text(strings.format("{}/folders.dcf", meta_dir), strings.text(&fb))
+        if n.view_mode == "collection" {
+          col_cfg := find_primary_collection_config(all_blocks, n.id)
+          col_path := strings.format("{}/{}.collection.dcf", target_dir, names.segments[i])
+          try fs.write_text(
+            col_path,
+            format_collection_dcf(n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md),
+          )
+          report.nodes_exported += 1
+        } else if n.view_mode == "canvas" {
+          sp := split_canvas_body(n.body_md)
+          diag := sp.diagram
+          if diag.len == 0 { diag = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}\n" }
+          cpath := strings.format("{}/{}.canvas", target_dir, names.segments[i])
+          try fs.write_text(cpath, diag)
+          if sp.prose.len > 0 {
+            n_prose := n
+            n_prose.body_md = sp.prose
+            fname := strings.format("{}/{}.md", target_dir, names.segments[i])
+            try fs.write_text(fname, format_node_markdown(n_prose, all_models, all_props))
+          }
+          report.nodes_exported += 1
+        } else {
+          fname := strings.format("{}/{}.md", target_dir, names.segments[i])
+          try fs.write_text(fname, format_node_markdown(n, all_models, all_props))
+          report.nodes_exported += 1
+        }
 
-  // 5. Mirror uploaded attachments into assets/ (skipping unchanged files by byte size).
-  atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
-  if atts.len > 0 {
-    assets_dir := strings.format("{}/assets", dir_path)
-    try fs.make_directory_all(assets_dir)
-    used_asset: map[str]bool
-    for att in atts {
-      src_path := blob_file_path(eng, att.hash) catch { continue }
-      if !fs.exists(src_path) { continue }
-      base_name := sanitize_filename(att.filename)
-      fname := base_name
-      if (strings.ascii_lower(fname) in used_asset) {
-        fname = strings.format("{}-{}", att.id, base_name)
-      }
-      used_asset[strings.ascii_lower(fname)] = true
-      dest_path := strings.format("{}/{}", assets_dir, fname)
-      skip_copy := false
-      if fs.exists(dest_path) {
-        dinfo := fs.metadata(dest_path) catch fs.Metadata{}
-        if #cast(i64, dinfo.size) == att.size_bytes { skip_copy = true }
-      }
-      if !skip_copy {
-        raw := fs.read_all(src_path, 16 * (1024 * 1024)) catch { continue }
-        _ = fs.write_all(dest_path, raw) catch {}
+        if (n.id in has_folder) {
+          fdir := strings.format("{}/{}", target_dir, names.segments[i])
+          try fs.make_directory_all(fdir)
+          entry_line := strings.format(
+            "  {{ path = {}, id = {}, title = {}, view_mode = {} }},\n",
+            dcf_str_lit(node_rel),
+            n.id,
+            dcf_str_lit(n.title),
+            dcf_str_lit(n.view_mode),
+          )
+          in work { strings.push(&fb, entry_line) }
+        }
       }
     }
-  }
 
-  return report
+    for c in emb_cols[..] {
+      region scratch {
+        hidx := names.index_of[c.host_id] catch { continue }
+        host := nodes[hidx]
+        h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
+        h_rel := names.segments[hidx]
+        if h_parent_rel.len > 0 { h_rel = strings.format("{}/{}", h_parent_rel, names.segments[hidx]) }
+        col_rel := strings.format("{}/{}", h_rel, c.segment)
+        col_dir := strings.format("{}/{}", dir_path, col_rel)
+        try fs.make_directory_all(col_dir)
+        col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, col_rel)
+        try fs.write_text(
+          col_dcf_path,
+          format_collection_dcf(0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, ""),
+        )
+        entry_line := strings.format(
+          "  {{ path = {}, host_id = {}, collection_tag = {}, title = {} }},\n",
+          dcf_str_lit(col_rel),
+          c.host_id,
+          dcf_str_lit(c.tag),
+          dcf_str_lit(c.title),
+        )
+        in work { strings.push(&fb, entry_line) }
+      }
+    }
+
+    strings.push(&fb, "]\n")
+    try fs.write_text(strings.format("{}/folders.dcf", meta_dir), strings.text(&fb))
+
+    // 5. Mirror uploaded attachments into assets/ (skipping unchanged files by byte size).
+    atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
+    if atts.len > 0 {
+      assets_dir := strings.format("{}/assets", dir_path)
+      try fs.make_directory_all(assets_dir)
+      used_asset: map[str]bool
+      for att in atts {
+        region scratch {
+          src_path := blob_file_path(eng, att.hash) catch { continue }
+          if !fs.exists(src_path) { continue }
+          base_name := sanitize_filename(att.filename)
+          fname := base_name
+          if (strings.ascii_lower(fname) in used_asset) {
+            fname = strings.format("{}-{}", att.id, base_name)
+          }
+          lower_fname := strings.ascii_lower(fname)
+          in work { used_asset[#clone(lower_fname)] = true }
+          dest_path := strings.format("{}/{}", assets_dir, fname)
+          skip_copy := false
+          if fs.exists(dest_path) {
+            dinfo := fs.metadata(dest_path) catch fs.Metadata{}
+            if #cast(i64, dinfo.size) == att.size_bytes { skip_copy = true }
+          }
+          if !skip_copy {
+            raw := fs.read_all(src_path, 16 * (1024 * 1024)) catch { continue }
+            _ = fs.write_all(dest_path, raw) catch {}
+          }
+        }
+      }
+    }
+
+    return report
+  }
 }
 
 fn parse_prop_value(key: str, raw_val: str) PropInput {
@@ -1224,240 +1241,253 @@ fn walk_import_dir(
   forced_collection_tag: str,
   is_root: bool,
   report: *SyncReport,
-) !io.IoErr in region {
-  entries := try fs.list(dir_path)
-  handled_md: map[str]bool
-  handled_col: map[str]bool
+) !io.IoErr {
+  region dir_reg {
+    entries := try fs.list(dir_path)
+    handled_md: map[str]bool
+    handled_col: map[str]bool
 
-  // Pass 1: directories (page folders, .collection.dcf collection pages, embedded collections, and hand-made folders).
-  for entry in entries {
-    name := entry.name
-    if name.len == 0 || name[0] == '.' { continue }
-    full := strings.format("{}/{}", dir_path, name)
-    info := fs.metadata(full) catch { continue }
-    if !fs.is_directory(info) { continue }
+    // Pass 1: directories (page folders, .collection.dcf collection pages, embedded collections, and hand-made folders).
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      region scratch {
+        full := strings.format("{}/{}", dir_path, name)
+        info := fs.metadata(full) catch { continue }
+        if !fs.is_directory(info) { continue }
 
-    rel := name
-    if rel_prefix.len > 0 { rel = strings.format("{}/{}", rel_prefix, name) }
-    col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, name)
-    col_meta := read_collection_dcf_file(col_dcf_path)
-    if col_meta.found {
-      handled_col[strings.ascii_lower(name)] = true
-    }
+        rel := name
+        if rel_prefix.len > 0 { rel = strings.format("{}/{}", rel_prefix, name) }
+        col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, name)
+        col_meta := read_collection_dcf_file(col_dcf_path)
+        if col_meta.found {
+          lower_name := strings.ascii_lower(name)
+          in dir_reg { handled_col[#clone(lower_name)] = true }
+        }
 
-    meta := folders_meta[rel] catch { break ContainerMeta{} }
-    if !meta.found {
-      meta = read_container_meta(full)
-    }
-    if col_meta.found {
-      meta = ContainerMeta{
-        found: true,
-        id: col_meta.id,
-        host_id: col_meta.host_id,
-        title: col_meta.title,
-        view: col_meta.view,
-        collection_tag: col_meta.collection_tag,
-      }
-    }
+        meta := folders_meta[rel] catch { break ContainerMeta{} }
+        if !meta.found {
+          meta = read_container_meta(full)
+        }
+        if col_meta.found {
+          meta = ContainerMeta{
+            found: true,
+            id: col_meta.id,
+            host_id: col_meta.host_id,
+            title: col_meta.title,
+            view: col_meta.view,
+            collection_tag: col_meta.collection_tag,
+          }
+        }
 
-    sibling_md_path := strings.format("{}/{}.md", dir_path, name)
-    has_sibling_md := fs.exists(sibling_md_path)
+        sibling_md_path := strings.format("{}/{}.md", dir_path, name)
+        has_sibling_md := fs.exists(sibling_md_path)
 
-    // Skip root assets/ (mirrored attachments) and legacy root models/ (if not a real user page).
-    if is_root && name == "assets" && !meta.found && !has_sibling_md {
-      continue
-    }
-    if is_root && name == "models" && !meta.found && !has_sibling_md {
-      continue
-    }
+        // Skip root assets/ (mirrored attachments) and legacy root models/ (if not a real user page).
+        if is_root && name == "assets" && !meta.found && !has_sibling_md {
+          continue
+        }
+        if is_root && name == "models" && !meta.found && !has_sibling_md {
+          continue
+        }
 
-    // Embedded collection subfolder (e.g. Home/Tasks.collection.dcf + Home/Tasks/):
-    // ensure its collection block exists on parent_container_id, then import its items with _collection = tag.
-    if meta.collection_tag.len > 0 {
-      if col_meta.found && col_meta.config_dcf.len > 0 && parent_container_id.valid {
-        ensure_collection_block_config(
+        // Embedded collection subfolder (e.g. Home/Tasks.collection.dcf + Home/Tasks/):
+        // ensure its collection block exists on parent_container_id, then import its items with _collection = tag.
+        if meta.collection_tag.len > 0 {
+          if col_meta.found && col_meta.config_dcf.len > 0 && parent_container_id.valid {
+            ensure_collection_block_config(
+              eng,
+              workspace_id,
+              parent_container_id.value,
+              meta.collection_tag,
+              col_meta.config_dcf,
+            )
+          }
+          try walk_import_dir(
+            eng,
+            workspace_id,
+            trust_ids,
+            full,
+            rel,
+            folders_meta,
+            parent_container_id,
+            meta.collection_tag,
+            false,
+            report,
+          )
+          continue
+        }
+
+        cont := try import_container(eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
+        if col_meta.found {
+          if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
+            _ = try update_node(eng, UpdateNode{
+              workspace_id: workspace_id,
+              id: cont.id,
+              body_md: orm.some<str>(col_meta.body_md),
+              actor: "sync",
+            })
+            report.nodes_updated += 1
+          }
+          if col_meta.config_dcf.len > 0 {
+            ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
+          }
+        }
+        if has_sibling_md {
+          lower_name := strings.ascii_lower(name)
+          in dir_reg { handled_md[#clone(lower_name)] = true }
+          page_raw := read_md_or_empty(sibling_md_path)
+          if page_raw.len > 0 {
+            try import_markdown_file(
+              eng,
+              workspace_id,
+              trust_ids,
+              parent_container_id,
+              cont.id,
+              cont.title,
+              page_raw,
+              forced_collection_tag,
+              report,
+            )
+          }
+        } else {
+          legacy_raw := read_folder_page(full)
+          if legacy_raw.len > 0 {
+            try import_markdown_file(
+              eng,
+              workspace_id,
+              trust_ids,
+              parent_container_id,
+              cont.id,
+              cont.title,
+              legacy_raw,
+              forced_collection_tag,
+              report,
+            )
+          }
+        }
+        try walk_import_dir(
           eng,
           workspace_id,
-          parent_container_id.value,
-          meta.collection_tag,
-          col_meta.config_dcf,
+          trust_ids,
+          full,
+          rel,
+          folders_meta,
+          orm.some<i64>(cont.id),
+          "",
+          false,
+          report,
         )
       }
-      try walk_import_dir(
-        eng,
-        workspace_id,
-        trust_ids,
-        full,
-        rel,
-        folders_meta,
-        parent_container_id,
-        meta.collection_tag,
-        false,
-        report,
-      )
-      continue
     }
 
-    cont := try import_container(eng, workspace_id, trust_ids, parent_container_id, name, meta, report)
-    if col_meta.found {
-      if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
-        _ = try update_node(eng, UpdateNode{
-          workspace_id: workspace_id,
-          id: cont.id,
-          body_md: orm.some<str>(col_meta.body_md),
-          actor: "sync",
-        })
-        report.nodes_updated += 1
-      }
-      if col_meta.config_dcf.len > 0 {
-        ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
+    // Pass 1b: standalone *.collection.dcf files whose sibling folder doesn't exist yet
+    // (e.g., an empty collection cloned from Git, which does not track empty directories).
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if !strings.ends_with(name, ".collection.dcf") { continue }
+      stem := name[..name.len - 15]
+      region scratch {
+        if (strings.ascii_lower(stem) in handled_col) { continue }
+        full := strings.format("{}/{}", dir_path, name)
+        info := fs.metadata(full) catch { continue }
+        if fs.is_directory(info) { continue }
+        col_meta := read_collection_dcf_file(full)
+        if !col_meta.found { continue }
+        if col_meta.collection_tag.len > 0 {
+          if col_meta.config_dcf.len > 0 && parent_container_id.valid {
+            ensure_collection_block_config(
+              eng,
+              workspace_id,
+              parent_container_id.value,
+              col_meta.collection_tag,
+              col_meta.config_dcf,
+            )
+          }
+          continue
+        }
+        meta := ContainerMeta{
+          found: true,
+          id: col_meta.id,
+          title: col_meta.title,
+          view: col_meta.view,
+        }
+        if meta.view.len == 0 { meta.view = "collection" }
+        cont := try import_container(eng, workspace_id, trust_ids, parent_container_id, stem, meta, report)
+        if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
+          _ = try update_node(eng, UpdateNode{
+            workspace_id: workspace_id,
+            id: cont.id,
+            body_md: orm.some<str>(col_meta.body_md),
+            actor: "sync",
+          })
+          report.nodes_updated += 1
+        }
+        if col_meta.config_dcf.len > 0 {
+          ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
+        }
       }
     }
-    if has_sibling_md {
-      handled_md[strings.ascii_lower(name)] = true
-      page_raw := read_md_or_empty(sibling_md_path)
-      if page_raw.len > 0 {
+
+    // Pass 2: .canvas files (JSON Canvas 1.0), pairing with optional sibling Name.md prose.
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if !strings.ends_with(name, ".canvas") { continue }
+      stem := name[..name.len - 7]
+      region scratch {
+        full := strings.format("{}/{}", dir_path, name)
+        info := fs.metadata(full) catch { continue }
+        if fs.is_directory(info) { continue }
+        canvas_raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
+        sibling_md_path := strings.format("{}/{}.md", dir_path, stem)
+        sibling_md_raw := ""
+        if fs.exists(sibling_md_path) {
+          lower_stem := strings.ascii_lower(stem)
+          in dir_reg { handled_md[#clone(lower_stem)] = true }
+          sibling_md_raw = read_md_or_empty(sibling_md_path)
+        }
+        try import_canvas_file(
+          eng,
+          workspace_id,
+          trust_ids,
+          parent_container_id,
+          stem,
+          canvas_raw,
+          sibling_md_raw,
+          forced_collection_tag,
+          report,
+        )
+      }
+    }
+
+    // Pass 3: standalone leaf .md files (skipping sibling Name.md already imported with Name/ or Name.canvas).
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if !strings.ends_with(name, ".md") { continue }
+      if !is_root && name == "_page.md" { continue }
+      stem := name[..name.len - 3]
+      region scratch {
+        if (strings.ascii_lower(stem) in handled_md) { continue }
+        full := strings.format("{}/{}", dir_path, name)
+        info := fs.metadata(full) catch { continue }
+        if fs.is_directory(info) { continue }
+        raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
         try import_markdown_file(
           eng,
           workspace_id,
           trust_ids,
           parent_container_id,
-          cont.id,
-          cont.title,
-          page_raw,
-          forced_collection_tag,
-          report,
-        )
-      }
-    } else {
-      legacy_raw := read_folder_page(full)
-      if legacy_raw.len > 0 {
-        try import_markdown_file(
-          eng,
-          workspace_id,
-          trust_ids,
-          parent_container_id,
-          cont.id,
-          cont.title,
-          legacy_raw,
+          0,
+          stem,
+          raw,
           forced_collection_tag,
           report,
         )
       }
     }
-    try walk_import_dir(
-      eng,
-      workspace_id,
-      trust_ids,
-      full,
-      rel,
-      folders_meta,
-      orm.some<i64>(cont.id),
-      "",
-      false,
-      report,
-    )
-  }
-
-  // Pass 1b: standalone *.collection.dcf files whose sibling folder doesn't exist yet
-  // (e.g., an empty collection cloned from Git, which does not track empty directories).
-  for entry in entries {
-    name := entry.name
-    if name.len == 0 || name[0] == '.' { continue }
-    if !strings.ends_with(name, ".collection.dcf") { continue }
-    stem := name[..name.len - 15]
-    if (strings.ascii_lower(stem) in handled_col) { continue }
-    full := strings.format("{}/{}", dir_path, name)
-    info := fs.metadata(full) catch { continue }
-    if fs.is_directory(info) { continue }
-    col_meta := read_collection_dcf_file(full)
-    if !col_meta.found { continue }
-    if col_meta.collection_tag.len > 0 {
-      if col_meta.config_dcf.len > 0 && parent_container_id.valid {
-        ensure_collection_block_config(
-          eng,
-          workspace_id,
-          parent_container_id.value,
-          col_meta.collection_tag,
-          col_meta.config_dcf,
-        )
-      }
-      continue
-    }
-    meta := ContainerMeta{
-      found: true,
-      id: col_meta.id,
-      title: col_meta.title,
-      view: col_meta.view,
-    }
-    if meta.view.len == 0 { meta.view = "collection" }
-    cont := try import_container(eng, workspace_id, trust_ids, parent_container_id, stem, meta, report)
-    if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
-      _ = try update_node(eng, UpdateNode{
-        workspace_id: workspace_id,
-        id: cont.id,
-        body_md: orm.some<str>(col_meta.body_md),
-        actor: "sync",
-      })
-      report.nodes_updated += 1
-    }
-    if col_meta.config_dcf.len > 0 {
-      ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
-    }
-  }
-
-  // Pass 2: .canvas files (JSON Canvas 1.0), pairing with optional sibling Name.md prose.
-  for entry in entries {
-    name := entry.name
-    if name.len == 0 || name[0] == '.' { continue }
-    if !strings.ends_with(name, ".canvas") { continue }
-    stem := name[..name.len - 7]
-    full := strings.format("{}/{}", dir_path, name)
-    info := fs.metadata(full) catch { continue }
-    if fs.is_directory(info) { continue }
-    canvas_raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
-    sibling_md_path := strings.format("{}/{}.md", dir_path, stem)
-    sibling_md_raw := ""
-    if fs.exists(sibling_md_path) {
-      handled_md[strings.ascii_lower(stem)] = true
-      sibling_md_raw = read_md_or_empty(sibling_md_path)
-    }
-    try import_canvas_file(
-      eng,
-      workspace_id,
-      trust_ids,
-      parent_container_id,
-      stem,
-      canvas_raw,
-      sibling_md_raw,
-      forced_collection_tag,
-      report,
-    )
-  }
-
-  // Pass 3: standalone leaf .md files (skipping sibling Name.md already imported with Name/ or Name.canvas).
-  for entry in entries {
-    name := entry.name
-    if name.len == 0 || name[0] == '.' { continue }
-    if !strings.ends_with(name, ".md") { continue }
-    if !is_root && name == "_page.md" { continue }
-    stem := name[..name.len - 3]
-    if (strings.ascii_lower(stem) in handled_md) { continue }
-    full := strings.format("{}/{}", dir_path, name)
-    info := fs.metadata(full) catch { continue }
-    if fs.is_directory(info) { continue }
-    raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
-    try import_markdown_file(
-      eng,
-      workspace_id,
-      trust_ids,
-      parent_container_id,
-      0,
-      stem,
-      raw,
-      forced_collection_tag,
-      report,
-    )
   }
 }
 

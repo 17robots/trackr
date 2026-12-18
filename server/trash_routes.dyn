@@ -62,15 +62,36 @@ fn push_nodes(eng: *const core.Engine, ws_id: i64, ids: []const i64, seen: *map[
   }
 }
 
+struct PreloadedNodesPair {
+  nodes: []const core.Node,
+  models: []const core.NodeModelRow,
+  props: []const core.NodeProp,
+}
+
+fn preload_nodes_pair(eng: *const core.Engine, ws_id: i64, a: []const i64, b: []const i64) PreloadedNodesPair in region {
+  seen: map[i64]bool
+  list: [..]core.Node
+  #reserve(&list, a.len + b.len)
+  push_nodes(eng, ws_id, a, &seen, &list)
+  push_nodes(eng, ws_id, b, &seen, &list)
+  models: []const core.NodeModelRow
+  props: []const core.NodeProp
+  if list.len > 0 {
+    models = core.list_node_models_for_nodes(eng, ws_id, list[..]) catch []
+    props = core.list_props_for_nodes(eng, ws_id, list[..]) catch []
+  }
+  return PreloadedNodesPair{ nodes: list[..], models: models, props: props }
+}
+
+fn nodes_member_preloaded(p: PreloadedNodesPair) str in region {
+  whole := encode_nodes_preloaded_opts(p.nodes, p.models, p.props, -1)
+  return whole[1..whole.len - 1]
+}
+
 // The pages in `a` then `b` (each once) as encode_nodes writes them, without
 // its outer braces: `"nodes":[..]`.
 fn nodes_member(eng: *const core.Engine, ws_id: i64, a: []const i64, b: []const i64) str in region {
-  seen: map[i64]bool
-  list: [..]core.Node
-  push_nodes(eng, ws_id, a, &seen, &list)
-  push_nodes(eng, ws_id, b, &seen, &list)
-  whole := encode_nodes(eng, list[..])
-  return whole[1..whole.len - 1]
+  return nodes_member_preloaded(preload_nodes_pair(eng, ws_id, a, b))
 }
 
 // Puts pages `node_ids` and blocks `block_ids` in Trash as one step and
@@ -78,7 +99,8 @@ fn nodes_member(eng: *const core.Engine, ws_id: i64, a: []const i64, b: []const 
 fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerApp, ws_id: i64, node_ids: []const i64, block_ids: []const i64) !io.IoErr in region {
   err_status: u16 = 0
   err_msg: str = ""
-  payload: str = ""
+  step: core.TrashStep
+  preloaded: PreloadedNodesPair
   {
     sync.lock(&app.lock)
     defer sync.unlock(&app.lock)
@@ -108,22 +130,13 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
       }
     }
     if err_status == 0 {
-      step := core.trash_items(app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
+      step = core.trash_items(app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
         err_status = 500
         err_msg = "failed to move to Trash"
         break core.TrashStep{}
       }
       if err_status == 0 {
-        deleted := step.nodes.len
-        if deleted == 0 { deleted = step.blocks.len }
-        payload = strings.format(
-          "{{\"stamp\":{},\"deleted\":{},\"blocks\":{},\"hosts\":{},{}}}",
-          json.write_string(step.stamp),
-          deleted,
-          ids_json(step.blocks),
-          ids_json(step.hosts),
-          nodes_member(app.engine, ws_id, step.nodes, step.hosts),
-        )
+        preloaded = preload_nodes_pair(app.engine, ws_id, step.nodes, step.hosts)
       }
     }
   }
@@ -131,6 +144,16 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
     try send_json(res, err_status, encode_error(err_msg))
     return
   }
+  deleted := step.nodes.len
+  if deleted == 0 { deleted = step.blocks.len }
+  payload := strings.format(
+    "{{\"stamp\":{},\"deleted\":{},\"blocks\":{},\"hosts\":{},{}}}",
+    json.write_string(step.stamp),
+    deleted,
+    ids_json(step.blocks),
+    ids_json(step.hosts),
+    nodes_member_preloaded(preloaded),
+  )
   try send_json(res, 200, payload)
 }
 
@@ -266,9 +289,20 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid JSON body"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    deleted := core.purge_trash(app.engine, ws_id, ids_field(doc, "node_ids"), ids_field(doc, "block_ids"), request_actor(req)) catch {
+    nids := ids_field(doc, "node_ids")
+    bids := ids_field(doc, "block_ids")
+    actor := request_actor(req)
+    deleted: i64 = 0
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      deleted = core.purge_trash(app.engine, ws_id, nids, bids, actor) catch {
+        ok = false
+        break 0
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to delete from Trash"))
       return
     }
@@ -293,36 +327,53 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
       try send_json(res, 400, encode_error("stamp, node_id or block_id is required"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
+    actor := request_actor(req)
     back := core.Restored{}
-    if stamp.len > 0 {
-      back = core.restore_trash(app.engine, ws_id, stamp, 0, request_actor(req)) catch {
-        try send_json(res, 500, encode_error("failed to restore from Trash"))
-        return
+    blocks: [..]core.ContainerBlock
+    preloaded_nodes: PreloadedNodesPair
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      if stamp.len > 0 {
+        back = core.restore_trash(app.engine, ws_id, stamp, 0, actor) catch {
+          err_status = 500
+          err_msg = "failed to restore from Trash"
+          break core.Restored{}
+        }
+      } else if block_id > 0 {
+        back = core.restore_block(app.engine, ws_id, block_id, actor) catch {
+          err_status = 500
+          err_msg = "failed to restore from Trash"
+          break core.Restored{}
+        }
+      } else {
+        back = core.restore_page(app.engine, ws_id, node_id, actor) catch {
+          err_status = 404
+          err_msg = "node not found"
+          break core.Restored{}
+        }
       }
-    } else if block_id > 0 {
-      back = core.restore_block(app.engine, ws_id, block_id, request_actor(req)) catch {
-        try send_json(res, 500, encode_error("failed to restore from Trash"))
-        return
-      }
-    } else {
-      back = core.restore_page(app.engine, ws_id, node_id, request_actor(req)) catch {
-        try send_json(res, 404, encode_error("node not found"))
-        return
+      if err_status == 0 {
+        #reserve(&blocks, back.blocks.len)
+        for id in back.blocks {
+          b := core.get_block(app.engine, ws_id, id) catch { continue }
+          #push(&blocks, b)
+        }
+        preloaded_nodes = preload_nodes_pair(app.engine, ws_id, back.nodes, back.hosts)
       }
     }
-    blocks: [..]core.ContainerBlock
-    for id in back.blocks {
-      b := core.get_block(app.engine, ws_id, id) catch { continue }
-      #push(&blocks, b)
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
     }
     blocks_json := encode_blocks(blocks[..])
     try send_json(res, 200, strings.format(
       "{{{},\"hosts\":{},{}}}",
       blocks_json[1..blocks_json.len - 1],
       ids_json(back.hosts),
-      nodes_member(app.engine, ws_id, back.nodes, back.hosts),
+      nodes_member_preloaded(preloaded_nodes),
     ))
   }
 }
@@ -333,9 +384,18 @@ fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    deleted := core.empty_trash(app.engine, ws_id, request_actor(req)) catch {
+    actor := request_actor(req)
+    deleted: i64 = 0
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      deleted = core.empty_trash(app.engine, ws_id, actor) catch {
+        ok = false
+        break 0
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to empty Trash"))
       return
     }

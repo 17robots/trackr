@@ -113,6 +113,7 @@ fn index_of_block(items: []const RowItem, id: i64) i64 {
 
 fn insert_item(items: []const RowItem, at: usize, item: RowItem) []RowItem in region {
   out: [..]RowItem
+  #reserve(&out, items.len + 1)
   for i in 0..items.len {
     if i == at { #push(&out, item) }
     #push(&out, items[i])
@@ -221,6 +222,7 @@ fn put_in_row(now: []const RowColumn, was: []const RowColumn, spot: BlockSpot, i
   items := #alloc([]RowItem, 1)
   items[0] = block_item(id)
   out: [..]RowColumn
+  #reserve(&out, cols.len + 1)
   for i in 0..cols.len {
     if i == at { #push(&out, RowColumn{ w: was[home].w, items: items }) }
     #push(&out, cols[i])
@@ -237,6 +239,7 @@ fn put_in_row(now: []const RowColumn, was: []const RowColumn, spot: BlockSpot, i
 fn replace_lines(text: str, from: usize, to: usize, with: str) str in region {
   lines := strings.split(text, "\n")
   out: [..]str
+  #reserve(&out, lines.len + 1)
   for i in 0..from { #push(&out, lines[i]) }
   #push(&out, with)
   for i in to + 1..lines.len { #push(&out, lines[i]) }
@@ -251,6 +254,7 @@ fn insert_row_at(text: str, line: usize, row: str) str in region {
   at := line
   if at > lines.len { at = lines.len }
   out: [..]str
+  #reserve(&out, lines.len + 3)
   for i in 0..at { #push(&out, lines[i]) }
   if at > 0 && !is_blank(lines[at - 1]) { #push(&out, "") }
   #push(&out, row)
@@ -307,6 +311,7 @@ fn row_has_other(row: []const RowColumn, id: i64) bool {
 fn swap_lines(text: str, padded: bool, from: usize, to: usize, with: str) str in region {
   lines := strings.split(text, "\n")
   out: [..]str
+  #reserve(&out, lines.len + 1)
   for i in 0..from { #push(&out, lines[i]) }
   #push(&out, with)
   for i in to..lines.len { #push(&out, lines[i]) }

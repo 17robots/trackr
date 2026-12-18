@@ -66,9 +66,14 @@ fn copy_fixed(dst: []u8, src: str) usize {
   return n
 }
 
+struct OAuthStateStore {
+  mem: region,
+  states: []StoredOAuthState,
+  cursor: usize,
+}
+
 oauth_lock: sync.Mutex
-oauth_states: [MaxOAuthStates]StoredOAuthState
-oauth_cursor: usize
+oauth_store: OAuthStateStore
 
 fn base64url_encode(raw: []const u8) str in region {
   std_b64 := base64.encode_str(raw)
@@ -147,56 +152,61 @@ fn store_oauth_state(
 ) {
   sync.lock(&oauth_lock)
   defer sync.unlock(&oauth_lock)
+  if oauth_store.states.len == 0 {
+    os := &oauth_store
+    in os.mem {
+      os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
+    }
+  }
   now := time.realtime_now().seconds
-  slot_idx := oauth_cursor % MaxOAuthStates
+  slot_idx := oauth_store.cursor % MaxOAuthStates
   // Prefer an unused or expired slot before evicting.
   for i in 0..MaxOAuthStates {
-    if !oauth_states[i].used || oauth_states[i].expires_at < now {
+    if !oauth_store.states[i].used || oauth_store.states[i].expires_at < now {
       slot_idx = i
       break
     }
   }
-  oauth_cursor = (slot_idx + 1) % MaxOAuthStates
-  st := &oauth_states[slot_idx]
-  st.used = true
-  st.state_len = copy_fixed(st.state_buf[..], state)
-  st.provider_len = copy_fixed(st.provider_buf[..], provider)
-  st.verifier_len = copy_fixed(st.verifier_buf[..], verifier)
-  st.mode_len = copy_fixed(st.mode_buf[..], mode)
-  st.invite_len = copy_fixed(st.invite_buf[..], invite)
-  st.return_to_len = copy_fixed(st.return_to_buf[..], return_to)
-  st.redirect_uri_len = copy_fixed(st.redirect_uri_buf[..], redirect_uri)
-  st.user_id = user_id
-  st.expires_at = now + OAuthStateTtlSec
+  oauth_store.cursor = (slot_idx + 1) % MaxOAuthStates
+  oauth_store.states[slot_idx].used = true
+  oauth_store.states[slot_idx].state_len = copy_fixed(oauth_store.states[slot_idx].state_buf[..], state)
+  oauth_store.states[slot_idx].provider_len = copy_fixed(oauth_store.states[slot_idx].provider_buf[..], provider)
+  oauth_store.states[slot_idx].verifier_len = copy_fixed(oauth_store.states[slot_idx].verifier_buf[..], verifier)
+  oauth_store.states[slot_idx].mode_len = copy_fixed(oauth_store.states[slot_idx].mode_buf[..], mode)
+  oauth_store.states[slot_idx].invite_len = copy_fixed(oauth_store.states[slot_idx].invite_buf[..], invite)
+  oauth_store.states[slot_idx].return_to_len = copy_fixed(oauth_store.states[slot_idx].return_to_buf[..], return_to)
+  oauth_store.states[slot_idx].redirect_uri_len = copy_fixed(oauth_store.states[slot_idx].redirect_uri_buf[..], redirect_uri)
+  oauth_store.states[slot_idx].user_id = user_id
+  oauth_store.states[slot_idx].expires_at = now + OAuthStateTtlSec
 }
 
 fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
   sync.lock(&oauth_lock)
   defer sync.unlock(&oauth_lock)
+  if oauth_store.states.len == 0 { return PendingOAuthState{} }
   now := time.realtime_now().seconds
   for i in 0..MaxOAuthStates {
-    st := &oauth_states[i]
-    if !st.used { continue }
-    if st.expires_at < now {
-      st.used = false
+    if !oauth_store.states[i].used { continue }
+    if oauth_store.states[i].expires_at < now {
+      oauth_store.states[i].used = false
       continue
     }
-    st_state := #cast(str, st.state_buf[..st.state_len])
-    st_provider := #cast(str, st.provider_buf[..st.provider_len])
+    st_state := #cast(str, oauth_store.states[i].state_buf[..oauth_store.states[i].state_len])
+    st_provider := #cast(str, oauth_store.states[i].provider_buf[..oauth_store.states[i].provider_len])
     if st_state == state && st_provider == provider {
       out := PendingOAuthState{
         used: true,
         state: #clone(st_state),
         provider: #clone(st_provider),
-        verifier: #clone(#cast(str, st.verifier_buf[..st.verifier_len])),
-        mode: #clone(#cast(str, st.mode_buf[..st.mode_len])),
-        invite: #clone(#cast(str, st.invite_buf[..st.invite_len])),
-        return_to: #clone(#cast(str, st.return_to_buf[..st.return_to_len])),
-        redirect_uri: #clone(#cast(str, st.redirect_uri_buf[..st.redirect_uri_len])),
-        user_id: st.user_id,
-        expires_at: st.expires_at,
+        verifier: #clone(#cast(str, oauth_store.states[i].verifier_buf[..oauth_store.states[i].verifier_len])),
+        mode: #clone(#cast(str, oauth_store.states[i].mode_buf[..oauth_store.states[i].mode_len])),
+        invite: #clone(#cast(str, oauth_store.states[i].invite_buf[..oauth_store.states[i].invite_len])),
+        return_to: #clone(#cast(str, oauth_store.states[i].return_to_buf[..oauth_store.states[i].return_to_len])),
+        redirect_uri: #clone(#cast(str, oauth_store.states[i].redirect_uri_buf[..oauth_store.states[i].redirect_uri_len])),
+        user_id: oauth_store.states[i].user_id,
+        expires_at: oauth_store.states[i].expires_at,
       }
-      st.used = false
+      oauth_store.states[i].used = false
       return out
     }
   }
@@ -581,16 +591,21 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
 }
 
 fn handle_user_identities(res: *http.Response, req: *const http.Request, user: core.User, tail: str) !io.IoErr in region {
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
-  if tail.len > 1 && req.method == "DELETE" {
-    prov := strings.trim(tail[1..])
-    core.unlink_user_identity(accounts_holder.acc, user.id, prov) catch {}
-  } else if tail.len != 0 || req.method != "GET" {
+  is_del := tail.len > 1 && req.method == "DELETE"
+  if !is_del && (tail.len != 0 || req.method != "GET") {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  list := core.list_user_identities(accounts_holder.acc, user.id) catch []
+  list: []core.UserIdentity
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    if is_del {
+      prov := strings.trim(tail[1..])
+      core.unlink_user_identity(accounts_holder.acc, user.id, prov) catch {}
+    }
+    list = core.list_user_identities(accounts_holder.acc, user.id) catch []
+  }
   w := json.writer(#alloc([]u8, 512 + list.len * 512))
   json.object_begin(&w)
   json.key(&w, "identities")
@@ -614,8 +629,6 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
     try send_json(res, 403, "{\"error\":\"only server admins can configure sign-in providers\"}")
     return
   }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
   if tail.len == 0 && req.method == "POST" {
     body := body_json(req)
     id := strings.trim(json.get<str>(body, "id") catch "")
@@ -630,21 +643,31 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
     scopes := strings.trim(json.get<str>(body, "scopes") catch "")
     enabled := json.get<bool>(body, "enabled") catch true
     allow_linking := json.get<bool>(body, "allow_linking") catch true
-    saved := core.upsert_auth_provider(
-      accounts_holder.acc,
-      id,
-      label,
-      kind,
-      issuer,
-      client_id,
-      client_secret,
-      authorize_url,
-      token_url,
-      userinfo_url,
-      scopes,
-      enabled,
-      allow_linking,
-    ) catch {
+    saved: core.AuthProvider
+    ok := true
+    {
+      sync.lock(&accounts_lock)
+      defer sync.unlock(&accounts_lock)
+      saved = core.upsert_auth_provider(
+        accounts_holder.acc,
+        id,
+        label,
+        kind,
+        issuer,
+        client_id,
+        client_secret,
+        authorize_url,
+        token_url,
+        userinfo_url,
+        scopes,
+        enabled,
+        allow_linking,
+      ) catch {
+        ok = false
+        break core.AuthProvider{}
+      }
+    }
+    if !ok {
       try send_json(res, 400, "{\"error\":\"provider id must be 2-32 lowercase letters, digits, - or _\"}")
       return
     }
@@ -666,13 +689,20 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
   }
-  if tail.len > 1 && req.method == "DELETE" {
-    core.delete_auth_provider(accounts_holder.acc, tail[1..]) catch {}
-  } else if tail.len != 0 || req.method != "GET" {
+  is_del := tail.len > 1 && req.method == "DELETE"
+  if !is_del && (tail.len != 0 || req.method != "GET") {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  list := core.list_auth_providers(accounts_holder.acc) catch []
+  list: []core.AuthProvider
+  {
+    sync.lock(&accounts_lock)
+    defer sync.unlock(&accounts_lock)
+    if is_del {
+      core.delete_auth_provider(accounts_holder.acc, tail[1..]) catch {}
+    }
+    list = core.list_auth_providers(accounts_holder.acc) catch []
+  }
   w := json.writer(#alloc([]u8, 512 + list.len * 1536))
   json.object_begin(&w)
   json.key(&w, "providers")

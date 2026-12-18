@@ -73,6 +73,9 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
     err_status: u16 = 0
     err_msg: str = ""
     payload: str = ""
+    moved: core.MoveResult
+    step_nodes: PreloadedNodesPair
+    moved_nodes: PreloadedNodesPair
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
@@ -96,7 +99,7 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
         }
       }
       if err_status == 0 {
-        moved := core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
+        moved = core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "failed to move" }
           err_status = 422
@@ -104,29 +107,18 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
           break core.MoveResult{}
         }
         if err_status == 0 {
-          steps: str = "[]"
           if moved.step.stamp.len > 0 {
-            steps = strings.format(
-              "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
-              json.write_string(moved.step.stamp),
-              ids_json(moved.step.blocks),
-              ids_json(moved.step.hosts),
-              nodes_member(app.engine, ws_id, moved.step.nodes, moved.step.hosts),
-            )
+            step_nodes = preload_nodes_pair(app.engine, ws_id, moved.step.nodes, moved.step.hosts)
           }
           page_ids: [..]i64
+          #reserve(&page_ids, moved.pages.len)
           for p in moved.pages { #push(&page_ids, p.id) }
           // The page the tiles went on: its text changed.
           hosts: [..]i64
+          #reserve(&hosts, moved.step.hosts.len + 1)
           for h in moved.step.hosts { #push(&hosts, h) }
           if moved.made.len > 0 { #push(&hosts, to.page) }
-          payload = strings.format(
-            "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
-            page_befores_json(moved.pages),
-            steps,
-            member_array(encode_blocks(moved.made)),
-            nodes_member(app.engine, ws_id, page_ids[..], hosts[..]),
-          )
+          moved_nodes = preload_nodes_pair(app.engine, ws_id, page_ids[..], hosts[..])
         }
       }
     }
@@ -134,6 +126,23 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, err_status, encode_error(err_msg))
       return
     }
+    steps: str = "[]"
+    if moved.step.stamp.len > 0 {
+      steps = strings.format(
+        "[{{\"stamp\":{},\"blocks\":{},\"hosts\":{},{}}}]",
+        json.write_string(moved.step.stamp),
+        ids_json(moved.step.blocks),
+        ids_json(moved.step.hosts),
+        nodes_member_preloaded(step_nodes),
+      )
+    }
+    payload = strings.format(
+      "{{\"pages\":{},\"steps\":{},\"made\":{},{}}}",
+      page_befores_json(moved.pages),
+      steps,
+      member_array(encode_blocks(moved.made)),
+      nodes_member_preloaded(moved_nodes),
+    )
     try send_json(res, 200, payload)
   }
 }

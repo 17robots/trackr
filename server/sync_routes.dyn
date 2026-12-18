@@ -136,21 +136,37 @@ fn handle_sync_ping(res: *http.Response, req: *const http.Request, app: *ServerA
 fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   region {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    me := core.sync_self(app.engine)
-    out := strings.make_builder(512)
+    me: core.SyncSelf
     role: str = "home"
     pending: i64 = 0
     // What this page's account may do here: its role on a --vaults home, or
     // the role home gave a copy's account. "viewer" makes the UI read only.
     access: str = vault_access
-    if me.device > 0 {
-      role = "device"
-      pending = core.pending_count(app.engine)
-      access = core.sync_access(&app.sync)
+    last_ok: i64 = 0
+    last_try: i64 = 0
+    last_error: str = ""
+    conflicts: i64 = 0
+    refused := false
+    devices: []core.SyncDevice
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      me = core.sync_self(app.engine)
+      if me.device > 0 {
+        role = "device"
+        pending = core.pending_count(app.engine)
+        access = #clone(core.sync_access(&app.sync))
+      } else {
+        devices = core.list_devices(app.engine) catch []
+      }
+      st := &app.sync
+      last_ok = st.last_ok
+      last_try = st.last_try
+      last_error = #clone(core.sync_error(st))
+      conflicts = st.conflicts
+      refused = st.refused
     }
-    st := &app.sync
+    out := strings.make_builder(512 + devices.len * 128)
     strings.push_format(
       &out,
       "{{\"role\":{},\"device\":{},\"name\":{},\"remote\":{},\"pending\":{},\"last_ok\":{},\"last_try\":{},\"last_error\":{},\"conflicts\":{},\"refused\":{},\"access\":{},\"login_required\":{},\"devices\":[",
@@ -159,16 +175,15 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
       json.write_string(me.name),
       json.write_string(me.remote),
       pending,
-      st.last_ok,
-      st.last_try,
-      json.write_string(core.sync_error(st)),
-      st.conflicts,
-      st.refused,
+      last_ok,
+      last_try,
+      json.write_string(last_error),
+      conflicts,
+      refused,
       json.write_string(access),
       require_login,
     )
     if me.device == 0 {
-      devices := core.list_devices(app.engine) catch []
       for i in 0..devices.len {
         d := devices[i]
         if i > 0 { strings.push(&out, ",") }
@@ -194,9 +209,15 @@ fn handle_revoke_device(res: *http.Response, req: *const http.Request, app: *Ser
       try send_json(res, 400, encode_error("invalid device"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.revoke_device(app.engine, id) catch {
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.revoke_device(app.engine, id) catch {
+        ok = false
+      }
+    }
+    if !ok {
       try send_json(res, 404, encode_error("no such device"))
       return
     }
@@ -250,19 +271,37 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
       return
     }
     path := snapshot_path(app)
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    seq := core.last_seq(app.engine)
-    core.write_snapshot(app.engine, path) catch err {
-      try send_json(res, 500, encode_error(strings.format("could not copy the vault: {}", err)))
-      return
+    seq: i64 = 0
+    file_size: u64 = 0
+    joined: core.JoinedDevice
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      seq = core.last_seq(app.engine)
+      snap_ok := true
+      core.write_snapshot(app.engine, path) catch err {
+        snap_ok = false
+        err_msg = strings.format("could not copy the vault: {}", err)
+      }
+      if snap_ok {
+        info_ok := true
+        info := fs.metadata(path) catch {
+          info_ok = false
+          err_msg = "could not read the vault copy"
+          break fs.Metadata{}
+        }
+        if info_ok {
+          file_size = info.size
+          joined = core.add_device(app.engine, name, account) catch {
+            err_msg = "could not add the device"
+            break core.JoinedDevice{}
+          }
+        }
+      }
     }
-    info := fs.metadata(path) catch {
-      try send_json(res, 500, encode_error("could not read the vault copy"))
-      return
-    }
-    joined := core.add_device(app.engine, name, account) catch {
-      try send_json(res, 500, encode_error("could not add the device"))
+    if err_msg.len > 0 {
+      try send_json(res, 500, encode_error(err_msg))
       return
     }
     try send_json(res, 200, strings.format(
@@ -270,7 +309,7 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
       joined.device,
       json.write_string(joined.token),
       seq,
-      info.size,
+      file_size,
       json.write_string(vault_access),
     ))
   }
@@ -319,11 +358,20 @@ fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerA
   region {
     device := try sync_device(res, req, app)
     if device == 0 { return }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.touch_device(app.engine, device)
-    out := core.merge_push(app.engine, device, http.request_body_str(req)) catch err {
-      try send_json(res, 400, encode_error(strings.format("could not merge the changes: {}", err)))
+    body_str := http.request_body_str(req)
+    out: core.PushOutcome
+    err_msg: str = ""
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.touch_device(app.engine, device)
+      out = core.merge_push(app.engine, device, body_str) catch err {
+        err_msg = strings.format("could not merge the changes: {}", err)
+        break core.PushOutcome{}
+      }
+    }
+    if err_msg.len > 0 {
+      try send_json(res, 400, encode_error(err_msg))
       return
     }
     try send_json(res, 200, out.json)
@@ -339,10 +387,18 @@ fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerA
     since := parse.value<i64>(http.query_or(req, "since", sbuf, "0") catch "0") catch 0
     limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "500") catch "500") catch 500
     if limit < 1 || limit > 2000 { limit = 500 }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.touch_device(app.engine, device)
-    page := core.pull_page(app.engine, since, limit) catch {
+    page: core.PullPage
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.touch_device(app.engine, device)
+      page = core.pull_page(app.engine, since, limit) catch {
+        ok = false
+        break core.PullPage{}
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("could not read the change log"))
       return
     }
@@ -354,9 +410,15 @@ fn handle_sync_put_blob(res: *http.Response, req: *const http.Request, app: *Ser
   region {
     if (try sync_device(res, req, app)) == 0 { return }
     hash := http.param(req, "hash") catch ""
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.store_blob_bytes(app.engine, hash, req.body) catch {
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.store_blob_bytes(app.engine, hash, req.body) catch {
+        ok = false
+      }
+    }
+    if !ok {
       try send_json(res, 400, encode_error("the file does not match its hash"))
       return
     }

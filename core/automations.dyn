@@ -484,6 +484,7 @@ pub fn list_automations(eng: *const Engine, workspace_id: i64) []AutomationDef i
   blocks := list_automation_blocks(eng, workspace_id) catch { return [] }
   if blocks.len == 0 { return [] }
   out: [..]AutomationDef
+  #reserve(&out, blocks.len)
   for blk in blocks {
     def := parse_automation(blk) catch { continue }
     #push(&out, def)
@@ -1123,6 +1124,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
   err := ""
   last_title: str = ""
   touched: [..]i64
+  #reserve(&touched, targets.ids.len)
   for id in targets.ids {
     sync.lock(r.lock)
     patch_ok := true

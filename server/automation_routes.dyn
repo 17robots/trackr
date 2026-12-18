@@ -290,9 +290,17 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     since := parse.value<i64>(http.query_or(req, "since", sbuf, "-1") catch "-1") catch -1
     lbuf := #alloc([]u8, 32)
     limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    runs := core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
+    runs: []core.AutomationRun
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      runs = core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list runs"))
       return
     }
@@ -313,9 +321,17 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    infos := core.list_secrets(app.engine, ws_id) catch {
+    infos: []core.SecretInfo
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      infos = core.list_secrets(app.engine, ws_id) catch {
+        ok = false
+        break []
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to list secrets"))
       return
     }
@@ -358,9 +374,15 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, 400, encode_error("value is required"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.set_secret(app.engine, ws_id, name, value) catch {
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.set_secret(app.engine, ws_id, name, value) catch {
+        ok = false
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to save secret"))
       return
     }
@@ -380,9 +402,15 @@ fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *Ser
       return
     }
     name := http.param(req, "name") catch ""
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.delete_secret(app.engine, ws_id, name) catch {
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.delete_secret(app.engine, ws_id, name) catch {
+        ok = false
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to delete secret"))
       return
     }
@@ -416,10 +444,18 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     limit := json.get<i64>(body, "limit") catch 50
     if limit < 1 { limit = 1 }
     if limit > core.TargetLimitMax { limit = core.TargetLimitMax }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    clock := core.system_clock()
-    got := core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
+    got: core.Preview
+    ok := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      clock := core.system_clock()
+      got = core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
+        ok = false
+        break core.Preview{}
+      }
+    }
+    if !ok {
       try send_json(res, 500, encode_error("failed to preview"))
       return
     }

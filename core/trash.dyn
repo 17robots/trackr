@@ -143,6 +143,7 @@ fn live_subtree(eng: *const Engine, workspace_id: i64, root: i64) []i64!io.IoErr
     workspace_id,
   )
   out: [..]i64
+  #reserve(&out, rows.len)
   for r in rows { #push(&out, r.id) }
   return out[..]
 }
@@ -156,6 +157,7 @@ fn whole_subtree(eng: *const Engine, workspace_id: i64, root: i64) []i64!io.IoEr
     root,
   )
   out: [..]i64
+  #reserve(&out, rows.len)
   for r in rows { #push(&out, r.id) }
   return out[..]
 }
@@ -345,6 +347,7 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
     stamp,
   )
   blocks: [..]TrashBlockRow
+  #reserve(&blocks, all_blocks.len)
   for b in all_blocks {
     if root_block > 0 && b.id != root_block && config_int(b.config_dcf, "section_id") != root_block { continue }
     if root > 0 && !(b.kind == "page" && (config_int(b.config_dcf, "node_id") in node_set)) { continue }
@@ -355,6 +358,7 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
   defer orm.rollback_if_open(&tx)
   for id in nodes[..] { try clear_trash_props(eng, workspace_id, id, actor) }
   block_ids: [..]i64
+  #reserve(&block_ids, blocks.len)
   hosts: [..]i64
   host_set: map[i64]bool
   for b in blocks[..] {
@@ -450,6 +454,7 @@ pub fn empty_trash(eng: *Engine, workspace_id: i64, actor: str) i64!io.IoErr in 
     workspace_id,
   )
   ids: [..]i64
+  #reserve(&ids, rows.len)
   for r in rows { #push(&ids, r.id) }
   deleted := try batch_delete_nodes(eng, workspace_id, ids[..], actor)
   tx := try orm.begin(&eng.db)
@@ -497,6 +502,7 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
     workspace_id,
   )
   out: [..]TrashedBlock
+  #reserve(&out, rows.len)
   for r in rows {
     if r.kind == "page" {
       shown := config_int(r.config_dcf, "node_id")

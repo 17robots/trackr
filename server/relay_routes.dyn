@@ -139,9 +139,17 @@ fn relay_require_account(
     try relay_send_json(res, 401, "{\"error\":\"missing bearer token\"}")
     fail .PermissionDenied
   }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  acc := core.relay_session_account(app.store, tok) catch {
+  acc: core.RelayAccount
+  ok := true
+  {
+    sync.lock(&app.lock)
+    defer sync.unlock(&app.lock)
+    acc = core.relay_session_account(app.store, tok) catch {
+      ok = false
+      break core.RelayAccount{}
+    }
+  }
+  if !ok {
     try relay_send_json(res, 401, "{\"error\":\"invalid or expired relay session\"}")
     fail .PermissionDenied
   }
@@ -380,17 +388,25 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
     name_enc := strings.trim(json.get<str>(doc, "name_enc") catch "")
     device_name := strings.trim(json.get<str>(doc, "device_name") catch "")
     v: core.RelayVault
+    err_status: u16 = 0
+    err_body: str = ""
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       v = core.relay_create_vault(app.store, acc.id, uid, salt_hex, key_check_hex, name_enc, device_name) catch err {
         if err == .AlreadyExists {
-          try relay_send_json(res, 409, "{\"error\":\"vault uid already exists\"}")
-          return
+          err_status = 409
+          err_body = "{\"error\":\"vault uid already exists\"}"
+        } else {
+          err_status = 400
+          err_body = "{\"error\":\"invalid vault parameters\"}"
         }
-        try relay_send_json(res, 400, "{\"error\":\"invalid vault parameters\"}")
-        return
+        break core.RelayVault{}
       }
+    }
+    if err_status != 0 {
+      try relay_send_json(res, err_status, err_body)
+      return
     }
     w := json.writer(#alloc([]u8, 1024 + v.name_enc.len * 2))
     json.object_begin(&w)
@@ -433,13 +449,18 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     device_name := strings.trim(json.get<str>(doc, "device_name") catch "")
     joined: core.RelayDeviceJoin
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       joined = core.relay_register_device(app.store, acc.id, uid, device_name) catch {
-        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-        return
+        ok = false
+        break core.RelayDeviceJoin{}
       }
+    }
+    if !ok {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
     }
     w := json.writer(#alloc([]u8, 1024 + joined.name_enc.len * 2))
     json.object_begin(&w)
@@ -458,13 +479,18 @@ fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app:
     acc := relay_require_account(res, req, app) catch { return }
     uid := http.param(req, "uid") catch ""
     devs: []core.RelayDevice
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       devs = core.relay_list_devices(app.store, acc.id, uid) catch {
-        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-        return
+        ok = false
+        break []
       }
+    }
+    if !ok {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
     }
     w := json.writer(#alloc([]u8, 256 + devs.len * 256))
     json.object_begin(&w)
@@ -495,13 +521,17 @@ fn handle_relay_revoke_device(res: *http.Response, req: *const http.Request, app
       try relay_send_json(res, 400, "{\"error\":\"invalid device_id\"}")
       return
     }
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       core.relay_revoke_device(app.store, acc.id, uid, dev_id) catch {
-        try relay_send_json(res, 404, "{\"error\":\"vault or device not found\"}")
-        return
+        ok = false
       }
+    }
+    if !ok {
+      try relay_send_json(res, 404, "{\"error\":\"vault or device not found\"}")
+      return
     }
     try relay_send_json(res, 200, "{\"revoked\":true}")
   }
@@ -512,13 +542,18 @@ fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayA
     acc := relay_require_account(res, req, app) catch { return }
     uid := http.param(req, "uid") catch ""
     h: core.RelayHead
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       h = core.relay_vault_head(app.store, acc.id, uid) catch {
-        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-        return
+        ok = false
+        break core.RelayHead{}
       }
+    }
+    if !ok {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
     }
     w := json.writer(#alloc([]u8, 128))
     json.object_begin(&w)
@@ -538,21 +573,28 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
     through_seq := json.get<i64>(doc, "through_seq") catch 0
     env := strings.trim(json.get<str>(doc, "envelope_b64") catch "")
     pruned: i64 = 0
+    err_status: u16 = 0
+    err_body: str = ""
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       pruned = core.relay_put_snapshot(app.store, acc.id, uid, device_id, through_seq, env) catch err {
         if err == .PermissionDenied {
-          try relay_send_json(res, 403, "{\"error\":\"device revoked or storage quota exceeded\"}")
-          return
+          err_status = 403
+          err_body = "{\"error\":\"device revoked or storage quota exceeded\"}"
+        } else if err == .NotFound {
+          err_status = 404
+          err_body = "{\"error\":\"vault not found\"}"
+        } else {
+          err_status = 400
+          err_body = "{\"error\":\"invalid snapshot payload\"}"
         }
-        if err == .NotFound {
-          try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-          return
-        }
-        try relay_send_json(res, 400, "{\"error\":\"invalid snapshot payload\"}")
-        return
+        break 0
       }
+    }
+    if err_status != 0 {
+      try relay_send_json(res, err_status, err_body)
+      return
     }
     w := json.writer(#alloc([]u8, 128))
     json.object_begin(&w)
@@ -568,13 +610,18 @@ fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app:
     acc := relay_require_account(res, req, app) catch { return }
     uid := http.param(req, "uid") catch ""
     snap: core.RelaySnapshot
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       snap = core.relay_get_snapshot(app.store, acc.id, uid) catch {
-        try relay_send_json(res, 404, "{\"error\":\"no snapshot available\"}")
-        return
+        ok = false
+        break core.RelaySnapshot{}
       }
+    }
+    if !ok {
+      try relay_send_json(res, 404, "{\"error\":\"no snapshot available\"}")
+      return
     }
     w := json.writer(#alloc([]u8, snap.envelope_b64.len + 256))
     json.object_begin(&w)
@@ -596,21 +643,28 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
     device_id := json.get<i64>(doc, "device_id") catch 0
     env := strings.trim(json.get<str>(doc, "envelope_b64") catch "")
     seq: i64 = 0
+    err_status: u16 = 0
+    err_body: str = ""
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       seq = core.relay_append_delta(app.store, acc.id, uid, device_id, env) catch err {
         if err == .PermissionDenied {
-          try relay_send_json(res, 402, "{\"error\":\"device revoked or storage quota exceeded\"}")
-          return
+          err_status = 402
+          err_body = "{\"error\":\"device revoked or storage quota exceeded\"}"
+        } else if err == .NotFound {
+          err_status = 404
+          err_body = "{\"error\":\"vault not found\"}"
+        } else {
+          err_status = 400
+          err_body = "{\"error\":\"invalid delta payload\"}"
         }
-        if err == .NotFound {
-          try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-          return
-        }
-        try relay_send_json(res, 400, "{\"error\":\"invalid delta payload\"}")
-        return
+        break 0
       }
+    }
+    if err_status != 0 {
+      try relay_send_json(res, err_status, err_body)
+      return
     }
     w := json.writer(#alloc([]u8, 256))
     json.object_begin(&w)
@@ -629,13 +683,18 @@ fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: 
     after_seq := parse.value<i64>(http.query_or(req, "after", abuf[..], "0") catch "0") catch 0
     limit := parse.value<i64>(http.query_or(req, "limit", lbuf[..], "50") catch "50") catch 50
     page: core.RelayDeltaPage
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       page = core.relay_pull_deltas(app.store, acc.id, uid, after_seq, limit) catch {
-        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-        return
+        ok = false
+        break core.RelayDeltaPage{}
       }
+    }
+    if !ok {
+      try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+      return
     }
     cap: usize = 256
     for d in page.deltas { cap += d.envelope_b64.len + 160 }
@@ -670,21 +729,27 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
         return
       }
     }
+    err_status: u16 = 0
+    err_body: str = ""
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       core.relay_put_blob(app.store, acc.id, uid, blob_id, req.body) catch err {
         if err == .PermissionDenied {
-          try relay_send_json(res, 402, "{\"error\":\"storage quota exceeded\"}")
-          return
+          err_status = 402
+          err_body = "{\"error\":\"storage quota exceeded\"}"
+        } else if err == .NotFound {
+          err_status = 404
+          err_body = "{\"error\":\"vault not found\"}"
+        } else {
+          err_status = 400
+          err_body = "{\"error\":\"invalid blob upload\"}"
         }
-        if err == .NotFound {
-          try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-          return
-        }
-        try relay_send_json(res, 400, "{\"error\":\"invalid blob upload\"}")
-        return
       }
+    }
+    if err_status != 0 {
+      try relay_send_json(res, err_status, err_body)
+      return
     }
     try relay_send_json(res, 200, "{\"ok\":true}")
   }
@@ -697,13 +762,18 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
     blob_id := http.param(req, "blob_id") catch ""
     if core.relay_s3_enabled(&app.s3) {
       // Verify ownership first via vault head check.
+      head_ok := true
       {
         sync.lock(&app.lock)
         defer sync.unlock(&app.lock)
         _ = core.relay_vault_head(app.store, acc.id, uid) catch {
-          try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
-          return
+          head_ok = false
+          break core.RelayHead{}
         }
+      }
+      if !head_ok {
+        try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
+        return
       }
       s3_data := core.s3_get_blob(&app.s3, uid, blob_id) catch {
         try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
@@ -713,13 +783,18 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
       return
     }
     data: []u8
+    blob_ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       data = core.relay_get_blob(app.store, acc.id, uid, blob_id) catch {
-        try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
-        return
+        blob_ok = false
+        break []
       }
+    }
+    if !blob_ok {
+      try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
+      return
     }
     try relay_send_bytes(res, 200, data)
   }
@@ -740,13 +815,18 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
       return
     }
     outcome: core.StripeWebhookResult
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       outcome = core.apply_stripe_webhook_event(app.store, body_str) catch {
-        try relay_send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
-        return
+        ok = false
+        break core.StripeWebhookResult{}
       }
+    }
+    if !ok {
+      try relay_send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
+      return
     }
     w := json.writer(#alloc([]u8, 256))
     json.object_begin(&w)

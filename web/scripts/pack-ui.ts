@@ -16,7 +16,7 @@ const repoRoot = resolve(import.meta.dir, "..", "..");
 const distDir = join(repoRoot, "web", "dist");
 const outPath = join(repoRoot, "server", "ui_bundle.bin");
 const rendererEntry = join(repoRoot, "web", "scripts", "render-report.ts");
-const rendererOutPath = join(repoRoot, "core", "report_renderer.mjs");
+const rendererOutPath = join(repoRoot, "core", "report_renderer.mjs.gz");
 
 const emptyOnly = process.argv.includes("--empty-if-missing");
 if (emptyOnly) {
@@ -105,6 +105,9 @@ if (!emptyOnly) {
     process.exit(1);
   }
   const jsBytes = Buffer.from(await built.outputs[0].arrayBuffer());
-  writeFileSync(rendererOutPath, jsBytes);
-  console.log(`pack-ui: wrote report renderer (${(jsBytes.length / 1024).toFixed(1)} KiB) -> core/report_renderer.mjs`);
+  const gzBytes = Buffer.from(Bun.gzipSync(jsBytes, { level: 9 }));
+  writeFileSync(rendererOutPath, gzBytes);
+  console.log(
+    `pack-ui: wrote report renderer (${(jsBytes.length / 1024).toFixed(1)} KiB -> ${(gzBytes.length / 1024).toFixed(1)} KiB gzip) -> core/report_renderer.mjs.gz`,
+  );
 }

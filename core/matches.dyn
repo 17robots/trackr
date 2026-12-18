@@ -350,6 +350,7 @@ pub fn collection_rows(eng: *const Engine, workspace_id: i64, block_id: i64) []N
   members := collection_members(&g, block_id)
   if members.len == 0 { return [] }
   ids: [..]i64
+  #reserve(&ids, members.len)
   for gn in g.nodes {
     if !(gn.node.id in members) { continue }
     #push(&ids, gn.node.id)
@@ -404,6 +405,9 @@ pub struct Picked {
 
 pub fn pick_items(g: *const Graph, s: *const PickScope, rows: []const FilterRow, clock: *const Clock, limit: i64) Picked in region {
   out: [..]i64
+  cap := g.nodes.len
+  if limit > 0 && #cast(usize, limit) < cap { cap = #cast(usize, limit) }
+  #reserve(&out, cap)
   total: i64 = 0
   for i in 0..g.nodes.len {
     gn := &g.nodes[i]
@@ -527,79 +531,86 @@ pub fn dispatch_matches(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, cloc
   runs: i64 = 0
   for def in autos {
     if !def.enabled || def.trigger_kind != "items_match" { continue }
-    rule := rule_text(def.trigger)
-    rows := parse_filters(json.object_get(def.trigger, "filters"))
-    scope := read_scope(&g, def.trigger)
-    run_existing := json.get<bool>(def.trigger, "runExisting") catch false
+    region scratch {
+      rule := rule_text(def.trigger)
+      rows := parse_filters(json.object_get(def.trigger, "filters"))
+      scope := read_scope(&g, def.trigger)
+      run_existing := json.get<bool>(def.trigger, "runExisting") catch false
 
-    // Evaluate matching pages against the in-memory graph outside the DB lock.
-    matched: [..]i64
-    seen: map[i64]bool
-    for i in 0..g.nodes.len {
-      gn := &g.nodes[i]
-      if gn.trashed { continue }
-      if !in_scope(&g, &scope, gn) { continue }
-      facts := facts_of(gn)
-      if !item_matches(&facts, rows, clock) { continue }
-      seen[gn.node.id] = true
-      #push(&matched, gn.node.id)
-    }
+      // Evaluate matching pages against the in-memory graph outside the DB lock.
+      matched: [..]i64
+      #reserve(&matched, g.nodes.len)
+      seen: map[i64]bool
+      for i in 0..g.nodes.len {
+        gn := &g.nodes[i]
+        if gn.trashed { continue }
+        if !in_scope(&g, &scope, gn) { continue }
+        facts := facts_of(gn)
+        if !item_matches(&facts, rows, clock) { continue }
+        seen[gn.node.id] = true
+        #push(&matched, gn.node.id)
+      }
 
-    fires: [..]i64
-    to_note: [..]i64
-    to_drop: [..]i64
+      fires: [..]i64
+      #reserve(&fires, #cast(usize, MatchFiresPerPass))
+      to_note: [..]i64
+      #reserve(&to_note, matched.len)
+      to_drop: [..]i64
 
-    sync.lock(lock)
-    first := stored_rule(eng, def.block_id) != rule
-    noted: map[i64]bool
-    for id in noted_matches(eng, def.block_id) { noted[id] = true }
-    for id in matched[..] {
-      if (id in noted) { continue }
-      if first && !run_existing {
+      sync.lock(lock)
+      first := stored_rule(eng, def.block_id) != rule
+      noted: map[i64]bool
+      noted_list := noted_matches(eng, def.block_id)
+      #reserve(&to_drop, noted_list.len)
+      for id in noted_list { noted[id] = true }
+      for id in matched[..] {
+        if (id in noted) { continue }
+        if first && !run_existing {
+          #push(&to_note, id)
+          continue
+        }
+        // Past the cap a page is left unnoted, so the next pass fires it.
+        if #cast(i64, fires.len) >= MatchFiresPerPass { continue }
         #push(&to_note, id)
-        continue
+        #push(&fires, id)
       }
-      // Past the cap a page is left unnoted, so the next pass fires it.
-      if #cast(i64, fires.len) >= MatchFiresPerPass { continue }
-      #push(&to_note, id)
-      #push(&fires, id)
-    }
-    for id in noted {
-      if (id in seen) { continue }
-      gn := node_at(&g, id)
-      // A page in Trash keeps its row; a page gone for good loses it by cascade.
-      if gn != nil && gn.trashed { continue }
-      #push(&to_drop, id)
-    }
-    if to_note.len > 0 || to_drop.len > 0 || first {
-      tx := orm.begin(&eng.db) catch {
-        for id in to_note[..] { note_match(eng, def.block_id, id) }
-        for id in to_drop[..] { drop_match(eng, def.block_id, id) }
-        if first { set_rule(eng, def.block_id, rule) }
-        sync.unlock(lock)
-        break orm.Tx{}
+      for id in noted {
+        if (id in seen) { continue }
+        gn := node_at(&g, id)
+        // A page in Trash keeps its row; a page gone for good loses it by cascade.
+        if gn != nil && gn.trashed { continue }
+        #push(&to_drop, id)
       }
-      if tx.open {
-        defer orm.rollback_if_open(&tx)
-        for id in to_note[..] { note_match(eng, def.block_id, id) }
-        for id in to_drop[..] { drop_match(eng, def.block_id, id) }
-        if first { set_rule(eng, def.block_id, rule) }
-        _ = orm.commit(&tx) catch {}
+      if to_note.len > 0 || to_drop.len > 0 || first {
+        tx := orm.begin(&eng.db) catch {
+          for id in to_note[..] { note_match(eng, def.block_id, id) }
+          for id in to_drop[..] { drop_match(eng, def.block_id, id) }
+          if first { set_rule(eng, def.block_id, rule) }
+          sync.unlock(lock)
+          break orm.Tx{}
+        }
+        if tx.open {
+          defer orm.rollback_if_open(&tx)
+          for id in to_note[..] { note_match(eng, def.block_id, id) }
+          for id in to_drop[..] { drop_match(eng, def.block_id, id) }
+          if first { set_rule(eng, def.block_id, rule) }
+          _ = orm.commit(&tx) catch {}
+          sync.unlock(lock)
+        }
+      } else {
         sync.unlock(lock)
       }
-    } else {
-      sync.unlock(lock)
-    }
 
-    for id in fires[..] {
-      _ = run_automation(eng, lock, RunRequest{
-        workspace_id: workspace_id,
-        def: def,
-        trigger_kind: "items_match",
-        item_id: id,
-        clock: clock,
-      })
-      runs += 1
+      for id in fires[..] {
+        _ = run_automation(eng, lock, RunRequest{
+          workspace_id: workspace_id,
+          def: def,
+          trigger_kind: "items_match",
+          item_id: id,
+          clock: clock,
+        })
+        runs += 1
+      }
     }
   }
   return runs
@@ -653,6 +664,7 @@ pub struct Preview {
 pub fn preview_matches(eng: *const Engine, workspace_id: i64, spec: *const json.Value, clock: *const Clock, limit: i64) Preview!io.IoErr in region {
   all := parse_filters(json.object_get(spec, "filters"))
   rows: [..]FilterRow
+  #reserve(&rows, all.len)
   templated: i64 = 0
   for r in all {
     if strings.contains(r.value, "{{") {

@@ -12,6 +12,7 @@ web/node_modules/
 web/dist/
 server/ui_bundle.bin
 core/report_renderer.mjs
+core/report_renderer.mjs.gz
 .DS_Store
 .desk/
 *.db

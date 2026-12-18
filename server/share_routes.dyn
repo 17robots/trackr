@@ -18,13 +18,18 @@ fn handle_events_head(res: *http.Response, req: *const http.Request, app: *Serve
       return
     }
     seq: i64 = 0
+    ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
       seq = core.latest_event_seq(app.engine, ws_id) catch {
-        try send_json(res, 500, encode_error("failed to read event head"))
-        return
+        ok = false
+        break 0
       }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to read event head"))
+      return
     }
     w := json.writer(#alloc([]u8, 64))
     json.object_begin(&w)
@@ -62,10 +67,67 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
     since_seq := parse.value<i64>(sstr) catch 0
     if since_seq < 0 { since_seq = 0 }
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    latest := core.latest_event_seq(app.engine, ws_id) catch {
+    latest: i64 = 0
+    read_err: i64 = 0
+    full_needed := false
+    changed_nodes: [..]core.Node
+    deleted_ids: [..]i64
+    all_models: []core.NodeModelRow
+    all_props: []core.NodeProp
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      latest = core.latest_event_seq(app.engine, ws_id) catch {
+        read_err = 1
+        break 0
+      }
+      if read_err == 0 && latest > since_seq {
+        events := core.list_events(app.engine, ws_id, since_seq, 17) catch {
+          read_err = 2
+          break []
+        }
+        if read_err == 0 {
+          full_needed = events.len == 0 || events.len > 16
+          changed_ids: [..]i64
+          if !full_needed {
+            for ev in events {
+              if !is_delta_node_event(ev.event_type) || !ev.node_id.valid || ev.node_id.value <= 0 {
+                full_needed = true
+                break
+              }
+              nid := ev.node_id.value
+              if ev.event_type == "node.deleted" {
+                if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+              } else {
+                if !has_i64(changed_ids[..], nid) { #push(&changed_ids, nid) }
+              }
+            }
+          }
+          if !full_needed {
+            #reserve(&changed_nodes, changed_ids.len)
+            for nid in changed_ids[..] {
+              if has_i64(deleted_ids[..], nid) { continue }
+              n := core.get_node(app.engine, ws_id, nid) catch {
+                if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+                continue
+              }
+              #push(&changed_nodes, n)
+            }
+            if changed_nodes.len > 0 {
+              all_models = core.list_node_models_for_nodes(app.engine, ws_id, changed_nodes[..]) catch []
+              all_props = core.list_props_for_nodes(app.engine, ws_id, changed_nodes[..]) catch []
+            }
+          }
+        }
+      }
+    }
+
+    if read_err == 1 {
       try send_json(res, 500, encode_error("failed to read event head"))
+      return
+    }
+    if read_err == 2 {
+      try send_json(res, 500, encode_error("failed to read events"))
       return
     }
     if latest <= since_seq {
@@ -77,30 +139,6 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 200, finish_or_fail(&w))
       return
     }
-
-    events := core.list_events(app.engine, ws_id, since_seq, 17) catch {
-      try send_json(res, 500, encode_error("failed to read events"))
-      return
-    }
-    full_needed := events.len == 0 || events.len > 16
-    changed_ids: [..]i64
-    deleted_ids: [..]i64
-
-    if !full_needed {
-      for ev in events {
-        if !is_delta_node_event(ev.event_type) || !ev.node_id.valid || ev.node_id.value <= 0 {
-          full_needed = true
-          break
-        }
-        nid := ev.node_id.value
-        if ev.event_type == "node.deleted" {
-          if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
-        } else {
-          if !has_i64(changed_ids[..], nid) { #push(&changed_ids, nid) }
-        }
-      }
-    }
-
     if full_needed {
       w := json.writer(#alloc([]u8, 96))
       json.object_begin(&w)
@@ -111,30 +149,34 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
       return
     }
 
-    // Build JSON payload containing only changed nodes + deleted node IDs
-    node_jsons: [..]str
-    for nid in changed_ids[..] {
-      if has_i64(deleted_ids[..], nid) { continue }
-      n := core.get_node(app.engine, ws_id, nid) catch {
-        if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
-        continue
-      }
-      #push(&node_jsons, encode_node(app.engine, n))
+    size: usize = 256 + deleted_ids.len * 24
+    for n in changed_nodes[..] {
+      size += core.node_json_size_opts(n, true)
     }
-
-    out := strings.make_builder(256 + node_jsons.len * 512)
-    strings.push_format(&out, "{{\"seq\":{},\"mode\":\"delta\",\"nodes\":[", latest)
-    for i in 0..node_jsons.len {
-      if i > 0 { strings.push_byte(&out, ',') }
-      strings.push(&out, node_jsons[i])
+    for m in all_models {
+      size += jsize(m.name)
     }
-    strings.push(&out, "],\"deleted_ids\":[")
-    for i in 0..deleted_ids.len {
-      if i > 0 { strings.push_byte(&out, ',') }
-      strings.push_format(&out, "{}", deleted_ids[i])
+    for p in all_props {
+      size += core.prop_json_size(p)
     }
-    strings.push(&out, "]}")
-    try send_json(res, 200, strings.text(&out))
+    w := json.writer(#alloc([]u8, size))
+    json.object_begin(&w)
+    json.field(&w, "seq", latest)
+    json.field(&w, "mode", "delta")
+    json.key(&w, "nodes")
+    json.array_begin(&w)
+    for n in changed_nodes[..] {
+      core.write_node_preloaded_opts(&w, n, all_models, all_props, true)
+    }
+    json.array_end(&w)
+    json.key(&w, "deleted_ids")
+    json.array_begin(&w)
+    for id in deleted_ids[..] {
+      json.integer(&w, id)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
   }
 }
 
@@ -222,6 +264,7 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
 
     nodes: []core.Node
     all_props: []core.NodeProp
+    load_ok := true
     {
       sync.lock(&app.lock)
       defer sync.unlock(&app.lock)
@@ -230,10 +273,16 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
         scope: .Global,
         limit: core.NoLimit,
       }) catch {
-        try send_json(res, 500, encode_error("failed to load calendar items"))
-        return
+        load_ok = false
+        break []
       }
-      all_props = core.list_workspace_props(app.engine, ws_id) catch []
+      if load_ok {
+        all_props = core.list_workspace_props(app.engine, ws_id) catch []
+      }
+    }
+    if !load_ok {
+      try send_json(res, 500, encode_error("failed to load calendar items"))
+      return
     }
 
     out := strings.make_builder(4096)
@@ -340,9 +389,17 @@ fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *Se
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    sh := core.get_page_share(app.engine, ws_id, node_id) catch {
+    found := true
+    sh: core.PageShare
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      sh = core.get_page_share(app.engine, ws_id, node_id) catch {
+        found = false
+        break core.PageShare{}
+      }
+    }
+    if !found {
       try send_json(res, 200, encode_share_status(false, "", ""))
       return
     }
@@ -360,9 +417,17 @@ fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    sh := core.create_page_share(app.engine, ws_id, node_id) catch {
+    created := true
+    sh: core.PageShare
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      sh = core.create_page_share(app.engine, ws_id, node_id) catch {
+        created = false
+        break core.PageShare{}
+      }
+    }
+    if !created {
       try send_json(res, 404, encode_error("page not found or could not be shared"))
       return
     }
@@ -380,9 +445,15 @@ fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    core.revoke_page_share(app.engine, ws_id, node_id) catch {
+    revoked := true
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      core.revoke_page_share(app.engine, ws_id, node_id) catch {
+        revoked = false
+      }
+    }
+    if !revoked {
       try send_json(res, 500, encode_error("failed to revoke share link"))
       return
     }
@@ -499,13 +570,59 @@ fn render_markdown_to_safe_html(b: *strings.Builder, md: str) in region {
   }
 }
 
+fn node_props_slice(all_props: []const core.NodeProp, node_id: i64) []const core.NodeProp {
+  lo: usize = 0
+  hi: usize = all_props.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if all_props[mid].node_id < node_id { lo = mid + 1 } else { hi = mid }
+  }
+  end := lo
+  for end < all_props.len && all_props[end].node_id == node_id {
+    end += 1
+  }
+  return all_props[lo..end]
+}
+
 fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
     token := http.param(req, "token") catch ""
 
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    node := core.resolve_page_share(app.engine, token) catch {
+    found := true
+    node: core.Node
+    props: []core.NodeProp
+    page_blocks: []core.ContainerBlock
+    col_rows: [][]core.Node
+    ws_props: []core.NodeProp
+    {
+      sync.lock(&app.lock)
+      defer sync.unlock(&app.lock)
+      node = core.resolve_page_share(app.engine, token) catch {
+        found = false
+        break core.Node{}
+      }
+      if found {
+        props = core.list_props(app.engine, node.id) catch []
+        page_blocks = core.list_blocks(app.engine, node.workspace_id, node.id) catch []
+        has_collections := false
+        for blk in page_blocks {
+          if blk.kind == "collection" {
+            has_collections = true
+            break
+          }
+        }
+        if has_collections {
+          col_rows = #alloc([][]core.Node, page_blocks.len)
+          for bi in 0..page_blocks.len {
+            if page_blocks[bi].kind != "collection" { continue }
+            col_rows[bi] = core.collection_rows(app.engine, node.workspace_id, page_blocks[bi].id) catch []
+          }
+          ws_props = core.list_workspace_props(app.engine, node.workspace_id) catch []
+        }
+      }
+    }
+
+    if !found {
       headers: [3]http.Header = [
         http.Header{ name: "Cache-Control", value: "no-store" },
         http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
@@ -523,7 +640,6 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
       return
     }
 
-    props := core.list_props(app.engine, node.id) catch []
     cover_css: str = ""
     desc_val: str = ""
     for p in props {
@@ -585,10 +701,10 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     strings.push(&out, "</div>")
 
     // Render any collection blocks on this page as clean read-only public tables.
-    page_blocks := core.list_blocks(app.engine, node.workspace_id, node.id) catch []
-    for blk in page_blocks {
+    for bi in 0..page_blocks.len {
+      blk := page_blocks[bi]
       if blk.kind != "collection" { continue }
-      rows := core.collection_rows(app.engine, node.workspace_id, blk.id) catch []
+      rows := col_rows[bi]
       col_title: str = "Collection"
       if blk.config_dcf.len > 0 {
         cfg_root := dcf.parse_value(blk.config_dcf) catch nil
@@ -603,7 +719,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
       col_count: usize = 0
       for r in rows {
         if col_count >= 5 { break }
-        rprops := core.list_props(app.engine, r.id) catch []
+        rprops := node_props_slice(ws_props, r.id)
         for rp in rprops {
           if col_count >= 5 { break }
           if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
@@ -633,7 +749,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
         }
         strings.push(&out, "</tr></thead><tbody>")
         for r in rows {
-          rprops := core.list_props(app.engine, r.id) catch []
+          rprops := node_props_slice(ws_props, r.id)
           strings.push(&out, "<tr><td><strong>")
           push_html_escaped(&out, r.title)
           strings.push(&out, "</strong></td>")
