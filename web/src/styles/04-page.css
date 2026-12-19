@@ -2747,7 +2747,7 @@ table.md-table tbody tr:hover td {
   min-height: 220px;
 }
 
-.page-flow-seg-tail .obsidian-wrap {
+.page-flow-seg-tail > .obsidian-wrap {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;

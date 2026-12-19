@@ -53,7 +53,7 @@ import { isTouchOnlyDevice } from "./app/mobile";
 import { docRows, makeEmbedBlockExtension, rowAtLine, rowEndingAt, rowStartingAt } from "./editor/embedBlocks";
 import { createEmbedSlots } from "./editor/embedSlots";
 import { findWikilinkAtPos, formatAttachmentMarkdown } from "./editor/editorHelpers";
-import { headingFolding } from "./editor/headingFold";
+import { foldedHeadingEndLine, headingFolding } from "./editor/headingFold";
 import { createEditorKeymap } from "./editor/keymap";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
@@ -408,6 +408,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     clientY: number,
     view: EditorView,
     dragSrcLine?: number | null,
+    dragSrcEndLine?: number | null,
   ) {
     const hostRect = hostEl?.getBoundingClientRect();
     const sampleX = hostRect
@@ -416,17 +417,23 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const pos = view.posAtCoords({ x: sampleX, y: clientY }, false);
     const line = view.state.doc.lineAt(pos);
     const box = view.lineBlockAt(pos);
+    const line0 = line.number - 1;
+    const srcStart = dragSrcLine ?? -1;
+    const srcEnd = dragSrcEndLine ?? srcStart;
+    const insideDraggedRange = srcStart >= 0 && line0 >= srcStart && line0 <= srcEnd;
     const isProseLine =
       line.text.trim().length > 0 &&
-      line.number - 1 !== dragSrcLine &&
+      !insideDraggedRange &&
       rowAtLine(docRows(view.state.doc, props.embedBlockIds ?? []), line.number) === null;
     if (hostRect && isProseLine) {
       const relX = (clientX - hostRect.left) / Math.max(1, hostRect.width);
       if (relX < 0.26 || relX > 0.74) {
+        const foldedEnd = foldedHeadingEndLine(view.state, line.number) ?? undefined;
         return {
           kind: "side" as const,
           side: (relX < 0.26 ? "left" : "right") as "left" | "right",
-          line0: line.number - 1,
+          line0,
+          targetEndLine: foldedEnd,
           top: Math.max(0, Math.round(view.documentTop + box.top - hostRect.top)),
           height: Math.max(24, Math.round(box.height)),
         };
@@ -1302,7 +1309,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           return false;
         }
         if (pointInOwnEmbedSlot(x, y)) return false;
-        const target = computeEditorDropTargetAt(x, y, cmView, payload.kind === "prose" ? payload.line : null);
+        const target = computeEditorDropTargetAt(
+          x,
+          y,
+          cmView,
+          payload.kind === "prose" ? payload.line : null,
+          payload.kind === "prose" ? payload.endLine : null,
+        );
         if (target.kind === "side") {
           setBlockDropHint({ kind: "side", side: target.side, top: target.top, height: target.height });
         } else {
@@ -1317,7 +1330,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           if (x >= tr.left - 24 && x <= tr.right + 24 && y >= tr.top && y <= tr.bottom) {
             const lineCount = cmView.state.doc.lines;
             if (payload.kind === "block") props.onDropBlockAtLine!(payload.blockId, lineCount);
-            else props.onDropProseAtLine!(payload.line, lineCount, "below");
+            else props.onDropProseAtLine!(payload.line, lineCount, "below", payload.endLine);
             return true;
           }
         }
@@ -1326,13 +1339,36 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           return false;
         }
         if (pointInOwnEmbedSlot(x, y)) return false;
-        const target = computeEditorDropTargetAt(x, y, cmView, payload.kind === "prose" ? payload.line : null);
+        const target = computeEditorDropTargetAt(
+          x,
+          y,
+          cmView,
+          payload.kind === "prose" ? payload.line : null,
+          payload.kind === "prose" ? payload.endLine : null,
+        );
         if (payload.kind === "block") {
-          if (target.kind === "side") props.onDropBlockAtLine!(payload.blockId, target.line0, target.side);
-          else props.onDropBlockAtLine!(payload.blockId, target.insertLine);
+          if (target.kind === "side") {
+            props.onDropBlockAtLine!(payload.blockId, target.line0, target.side, target.targetEndLine);
+          } else {
+            props.onDropBlockAtLine!(payload.blockId, target.insertLine);
+          }
         } else {
-          if (target.kind === "side") props.onDropProseAtLine!(payload.line, target.line0, target.side);
-          else props.onDropProseAtLine!(payload.line, target.insertLine, target.lowerHalf ? "below" : "above");
+          if (target.kind === "side") {
+            props.onDropProseAtLine!(
+              payload.line,
+              target.line0,
+              target.side,
+              payload.endLine,
+              target.targetEndLine,
+            );
+          } else {
+            props.onDropProseAtLine!(
+              payload.line,
+              target.insertLine,
+              target.lowerHalf ? "below" : "above",
+              payload.endLine,
+            );
+          }
         }
         return true;
       },
@@ -1633,9 +1669,33 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                 }}
                 onPointerDown={(e) => {
                   const cur = h();
+                  let srcLine = cur.line;
+                  let endLine: number | undefined;
+                  let label = cur.label;
+                  if (cmView) {
+                    const sel = cmView.state.selection.main;
+                    const doc = cmView.state.doc;
+                    if (!sel.empty) {
+                      const from0 = doc.lineAt(sel.from).number - 1;
+                      const toPos = sel.to > sel.from && doc.lineAt(sel.to).from === sel.to ? sel.to - 1 : sel.to;
+                      const to0 = doc.lineAt(toPos).number - 1;
+                      if (to0 > from0 && cur.line >= from0 && cur.line <= to0) {
+                        srcLine = from0;
+                        endLine = to0;
+                        label = `${doc.line(from0 + 1).text.trim()} (+${to0 - from0} lines)`;
+                      }
+                    }
+                    if (endLine === undefined) {
+                      const foldedEnd = foldedHeadingEndLine(cmView.state, cur.line + 1);
+                      if (foldedEnd !== null) {
+                        endLine = foldedEnd;
+                        label = `${cur.label} (section)`;
+                      }
+                    }
+                  }
                   startLayoutPointerDrag(
                     e,
-                    { kind: "prose", line: cur.line, label: cur.label },
+                    { kind: "prose", line: srcLine, endLine, label },
                     {
                       onEnd: () => {
                         setBlockDropHint(null);

@@ -215,4 +215,60 @@ describe("Multi-row & multi-column text layouts mixed with blocks", () => {
     expect(soloRows[0].texts.get(-1)).toBe("# Solo Heading");
     expect(soloRows[0].texts.get(-2)).toBe("");
   });
+
+  test("logical Markdown block separation: stacked headings/lines split cleanly, while lists/callouts/tables/folded sections stay grouped", () => {
+    // 1. Stacked headings with no blank line between them split cleanly into 2 columns
+    const stackedHeadings = "# Hello World\n## Text Part 2";
+    const splitHeadings = moveTextIntoRow(stackedHeadings, 0, -1);
+    expect(splitHeadings.body).toBe(
+      ":::trackr-row 6:text 6:text\n\n# Hello World\n\n:::trackr-text:::\n\n## Text Part 2\n\n:::",
+    );
+    const draggedHeadings = dropTextLineOnTextLine(stackedHeadings, 0, 1, "right");
+    expect(draggedHeadings.body).toBe(
+      ":::trackr-row 6:text 6:text\n\n## Text Part 2\n\n:::trackr-text:::\n\n# Hello World\n\n:::",
+    );
+
+    // 2. Single-Enter plain text lines separate cleanly too
+    const plainLines = "Hello World\nText Part 2";
+    expect(moveTextIntoRow(plainLines, 0, -1).body).toBe(
+      ":::trackr-row 6:text 6:text\n\nHello World\n\n:::trackr-text:::\n\nText Part 2\n\n:::",
+    );
+
+    // 3. Unfolded heading + body separates; folded heading (explicit endLine) moves the whole section together
+    const sections = "# Section A\nNotes A\n- bullet 1\n\n# Section B\nNotes B";
+    expect(moveTextIntoRow(sections, 0, -1).body).toContain(
+      ":::trackr-row 6:text 6:text\n\n# Section A\n\n:::trackr-text:::\n\nNotes A\n\n:::",
+    );
+    const foldedMove = dropTextLineOnTextLine(sections, 0, 4, "left", 2, 5);
+    expect(foldedMove.body).toBe(
+      ":::trackr-row 6:text 6:text\n\n# Section A\nNotes A\n- bullet 1\n\n:::trackr-text:::\n\n# Section B\nNotes B\n\n:::",
+    );
+
+    // 4. Folded section stops safely before an embedded row (never swallows blocks)
+    const withBlock = "# Section\nIntro\n:::trackr-embed 9:::\nOutro";
+    const safeFold = moveTextIntoRow(withBlock, 0, -1, 3);
+    expect(safeFold.body).toBe(":::trackr-row 6:text 6:9\n\n# Section\nIntro\n\n:::\nOutro");
+
+    // 5. Naturally multi-line constructs stay grouped: tight lists, callouts/quotes, and Markdown tables
+    const listDoc = "- one\n  - nested\n- two\nAfter";
+    expect(moveTextIntoRow(listDoc, 1, -1).body).toBe(
+      ":::trackr-row 6:text 6:text\n\n- one\n  - nested\n- two\n\n:::trackr-text:::\n\nAfter\n\n:::",
+    );
+
+    const calloutDoc = "> [!note] Tip\n> Keep it simple\nAfter";
+    expect(moveTextIntoRow(calloutDoc, 0, -1).body).toBe(
+      ":::trackr-row 6:text 6:text\n\n> [!note] Tip\n> Keep it simple\n\n:::trackr-text:::\n\nAfter\n\n:::",
+    );
+
+    const tableDoc = "| A | B |\n| --- | --- |\n| 1 | 2 |\nAfter";
+    expect(moveTextIntoRow(tableDoc, 0, -1).body).toBe(
+      ":::trackr-row 6:text 6:text\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n:::trackr-text:::\n\nAfter\n\n:::",
+    );
+
+    // 6. Divider stays its own single-line block
+    const hrDoc = "---\nAfter";
+    expect(moveTextIntoRow(hrDoc, 0, -1).body).toBe(
+      ":::trackr-row 6:text 6:text\n\n---\n\n:::trackr-text:::\n\nAfter\n\n:::",
+    );
+  });
 });
