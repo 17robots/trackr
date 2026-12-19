@@ -210,7 +210,7 @@ fn v1_steps(steps: *const json.Value) V1Steps in region dst {
       "create_item", "create_container" => {
         is_container := kind == "create_container"
         if is_container && v1_num(s, "templateId") > 0 { note_once(&notes, "its block template is no longer applied") }
-        region scratch {
+        region v1_step_scratch(block: 64 * 1024) {
           title := rewrite_v1_template(v1_str(s, "title"), created[..])
           if title.len == 0 { title = "New Page" }
           title_j := json.write_string(title)
@@ -304,7 +304,7 @@ pub fn upgrade_v1_automations(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    region scratch {
+    region v1_auto_scratch(block: 64 * 1024) {
       raw := config_text(blk.config_dcf, "automation_json")
       if raw.len == 0 { continue }
       doc := json.parse_borrowed(raw) catch { continue }

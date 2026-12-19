@@ -37,11 +37,11 @@ use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/process"
-use "std/sync"
 use "std/time"
 use random "std/crypto/random"
 use core "../core"
 use vaultname "../core/vaultname"
+use sq "vendor/sqlite"
 
 const SessionCookie: str = "trackr_session"
 
@@ -51,7 +51,8 @@ struct AccountsHolder {
   mem: region,
 }
 accounts_holder: AccountsHolder
-accounts_lock: sync.Mutex
+// Serializes exclusive checkouts of the server's accounts SQLite database.
+accounts_gate: sq.Gate
 // Whether the server listens beyond this computer.
 exposed: bool
 // Set by --allow-signup on CLI; OR'd with the persisted DB setting.
@@ -72,32 +73,32 @@ setup_code_len: usize
 fn enforce_plans_effective() bool in region {
   if enforce_plans_flag { return true }
   if accounts_holder.acc == nil { return false }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
   return core.enforce_plans_enabled(accounts_holder.acc)
 }
 
 fn open_signup_effective() bool in region {
   if allow_signup_flag { return true }
   if accounts_holder.acc == nil { return false }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
   return core.open_signup_enabled(accounts_holder.acc)
 }
 
 fn registration_mode() str in region {
   if !accounts_active() { return "closed" }
   if open_signup_effective() { return "open" }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
   if core.has_active_invites(accounts_holder.acc) { return "invite" }
   return "closed"
 }
 
 fn accounts_active() bool in region {
   if accounts_holder.acc == nil { return false }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
   return core.user_count(accounts_holder.acc) > 0
 }
 
@@ -107,8 +108,8 @@ fn request_user(req: *const http.Request) core.User in region {
   t := bearer_token(req)
   if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len == 0 { return core.User{} }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
   return core.token_user(accounts_holder.acc, t) catch core.User{}
 }
 
@@ -152,9 +153,9 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     role: str = ""
     active := false
     {
-      // Single accounts_lock acquisition for user + role + active check.
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      // Single accounts_gate checkout for user + role + active check.
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
         user = core.token_user(accounts_holder.acc, tok) catch core.User{}
       }
@@ -212,16 +213,16 @@ fn check_device_account(res: *http.Response, req: *const http.Request, slot: *Va
   region {
     account: i64 = 0
     {
-      sync.lock(&slot.app.lock)
-      defer sync.unlock(&slot.app.lock)
+      sq.checkout(&slot.app.db_gate)
+      defer sq.checkin(&slot.app.db_gate)
       account = core.device_account(slot.app.engine, device)
     }
     if account == 0 { return true }
     check: core.CopyCheck
     dev_user := core.User{}
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       check = core.check_copy_account(accounts_holder.acc, slot.name, account, req.method, sub)
       dev_user = core.user_by_id(accounts_holder.acc, account) catch core.User{}
     }
@@ -240,8 +241,8 @@ fn check_device_account(res: *http.Response, req: *const http.Request, slot: *Va
 // Whether user may see vault name in lists.
 fn can_see_vault(user: core.User, name: str) bool in region {
   if user.is_admin != 0 { return true }
-  sync.lock(&accounts_lock)
-  defer sync.unlock(&accounts_lock)
+  sq.checkout(&accounts_gate)
+  defer sq.checkin(&accounts_gate)
   return core.vault_role(accounts_holder.acc, name, user.id).len > 0
 }
 
@@ -320,24 +321,15 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
     try send_json(res, 500, "{\"error\":\"could not create the account\"}")
     return
   }
-  // The first admin owns the vaults that already exist. (Lock order: the
-  // vault table before the accounts.)
-  names: [MaxVaults]str
-  count: usize = 0
-  sync.lock(&vault_host.lock)
-  for i in 0..vault_host.count {
-    if vault_host.slots[i].removed { continue }
-    names[count] = #clone(vault_host.slots[i].name)
-    count += 1
-  }
-  sync.unlock(&vault_host.lock)
+  // The first admin owns the vaults that already exist.
+  names := snapshot_vault_names()
   user: core.User
   token: str
   already := false
   failed := false
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     if core.user_count(accounts_holder.acc) > 0 {
       already = true
     } else {
@@ -346,7 +338,7 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
         break core.User{}
       }
       if !failed {
-        for i in 0..count {
+        for i in 0..names.len {
           core.set_member(accounts_holder.acc, names[i], user.id, "owner") catch {}
         }
         token = core.start_session(accounts_holder.acc, user.id) catch ""
@@ -372,18 +364,19 @@ fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr
   pw := json.get<str>(body, "password") catch ""
   pw_hash: str = ""
   {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     pw_hash = core.user_password_hash(accounts_holder.acc, username) catch ""
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
   }
-  // Run Argon2id verification outside accounts_lock so concurrent requests aren't stalled.
+  // Run Argon2id verification outside accounts_gate so concurrent requests aren't stalled.
   pw_ok := core.verify_user_password(pw_hash, pw)
   user: core.User
   token: str = ""
   sso_blocked := false
+  client_ip := request_client_ip(req)
   if pw_ok {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     u := core.user_by_name(accounts_holder.acc, username) catch core.User{}
     if u.id != 0 && u.disabled == 0 {
       user = u
@@ -396,7 +389,7 @@ fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr
       if !sso_blocked {
         token = core.start_session(accounts_holder.acc, user.id) catch ""
         if token.len > 0 {
-          core.record_audit(accounts_holder.acc, user.id, user.username, "auth.login", user.username, "password login", request_client_ip(req))
+          core.record_audit(accounts_holder.acc, user.id, user.username, "auth.login", user.username, "password login", client_ip)
         }
       }
     }
@@ -417,8 +410,9 @@ fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr
 fn create_personal_vault_for_user(username: str) usize in region {
   base := vaultname.from_title(username)
   if !vaultname.valid(base) { base = "personal" }
-  sync.lock(&vault_host.lock)
-  vnames := vault_names_locked()
+  sq.checkout(&vault_host.open_gate)
+  defer sq.checkin(&vault_host.open_gate)
+  vnames := snapshot_vault_names()
   taken: [..]str
   #reserve(&taken, vnames.len)
   for n in vnames {
@@ -429,11 +423,9 @@ fn create_personal_vault_for_user(username: str) usize in region {
     #push(&taken, name)
     name = core.free_vault_name(taken[..], base)
   }
-  slot_idx := open_vault_locked(name, name, "Personal") catch {
-    sync.unlock(&vault_host.lock)
+  slot_idx := open_vault_gated(name, name, "Personal") catch {
     return NoVault
   }
-  sync.unlock(&vault_host.lock)
   return slot_idx
 }
 
@@ -464,8 +456,8 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
   closed := false
   taken := false
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     if code.len > 0 {
       found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
       if found.code.len == 0 {
@@ -496,14 +488,14 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     try send_json(res, 409, "{\"error\":\"that username is taken\"}")
     return
   }
-  // Hash password outside accounts_lock so concurrent requests aren't stalled.
+  // Hash password outside accounts_gate so concurrent requests aren't stalled.
   pw_hash := core.hash_user_password(pw) catch {
     try send_json(res, 500, "{\"error\":\"could not create the account\"}")
     return
   }
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     if code.len > 0 {
       found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
       if found.code.len == 0 {
@@ -549,21 +541,22 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     return
   }
 
+  client_ip := request_client_ip(req)
   assigned_vault := false
   landing_vault: str = ""
   if used_invite && inv.vault.len > 0 {
     if find_vault(inv.vault) != NoVault {
       role := inv.role
       if !core.valid_role(role) { role = "editor" }
-      sync.lock(&accounts_lock)
+      sq.checkout(&accounts_gate)
       core.set_member(accounts_holder.acc, inv.vault, user.id, role) catch {}
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       assigned_vault = true
       landing_vault = inv.vault
     }
   }
   if used_invite {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
     if org_slug.len > 0 {
       org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
@@ -576,20 +569,20 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
         }
       }
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, inv.code, request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, inv.code, client_ip)
+    sq.checkin(&accounts_gate)
   } else {
-    sync.lock(&accounts_lock)
-    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, "open signup", request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, "open signup", client_ip)
+    sq.checkin(&accounts_gate)
   }
   if !assigned_vault {
     slot_idx := create_personal_vault_for_user(user.username)
     if slot_idx != NoVault {
       slot_name := #clone(vault_host.slots[slot_idx].name)
-      sync.lock(&accounts_lock)
+      sq.checkout(&accounts_gate)
       core.set_member(accounts_holder.acc, slot_name, user.id, "owner") catch {}
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       landing_vault = slot_name
     }
   }
@@ -643,17 +636,18 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
         try send_json(res, 404, "{\"error\":\"no such vault\"}")
         return
       }
-      sync.lock(&accounts_lock)
+      client_ip := request_client_ip(req)
+      sq.checkout(&accounts_gate)
       inv := core.create_invite(accounts_holder.acc, user.id, vault, role, can_create, max_uses) catch {
-        sync.unlock(&accounts_lock)
+        sq.checkin(&accounts_gate)
         try send_json(res, 400, "{\"error\":\"role must be owner, editor, or viewer\"}")
         return
       }
       if org_slug.len > 0 {
         core.set_invite_org(accounts_holder.acc, inv.code, org_slug) catch {}
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "invite.created", inv.code, vault, request_client_ip(req))
-      sync.unlock(&accounts_lock)
+      core.record_audit(accounts_holder.acc, user.id, user.username, "invite.created", inv.code, vault, client_ip)
+      sq.checkin(&accounts_gate)
       invite_url := strings.format("{}/?invite={}", request_public_origin(req), inv.code)
       emailed := false
       if invite_email.len > 0 && email_delivery_enabled() {
@@ -682,10 +676,10 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
       return
     }
     if req.method == "GET" {
-      sync.lock(&accounts_lock)
+      sq.checkout(&accounts_gate)
       allow_db := core.open_signup_enabled(accounts_holder.acc)
       invites := core.list_invites(accounts_holder.acc) catch []
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       w := json.writer(#alloc([]u8, 512 + invites.len * 512))
       json.object_begin(&w)
       json.field(&w, "allow_signup", allow_signup_flag || allow_db)
@@ -705,9 +699,9 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
   }
   // rest is "/CODE"
   if rest.len > 1 && req.method == "DELETE" {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     core.revoke_invite(accounts_holder.acc, rest[1..]) catch {}
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -727,33 +721,37 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, user: c
   has_allow := json.is_bool(json.object_get(body, "allow_signup"))
   has_enforce := json.is_bool(json.object_get(body, "enforce_plans"))
   has_sso := json.is_bool(json.object_get(body, "sso_only"))
-  sync.lock(&accounts_lock)
+  allow_val := body_bool(body, "allow_signup")
+  enforce_val := body_bool(body, "enforce_plans")
+  sso_val := body_bool(body, "sso_only")
+  client_ip := request_client_ip(req)
+  sq.checkout(&accounts_gate)
   if has_allow {
-    core.set_open_signup(accounts_holder.acc, body_bool(body, "allow_signup")) catch {
-      sync.unlock(&accounts_lock)
+    core.set_open_signup(accounts_holder.acc, allow_val) catch {
+      sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
       return
     }
   }
   if has_enforce {
-    core.set_enforce_plans(accounts_holder.acc, body_bool(body, "enforce_plans")) catch {
-      sync.unlock(&accounts_lock)
+    core.set_enforce_plans(accounts_holder.acc, enforce_val) catch {
+      sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
       return
     }
   }
   if has_sso {
-    core.set_sso_only(accounts_holder.acc, body_bool(body, "sso_only")) catch {
-      sync.unlock(&accounts_lock)
+    core.set_sso_only(accounts_holder.acc, sso_val) catch {
+      sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not save server settings\"}")
       return
     }
   }
-  core.record_audit(accounts_holder.acc, user.id, user.username, "settings.changed", "server", "updated server settings", request_client_ip(req))
+  core.record_audit(accounts_holder.acc, user.id, user.username, "settings.changed", "server", "updated server settings", client_ip)
   allow_now := allow_signup_flag || core.open_signup_enabled(accounts_holder.acc)
   enforce_now := enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)
   sso_now := sso_only_effective()
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
   w := json.writer(#alloc([]u8, 384))
   json.object_begin(&w)
   json.field(&w, "allow_signup", allow_now)
@@ -802,7 +800,7 @@ fn handle_plans(res: *http.Response, user: core.User) !io.IoErr in region {
   lic := core.load_enterprise_license()
   storage_used := user_storage_used_bytes(user.id)
 
-  sync.lock(&accounts_lock)
+  sq.checkout(&accounts_gate)
   my_plan := core.get_account_plan(accounts_holder.acc, user.id)
   my_vaults := core.user_owned_vault_count(accounts_holder.acc, user.id)
   enforced := enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)
@@ -811,7 +809,7 @@ fn handle_plans(res: *http.Response, user: core.User) !io.IoErr in region {
   if user.is_admin != 0 {
     all_plans = core.list_account_plans(accounts_holder.acc) catch []
   }
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
 
   w := json.writer(#alloc([]u8, 8192 + all_plans.len * 384))
   json.object_begin(&w)
@@ -869,16 +867,17 @@ fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request) !i
     try send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
     return
   }
-  sync.lock(&accounts_lock)
+  client_ip := request_client_ip(req)
+  sq.checkout(&accounts_gate)
   outcome := core.apply_cloud_stripe_webhook(accounts_holder.acc, body_str) catch {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
     return
   }
   if outcome.updated {
-    core.record_audit(accounts_holder.acc, 0, "stripe", "plan.stripe_webhook", outcome.email, strings.format("{} -> {}", outcome.event_type, outcome.plan), request_client_ip(req))
+    core.record_audit(accounts_holder.acc, 0, "stripe", "plan.stripe_webhook", outcome.email, strings.format("{} -> {}", outcome.event_type, outcome.plan), client_ip)
   }
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
   w := json.writer(#alloc([]u8, 512))
   json.object_begin(&w)
   json.field(&w, "received", true)
@@ -894,9 +893,9 @@ fn handle_account_logout(res: *http.Response, req: *const http.Request) !io.IoEr
   t := bearer_token(req)
   if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len > 0 {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     core.end_session(accounts_holder.acc, t)
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
   }
   try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Lax })
 }
@@ -913,9 +912,9 @@ fn handle_adopt_session(res: *http.Response, req: *const http.Request) !io.IoErr
   t := bearer_token(req)
   user := core.User{}
   if strings.starts_with(t, core.SessionPrefix) {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     user = core.token_user(accounts_holder.acc, t) catch core.User{}
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
   }
   if user.id == 0 {
     time.sleep(500 * time.Millisecond)
@@ -936,27 +935,36 @@ fn same_origin(req: *const http.Request) bool {
 }
 
 fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
+  idxs: [MaxVaults]usize
+  slot_n := snapshot_vault_indices(&idxs)
   vnames: [..]str
   vtitles: [..]str
   vroles: [..]str
-  size: usize = 1024 + 6 * user.username.len
+  #reserve(&vnames, slot_n)
+  #reserve(&vtitles, slot_n)
+  #reserve(&vroles, slot_n)
+  roles_raw := #alloc([]str, slot_n)
   {
-    sync.lock(&vault_host.lock)
-    defer sync.unlock(&vault_host.lock)
-    #reserve(&vnames, vault_host.count)
-    #reserve(&vtitles, vault_host.count)
-    #reserve(&vroles, vault_host.count)
-    for i in 0..vault_host.count {
-      if vault_host.slots[i].removed { continue }
-      sync.lock(&accounts_lock)
-      role := core.vault_role(accounts_holder.acc, vault_host.slots[i].name, user.id)
-      sync.unlock(&accounts_lock)
-      if role.len == 0 && user.is_admin == 0 { continue }
-      #push(&vnames, #clone(vault_host.slots[i].name))
-      #push(&vtitles, #clone(vault_host.slots[i].title))
-      #push(&vroles, role)
-      size += 128 + 12 * (vault_host.slots[i].name.len + vault_host.slots[i].title.len)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
+    for i in 0..slot_n {
+      idx := idxs[i]
+      if vault_host.slots[idx].removed { continue }
+      roles_raw[i] = core.vault_role(accounts_holder.acc, vault_host.slots[idx].name, user.id)
     }
+  }
+  size: usize = 1024 + 6 * user.username.len
+  for i in 0..slot_n {
+    idx := idxs[i]
+    if vault_host.slots[idx].removed { continue }
+    role := roles_raw[i]
+    if role.len == 0 && user.is_admin == 0 { continue }
+    vname := #clone(vault_host.slots[idx].name)
+    vtitle := vault_slot_title(vault_host.slots[idx])
+    #push(&vnames, vname)
+    #push(&vtitles, vtitle)
+    #push(&vroles, role)
+    size += 128 + 12 * (vname.len + vtitle.len)
   }
   w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
@@ -986,11 +994,11 @@ fn handle_change_password(res: *http.Response, req: *const http.Request, user: c
   }
   pw_hash: str = ""
   {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     pw_hash = core.user_password_hash(accounts_holder.acc, user.username) catch ""
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
   }
-  // Verify current password and hash new password outside accounts_lock.
+  // Verify current password and hash new password outside accounts_gate.
   if !core.verify_user_password(pw_hash, current) {
     try send_json(res, 403, "{\"error\":\"the current password is wrong\"}")
     return
@@ -1001,8 +1009,8 @@ fn handle_change_password(res: *http.Response, req: *const http.Request, user: c
   }
   ok := true
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     core.set_password_hash(accounts_holder.acc, user.id, next_hash) catch { ok = false }
   }
   if !ok {
@@ -1020,8 +1028,8 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
     if rest.len > 1 && rest[0] == '/' {
       revoked := true
       {
-        sync.lock(&accounts_lock)
-        defer sync.unlock(&accounts_lock)
+        sq.checkout(&accounts_gate)
+        defer sq.checkin(&accounts_gate)
         core.revoke_session_prefix(accounts_holder.acc, user.id, rest[1..]) catch { revoked = false }
       }
       if !revoked {
@@ -1032,8 +1040,8 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
       return
     }
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       core.revoke_other_sessions(accounts_holder.acc, user.id, cur_tok) catch {}
     }
     try send_json(res, 200, "{\"ok\":true}")
@@ -1045,8 +1053,8 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
   }
   list: []core.SessionInfo
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     list = core.list_sessions(accounts_holder.acc, user.id) catch []
   }
   w := json.writer(#alloc([]u8, 256 + list.len * 256))
@@ -1072,19 +1080,20 @@ fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !
     try send_json(res, 403, "{\"error\":\"this account may not use API keys; an admin can allow it\"}")
     return
   }
+  client_ip := request_client_ip(req)
   if req.method == "POST" {
     name := strings.trim(json.get<str>(body_json(req), "name") catch "")
     key: str = ""
     ok := true
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       key = core.create_api_key(accounts_holder.acc, user.id, name) catch {
         ok = false
         break ""
       }
       if ok {
-        core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", request_client_ip(req))
+        core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_created", name, "API/MCP key created", client_ip)
       }
     }
     if !ok {
@@ -1097,18 +1106,18 @@ fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !
   if req.method == "DELETE" {
     name := strings.trim(json.get<str>(body_json(req), "name") catch "")
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       core.revoke_api_key(accounts_holder.acc, user.id, name) catch {}
-      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", request_client_ip(req))
+      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", client_ip)
     }
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
   keys: []core.ApiKey
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     keys = core.list_api_keys(accounts_holder.acc, user.id) catch []
   }
   w := json.writer(#alloc([]u8, 256 + keys.len * 512))
@@ -1150,9 +1159,10 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     created := core.User{}
     taken := false
     failed := false
+    client_ip := request_client_ip(req)
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       created = core.create_user_with_hash(accounts_holder.acc, uname, pw_hash, want_admin, want_create) catch err {
         if err == .AlreadyExists { taken = true } else { failed = true }
         break core.User{}
@@ -1162,7 +1172,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
           core.set_user_flags(accounts_holder.acc, created.id, created.is_admin != 0, created.can_create_vaults != 0, true, false) catch {}
           created = core.user_by_id(accounts_holder.acc, created.id) catch created
         }
-        core.record_audit(accounts_holder.acc, user.id, user.username, "user.created", created.username, "admin created user", request_client_ip(req))
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.created", created.username, "admin created user", client_ip)
       }
     }
     if taken {
@@ -1194,9 +1204,10 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
       }
       found := true
       ok := true
+      client_ip := request_client_ip(req)
       {
-        sync.lock(&accounts_lock)
-        defer sync.unlock(&accounts_lock)
+        sq.checkout(&accounts_gate)
+        defer sq.checkin(&accounts_gate)
         target := core.user_by_id(accounts_holder.acc, id) catch {
           found = false
           break core.User{}
@@ -1204,7 +1215,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
         if found {
           core.set_password_hash(accounts_holder.acc, target.id, pw_hash) catch { ok = false }
           if ok {
-            core.record_audit(accounts_holder.acc, user.id, user.username, "user.password_changed", target.username, "admin reset password", request_client_ip(req))
+            core.record_audit(accounts_holder.acc, user.id, user.username, "user.password_changed", target.username, "admin reset password", client_ip)
           }
         }
       }
@@ -1223,8 +1234,8 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
   if rest.len == 0 {
     users: []core.User
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       users = core.list_users(accounts_holder.acc) catch []
     }
     w := json.writer(#alloc([]u8, 256 + users.len * 1024))
@@ -1247,8 +1258,8 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
   target: core.User
   found := true
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     target = core.user_by_id(accounts_holder.acc, id) catch {
       found = false
       break core.User{}
@@ -1269,9 +1280,10 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     b_email := strings.trim(json.get<str>(body, "billing_email") catch "")
     updated: core.AccountPlan
     ok := true
+    client_ip := request_client_ip(req)
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       updated = core.set_account_plan(
         accounts_holder.acc,
         target.id,
@@ -1288,7 +1300,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
         break core.AccountPlan{}
       }
       if ok {
-        core.record_audit(accounts_holder.acc, user.id, user.username, "user.plan_updated", target.username, strings.format("{} ({} seats)", updated.plan, updated.seats), request_client_ip(req))
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.plan_updated", target.username, strings.format("{} ({} seats)", updated.plan, updated.seats), client_ip)
       }
     }
     if !ok {
@@ -1312,14 +1324,15 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     disabled := json.get<bool>(body, "disabled") catch target.disabled != 0
     ok := true
     fresh := target
+    client_ip := request_client_ip(req)
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       core.set_user_flags(accounts_holder.acc, target.id, admin, create, mcp, disabled) catch {
         ok = false
       }
       if ok {
-        core.record_audit(accounts_holder.acc, user.id, user.username, "user.updated", target.username, "updated account flags", request_client_ip(req))
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.updated", target.username, "updated account flags", client_ip)
         fresh = core.user_by_id(accounts_holder.acc, target.id) catch target
       }
     }
@@ -1332,12 +1345,13 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
   }
   if tail.len == 0 && req.method == "DELETE" {
     ok := true
+    client_ip := request_client_ip(req)
     {
-      sync.lock(&accounts_lock)
-      defer sync.unlock(&accounts_lock)
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
       core.delete_user(accounts_holder.acc, target.id) catch { ok = false }
       if ok {
-        core.record_audit(accounts_holder.acc, user.id, user.username, "user.deleted", target.username, "admin deleted user", request_client_ip(req))
+        core.record_audit(accounts_holder.acc, user.id, user.username, "user.deleted", target.username, "admin deleted user", client_ip)
       }
     }
     if !ok {
@@ -1368,12 +1382,13 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
     del_id = parse.value<i64>(rest[1..]) catch 0
   }
 
+  client_ip := request_client_ip(req)
   err_status: u16 = 0
   err_body: str = ""
   members: []core.Member
   {
-    sync.lock(&accounts_lock)
-    defer sync.unlock(&accounts_lock)
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
     is_owner := core.vault_role(accounts_holder.acc, vault, user.id) == "owner"
     if user.is_admin == 0 && !is_owner {
       err_status = 403
@@ -1416,7 +1431,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
             err_status = 400
             err_body = "{\"error\":\"role is owner, editor or viewer\"}"
           } else {
-            core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_set", vault, strings.format("{} -> {}", who.username, put_role), request_client_ip(req))
+            core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_set", vault, strings.format("{} -> {}", who.username, put_role), client_ip)
           }
         }
       }
@@ -1426,7 +1441,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
         err_body = "{\"error\":\"a vault keeps at least one owner\"}"
       } else {
         core.remove_member(accounts_holder.acc, vault, del_id) catch {}
-        core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", del_id), request_client_ip(req))
+        core.record_audit(accounts_holder.acc, user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", del_id), client_ip)
       }
     } else if req.method != "GET" {
       err_status = 405

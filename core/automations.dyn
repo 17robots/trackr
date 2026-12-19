@@ -85,14 +85,15 @@
 
 use "core/io"
 use "core/parse"
+use "core/slice"
 use json "heap/encoding/json"
 use "heap/strings"
-use "std/sync"
 use "std/time"
 use zone "std/time/zone"
 use http "std/net/http"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 pub const RunHistoryLimit: i64 = 500
 pub const ImportLimitDefault: i64 = 100
@@ -758,8 +759,14 @@ fn inside_container(eng: *const Engine, workspace_id: i64, node: Node, container
   hops := 0
   for cur.valid && hops < 64 {
     if cur.value == container_id { return true }
-    region scratch {
-      parent := get_node(eng, workspace_id, cur.value) catch { return false }
+    buf: [2048]u8
+    region inside_container_scratch(buf[..]) {
+      parent := orm.one_sql<ParentRow>(
+        &eng.db,
+        "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+        workspace_id,
+        cur.value,
+      ) catch { return false }
       cur = parent.parent_id
     }
     hops += 1
@@ -884,7 +891,7 @@ struct StepLog {
 
 struct Runner {
   eng: *Engine,
-  lock: *sync.Mutex,
+  gate: *sq.Gate,
   req: RunRequest,
   actor: str,
   scope: TemplateScope,
@@ -1088,9 +1095,9 @@ fn step_create_item(r: *Runner, step: *const json.Value) in region {
   model := strings.trim(json.get<str>(step, "model") catch "")
   if model.len > 0 { #push(&models, model) }
 
-  sync.lock(r.lock)
+  sq.checkout(r.gate)
   block := step_collection_block(r, step, collection)
-  sync.unlock(r.lock)
+  sq.checkin(r.gate)
   if collection.len > 0 && block == 0 {
     #push(&props, PropInput{ key: "_collection", val_type: .String, val_text: collection, val_dcf: collection })
   }
@@ -1099,7 +1106,10 @@ fn step_create_item(r: *Runner, step: *const json.Value) in region {
   parent_id := orm.none<i64>()
   if parent > 0 { parent_id = orm.some<i64>(parent) }
 
-  sync.lock(r.lock)
+  err_buf: [512]u8
+  err_len: usize = 0
+  created_ok := true
+  sq.checkout(r.gate)
   made := create_page(r.eng, NewPage{
     workspace_id: r.req.workspace_id,
     parent_id: parent_id,
@@ -1111,14 +1121,19 @@ fn step_create_item(r: *Runner, step: *const json.Value) in region {
     actor: r.actor,
     collection_block: block,
   }) catch {
-    msg := strings.format("Could not create \"{}\": {}", title, last_error(r.eng))
-    sync.unlock(r.lock)
-    log_step(r, "create_item", false, msg)
+    created_ok = false
+    err_len = slice.copy(err_buf[..], last_error(r.eng))
+    break MadePage{}
+  }
+  if created_ok {
+    r.scope.created = item_view(r.eng, r.req.workspace_id, made.node.id)
+    r.step_items[r.step_index] = r.scope.created
+  }
+  sq.checkin(r.gate)
+  if !created_ok {
+    log_step(r, "create_item", false, strings.format("Could not create \"{}\": {}", title, #cast(str, err_buf[..err_len])))
     return
   }
-  r.scope.created = item_view(r.eng, r.req.workspace_id, made.node.id)
-  r.step_items[r.step_index] = r.scope.created
-  sync.unlock(r.lock)
   ids := #alloc([]i64, 1)
   ids[0] = made.node.id
   log_items_step(r, "create_item", true, strings.format("Created \"{}\" (#{})", made.node.title, made.node.id), ids)
@@ -1143,14 +1158,16 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets in regio
     if limit > TargetLimitMax { limit = TargetLimitMax }
     rows := parse_filters(json.object_get(spec, "filters"))
     for i in 0..rows.len { rows[i].value = tpl(r, rows[i].value) }
-    sync.lock(r.lock)
+    sq.checkout(r.gate)
     g := load_graph_opts(r.eng, r.req.workspace_id, filters_need_times(rows), filters_need_created(rows)) catch {
-      sync.unlock(r.lock)
+      sq.checkin(r.gate)
       log_step(r, kind, false, "Could not read the pages to match")
       return Targets{}
     }
-    sync.unlock(r.lock)
+    sq.checkin(r.gate)
+    defer clear_graph(&g)
     scope := read_scope(&g, spec)
+    defer clear_scope(&scope)
     picked := pick_items(&g, &scope, rows, &r.clock, limit)
     if picked.capped { r.capped = true }
     return Targets{ ok: true, ids: picked.ids }
@@ -1168,12 +1185,13 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets in regio
     raw_rel := strings.trim(prop_text(r.scope.item.props, rel_field))
     cand_ids := parse_relation_ids(raw_rel)
     valid_ids: [..]i64
-    sync.lock(r.lock)
+    #reserve(&valid_ids, cand_ids.len)
+    sq.checkout(r.gate)
     for cid in cand_ids {
-      _ = get_node(r.eng, r.req.workspace_id, cid) catch { continue }
+      _ = orm.one_sql<IdRow>(&r.eng.db, "SELECT id FROM nodes WHERE workspace_id = {} AND id = {}", r.req.workspace_id, cid) catch { continue }
       #push(&valid_ids, cid)
     }
-    sync.unlock(r.lock)
+    sq.checkin(r.gate)
     return Targets{ ok: true, ids: valid_ids[..] }
   }
   view := ItemView{}
@@ -1239,12 +1257,13 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
   changed: i64 = 0
   failed_what: str = ""
   failed_title: str = ""
-  err := ""
+  err_buf: [512]u8
+  err_len: usize = 0
   last_title: str = ""
   touched: [..]i64
   #reserve(&touched, targets.ids.len)
   for id in targets.ids {
-    sync.lock(r.lock)
+    sq.checkout(r.gate)
     patch_ok := true
     if new_title.len > 0 || set_props.len > 0 || del_keys.len > 0 {
       _ = patch_node(r.eng, PatchNode{
@@ -1265,7 +1284,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
       if new_title.len > 0 { changed += 1 }
       changed += #cast(i64, props.len)
     } else {
-      err = last_error(r.eng)
+      err_len = slice.copy(err_buf[..], last_error(r.eng))
       if set_props.len == 1 && new_title.len == 0 {
         failed_what = set_props[0].key
       } else {
@@ -1279,7 +1298,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
           }
           if !ok {
             failed_what = p.key
-            err = last_error(r.eng)
+            err_len = slice.copy(err_buf[..], last_error(r.eng))
             break
           }
         }
@@ -1289,7 +1308,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
       }
     }
     fresh := item_view(r.eng, r.req.workspace_id, id)
-    sync.unlock(r.lock)
+    sq.checkin(r.gate)
     last_title = fresh.title
     if failed_what.len > 0 && failed_title.len == 0 { failed_title = fresh.title }
     #push(&touched, id)
@@ -1298,7 +1317,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
     if failed_what.len > 0 { break }
   }
   if failed_what.len > 0 {
-    log_items_step(r, "update_item", false, strings.format("Could not update {} of \"{}\": {}", failed_what, failed_title, err), touched[..])
+    log_items_step(r, "update_item", false, strings.format("Could not update {} of \"{}\": {}", failed_what, failed_title, #cast(str, err_buf[..err_len])), touched[..])
     return
   }
   if targets.ids.len == 0 {
@@ -1319,14 +1338,20 @@ fn step_trash_item(r: *Runner, step: *const json.Value) in region {
     log_items_step(r, "trash_item", true, "No pages matched", targets.ids)
     return
   }
-  sync.lock(r.lock)
+  err_buf: [512]u8
+  err_len: usize = 0
+  trash_ok := true
+  sq.checkout(r.gate)
   done := trash_items(r.eng, r.req.workspace_id, targets.ids, [], r.actor) catch {
-    msg := strings.format("Could not move to Trash: {}", last_error(r.eng))
-    sync.unlock(r.lock)
-    log_items_step(r, "trash_item", false, msg, targets.ids)
+    trash_ok = false
+    err_len = slice.copy(err_buf[..], last_error(r.eng))
+    break TrashStep{}
+  }
+  sq.checkin(r.gate)
+  if !trash_ok {
+    log_items_step(r, "trash_item", false, strings.format("Could not move to Trash: {}", #cast(str, err_buf[..err_len])), targets.ids)
     return
   }
-  sync.unlock(r.lock)
   if done.stamp.len == 0 {
     log_items_step(r, "trash_item", true, "Already in Trash", targets.ids)
     return
@@ -1349,24 +1374,32 @@ fn step_move_item(r: *Runner, step: *const json.Value) in region {
     log_items_step(r, "move_item", true, "No pages matched", targets.ids)
     return
   }
-  sync.lock(r.lock)
+  err_buf: [512]u8
+  err_len: usize = 0
+  move_ok := true
+  sq.checkout(r.gate)
   _ = move_pages(r.eng, r.req.workspace_id, targets.ids, to, r.actor) catch {
-    msg := strings.format("Could not move: {}", last_error(r.eng))
-    sync.unlock(r.lock)
-    log_items_step(r, "move_item", false, msg, targets.ids)
-    return
+    move_ok = false
+    err_len = slice.copy(err_buf[..], last_error(r.eng))
+    break MoveResult{}
   }
   where: str = ""
-  if to.collection_block > 0 {
-    blk := get_block(r.eng, r.req.workspace_id, to.collection_block) catch { break ContainerBlock{} }
-    where = strings.trim(config_text(blk.config_dcf, "title"))
-    if where.len == 0 { where = "the collection" }
-  } else {
-    n := get_node(r.eng, r.req.workspace_id, to.page) catch { break Node{} }
-    where = n.title
+  if move_ok {
+    if to.collection_block > 0 {
+      blk := get_block(r.eng, r.req.workspace_id, to.collection_block) catch { break ContainerBlock{} }
+      where = strings.trim(config_text(blk.config_dcf, "title"))
+      if where.len == 0 { where = "the collection" }
+    } else {
+      n := get_node(r.eng, r.req.workspace_id, to.page) catch { break Node{} }
+      where = n.title
+    }
+    if targets.single == "item" { r.scope.item = item_view(r.eng, r.req.workspace_id, targets.ids[0]) }
   }
-  if targets.single == "item" { r.scope.item = item_view(r.eng, r.req.workspace_id, targets.ids[0]) }
-  sync.unlock(r.lock)
+  sq.checkin(r.gate)
+  if !move_ok {
+    log_items_step(r, "move_item", false, strings.format("Could not move: {}", #cast(str, err_buf[..err_len])), targets.ids)
+    return
+  }
   log_items_step(r, "move_item", true, strings.format("Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
 
@@ -1413,7 +1446,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   conn_name := strings.trim(json.get<str>(step, "connection") catch "")
   auth_token := ""
   if conn_name.len > 0 {
-    tok := resolve_connection_token(r.eng, r.lock, r.req.workspace_id, conn_name, r.clock.now)
+    tok := resolve_connection_token(r.eng, r.gate, r.req.workspace_id, conn_name, r.clock.now)
     if !tok.ok {
       log_step(r, "send_webhook", false, tok.error)
       return
@@ -1453,7 +1486,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   if r.step_index < r.step_responses.len {
     r.step_responses[r.step_index] = HttpResponseView{
       valid: true,
-      status: #cast(i64, resp.status),
+      status: resp.status,
       body: resp_body,
       doc: resp_doc,
     }
@@ -1506,7 +1539,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
   conn_name := strings.trim(json.get<str>(step, "connection") catch "")
   auth_token := ""
   if conn_name.len > 0 {
-    tok := resolve_connection_token(r.eng, r.lock, r.req.workspace_id, conn_name, r.clock.now)
+    tok := resolve_connection_token(r.eng, r.gate, r.req.workspace_id, conn_name, r.clock.now)
     if !tok.ok {
       log_step(r, "import_url", false, tok.error)
       return
@@ -1539,10 +1572,12 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
   if limit <= 0 || limit > ImportLimitMax { limit = ImportLimitDefault }
   container_id := step_container(r, step)
   mapping := json.object_get(step, "props")
-  sync.lock(r.lock)
+  sq.checkout(r.gate)
   import_block := step_collection_block(r, step, collection)
-  sync.unlock(r.lock)
+  sq.checkin(r.gate)
 
+  models_arr: [1]str = [model]
+  models_slice: []const str = if model.len > 0 { models_arr[..] } else { [] }
   created := 0
   updated := 0
   skipped := 0
@@ -1578,11 +1613,15 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
       #push(&props, PropInput{ key: "_source_key", val_type: .String, val_text: key, val_dcf: key })
     }
 
-    sync.lock(r.lock)
+    err_buf: [512]u8
+    err_len: usize = 0
+    row_ok := true
+    was_update := false
+    sq.checkout(r.gate)
     existing: i64 = 0
     if key.len > 0 { existing = existing_imported(r, container_id, key) }
     if existing > 0 {
-      ok := true
+      was_update = true
       _ = patch_node(r.eng, PatchNode{
         update: UpdateNode{
           workspace_id: r.req.workspace_id,
@@ -1592,39 +1631,32 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
         },
         props: props[..],
       }) catch {
-        ok = false
+        row_ok = false
+        err_len = slice.copy(err_buf[..], last_error(r.eng))
         break Node{}
       }
-      if ok {
-        updated += 1
-      } else {
-        failed += 1
-        if first_error.len == 0 { first_error = strings.format("\"{}\": {}", title, last_error(r.eng)) }
-      }
     } else {
-      models: [..]str
-      if model.len > 0 { #push(&models, model) }
-      ok := true
       _ = create_page(r.eng, NewPage{
         workspace_id: r.req.workspace_id,
         parent_id: orm.some<i64>(container_id),
         title: title,
-        models: models[..],
+        models: models_slice,
         props: props[..],
         actor: r.actor,
         collection_block: import_block,
       }) catch {
-        ok = false
+        row_ok = false
+        err_len = slice.copy(err_buf[..], last_error(r.eng))
         break MadePage{}
       }
-      if ok {
-        created += 1
-      } else {
-        failed += 1
-        if first_error.len == 0 { first_error = strings.format("\"{}\": {}", title, last_error(r.eng)) }
-      }
     }
-    sync.unlock(r.lock)
+    sq.checkin(r.gate)
+    if row_ok {
+      if was_update { updated += 1 } else { created += 1 }
+    } else {
+      failed += 1
+      if first_error.len == 0 { first_error = strings.format("\"{}\": {}", title, #cast(str, err_buf[..err_len])) }
+    }
   }
   if failed > 0 {
     log_step(r, "import_url", false, strings.format("Imported from {}: {} new, {} updated, {} skipped, {} failed (first: {})", host_of(url), created, updated, skipped, failed, first_error))
@@ -1680,20 +1712,20 @@ fn encode_step_logs(logs: []StepLog) str in region {
 
 // Runs every step of an automation and records the run. The caller must not
 // hold lock: steps take it around database work and release it for network calls.
-pub fn run_automation(eng: *Engine, lock: *sync.Mutex, req: RunRequest) AutomationRun in region {
+pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationRun in region {
   run_clock := system_clock()
   if req.clock != nil { run_clock = req.clock.* }
   clock := local_today_and_now(&run_clock)
-  sync.lock(lock)
+  sq.checkout(gate)
   secrets := load_secrets(eng, req.workspace_id)
   item := item_view(eng, req.workspace_id, req.item_id)
-  sync.unlock(lock)
+  sq.checkin(gate)
 
   inputs := req.inputs
   if inputs == nil { inputs = &json.Nil }
   r := Runner{
     eng: eng,
-    lock: lock,
+    gate: gate,
     req: req,
     actor: strings.format("automation:{}", req.def.block_id),
     scope: TemplateScope{
@@ -1774,9 +1806,9 @@ pub fn run_automation(eng: *Engine, lock: *sync.Mutex, req: RunRequest) Automati
     summary: summary,
     steps_json: encode_step_logs(r.logs[..]),
   }
-  sync.lock(lock)
+  sq.checkout(gate)
   run.id = insert_run(eng, run) catch 0
-  sync.unlock(lock)
+  sq.checkin(gate)
   return run
 }
 
@@ -1801,17 +1833,17 @@ fn parse_change(payload: str) ChangePayload in region {
 // item_created / prop_changed trigger matches (and whose Only if holds), then,
 // when a change came from anyone but an automation, an items_match pass.
 // Returns how many runs happened.
-pub fn dispatch_events(eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 in region {
+pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in region {
   if !runs_automations(eng) { return 0 }
-  sync.lock(lock)
+  sq.checkout(gate)
   since := automation_cursor(eng, workspace_id)
   events := list_events(eng, workspace_id, since, 200) catch []
   if events.len == 0 {
-    sync.unlock(lock)
+    sq.checkin(gate)
     return 0
   }
   autos := list_automations(eng, workspace_id)
-  sync.unlock(lock)
+  sq.checkin(gate)
   clock := system_clock()
 
   runs: i64 = 0
@@ -1841,12 +1873,12 @@ pub fn dispatch_events(eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 i
       if ev.actor.len > 0 && ev.actor != "api" && !strings.starts_with(ev.actor, "automation") {
         actor_user = ev.actor
       }
-      region scratch {
-        sync.lock(lock)
+      region event_dispatch_scratch(block: 64 * 1024) {
+        sq.checkout(gate)
         in_scope := item_in_scope(eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds_for_user(eng, workspace_id, &def, ev.node_id.value, &clock, actor_user)
-        sync.unlock(lock)
+        sq.checkin(gate)
         if !in_scope { continue }
-        _ = run_automation(eng, lock, RunRequest{
+        _ = run_automation(eng, gate, RunRequest{
           workspace_id: workspace_id,
           def: def,
           trigger_kind: def.trigger_kind,
@@ -1860,39 +1892,39 @@ pub fn dispatch_events(eng: *Engine, lock: *sync.Mutex, workspace_id: i64) i64 i
       }
     }
   }
-  sync.lock(lock)
+  sq.checkout(gate)
   set_automation_cursor(eng, workspace_id, last)
-  sync.unlock(lock)
-  if changed { runs += dispatch_matches(eng, lock, workspace_id, &clock) }
+  sq.checkin(gate)
+  if changed { runs += dispatch_matches(eng, gate, workspace_id, &clock) }
   return runs
 }
 
 // Runs every enabled schedule trigger that is due. A schedule seen for the
 // first time starts counting from now instead of running at once.
-pub fn dispatch_schedules(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, now_unix: i64) i64 in region {
+pub fn dispatch_schedules(eng: *Engine, gate: *sq.Gate, workspace_id: i64, now_unix: i64) i64 in region {
   if !runs_automations(eng) { return 0 }
   tz := zone.system() catch zone.utc()
   clock := Clock{ now: now_unix, tz: &tz }
-  sync.lock(lock)
+  sq.checkout(gate)
   autos := list_automations(eng, workspace_id)
-  sync.unlock(lock)
+  sq.checkin(gate)
   runs: i64 = 0
   for def in autos {
     if !def.enabled || def.trigger_kind != "schedule" { continue }
-    region scratch {
-      sync.lock(lock)
+    region schedule_dispatch_scratch(block: 64 * 1024) {
+      sq.checkout(gate)
       last := schedule_last_run(eng, def.block_id)
       if last < 0 { set_schedule_last_run(eng, def.block_id, now_unix) }
-      sync.unlock(lock)
+      sq.checkin(gate)
       if last < 0 { continue }
       slot := latest_schedule_slot(def.trigger, &tz, now_unix, last)
       if slot <= last { continue }
-      sync.lock(lock)
+      sq.checkout(gate)
       set_schedule_last_run(eng, def.block_id, now_unix)
       holds := only_if_holds(eng, workspace_id, &def, 0, &clock)
-      sync.unlock(lock)
+      sq.checkin(gate)
       if !holds { continue }
-      _ = run_automation(eng, lock, RunRequest{
+      _ = run_automation(eng, gate, RunRequest{
         workspace_id: workspace_id,
         def: def,
         trigger_kind: "schedule",

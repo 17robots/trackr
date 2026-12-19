@@ -27,6 +27,7 @@ use "std/sync"
 use "std/thread"
 use "std/time"
 use core "../core"
+use sq "vendor/sqlite"
 
 pub const AuthCookie: str = "trackr_auth"
 const SnapshotChunk: usize = 8 * 1024 * 1024
@@ -55,8 +56,8 @@ fn request_token(req: *const http.Request) str {
 fn request_owner(app: *ServerApp, req: *const http.Request) str in region {
   t := request_token(req)
   if t.len == 0 { return "" }
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
+  sq.checkout(&app.db_gate)
+  defer sq.checkin(&app.db_gate)
   return core.token_owner(app.engine, t)
 }
 
@@ -96,8 +97,8 @@ fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     token := strings.trim(json.get<str>(body, "token") catch "")
     owner: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       owner = core.token_owner(app.engine, token)
     }
     if !strings.starts_with(owner, "token:") {
@@ -148,24 +149,38 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
     conflicts: i64 = 0
     refused := false
     devices: []core.SyncDevice
+    acc_buf: [64]u8
+    acc_len: usize = 0
+    err_buf: [512]u8
+    err_len: usize = 0
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       me = core.sync_self(app.engine)
       if me.device > 0 {
         role = "device"
         pending = core.pending_count(app.engine)
-        access = #clone(core.sync_access(&app.sync))
       } else {
         devices = core.list_devices(app.engine) catch []
       }
+    }
+    {
+      sync.lock(&app.lock)
       st := &app.sync
+      if me.device > 0 {
+        acc_len = slice.copy(acc_buf[..], core.sync_access(st))
+      }
       last_ok = st.last_ok
       last_try = st.last_try
-      last_error = #clone(core.sync_error(st))
+      err_len = slice.copy(err_buf[..], core.sync_error(st))
       conflicts = st.conflicts
       refused = st.refused
+      sync.unlock(&app.lock)
     }
+    if me.device > 0 {
+      access = #cast(str, acc_buf[..acc_len])
+    }
+    last_error = #cast(str, err_buf[..err_len])
     out := strings.make_builder(512 + devices.len * 128)
     strings.push_format(
       &out,
@@ -211,8 +226,8 @@ fn handle_revoke_device(res: *http.Response, req: *const http.Request, app: *Ser
     }
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.revoke_device(app.engine, id) catch {
         ok = false
       }
@@ -275,16 +290,19 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
     file_size: u64 = 0
     joined: core.JoinedDevice
     err_msg: str = ""
+    snap_failed := false
+    snap_err := io.IoErr.InvalidInput
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       seq = core.last_seq(app.engine)
       core.write_snapshot(app.engine, path) catch err {
-        err_msg = strings.format("could not copy the vault: {}", err)
+        snap_failed = true
+        snap_err = err
       }
     }
-    if err_msg.len > 0 {
-      try send_json(res, 500, encode_error(err_msg))
+    if snap_failed {
+      try send_json(res, 500, encode_error(strings.format("could not copy the vault: {}", snap_err)))
       return
     }
     info := fs.metadata(path) catch {
@@ -293,8 +311,8 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
     }
     file_size = info.size
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       joined = core.add_device(app.engine, name, account) catch {
         err_msg = "could not add the device"
         break core.JoinedDevice{}
@@ -360,18 +378,20 @@ fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerA
     if device == 0 { return }
     body_str := http.request_body_str(req)
     out: core.PushOutcome
-    err_msg: str = ""
+    merge_failed := false
+    merge_err := io.IoErr.InvalidInput
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.touch_device(app.engine, device)
       out = core.merge_push(app.engine, device, body_str) catch err {
-        err_msg = strings.format("could not merge the changes: {}", err)
+        merge_failed = true
+        merge_err = err
         break core.PushOutcome{}
       }
     }
-    if err_msg.len > 0 {
-      try send_json(res, 400, encode_error(err_msg))
+    if merge_failed {
+      try send_json(res, 400, encode_error(strings.format("could not merge the changes: {}", merge_err)))
       return
     }
     try send_json(res, 200, out.json)
@@ -390,8 +410,8 @@ fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerA
     page: core.PullPage
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.touch_device(app.engine, device)
       page = core.pull_page(app.engine, since, limit) catch {
         ok = false
@@ -412,8 +432,8 @@ fn handle_sync_put_blob(res: *http.Response, req: *const http.Request, app: *Ser
     hash := http.param(req, "hash") catch ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.store_blob_bytes(app.engine, hash, req.body) catch {
         ok = false
       }
@@ -433,8 +453,8 @@ fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp)
   region {
     me: core.SyncSelf
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       me = core.sync_self(app.engine)
     }
     url := strings.format("{}{}", me.remote, req.target)
@@ -507,8 +527,8 @@ fn round_problem(problem: str) SyncRound {
 fn sync_once(app: *ServerApp) SyncRound in region dst {
   me: core.SyncSelf
   {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
     me = core.sync_self(app.engine)
   }
   if me.remote.len == 0 { return round_problem("no home server is set") }
@@ -523,12 +543,18 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
   pinged := json.parse_borrowed_bytes(ping.body) catch &json.Nil
   access := json.get<str>(pinged, "access") catch ""
   sends := true
+  access_changed := false
   {
     sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
     if access != core.sync_access(&app.sync) {
       core.set_sync_access(&app.sync, access)
+      access_changed = true
+    }
+    sync.unlock(&app.lock)
+    if access_changed {
+      sq.checkout(&app.db_gate)
       core.set_copy_access(app.engine, access) catch {}
+      sq.checkin(&app.db_gate)
     }
     sends = access != "viewer"
   }
@@ -538,12 +564,12 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
     _ = round
     if !sends { break }
     done := false
-    region push_scratch {
+    region sync_push_scratch(block: 64 * 1024) {
       batch: core.PushBatch
       hashes: []str
       {
-        sync.lock(&app.lock)
-        defer sync.unlock(&app.lock)
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
         limit := PushLimit
         batch = core.push_batch(app.engine, limit) catch { return round_problem("could not read local changes") }
         for batch.json.len > PushMaxBytes && limit > 1 {
@@ -557,7 +583,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
         done = true
       } else {
         for h in hashes {
-          region blob_scratch {
+          region sync_blob_scratch(block: 64 * 1024) {
             path := strings.format("{}/{}", core.blobs_dir(app.engine), h)
             data := fs.read_all(path, 64 * (1024 * 1024)) catch { continue }
             sent := home_call(&me, "PUT", strings.format("/api/v1/sync/blobs/{}", h), data) catch err {
@@ -576,11 +602,16 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
         }
         answer := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
         {
-          sync.lock(&app.lock)
-          defer sync.unlock(&app.lock)
+          sq.checkout(&app.db_gate)
+          defer sq.checkin(&app.db_gate)
           core.apply_home_rows(app.engine, json.object_get(answer, "results"), true) catch { return round_problem("could not take home's merged rows") }
           core.set_events_pushed(app.engine, batch.last_event) catch {}
-          app.sync.conflicts += json.get<i64>(answer, "conflicts") catch 0
+        }
+        added_conflicts := json.get<i64>(answer, "conflicts") catch 0
+        if added_conflicts != 0 {
+          sync.lock(&app.lock)
+          app.sync.conflicts += added_conflicts
+          sync.unlock(&app.lock)
         }
       }
     }
@@ -591,11 +622,11 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
   for page in 0..10000 {
     _ = page
     more := false
-    region pull_scratch {
+    region sync_pull_scratch(block: 64 * 1024) {
       since: i64 = 0
       {
-        sync.lock(&app.lock)
-        defer sync.unlock(&app.lock)
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
         since = core.sync_self(app.engine).pulled_seq
       }
       reply := home_call(&me, "GET", strings.format("/api/v1/sync/pull?since={}&limit=500", since), "") catch err {
@@ -606,8 +637,8 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
       }
       doc := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
       {
-        sync.lock(&app.lock)
-        defer sync.unlock(&app.lock)
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
         core.apply_home_rows(app.engine, json.object_get(doc, "changes"), false) catch { return round_problem("could not take home's changes") }
         core.set_pulled_seq(app.engine, json.get<i64>(doc, "seq") catch since) catch {}
       }
@@ -619,24 +650,24 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
   // Fetch files the vault refers to that are not here yet.
   missing: []str
   {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
     missing = core.missing_blobs(app.engine, 20)
   }
   for h in missing {
-    region scratch {
+    region sync_missing_blob_scratch(block: 64 * 1024) {
       reply := home_call(&me, "GET", strings.format("/api/v1/blobs/{}", h), "") catch { continue }
       if reply.status != 200 { continue }
-      sync.lock(&app.lock)
+      sq.checkout(&app.db_gate)
       core.store_blob_bytes(app.engine, h, reply.body) catch {}
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
     }
   }
   if !sends {
     pending: i64 = 0
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       pending = core.pending_count(app.engine)
     }
     if pending > 0 {
@@ -686,12 +717,18 @@ fn sync_worker(app: *ServerApp) {
 // Starts the vault's sync worker. arena must outlive the worker.
 pub fn start_sync_worker(app: *ServerApp) !io.IoErr in region {
   region {
+    sq.checkout(&app.db_gate)
+    init_access := core.sync_self(app.engine).access
+    sq.checkin(&app.db_gate)
     sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    if app.sync.running { return }
-    core.set_sync_access(&app.sync, core.sync_self(app.engine).access)
+    if app.sync.running {
+      sync.unlock(&app.lock)
+      return
+    }
+    core.set_sync_access(&app.sync, init_access)
     app.sync.stop = false
     app.sync.running = true
+    sync.unlock(&app.lock)
   }
   _ = thread.spawn<ServerApp>(sync_worker, app, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) }) catch err {
     sync.lock(&app.lock)

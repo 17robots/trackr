@@ -21,7 +21,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.21.4";
+const SERVER_VERSION = "0.21.5";
 const PROTOCOL_VERSION = "2024-11-05";
 
 export interface McpRuntimeConfig {

@@ -841,7 +841,7 @@ pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str i
   }
   for i in 2..1000 {
     ok := false
-    region scratch {
+    region suggest_user_scratch(block: 64 * 1024) {
       cand := strings.format("{}-{}", base, i)
       if cand.len > 32 { cand = cand[..32] }
       if valid_username(cand) {

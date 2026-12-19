@@ -1,6 +1,6 @@
 use "std/testing"
-use "std/sync"
 use json "heap/encoding/json"
+use sq "vendor/sqlite"
 
 fn test_connections_crud_defaults_and_redaction() {
   region {
@@ -9,7 +9,7 @@ fn test_connections_crud_defaults_and_redaction() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "conn_ws", "Conn WS") catch {
       testing.expect(false, "ensure_workspace failed")
       return

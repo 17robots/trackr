@@ -25,9 +25,9 @@ use "core/io"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/net/http"
-use "std/sync"
 use core "../core"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 fn ids_field(doc: *const json.Value, key: str) []i64 in region {
   out: [..]i64
@@ -102,8 +102,8 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
   step: core.TrashStep
   preloaded: PreloadedNodesPair
   {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
     caller_user := current_vault_username()
     if node_ids.len > 0 {
       perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
@@ -184,8 +184,8 @@ fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *Serve
     }
     exists := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       _ = core.get_node(app.engine, ws_id, node_id) catch {
         exists = false
         break core.Node{}
@@ -245,8 +245,8 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
     list: []const core.TrashedBlock
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       list = core.list_trashed_blocks(app.engine, ws_id) catch {
         ok = false
         break []
@@ -295,8 +295,8 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
     deleted: i64 = 0
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       deleted = core.purge_trash(app.engine, ws_id, nids, bids, actor) catch {
         ok = false
         break 0
@@ -334,8 +334,8 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
     err_status: u16 = 0
     err_msg: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       if stamp.len > 0 {
         back = core.restore_trash(app.engine, ws_id, stamp, 0, actor) catch {
           err_status = 500
@@ -388,8 +388,8 @@ fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *Serve
     deleted: i64 = 0
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       deleted = core.empty_trash(app.engine, ws_id, actor) catch {
         ok = false
         break 0
@@ -430,8 +430,8 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
     err_status: u16 = 0
     err_msg: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       node = core.get_node(app.engine, ws_id, node_id) catch {
         err_status = 404
         err_msg = "node not found"
@@ -487,8 +487,8 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
     err_status: u16 = 0
     err_msg: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       node = core.get_node(app.engine, ws_id, node_id) catch {
         err_status = 404
         err_msg = "node not found"

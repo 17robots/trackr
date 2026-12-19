@@ -50,14 +50,16 @@ fn test_filter_vectors_match_as_the_web_app_does() {
     cases := json.object_get(doc, "cases")
     testing.expect(json.is_array(cases) && json.count(cases) >= 50, "the vectors load")
     for i in 0..json.count(cases) {
-      c := json.at(cases, i)
-      name := json.get<str>(c, "name") catch ""
-      clock := vector_clock(clocks, json.get<str>(c, "clock") catch "utc")
-      facts := vector_facts(json.object_get(c, "item"))
-      rows := parse_filters(json.object_get(c, "filters"))
-      want := json.get<bool>(c, "match") catch false
-      got := item_matches(&facts, rows, &clock)
-      testing.expect(got == want, strings.format("{}: got {}", name, got))
+      region scratch(block: 64 * 1024) {
+        c := json.at(cases, i)
+        name := json.get<str>(c, "name") catch ""
+        clock := vector_clock(clocks, json.get<str>(c, "clock") catch "utc")
+        facts := vector_facts(json.object_get(c, "item"))
+        rows := parse_filters(json.object_get(c, "filters"))
+        want := json.get<bool>(c, "match") catch false
+        got := item_matches(&facts, rows, &clock)
+        testing.expect(got == want, strings.format("{}: got {}", name, got))
+      }
     }
   }
 }
@@ -69,12 +71,14 @@ fn test_date_expression_vectors_resolve_as_the_web_app_does() {
     dates := json.object_get(doc, "dates")
     testing.expect(json.is_array(dates) && json.count(dates) >= 15, "the date vectors load")
     for i in 0..json.count(dates) {
-      d := json.at(dates, i)
-      clock := vector_clock(clocks, json.get<str>(d, "clock") catch "utc")
-      expr := json.get<str>(d, "expr") catch ""
-      want := json.get<str>(d, "value") catch ""
-      got := resolve_date_value(&clock, expr)
-      testing.expect(got == want, strings.format("{} -> {} (want {})", expr, got, want))
+      region scratch(block: 64 * 1024) {
+        d := json.at(dates, i)
+        clock := vector_clock(clocks, json.get<str>(d, "clock") catch "utc")
+        expr := json.get<str>(d, "expr") catch ""
+        want := json.get<str>(d, "value") catch ""
+        got := resolve_date_value(&clock, expr)
+        testing.expect(got == want, strings.format("{} -> {} (want {})", expr, got, want))
+      }
     }
   }
 }

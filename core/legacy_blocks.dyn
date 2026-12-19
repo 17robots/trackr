@@ -251,7 +251,7 @@ fn integration_automation(m: *SecretMover, blk: LegacyBlockRow, p: *const json.V
 // upgrade, or 0.
 fn replaced_by(autos: []const LegacyBlockRow, id: i64) i64 {
   for a in autos {
-    region scratch {
+    region legacy_replaced_scratch(block: 64 * 1024) {
       doc := json.parse_borrowed(config_text(a.config_dcf, "automation_json")) catch { continue }
       if !json.is_object(doc) { continue }
       if (json.get<i64>(doc, "migratedFrom") catch 0) == id { return a.id }
@@ -265,7 +265,7 @@ fn replaced_by(autos: []const LegacyBlockRow, id: i64) i64 {
 fn repoint_buttons(eng: *Engine, workspace_id: i64, from: i64, to: i64) !io.IoErr in region {
   buttons := try orm.query_sql<LegacyBlockRow>(&eng.db, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'button'", workspace_id)
   for btn in buttons {
-    region scratch {
+    region legacy_btn_scratch(block: 64 * 1024) {
       action := strings.trim(config_text(btn.config_dcf, "action"))
       key: str = ""
       if action == "integration" { key = "integration_id" }
@@ -288,7 +288,7 @@ fn give_inline_tiles_pages(eng: *Engine) !io.IoErr in region {
   now := now_iso()
   for tile in tiles {
     if config_int(tile.config_dcf, "node_id") > 0 { continue }
-    region scratch {
+    region legacy_tile_scratch(block: 64 * 1024) {
       page_id := try next_id(eng, "nodes")
       _ = try orm.exec_sql(
         &eng.db,
@@ -322,7 +322,7 @@ pub fn upgrade_legacy_blocks(eng: *Engine) !io.IoErr in region dst {
   defer orm.rollback_if_open(&tx)
   moved: [..]MovedSecret
   for blk in found {
-    region scratch {
+    region legacy_blk_scratch(block: 64 * 1024) {
       key := strings.format("{}_json", blk.kind)
       p := json.parse_borrowed(config_text(blk.config_dcf, key)) catch { continue }
       if !json.is_object(p) { continue }

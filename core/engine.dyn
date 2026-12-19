@@ -5,6 +5,7 @@
 use "core/bytes"
 use "core/io"
 use "core/slice"
+use "core/sync/atomic"
 use "heap/strings"
 use "std/time"
 use json "heap/encoding/json"
@@ -23,22 +24,22 @@ pub struct Engine {
   // vault that never joined one (see replica.dyn).
   device: i64,
   // Bumped on every event insert so background automation ticks skip idle DB polls.
-  dirty_events: bool,
+  dirty_events: atomic.AtomicU32,
   // Set when attachments or sync pulls may introduce missing local blobs;
   // cleared once missing_blobs() verifies every attachment blob exists on disk.
   blobs_dirty: bool,
 }
 
 pub fn events_dirty(eng: *const Engine) bool {
-  return eng.dirty_events
+  return atomic.load_u32(&eng.dirty_events, atomic.Acquire) != 0
 }
 
 pub fn mark_events_dirty(eng: *Engine) {
-  eng.dirty_events = true
+  atomic.store_u32(&eng.dirty_events, 1, atomic.Release)
 }
 
 pub fn clear_events_dirty(eng: *Engine) {
-  eng.dirty_events = false
+  atomic.store_u32(&eng.dirty_events, 0, atomic.Release)
 }
 
 pub fn mark_blobs_dirty(eng: *Engine) {
@@ -69,6 +70,11 @@ struct IdRow {
   id: i64,
 }
 
+struct ParentRow {
+  id: i64,
+  parent_id: orm.Null<i64>,
+}
+
 struct NameRow {
   name: str,
 }
@@ -80,7 +86,7 @@ fn now_iso() str in region {
 
 pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
   db := try sqlitedb.open(path)
-  region {
+  region engine_migrate {
     run_migrations(&db) catch err {
       orm.close(&db)
       fail err
@@ -88,11 +94,12 @@ pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
   }
   eng := #alloc(Engine)
   dev: i64 = 0
-  region {
+  dev_buf: [2048]u8
+  region engine_device(dev_buf[..]) {
     dev = load_device(&db)
   }
-  eng.* = Engine{ db: db, device: dev, dirty_events: true, blobs_dirty: true }
-  region {
+  eng.* = Engine{ db: db, device: dev, dirty_events: atomic.atomic_u32(1), blobs_dirty: true }
+  region engine_sweeps {
     bdir: str = "/tmp/trackr_memory_blobs"
     bkdir: str = ""
     if path.len > 0 && path != ":memory:" {
@@ -347,7 +354,7 @@ fn emit_event(
   if who.len == 0 { who = "local" }
   payload := payload_json
   if payload.len == 0 { payload = "{}" }
-  eng.dirty_events = true
+  mark_events_dirty(eng)
   now := now_iso()
   if node_id.valid {
     _ = try orm.exec_sql(
@@ -423,7 +430,9 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
     fail .InvalidInput
   }
   now := now_iso()
-  validated := try validate_props_for_scope(eng, in.workspace_id, in.parent_id, in.models, in.props)
+  model_ids: []i64
+  if in.models.len > 0 { model_ids = #alloc([]i64, in.models.len) }
+  validated := try validate_props_and_model_ids(eng, in.workspace_id, in.parent_id, in.models, in.props, model_ids)
 
   view_mode := normalize_view(in.view_mode)
   kind_text := PageKind
@@ -461,16 +470,13 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
   node_id := id_row.id
 
-  for model_name in in.models {
-    region scratch {
-      m := try resolve_model_for_scope(eng, in.workspace_id, in.parent_id, model_name)
-      _ = try orm.exec_sql(
-        &eng.db,
-        "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
-        node_id,
-        m.id,
-      )
-    }
+  for mid in model_ids {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
+      node_id,
+      mid,
+    )
   }
 
   for p in validated {
@@ -538,8 +544,14 @@ fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!i
   cur_id := pid
   hops: i64 = 0
   for hops < 128 {
-    region scratch {
-      anc := get_node(eng, in.workspace_id, cur_id) catch {
+    buf: [2048]u8
+    region parent_check_scratch(buf[..]) {
+      anc := orm.one_sql<ParentRow>(
+        &eng.db,
+        "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+        in.workspace_id,
+        cur_id,
+      ) catch {
         set_last_error(eng, "target parent not found")
         fail .InvalidInput
       }
@@ -689,7 +701,7 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
   }
   if in.set_models {
     _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
-    for mid in model_ids[..] {
+    for mid in model_ids {
       _ = try orm.exec_sql(
         &eng.db,
         "INSERT OR IGNORE INTO node_models (node_id, model_id) VALUES ({}, {})",
@@ -713,9 +725,18 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
     try upsert_prop_in_tx(eng, ws_id, node_id, wp)
   }
   for i in 0..in.props.len {
-    region scratch {
+    region patch_prop_scratch(block: 64 * 1024) {
       k := in.props[i].key
-      after := current_prop_text(eng, node_id, k)
+      after: str = ""
+      found_after := false
+      for wp in writes {
+        if wp.key == k {
+          after = wp.val_text
+          found_after = true
+          break
+        }
+      }
+      if !found_after { after = current_prop_text(eng, node_id, k) }
       try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, befores[i], after))
     }
   }
@@ -799,7 +820,7 @@ fn prop_event_payload(key: str, from: str, to: str) str in region {
 
 pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, actor: str) !io.IoErr in region {
   clear_last_error(eng)
-  _ = try get_node(eng, workspace_id, node_id)
+  _ = try orm.one_sql<IdRow>(&eng.db, "SELECT id FROM nodes WHERE workspace_id = {} AND id = {}", workspace_id, node_id)
   before := current_prop_text(eng, node_id, p.key)
 
   // Merge with existing props and re-validate against attached Models if any.
@@ -807,6 +828,7 @@ pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, act
   if mnames.len > 0 {
     existing := try list_props(eng, node_id)
     combined: [..]PropInput
+    #reserve(&combined, existing.len + 1)
     replaced := false
     for ep in existing {
       if ep.key == p.key {
@@ -820,10 +842,16 @@ pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, act
     validated := try validate_props_for_scope(eng, workspace_id, orm.some<i64>(node_id), mnames, combined[..])
     tx := try orm.begin(&eng.db)
     defer orm.rollback_if_open(&tx)
+    after: str = ""
+    found_after := false
     for vp in validated {
       try upsert_prop_in_tx(eng, workspace_id, node_id, vp)
+      if vp.key == p.key {
+        after = vp.val_text
+        found_after = true
+      }
     }
-    after := current_prop_text(eng, node_id, p.key)
+    if !found_after { after = current_prop_text(eng, node_id, p.key) }
     try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, after))
     try orm.commit(&tx)
     return
@@ -832,8 +860,7 @@ pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, act
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   try upsert_prop_in_tx(eng, workspace_id, node_id, p)
-  after := current_prop_text(eng, node_id, p.key)
-  try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, after))
+  try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, p.val_text))
   try orm.commit(&tx)
 }
 
@@ -980,7 +1007,7 @@ pub fn list_nodes_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64
     chunk_end := chunk_start + 500
     if chunk_end > ids.len { chunk_end = ids.len }
     chunk := ids[chunk_start..chunk_end]
-    region scratch {
+    region by_ids_scratch(block: 64 * 1024) {
       b := strings.make_builder(160 + chunk.len * 8)
       if eng.db.dialect == .Sqlite {
         strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ? AND id IN (")
@@ -1277,7 +1304,7 @@ pub fn set_node_models(
 
   _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", node_id)
   for name in model_names {
-    region scratch {
+    region set_models_scratch(block: 64 * 1024) {
       m := try resolve_model_for_scope(eng, workspace_id, scope_start, name)
       _ = try orm.exec_sql(
         &eng.db,
@@ -1323,7 +1350,7 @@ pub fn workspace_body_stats(eng: *const Engine, workspace_id: i64) WorkspaceBody
   return WorkspaceBodyStats{ count: c_row.id, total_bytes: t_row.id }
 }
 
-fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, b: *strings.Builder, params: *[..]orm.Value) in region {
+fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: str, b: *strings.Builder, params: *[..]orm.Value) in region {
   if q.model.valid || q.prop_key.valid {
     strings.push(b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, ")
   } else {
@@ -1335,10 +1362,14 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, b: *st
       strings.push(b, ", 1 AS body_omitted")
     }
   } else if q.max_body_bytes > 0 {
-    strings.push(b, "CASE WHEN length(CAST(n.body_md AS BLOB)) <= {} THEN n.body_md ELSE '' END AS body_md, n.view_mode, n.updated_at")
+    strings.push(b, "CASE WHEN length(CAST(n.body_md AS BLOB)) <= ")
+    strings.push(b, ph)
+    strings.push(b, " THEN n.body_md ELSE '' END AS body_md, n.view_mode, n.updated_at")
     #push(params, orm.val(q.max_body_bytes))
     if with_omitted_col {
-      strings.push(b, ", CASE WHEN length(CAST(n.body_md AS BLOB)) > {} THEN 1 ELSE 0 END AS body_omitted")
+      strings.push(b, ", CASE WHEN length(CAST(n.body_md AS BLOB)) > ")
+      strings.push(b, ph)
+      strings.push(b, " THEN 1 ELSE 0 END AS body_omitted")
       #push(params, orm.val(q.max_body_bytes))
     }
   } else {
@@ -1356,19 +1387,23 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, b: *st
     strings.push(b, " INNER JOIN node_props np ON np.node_id = n.id")
   }
 
-  strings.push(b, " WHERE n.workspace_id = {}")
+  strings.push(b, " WHERE n.workspace_id = ")
+  strings.push(b, ph)
   #push(params, orm.val(q.workspace_id))
 
   if q.scope == .Local {
     if q.container_id.valid {
-      strings.push(b, " AND n.parent_id = {}")
+      strings.push(b, " AND n.parent_id = ")
+      strings.push(b, ph)
       #push(params, orm.val(q.container_id.value))
     } else {
       strings.push(b, " AND n.parent_id IS NULL")
     }
   }
   if q.scope == .Subtree && q.container_id.valid {
-    strings.push(b, " AND n.id IN (WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE parent_id = {} UNION SELECT c.id FROM nodes c JOIN sub ON c.parent_id = sub.id) SELECT id FROM sub)")
+    strings.push(b, " AND n.id IN (WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE parent_id = ")
+    strings.push(b, ph)
+    strings.push(b, " UNION SELECT c.id FROM nodes c JOIN sub ON c.parent_id = sub.id) SELECT id FROM sub)")
     #push(params, orm.val(q.container_id.value))
   }
   if q.live_only {
@@ -1387,47 +1422,41 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, b: *st
   }
 
   if q.model.valid {
-    strings.push(b, " AND m.name = {}")
+    strings.push(b, " AND m.name = ")
+    strings.push(b, ph)
     #push(params, orm.val(q.model.value))
   }
 
   if q.prop_key.valid {
-    strings.push(b, " AND np.key = {}")
+    strings.push(b, " AND np.key = ")
+    strings.push(b, ph)
     #push(params, orm.val(q.prop_key.value))
     if q.prop_eq.valid {
-      strings.push(b, " AND np.val_text = {}")
+      strings.push(b, " AND np.val_text = ")
+      strings.push(b, ph)
       #push(params, orm.val(q.prop_eq.value))
     }
   }
 
   limit := q.limit
   if limit == 0 { limit = 200 }
-  strings.push(b, " ORDER BY n.id ASC LIMIT {} OFFSET {}")
+  strings.push(b, " ORDER BY n.id ASC LIMIT ")
+  strings.push(b, ph)
+  strings.push(b, " OFFSET ")
+  strings.push(b, ph)
   #push(params, orm.val(limit))
   #push(params, orm.val(q.offset))
 }
 
-fn replace_placeholders_qmark(raw_sql: str) str in region {
-  qbuf := strings.make_builder(raw_sql.len)
-  i: usize = 0
-  for i < raw_sql.len {
-    if i + 1 < raw_sql.len && raw_sql[i] == '{' && raw_sql[i + 1] == '}' {
-      strings.push_byte(&qbuf, '?')
-      i += 2
-    } else {
-      strings.push_byte(&qbuf, raw_sql[i])
-      i += 1
-    }
-  }
-  return strings.text(&qbuf)
-}
-
 pub fn query_collection(eng: *const Engine, q: CollectionQuery) []Node!io.IoErr in region {
-  b := strings.make_builder(256)
+  b := strings.make_builder(640)
   params: [..]orm.Value
-  build_collection_query_sql(q, false, &b, &params)
+  #reserve(&params, 10)
+  ph: str = "{}"
+  if eng.db.dialect == .Sqlite { ph = "?" }
+  build_collection_query_sql(q, false, ph, &b, &params)
   if eng.db.dialect == .Sqlite {
-    return try sqlite_scan_nodes(eng, replace_placeholders_qmark(strings.text(&b)), params[..])
+    return try sqlite_scan_nodes(eng, strings.text(&b), params[..])
   }
   return try orm.query_expr<Node>(&eng.db, orm.Expr{
     sql: strings.text(&b),
@@ -1445,12 +1474,15 @@ pub fn query_collection_with_omitted(eng: *const Engine, q: CollectionQuery) Nod
     for i in 0..nodes.len { omitted[i] = true }
     return NodesWithOmitted{ nodes: nodes, body_omitted: omitted }
   }
-  b := strings.make_builder(320)
+  b := strings.make_builder(640)
   params: [..]orm.Value
-  build_collection_query_sql(q, true, &b, &params)
+  #reserve(&params, 10)
+  ph: str = "{}"
+  if eng.db.dialect == .Sqlite { ph = "?" }
+  build_collection_query_sql(q, true, ph, &b, &params)
   rows: []NodeBodyFlagRow
   if eng.db.dialect == .Sqlite {
-    rows = try sqlite_scan<NodeBodyFlagRow>(eng, replace_placeholders_qmark(strings.text(&b)), params[..])
+    rows = try sqlite_scan<NodeBodyFlagRow>(eng, strings.text(&b), params[..])
   } else {
     rows = try orm.query_expr<NodeBodyFlagRow>(&eng.db, orm.Expr{
       sql: strings.text(&b),

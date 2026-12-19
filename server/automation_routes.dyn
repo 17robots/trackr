@@ -14,6 +14,7 @@ use "std/time"
 use "std/thread"
 use dcf "../deps/dcf"
 use core "../core"
+use sq "vendor/sqlite"
 
 // --- Encoding ---
 
@@ -60,9 +61,12 @@ fn encode_runs(runs: []const core.AutomationRun) str in region {
 // --- Running from HTTP ---
 
 fn load_automation(app: *ServerApp, ws_id: i64, id: i64) core.AutomationDef!io.IoErr in region {
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  blk := try core.get_block(app.engine, ws_id, id)
+  sq.checkout(&app.db_gate)
+  blk := core.get_block(app.engine, ws_id, id) catch err {
+    sq.checkin(&app.db_gate)
+    fail err
+  }
+  sq.checkin(&app.db_gate)
   return try core.parse_automation(blk)
 }
 
@@ -93,17 +97,17 @@ fn respond_run(res: *http.Response, app: *ServerApp, ws_id: i64, def: core.Autom
     return
   }
   holds := false
+  clock := core.system_clock()
   {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
-    clock := core.system_clock()
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
     holds = core.only_if_holds_for_user(app.engine, ws_id, &def, item_id, &clock, caller_user)
   }
   if !holds {
     try send_json(res, 409, encode_error("its \"Only if\" filters don't hold, so it didn't run"))
     return
   }
-  run := core.run_automation( app.engine, &app.lock, core.RunRequest{
+  run := core.run_automation( app.engine, &app.db_gate, core.RunRequest{
     workspace_id: ws_id,
     def: def,
     trigger_kind: trigger,
@@ -127,8 +131,8 @@ fn sent_token(req: *const http.Request, body: *const json.Value) str in region {
 
 fn token_ok(app: *ServerApp, req: *const http.Request, body: *const json.Value, ws_id: i64, def: *const core.AutomationDef) bool in region {
   sent := sent_token(req, body)
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
+  sq.checkout(&app.db_gate)
+  defer sq.checkin(&app.db_gate)
   return core.trigger_token_ok(app.engine, ws_id, def, sent)
 }
 
@@ -159,8 +163,8 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
     caller_user := current_vault_username()
     run_perm_err: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       run_perm_err = core.check_automation_run_allowed(app.engine, ws_id, &def, vault_access, caller_user, vault_is_admin)
     }
     if run_perm_err.len > 0 {
@@ -194,7 +198,7 @@ fn handle_render_report(res: *http.Response, req: *const http.Request, app: *Ser
     params := json.object_get(body, "params")
     if !json.is_object(params) { params = &json.Nil }
     filename := strings.trim(json.get<str>(body, "filename") catch "")
-    out := core.render_saved_report(app.engine, &app.lock, ws_id, report_id, params, filename)
+    out := core.render_saved_report(app.engine, &app.db_gate, ws_id, report_id, params, filename)
     if !out.ok {
       status: u16 = 500
       if out.error == "report not found" { status = 404 }
@@ -306,8 +310,8 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     runs: []core.AutomationRun
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       runs = core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
         ok = false
         break []
@@ -337,8 +341,8 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
     infos: []core.SecretInfo
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       infos = core.list_secrets(app.engine, ws_id) catch {
         ok = false
         break []
@@ -389,8 +393,8 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
     }
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.set_secret(app.engine, ws_id, name, value) catch {
         ok = false
       }
@@ -417,8 +421,8 @@ fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *Ser
     name := http.param(req, "name") catch ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.delete_secret(app.engine, ws_id, name) catch {
         ok = false
       }
@@ -459,10 +463,10 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     if limit > core.TargetLimitMax { limit = core.TargetLimitMax }
     got: core.Preview
     ok := true
+    clock := core.system_clock()
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      clock := core.system_clock()
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       got = core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
         ok = false
         break core.Preview{}
@@ -604,20 +608,20 @@ fn step_workspace_mirror(
   dh := hash_mirror_path(dir)
   prev_seq := slot.last_seq
   prev_fp := slot.last_fp
-  sync.lock(&app.lock)
+  sq.checkout(&app.db_gate)
   if slot.dir_hash != dh {
     core.sync_mirror_init(app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
       return
     }
     slot.dir_hash = dh
   } else {
     _ = core.sync_watch_step(app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
       return
     }
   }
-  sync.unlock(&app.lock)
+  sq.checkin(&app.db_gate)
   if (slot.last_seq != prev_seq || slot.last_fp != prev_fp) && mirror_git_auto_enabled(ws.settings_dcf) {
     maybe_git_commit_mirror(dir, slot, now)
   }
@@ -632,6 +636,8 @@ fn step_app_automations(
 ) bool in region {
   events_dirty := false
   need_mirror := false
+  mirror_checked := false
+  has_mirror := false
   need_sched := ticks % 30 == 0
   need_match := ticks % match_every == 0
   need_relay := false
@@ -643,47 +649,55 @@ fn step_app_automations(
       return false
     }
     events_dirty = core.events_dirty(app.engine)
-    need_mirror = !app.mirror_checked || (app.has_mirror && ticks % 2 == 0)
+    mirror_checked = app.mirror_checked
+    has_mirror = app.has_mirror
+    need_mirror = !mirror_checked || (has_mirror && ticks % 2 == 0)
     need_relay = app.relay_state >= 0
     if !events_dirty && !need_mirror && !need_sched && !need_match && !need_relay {
       sync.unlock(&app.lock)
       return true
     }
     app.auto_busy = true
-    if events_dirty || need_mirror || need_sched || need_match {
-      if events_dirty { core.clear_events_dirty(app.engine) }
-      workspaces = core.list_workspaces(app.engine) catch []
-      if !app.mirror_checked {
-        found_mirror := false
-        for i in 0..workspaces.len {
-          if resolve_mirror_dir(workspaces[i].settings_dcf).len > 0 {
-            found_mirror = true
-            break
-          }
-        }
-        app.has_mirror = found_mirror
-        app.mirror_checked = true
-      }
-    }
     sync.unlock(&app.lock)
   }
+  if events_dirty || need_mirror || need_sched || need_match {
+    if events_dirty { core.clear_events_dirty(app.engine) }
+    sq.checkout(&app.db_gate)
+    workspaces = core.list_workspaces(app.engine) catch []
+    sq.checkin(&app.db_gate)
+    if !mirror_checked {
+      found_mirror := false
+      for i in 0..workspaces.len {
+        if resolve_mirror_dir(workspaces[i].settings_dcf).len > 0 {
+          found_mirror = true
+          break
+        }
+      }
+      has_mirror = found_mirror
+      sync.lock(&app.lock)
+      app.has_mirror = found_mirror
+      app.mirror_checked = true
+      sync.unlock(&app.lock)
+    }
+  }
 
+  clock: core.Clock
+  if need_match { clock = core.system_clock() }
   for i in 0..workspaces.len {
-    region scratch {
+    region auto_ws_scratch(block: 64 * 1024) {
       ws := &workspaces[i]
       if events_dirty {
-        _ = core.dispatch_events(app.engine, &app.lock, ws.id)
+        _ = core.dispatch_events(app.engine, &app.db_gate, ws.id)
       }
-      if need_mirror && app.has_mirror && ticks % 2 == 0 {
+      if need_mirror && has_mirror && ticks % 2 == 0 {
         step_workspace_mirror(app, ws, mirrors, now)
       }
       if need_sched {
-        _ = core.dispatch_schedules(app.engine, &app.lock, ws.id, now)
-        _ = core.dispatch_connection_events(app.engine, &app.lock, ws.id, now)
+        _ = core.dispatch_schedules(app.engine, &app.db_gate, ws.id, now)
+        _ = core.dispatch_connection_events(app.engine, &app.db_gate, ws.id, now)
       }
       if need_match {
-        clock := core.system_clock()
-        _ = core.dispatch_matches(app.engine, &app.lock, ws.id, &clock)
+        _ = core.dispatch_matches(app.engine, &app.db_gate, ws.id, &clock)
       }
     }
   }
@@ -704,7 +718,7 @@ fn step_app_automations(
 // Reuses one scratch arena with arena_reset across ticks to avoid per-second mmap churn.
 fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
-  tick_reg: region
+  tick_reg := region(block: 64 * 1024, label: "auto_worker_tick")
   match_every: i64 = 0
   in tick_reg {
     match_every = match_tick_seconds()

@@ -247,7 +247,7 @@ pub fn upgrade_v1_reports(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    region scratch {
+    region v1_reports_scratch(block: 64 * 1024) {
       raw := config_text(blk.config_dcf, "report_json")
       if raw.len == 0 { continue }
       doc := json.parse_borrowed(raw) catch { continue }

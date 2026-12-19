@@ -13,8 +13,8 @@ use "heap/strings"
 use "std/fs"
 use "std/net/http"
 use "std/process"
-use "std/sync"
 use core "../core"
+use sq "vendor/sqlite"
 
 fn url_encode_form(s: str) str in region {
   const hex_digits := "0123456789ABCDEF"
@@ -92,7 +92,7 @@ fn dir_bytes_shallow(dir_path: str) i64 {
     total: i64 = 0
     for e in entries {
       if e.name.len == 0 || e.name[0] == '.' { continue }
-      region scratch {
+      region dir_bytes_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, e.name)
         meta := fs.metadata(full) catch { continue }
         total += #cast(i64, meta.size)
@@ -104,7 +104,7 @@ fn dir_bytes_shallow(dir_path: str) i64 {
 
 // Total disk bytes (.trackr SQLite DB + .blobs/ dir) across all vaults owned by user_id.
 fn user_storage_used_bytes(user_id: i64) i64 in region {
-  sync.lock(&accounts_lock)
+  sq.checkout(&accounts_gate)
   owned := core.member_vaults(accounts_holder.acc, user_id)
   owned_only := #alloc([]str, owned.len)
   owned_n: usize = 0
@@ -114,31 +114,32 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
       owned_n += 1
     }
   }
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
 
+  idxs: [MaxVaults]usize
+  slot_n := snapshot_vault_indices(&idxs)
   paths := #alloc([]str, owned_n)
   path_n: usize = 0
-  sync.lock(&vault_host.lock)
-  for i in 0..vault_host.count {
-    if vault_host.slots[i].removed { continue }
+  for i in 0..slot_n {
+    idx := idxs[i]
+    if vault_host.slots[idx].removed { continue }
     mine := false
     for j in 0..owned_n {
-      if owned_only[j] == vault_host.slots[i].name {
+      if owned_only[j] == vault_host.slots[idx].name {
         mine = true
         break
       }
     }
     if !mine { continue }
     if path_n < paths.len {
-      paths[path_n] = #clone(vault_host.slots[i].full_path)
+      paths[path_n] = #clone(vault_host.slots[idx].full_path)
       path_n += 1
     }
   }
-  sync.unlock(&vault_host.lock)
 
   total: i64 = 0
   for i in 0..path_n {
-    region scratch {
+    region user_storage_scratch(block: 64 * 1024) {
       meta := fs.metadata(paths[i]) catch { continue }
       total += #cast(i64, meta.size)
       blobs := strings.format("{}.blobs", paths[i])
@@ -158,9 +159,9 @@ fn check_blob_storage_quota(
 ) bool !io.IoErr in region {
   if accounts_holder.acc == nil { return true }
   if !enforce_plans_effective() { return true }
-  sync.lock(&accounts_lock)
+  sq.checkout(&accounts_gate)
   vplan := core.vault_owner_plan(accounts_holder.acc, slot.name)
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
   if vplan.quota_bytes <= 0 { return true }
 
   used: i64 = 0
@@ -198,7 +199,8 @@ fn handle_update_account_email(
     try send_json(res, 400, "{\"error\":\"enter a valid email address\"}")
     return
   }
-  sync.lock(&accounts_lock)
+  client_ip := request_client_ip(req)
+  sq.checkout(&accounts_gate)
   cur := core.get_account_plan(accounts_holder.acc, user.id)
   _ = core.set_account_plan(
     accounts_holder.acc,
@@ -212,12 +214,12 @@ fn handle_update_account_email(
     cur.stripe_customer_id,
     cur.stripe_sub_id,
   ) catch {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 500, "{\"error\":\"could not save email\"}")
     return
   }
-  core.record_audit(accounts_holder.acc, user.id, user.username, "auth.email_updated", user.username, email, request_client_ip(req))
-  sync.unlock(&accounts_lock)
+  core.record_audit(accounts_holder.acc, user.id, user.username, "auth.email_updated", user.username, email, client_ip)
+  sq.checkin(&accounts_gate)
   w := json.writer(#alloc([]u8, 256))
   json.object_begin(&w)
   json.field(&w, "ok", true)
@@ -264,9 +266,9 @@ fn handle_billing_checkout(
   cancel_url := body_str(body, "cancel_url")
   if cancel_url.len == 0 { cancel_url = strings.format("{}/?billing=cancel", origin) }
 
-  sync.lock(&accounts_lock)
+  sq.checkout(&accounts_gate)
   cur_plan := core.get_account_plan(accounts_holder.acc, user.id)
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
 
   form := strings.format(
     "mode=subscription&line_items[0][price]={}&line_items[0][quantity]={}&success_url={}&cancel_url={}&client_reference_id={}&metadata[username]={}&metadata[plan]={}&metadata[seats]={}",
@@ -321,9 +323,9 @@ fn handle_billing_portal(
     try send_json(res, 503, "{\"error\":\"Stripe billing portal is not configured on this server\"}")
     return
   }
-  sync.lock(&accounts_lock)
+  sq.checkout(&accounts_gate)
   cur_plan := core.get_account_plan(accounts_holder.acc, user.id)
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
   if cur_plan.stripe_customer_id.len == 0 {
     try send_json(res, 400, "{\"error\":\"no active Stripe customer on this account\"}")
     return
@@ -375,7 +377,7 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
   }
   emailed := false
   if email_delivery_enabled() {
-    sync.lock(&accounts_lock)
+    sq.checkout(&accounts_gate)
     found := core.user_by_name(accounts_holder.acc, ident) catch { break core.User{} }
     to_email: str = ""
     token: str = ""
@@ -387,7 +389,7 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
         token = core.create_password_reset(accounts_holder.acc, found.id, 3600) catch ""
       }
     }
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     if token.len > 0 && to_email.len > 0 {
       link := strings.format("{}/?reset={}", request_public_origin(req), token)
       html := strings.format(
@@ -419,14 +421,15 @@ fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoEr
     try send_json(res, 500, "{\"error\":\"could not hash password\"}")
     return
   }
-  sync.lock(&accounts_lock)
+  client_ip := request_client_ip(req)
+  sq.checkout(&accounts_gate)
   u := core.consume_password_reset_with_hash(accounts_holder.acc, token, pw_hash) catch {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 400, "{\"error\":\"that reset link is invalid or has expired\"}")
     return
   }
-  core.record_audit(accounts_holder.acc, u.id, u.username, "auth.password_reset", u.username, "password reset via token", request_client_ip(req))
-  sync.unlock(&accounts_lock)
+  core.record_audit(accounts_holder.acc, u.id, u.username, "auth.password_reset", u.username, "password reset via token", client_ip)
+  sq.checkin(&accounts_gate)
   try send_json(res, 200, "{\"ok\":true}")
 }
 
@@ -440,19 +443,20 @@ fn handle_admin_user_reset_link(
     try send_json(res, 403, "{\"error\":\"only admins create password reset links\"}")
     return
   }
-  sync.lock(&accounts_lock)
+  client_ip := request_client_ip(req)
+  sq.checkout(&accounts_gate)
   target := core.user_by_id(accounts_holder.acc, target_uid) catch {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 404, "{\"error\":\"user not found\"}")
     return
   }
   token := core.create_password_reset(accounts_holder.acc, target.id, 3600) catch {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 500, "{\"error\":\"could not create reset token\"}")
     return
   }
-  core.record_audit(accounts_holder.acc, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", request_client_ip(req))
-  sync.unlock(&accounts_lock)
+  core.record_audit(accounts_holder.acc, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", client_ip)
+  sq.checkin(&accounts_gate)
   link := strings.format("{}/?reset={}", request_public_origin(req), token)
   w := json.writer(#alloc([]u8, link.len + 160))
   json.object_begin(&w)
@@ -506,8 +510,8 @@ fn handle_orgs(
       counts: []i64
       vault_lists: [][]str
       {
-        sync.lock(&accounts_lock)
-        defer sync.unlock(&accounts_lock)
+        sq.checkout(&accounts_gate)
+        defer sq.checkin(&accounts_gate)
         orgs = core.list_orgs_for_user(accounts_holder.acc, user.id, user.is_admin != 0) catch []
         roles = #alloc([]str, orgs.len)
         counts = #alloc([]i64, orgs.len)
@@ -542,18 +546,19 @@ fn handle_orgs(
       name := body_str(body, "name")
       slug := body_str(body, "slug")
       seats := json.get<i64>(body, "seats") catch 5
-      sync.lock(&accounts_lock)
-      if user.is_admin == 0 && enforce_plans_effective() {
+      client_ip := request_client_ip(req)
+      sq.checkout(&accounts_gate)
+      if user.is_admin == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) {
         pl := core.get_account_plan(accounts_holder.acc, user.id)
         if pl.seats > seats { seats = pl.seats }
       }
       org := core.create_org(accounts_holder.acc, user.id, name, slug, seats) catch {
-        sync.unlock(&accounts_lock)
+        sq.checkin(&accounts_gate)
         try send_json(res, 400, "{\"error\":\"could not create team (name invalid or slug already taken)\"}")
         return
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "org.created", org.slug, org.name, request_client_ip(req))
-      sync.unlock(&accounts_lock)
+      core.record_audit(accounts_holder.acc, user.id, user.username, "org.created", org.slug, org.name, client_ip)
+      sq.checkin(&accounts_gate)
       w := json.writer(#alloc([]u8, 1024))
       json.object_begin(&w)
       json.key(&w, "org")
@@ -575,15 +580,21 @@ fn handle_orgs(
   sub: str = ""
   if slash < tail.len { sub = tail[slash..] }
 
-  sync.lock(&accounts_lock)
+  client_ip := request_client_ip(req)
+  body := &json.Nil
+  if req.method == "POST" || req.method == "PATCH" {
+    body = body_json(req)
+  }
+
+  sq.checkout(&accounts_gate)
   org := core.get_org_by_slug(accounts_holder.acc, slug) catch {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 404, "{\"error\":\"team not found\"}")
     return
   }
   my_role := core.org_member_role(accounts_holder.acc, org.id, user.id)
   if my_role.len == 0 && user.is_admin == 0 {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 403, "{\"error\":\"not a member of this team\"}")
     return
   }
@@ -593,7 +604,7 @@ fn handle_orgs(
     if req.method == "GET" {
       members := core.list_org_members(accounts_holder.acc, org.id) catch []
       vaults := core.list_org_vaults(accounts_holder.acc, org.id)
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       w := json.writer(#alloc([]u8, 2048 + members.len * 192 + vaults.len * 64))
       json.object_begin(&w)
       json.key(&w, "org")
@@ -614,12 +625,11 @@ fn handle_orgs(
       return
     }
     if !can_manage_org(user, my_role) {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 403, "{\"error\":\"only team admins can update this team\"}")
       return
     }
     if req.method == "PATCH" {
-      body := body_json(req)
       next_name := body_str(body, "name")
       if next_name.len == 0 { next_name = org.name }
       next_seats := json.get<i64>(body, "seats") catch org.seats
@@ -629,52 +639,51 @@ fn handle_orgs(
         next_sso = body_bool(body, "sso_only")
       }
       core.update_org(accounts_holder.acc, org.id, next_name, next_seats, next_sso) catch {
-        sync.unlock(&accounts_lock)
+        sq.checkin(&accounts_gate)
         try send_json(res, 400, "{\"error\":\"could not update team\"}")
         return
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "org.updated", org.slug, next_name, request_client_ip(req))
-      sync.unlock(&accounts_lock)
+      core.record_audit(accounts_holder.acc, user.id, user.username, "org.updated", org.slug, next_name, client_ip)
+      sq.checkin(&accounts_gate)
       try send_json(res, 200, "{\"ok\":true}")
       return
     }
     if req.method == "DELETE" {
       core.delete_org(accounts_holder.acc, org.id) catch {
-        sync.unlock(&accounts_lock)
+        sq.checkin(&accounts_gate)
         try send_json(res, 500, "{\"error\":\"could not delete team\"}")
         return
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "org.deleted", org.slug, org.name, request_client_ip(req))
-      sync.unlock(&accounts_lock)
+      core.record_audit(accounts_holder.acc, user.id, user.username, "org.deleted", org.slug, org.name, client_ip)
+      sq.checkin(&accounts_gate)
       try send_json(res, 200, "{\"ok\":true}")
       return
     }
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
 
   if !can_manage_org(user, my_role) {
-    sync.unlock(&accounts_lock)
+    sq.checkin(&accounts_gate)
     try send_json(res, 403, "{\"error\":\"only team admins can manage team members or vaults\"}")
     return
   }
 
   // /invites: Team owners/admins can create invite links scoped strictly to their team.
   if sub == "/invites" && req.method == "POST" {
-    body := body_json(req)
     invite_email := body_str(body, "email")
     max_uses := json.get<i64>(body, "max_uses") catch 5
     if max_uses < 1 { max_uses = 1 }
     if max_uses > 50 { max_uses = 50 }
     inv := core.create_invite(accounts_holder.acc, user.id, "", "editor", false, max_uses) catch {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not create team invite\"}")
       return
     }
     core.set_invite_org(accounts_holder.acc, inv.code, org.slug) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.invite_created", org.slug, inv.code, request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "org.invite_created", org.slug, inv.code, client_ip)
+    sq.checkin(&accounts_gate)
     invite_url := strings.format("{}/?invite={}", request_public_origin(req), inv.code)
     emailed := false
     if invite_email.len > 0 && email_delivery_enabled() {
@@ -700,82 +709,80 @@ fn handle_orgs(
 
   // /members and /members/:uid
   if sub == "/members" && req.method == "POST" {
-    body := body_json(req)
     uname := strings.ascii_lower(body_str(body, "username"))
     role := body_str(body, "role")
     if role.len == 0 { role = "member" }
     target := core.user_by_name(accounts_holder.acc, uname) catch {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 404, "{\"error\":\"user not found\"}")
       return
     }
     existing := core.org_member_role(accounts_holder.acc, org.id, target.id)
-    if existing.len == 0 && enforce_plans_effective() && org.seats > 0 {
+    if existing.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) && org.seats > 0 {
       cur_cnt := core.org_member_count(accounts_holder.acc, org.id)
       if cur_cnt >= org.seats {
-        sync.unlock(&accounts_lock)
+        sq.checkin(&accounts_gate)
         try send_json(res, 402, "{\"error\":\"team seat limit reached — upgrade seats to add more members\"}")
         return
       }
     }
     core.set_org_member(accounts_holder.acc, org.id, target.id, role) catch {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 400, "{\"error\":\"invalid role (use owner, admin, or member)\"}")
       return
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_set", org.slug, strings.format("{} -> {}", target.username, role), request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_set", org.slug, strings.format("{} -> {}", target.username, role), client_ip)
+    sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
   if strings.starts_with(sub, "/members/") && req.method == "DELETE" {
     uid := parse.value<i64>(sub[9..]) catch 0
     if uid <= 0 {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 400, "{\"error\":\"invalid user id\"}")
       return
     }
     _ = core.remove_org_member(accounts_holder.acc, org.id, uid) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_removed", org.slug, strings.format("user_id={}", uid), request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_removed", org.slug, strings.format("user_id={}", uid), client_ip)
+    sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
 
   // /vaults and /vaults/:vault
   if sub == "/vaults" && req.method == "POST" {
-    body := body_json(req)
     vname := body_str(body, "vault")
     if vname.len == 0 {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 400, "{\"error\":\"vault name is required\"}")
       return
     }
     if user.is_admin == 0 && core.vault_role(accounts_holder.acc, vname, user.id) != "owner" {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 403, "{\"error\":\"only a vault owner can attach a vault to a team\"}")
       return
     }
     core.attach_vault_to_org(accounts_holder.acc, org.id, vname) catch {
-      sync.unlock(&accounts_lock)
+      sq.checkin(&accounts_gate)
       try send_json(res, 400, "{\"error\":\"could not attach vault to team\"}")
       return
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_attached", org.slug, vname, request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_attached", org.slug, vname, client_ip)
+    sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
   if strings.starts_with(sub, "/vaults/") && req.method == "DELETE" {
     vname := sub[8..]
     _ = core.detach_vault_from_org(accounts_holder.acc, org.id, vname) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_detached", org.slug, vname, request_client_ip(req))
-    sync.unlock(&accounts_lock)
+    core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_detached", org.slug, vname, client_ip)
+    sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
 
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
   try send_json(res, 404, "{\"error\":\"not found\"}")
 }
 
@@ -831,9 +838,9 @@ fn handle_audit(
   action_filter := query_param_simple(req.query, "action")
   limit := parse.value<i64>(query_param_simple(req.query, "limit")) catch 100
 
-  sync.lock(&accounts_lock)
+  sq.checkout(&accounts_gate)
   entries := core.list_audit_log(accounts_holder.acc, action_filter, limit) catch []
-  sync.unlock(&accounts_lock)
+  sq.checkin(&accounts_gate)
 
   if rest == "/export.csv" {
     sb := strings.make_builder(256 + entries.len * 160)

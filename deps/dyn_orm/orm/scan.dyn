@@ -172,7 +172,8 @@ fn store_bytes(at: usize, value: []const u8) {
   #cast(*[]const u8, at).* = value
 }
 
-fn write_scalar(at: usize, type_id: u64, v: Value) !io.IoErr in region {
+fn write_scalar(out: *u8, type_id: u64, v: Value) !io.IoErr in region {
+  at := #cast(usize, out)
   if type_id == #typeof(i64).id {
     #cast(*i64, at).* = try value_as_i64(v)
   } else if type_id == #typeof(i32).id {
@@ -206,7 +207,7 @@ fn write_scalar(at: usize, type_id: u64, v: Value) !io.IoErr in region {
   } else {
     info := type_info_for(type_id)
     if info.underlying_id != 0 {
-      try write_scalar(at, info.underlying_id, v)
+      try write_scalar(out, info.underlying_id, v)
       return
     }
     if info.kind == .Enum {
@@ -285,7 +286,7 @@ fn scan_struct_at(at: usize, info: TypeInfo, cells: []const Value, cursor: *usiz
         if is_null_value(cell) {
           #cast(*bool, valid_at).* = false
         } else {
-          try write_scalar(val_at, inner_id, cell)
+          try write_scalar(#cast(*u8, val_at), inner_id, cell)
           #cast(*bool, valid_at).* = true
         }
       }
@@ -295,7 +296,7 @@ fn scan_struct_at(at: usize, info: TypeInfo, cells: []const Value, cursor: *usiz
       if cursor.* >= cells.len { fail .InvalidInput }
       cell := cells[cursor.*]
       cursor.* += 1
-      try write_scalar(field_at, member.type_id, cell)
+      try write_scalar(#cast(*u8, field_at), member.type_id, cell)
     }
   }
 }

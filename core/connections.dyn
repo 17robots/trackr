@@ -9,9 +9,9 @@ use "core/io"
 use json "heap/encoding/json"
 use "heap/strings"
 use http "std/net/http"
-use "std/sync"
 use "std/time"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 pub struct Connection {
   id: i64,
@@ -313,8 +313,8 @@ fn conn_url_encode(raw: str) str in region {
       strings.push_byte(&b, c)
     } else {
       strings.push_byte(&b, '%')
-      strings.push_byte(&b, hex_chars[#cast(usize, c >> 4)])
-      strings.push_byte(&b, hex_chars[#cast(usize, c & 0x0F)])
+      strings.push_byte(&b, hex_chars[c >> 4])
+      strings.push_byte(&b, hex_chars[c & 0x0F])
     }
   }
   return strings.text(&b)
@@ -325,7 +325,7 @@ fn conn_url_encode(raw: str) str in region {
 // Caller must NOT hold lock.
 pub fn resolve_connection_token(
   eng: *Engine,
-  lock: *sync.Mutex,
+  gate: *sq.Gate,
   workspace_id: i64,
   name: str,
   now_unix: i64,
@@ -334,12 +334,12 @@ pub fn resolve_connection_token(
   if clean.len == 0 {
     return TokenResolution{ ok: false, error: "No connection named" }
   }
-  sync.lock(lock)
+  sq.checkout(gate)
   conn := get_connection(eng, workspace_id, clean) catch {
-    sync.unlock(lock)
+    sq.checkin(gate)
     return TokenResolution{ ok: false, error: strings.format("Connection \"{}\" not found", clean) }
   }
-  sync.unlock(lock)
+  sq.checkin(gate)
 
   if conn.access_token.len > 0 && (conn.expires_at == 0 || conn.expires_at > now_unix + 60) {
     return TokenResolution{ ok: true, token: conn.access_token, auth_kind: conn.auth_kind }
@@ -369,25 +369,25 @@ pub fn resolve_connection_token(
   ]
   reply := http.client_request(conn.token_url, "POST", hdrs[..], form) catch {
     err := strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
-    sync.lock(lock)
+    sq.checkout(gate)
     mark_connection_error(eng, workspace_id, clean, err)
-    sync.unlock(lock)
+    sq.checkin(gate)
     return TokenResolution{ ok: false, error: err }
   }
   if reply.status < 200 || reply.status >= 300 {
     err := strings.format("Token refresh failed ({})", reply.status)
-    sync.lock(lock)
+    sq.checkout(gate)
     mark_connection_error(eng, workspace_id, clean, err)
-    sync.unlock(lock)
+    sq.checkin(gate)
     return TokenResolution{ ok: false, error: err }
   }
   doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
   new_access := strings.trim(json.get<str>(doc, "access_token") catch "")
   if new_access.len == 0 {
     err := "Provider did not return an access_token on refresh"
-    sync.lock(lock)
+    sq.checkout(gate)
     mark_connection_error(eng, workspace_id, clean, err)
-    sync.unlock(lock)
+    sq.checkin(gate)
     return TokenResolution{ ok: false, error: err }
   }
   new_refresh := strings.trim(json.get<str>(doc, "refresh_token") catch "")
@@ -395,9 +395,9 @@ pub fn resolve_connection_token(
   next_exp: i64 = 0
   if expires_in > 0 { next_exp = now_unix + expires_in }
 
-  sync.lock(lock)
+  sq.checkout(gate)
   _ = save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {}
-  sync.unlock(lock)
+  sq.checkin(gate)
   return TokenResolution{ ok: true, token: new_access, auth_kind: conn.auth_kind }
 }
 
@@ -425,7 +425,7 @@ pub fn save_delta_state(eng: *Engine, st: DeltaState) in region {
   ) catch 0
 }
 
-pub fn delta_poll_spec(trigger: *const json.Value) DeltaPollSpec in region {
+pub fn delta_poll_spec(trigger: *const json.Value) DeltaPollSpec {
   ev := strings.trim(json.get<str>(trigger, "providerEvent") catch "custom_poll")
   url := strings.trim(json.get<str>(trigger, "pollUrl") catch "")
   items_path := strings.trim(json.get<str>(trigger, "itemsPath") catch "")
@@ -549,21 +549,21 @@ pub fn process_delta_payload(
 
 // Polls enabled connection_event automations that are due and fires one run per
 // new/changed external event item. Works completely locally on desktop vaults.
-pub fn dispatch_connection_events(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, now_unix: i64) i64 in region {
+pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64, now_unix: i64) i64 in region {
   if !runs_automations(eng) { return 0 }
-  sync.lock(lock)
+  sq.checkout(gate)
   autos := list_automations(eng, workspace_id)
-  sync.unlock(lock)
+  sq.checkin(gate)
 
   runs: i64 = 0
   for def in autos {
     if !def.enabled || def.trigger_kind != "connection_event" { continue }
-    region scratch {
+    region conn_events_scratch(block: 64 * 1024) {
       interval_min := json.get<i64>(def.trigger, "pollInterval") catch 5
       if interval_min < 1 { interval_min = 1 }
-      sync.lock(lock)
+      sq.checkout(gate)
       st := delta_state_for(eng, def.block_id)
-      sync.unlock(lock)
+      sq.checkin(gate)
       if st.last_poll > 0 && now_unix - st.last_poll < interval_min * 60 { continue }
 
       spec := delta_poll_spec(def.trigger)
@@ -580,13 +580,13 @@ pub fn dispatch_connection_events(eng: *Engine, lock: *sync.Mutex, workspace_id:
       #push(&hdrs, http.Header{ name: "Accept", value: "application/json" })
       #push(&hdrs, http.Header{ name: "User-Agent", value: "trackr" })
       if conn_name.len > 0 {
-        tok := resolve_connection_token(eng, lock, workspace_id, conn_name, now_unix)
+        tok := resolve_connection_token(eng, gate, workspace_id, conn_name, now_unix)
         if !tok.ok {
           st.last_poll = now_unix
           st.last_error = tok.error
-          sync.lock(lock)
+          sq.checkout(gate)
           save_delta_state(eng, st)
-          sync.unlock(lock)
+          sq.checkin(gate)
           continue
         }
         #push(&hdrs, http.Header{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
@@ -595,9 +595,9 @@ pub fn dispatch_connection_events(eng: *Engine, lock: *sync.Mutex, workspace_id:
       resp := http.client_request(fetch_url, "GET", hdrs[..], "") catch {
         st.last_poll = now_unix
         st.last_error = strings.format("Could not reach {}", host_of(fetch_url))
-        sync.lock(lock)
+        sq.checkout(gate)
         save_delta_state(eng, st)
-        sync.unlock(lock)
+        sq.checkin(gate)
         continue
       }
       if resp.status < 200 || resp.status >= 300 {
@@ -605,9 +605,9 @@ pub fn dispatch_connection_events(eng: *Engine, lock: *sync.Mutex, workspace_id:
         if resp.status == 410 { st.cursor_url = "" }
         st.last_poll = now_unix
         st.last_error = strings.format("{} answered {}", host_of(fetch_url), resp.status)
-        sync.lock(lock)
+        sq.checkout(gate)
         save_delta_state(eng, st)
-        sync.unlock(lock)
+        sq.checkin(gate)
         continue
       }
 
@@ -616,9 +616,9 @@ pub fn dispatch_connection_events(eng: *Engine, lock: *sync.Mutex, workspace_id:
       parsed := process_delta_payload(resp.body, spec, st.seen_ids_json, is_first, run_existing, has_cursor) catch {
         st.last_poll = now_unix
         st.last_error = "Unexpected JSON response from provider"
-        sync.lock(lock)
+        sq.checkout(gate)
         save_delta_state(eng, st)
-        sync.unlock(lock)
+        sq.checkin(gate)
         continue
       }
 
@@ -626,16 +626,16 @@ pub fn dispatch_connection_events(eng: *Engine, lock: *sync.Mutex, workspace_id:
       st.seen_ids_json = parsed.next_seen_json
       st.last_poll = now_unix
       st.last_error = ""
-      sync.lock(lock)
+      sq.checkout(gate)
       save_delta_state(eng, st)
-      sync.unlock(lock)
+      sq.checkin(gate)
 
       // Cap per-poll runs to 50 so a huge burst never freezes the worker.
       cap := parsed.items.len
       if cap > 50 { cap = 50 }
       for idx in 0..cap {
         item_doc := json.parse_borrowed(parsed.items[idx]) catch &json.Nil
-        _ = run_automation(eng, lock, RunRequest{
+        _ = run_automation(eng, gate, RunRequest{
           workspace_id: workspace_id,
           def: def,
           trigger_kind: "connection_event",

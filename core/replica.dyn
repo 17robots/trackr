@@ -37,7 +37,7 @@ struct SyncedTable {
 }
 
 // Parents before children, so applied rows meet their parents first.
-synced_tables: [8]SyncedTable = [
+const synced_tables: [8]SyncedTable = [
   SyncedTable{ name: "workspaces", keys: "id" },
   SyncedTable{ name: "nodes", keys: "id" },
   SyncedTable{ name: "models", keys: "id" },
@@ -51,10 +51,10 @@ synced_tables: [8]SyncedTable = [
 // Tables a device never gets: secrets stay on home, tokens and device
 // records are home's own, and automation state is home's because only home
 // runs automations.
-home_only_tables: [9]str = ["secrets", "access_tokens", "sync_devices", "automation_cursor", "automation_schedule", "automation_matches", "automation_rules", "sync_log", "sync_base"]
+const home_only_tables: [9]str = ["secrets", "access_tokens", "sync_devices", "automation_cursor", "automation_schedule", "automation_matches", "automation_rules", "sync_log", "sync_base"]
 
-trigger_suffixes: [3]str = ["ai", "au", "ad"]
-copied_with_page: [2]str = ["node_props", "node_models"]
+const trigger_suffixes: [3]str = ["ai", "au", "ad"]
+const copied_with_page: [2]str = ["node_props", "node_models"]
 
 const NowMs: str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 
@@ -160,20 +160,15 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   try add_column_if_missing(db, "sync_devices", "account_id", "INTEGER NOT NULL DEFAULT 0")
   try add_column_if_missing(db, "sync_self", "access", "TEXT NOT NULL DEFAULT ''")
   for t in synced_tables {
-    region scratch {
+    trig_buf: [12288]u8
+    region replica_triggers_scratch(trig_buf[..]) {
       try install_triggers(db, t.name)
     }
   }
   // Changes logged for a table that is no longer synced (views, dropped by
   // migration 8) have no row to send.
-  names: [..]str
-  #reserve(&names, synced_tables.len)
-  for t in synced_tables {
-    #push(&names, strings.format("'{}'", t.name))
-  }
-  kept := strings.join(names[..], ", ")
-  _ = try orm.exec_sql(db, strings.format("DELETE FROM sync_log WHERE tbl NOT IN ({})", kept))
-  _ = try orm.exec_sql(db, strings.format("DELETE FROM sync_base WHERE tbl NOT IN ({})", kept))
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: "DELETE FROM sync_log WHERE tbl NOT IN ('workspaces', 'models', 'nodes', 'node_models', 'node_props', 'container_blocks', 'attachments', 'prop_times')" })
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: "DELETE FROM sync_base WHERE tbl NOT IN ('workspaces', 'models', 'nodes', 'node_models', 'node_props', 'container_blocks', 'attachments', 'prop_times')" })
 }
 
 fn add_column_if_missing(db: *const orm.Db, table: str, column: str, decl: str) !io.IoErr in region {
@@ -184,21 +179,33 @@ fn add_column_if_missing(db: *const orm.Db, table: str, column: str, decl: str) 
 }
 
 fn json_args(prefix: str, names: []const str) str in region {
-  parts: [..]str
-  #reserve(&parts, names.len)
-  for n in names {
-    #push(&parts, strings.format("{}.{}", prefix, n))
+  b := strings.make_builder(names.len * 16 + 16)
+  strings.push(&b, "json_array(")
+  for i in 0..names.len {
+    if i > 0 { strings.push(&b, ", ") }
+    strings.push(&b, prefix)
+    strings.push_byte(&b, '.')
+    strings.push(&b, names[i])
   }
-  return strings.join(parts[..], ", ")
+  strings.push_byte(&b, ')')
+  return strings.text(&b)
 }
 
 fn json_row(prefix: str, columns: []ColumnRow) str in region {
-  parts: [..]str
-  #reserve(&parts, columns.len)
-  for c in columns {
-    #push(&parts, strings.format("'{}', {}.{}", c.name, prefix, c.name))
+  b := strings.make_builder(columns.len * 40 + 32)
+  strings.push(&b, "json_object(")
+  for i in 0..columns.len {
+    if i > 0 { strings.push(&b, ", ") }
+    c := columns[i].name
+    strings.push_byte(&b, '\'')
+    strings.push(&b, c)
+    strings.push(&b, "', ")
+    strings.push(&b, prefix)
+    strings.push_byte(&b, '.')
+    strings.push(&b, c)
   }
-  return strings.format("json_object({})", strings.join(parts[..], ", "))
+  strings.push_byte(&b, ')')
+  return strings.text(&b)
 }
 
 // (Re)creates the change-log triggers on table, from its current columns.
@@ -206,20 +213,21 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
   columns := table_columns(db, table)
   if columns.len == 0 { return }
   keys := table_keys(table)
-  pk_new := strings.format("json_array({})", json_args("NEW", keys))
-  pk_old := strings.format("json_array({})", json_args("OLD", keys))
+  pk_new := json_args("NEW", keys)
+  pk_old := json_args("OLD", keys)
   row_new := json_row("NEW", columns)
   row_old := json_row("OLD", columns)
   guard: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
   on_device: str = "(SELECT device FROM sync_self WHERE one = 1) > 0"
-  for suffix in trigger_suffixes {
-    _ = try orm.exec_sql(db, strings.format("DROP TRIGGER IF EXISTS sync_{}_{}", table, suffix))
-  }
-  _ = try orm.exec_sql(db, strings.format(
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ai", table) })
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_au", table) })
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ad", table) })
+  sql_ai := strings.format(
     "CREATE TRIGGER sync_{}_ai AFTER INSERT ON {} WHEN {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk = {}; INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); END",
     table, table, guard, table, pk_new, on_device, table, pk_new, table, pk_new, NowMs,
-  ))
-  _ = try orm.exec_sql(db, strings.format(
+  )
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: sql_ai })
+  sql_au := strings.format(
     "CREATE TRIGGER sync_{}_au AFTER UPDATE ON {} WHEN {} AND {} IS NOT {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {} AND {} IS NOT {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk IN ({}, {}); INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); INSERT INTO sync_log (tbl, pk, at) SELECT '{}', {}, {} WHERE {} IS NOT {}; END",
     table, table, guard, row_old, row_new,
     table, pk_old, row_old, on_device,
@@ -227,11 +235,13 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
     table, pk_old, pk_new,
     table, pk_new, NowMs,
     table, pk_old, NowMs, pk_old, pk_new,
-  ))
-  _ = try orm.exec_sql(db, strings.format(
+  )
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: sql_au })
+  sql_ad := strings.format(
     "CREATE TRIGGER sync_{}_ad AFTER DELETE ON {} WHEN {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk = {}; INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); END",
     table, table, guard, table, pk_old, row_old, on_device, table, pk_old, table, pk_old, NowMs,
-  ))
+  )
+  _ = try orm.exec_compiled(db, orm.Compiled{ sql: sql_ad })
 }
 
 pub fn load_device(db: *const orm.Db) i64 in region {
@@ -397,7 +407,7 @@ fn delete_row(db: *const orm.Db, table: str, pk: str) !io.IoErr in region {
 fn repair_foreign_keys(db: *const orm.Db) !io.IoErr {
   for pass in 0..8 {
     _ = pass
-    region scratch {
+    region fk_repair_scratch(block: 64 * 1024) {
       bad := orm.query_sql<FkRow>(db, "SELECT \"table\" AS tbl, rowid AS rid FROM pragma_foreign_key_check") catch []
       if bad.len == 0 { return }
       for b in bad {
@@ -597,7 +607,7 @@ fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: st
     )
   }
   for table in copied_with_page {
-    region scratch {
+    region copy_page_tables_scratch(block: 64 * 1024) {
       columns := table_columns(&eng.db, table)
       names: [..]str
       picks: [..]str
@@ -762,7 +772,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool) Pus
   }
   try repair_foreign_keys(&eng.db)
   try orm.commit(&tx)
-  eng.dirty_events = true
+  mark_events_dirty(eng)
   if touched_blobs { eng.blobs_dirty = true }
   // A computer on older code may have sent shapes this vault no longer
   // keeps (unify.dyn); only run shape sweeps when blocks or props changed.
@@ -899,7 +909,7 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
     if idx < 0 { continue }
     u := #cast(usize, idx)
     ensure_table_schema(&eng.db, &cache, u)
-    region scratch {
+    region apply_row_scratch(block: 64 * 1024) {
       pk := json.encode(json.object_get(item, "pk"))
       local := orm.query_sql<NumRow>(&eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
       if pushed {
@@ -980,11 +990,15 @@ pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
   if !eng.blobs_dirty { return [] }
   rows := orm.query_sql<TextRow>(&eng.db, "SELECT DISTINCT hash AS t FROM attachments ORDER BY hash") catch []
   out: [..]str
+  cap := rows.len
+  if limit < cap { cap = limit }
+  #reserve(&out, cap)
   for r in rows {
     if out.len >= limit { break }
     if !is_valid_blob_hash(r.t) { continue }
     missing := false
-    region scratch {
+    buf: [1024]u8
+    region scratch(buf[..]) {
       path := strings.format("{}/{}", blobs_dir(eng), r.t)
       missing = !fs.exists(path)
     }

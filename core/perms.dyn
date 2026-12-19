@@ -155,7 +155,8 @@ fn resolve_page_policy_known(eng: *const Engine, ws_id: i64, start_page_id: i64,
     if cur <= 0 { break }
     parent_id := orm.none<i64>()
     ok := false
-    region scratch {
+    buf: [2048]u8
+    region perm_parent_scratch(buf[..]) {
       parent_id = get_node_parent_id(eng, ws_id, cur) catch { break }
       ok = true
     }

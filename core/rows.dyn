@@ -455,11 +455,16 @@ fn settle_widths(cols: []RowColumn) {
   for i in 0..cols.len { cols[i].w = w }
 }
 
+struct SanitizedRow {
+  cols: []RowColumn,
+  live: bool,
+}
+
 // A row as it reads: unknown and already seen ids dropped (`seen` gains the
 // kept ones; with `check` false every id is known), empty columns dropped,
 // columns past the fourth stacked into the fourth, widths settled. Empty
 // when no block is left (its text is then plain text).
-fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool, seen: *map[i64]bool) []RowColumn in region {
+fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool, seen: *map[i64]bool) SanitizedRow in region {
   cols: [..]RowColumn
   #reserve(&cols, raw.len)
   for c in raw {
@@ -477,7 +482,7 @@ fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool,
     if items.len > 0 { #push(&cols, RowColumn{ w: c.w, items: items[..] }) }
   }
   out := cols[..]
-  if !row_is_live(out) { return [] }
+  if !row_is_live(out) { return SanitizedRow{ cols: [], live: false } }
   if out.len > MaxRowColumns {
     last: [..]RowItem
     for i in MaxRowColumns - 1..out.len {
@@ -488,7 +493,7 @@ fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool,
     for i in 0..out.len { out[i].w = 0 }
   }
   settle_widths(out)
-  return out
+  return SanitizedRow{ cols: out, live: true }
 }
 
 // The text a row with no block leaves behind: its non-empty cells as
@@ -528,8 +533,8 @@ fn read_body(body: str, valid: *const map[i64]bool, check: bool) []BodyPart in r
       continue
     }
     row := sanitize_row(p.cols, valid, check, &seen)
-    if row.len > 0 {
-      #push(&out, BodyPart{ is_row: true, text: p.text, cols: row, start: p.start, end: p.end })
+    if row.live {
+      #push(&out, BodyPart{ is_row: true, text: p.text, cols: row.cols, start: p.start, end: p.end })
       continue
     }
     text := dissolved_text(p.cols)
@@ -704,7 +709,7 @@ fn rows_from_grid(blocks: []const GridBlock) [][]RowColumn in region {
       #push(&raw, RowColumn{ w: w, items: items[..] })
     }
     clean := sanitize_row(raw[..], &all, true, &seen)
-    if clean.len > 0 { #push(&rows, clean) }
+    if clean.live { #push(&rows, clean.cols) }
   }
   return rows[..]
 }
@@ -1058,7 +1063,7 @@ pub fn fold_layout_pages(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for p in pages {
-    region scratch {
+    region fold_layout_scratch(block: 64 * 1024) {
       layout := p.view_mode == "layout"
       blocks := body_blocks(try list_grid_blocks(eng, p.workspace_id, p.id))
       source := p.body_md
@@ -1108,7 +1113,9 @@ fn columns_of(config_dcf: str) []ColumnText in region {
   out: [..]ColumnText
   doc := json.parse_borrowed(cols_json_of(config_dcf)) catch &json.Nil
   if json.is_array(doc) {
-    for i in 0..json.count(doc) {
+    cnt := json.count(doc)
+    #reserve(&out, cnt)
+    for i in 0..cnt {
       col := json.at(doc, i)
       title := strings.trim(json.get<str>(col, "title") catch "")
       if title.len == 0 { title = strings.format("Column {}", i + 1) }
@@ -1138,7 +1145,7 @@ pub fn split_columns_blocks(eng: *Engine) !io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for blk in found {
-    region scratch {
+    region split_cols_scratch(block: 64 * 1024) {
       texts := columns_of(blk.config_dcf)
       pieces := #alloc([]Folded, texts.len)
       for i in 0..texts.len { pieces[i] = Folded{ title: texts[i].title, notes: texts[i].body } }

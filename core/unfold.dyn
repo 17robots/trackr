@@ -2,15 +2,76 @@
 // into a clean, canonical DCF blueprint (`workspace.dcf`) using DCF 0.6.
 
 use "core/io"
+use cfmt "core/fmt"
 use "heap/strings"
-use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
+fn dcf_bare_start(byte: u8) bool {
+  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_'
+}
+
+fn dcf_word_byte(byte: u8) bool {
+  return dcf_bare_start(byte) || (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '/' || byte == ':' || byte == '@' || byte == '+'
+}
+
+fn dcf_is_bare_word(text: str) bool {
+  if text.len == 0 || text == "true" || text == "false" || text == "use" || text == "extend" || strings.contains(text, "//") {
+    return false
+  }
+  first := text[0]
+  if first == '.' {
+    if text.len > 1 && text[1] >= '0' && text[1] <= '9' { return false }
+  } else if !dcf_bare_start(first) && first != '/' {
+    return false
+  }
+  for byte in text {
+    if !dcf_word_byte(byte) { return false }
+  }
+  return true
+}
+
+fn push_dcf_str_lit(out: *strings.Builder, text: str) in region {
+  if dcf_is_bare_word(text) {
+    strings.push(out, text)
+    return
+  }
+  digits := "0123456789abcdef"
+  strings.push_byte(out, '"')
+  start: usize = 0
+  for i in 0..text.len {
+    byte := text[i]
+    if byte != '"' && byte != '\\' && byte >= 0x20 && byte != 0x7f { continue }
+    if i > start { strings.push(out, text[start..i]) }
+    start = i + 1
+    if byte == '"' {
+      strings.push(out, "\\\"")
+    } else if byte == '\\' {
+      strings.push(out, "\\\\")
+    } else if byte == '\n' {
+      strings.push(out, "\\n")
+    } else if byte == '\r' {
+      strings.push(out, "\\r")
+    } else if byte == '\t' {
+      strings.push(out, "\\t")
+    } else {
+      esc: [6]u8 = ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}']
+      strings.push_bytes(out, esc[..])
+    }
+  }
+  if text.len > start { strings.push(out, text[start..]) }
+  strings.push_byte(out, '"')
+}
+
+fn push_i64_decimal(out: *strings.Builder, v: i64) in region {
+  buf: [24]u8
+  strings.push_bytes(out, cfmt.i64_decimal_to(buf[..], v))
+}
+
 fn dcf_str_lit(text: str) str in region {
-  v := dcf.Value{ kind: .String, text: text }
-  s := dcf.format_value(&v)
-  if s.len > 0 && s[s.len - 1] == '\n' { return s[..s.len - 1] }
-  return s
+  if dcf_is_bare_word(text) { return text }
+  b := strings.make_builder(text.len + 8)
+  push_dcf_str_lit(&b, text)
+  return strings.text(&b)
 }
 
 pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr in region {
@@ -26,34 +87,67 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
     limit: 10000,
   })
 
-  b := strings.make_builder(4096)
-  strings.push(&b, "// Trackr workspace blueprint (DCF 0.6)\n")
-  strings.push(&b, "workspace {\n")
-  strings.push_format(&b, "  slug = {}\n", dcf_str_lit(ws.slug))
-  strings.push_format(&b, "  name = {}\n", dcf_str_lit(ws.name))
-  strings.push(&b, "}\n")
+  all_models: []NodeModelRow
+  all_props: []NodeProp
+  if nodes.len > 0 {
+    all_models = list_workspace_node_models(eng, workspace_id) catch []
+    all_props = list_workspace_props(eng, workspace_id) catch []
+  }
+
+  // Pre-size the builder to avoid growth copies on large workspaces.
+  cap: usize = 256 + ws.slug.len + ws.name.len
+  for m in models {
+    cap += 16 + m.name.len + m.schema_dcf.len + m.schema_dcf.len / 8
+  }
+  for n in nodes {
+    cap += 128 + n.kind.len + n.title.len + n.view_mode.len + n.body_md.len + n.body_md.len / 8
+  }
+  for nm in all_models {
+    cap += 8 + nm.name.len
+  }
+  for p in all_props {
+    val_len := p.val_dcf.len
+    if val_len == 0 { val_len = p.val_text.len + p.val_text.len / 8 + 4 }
+    cap += 16 + p.key.len + val_len
+  }
+
+  b := strings.make_builder(cap)
+  strings.push(&b, "// Trackr workspace blueprint (DCF 0.6)\nworkspace {\n  slug = ")
+  push_dcf_str_lit(&b, ws.slug)
+  strings.push(&b, "\n  name = ")
+  push_dcf_str_lit(&b, ws.name)
+  strings.push(&b, "\n}\n")
 
   if models.len > 0 {
     strings.push(&b, "\nmodels {\n")
     for m in models {
-      strings.push_format(&b, "  {} = {}\n", m.name, dcf_str_lit(m.schema_dcf))
+      strings.push(&b, "  ")
+      strings.push(&b, m.name)
+      strings.push(&b, " = ")
+      push_dcf_str_lit(&b, m.schema_dcf)
+      strings.push_byte(&b, '\n')
     }
     strings.push(&b, "}\n")
   }
 
   if nodes.len > 0 {
-    all_models := list_workspace_node_models(eng, workspace_id) catch []
-    all_props := list_workspace_props(eng, workspace_id) catch []
     strings.push(&b, "\nnodes = [\n")
     for n in nodes {
-      strings.push(&b, "  {\n")
-      strings.push_format(&b, "    id = {}\n", n.id)
+      strings.push(&b, "  {\n    id = ")
+      push_i64_decimal(&b, n.id)
+      strings.push_byte(&b, '\n')
       if n.parent_id.valid {
-        strings.push_format(&b, "    parent_id = {}\n", n.parent_id.value)
+        strings.push(&b, "    parent_id = ")
+        push_i64_decimal(&b, n.parent_id.value)
+        strings.push_byte(&b, '\n')
       }
-      strings.push_format(&b, "    kind = {}\n", n.kind)
-      strings.push_format(&b, "    title = {}\n", dcf_str_lit(n.title))
-      strings.push_format(&b, "    view_mode = {}\n", dcf_str_lit(n.view_mode))
+      strings.push(&b, "    kind = ")
+      strings.push(&b, n.kind)
+      strings.push(&b, "\n    title = ")
+      push_dcf_str_lit(&b, n.title)
+      strings.push(&b, "\n    view_mode = ")
+      push_dcf_str_lit(&b, n.view_mode)
+      strings.push_byte(&b, '\n')
 
       mi := lower_bound_models(all_models, n.id)
       if mi < all_models.len && all_models[mi].node_id == n.id {
@@ -62,7 +156,7 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
         for mi < all_models.len && all_models[mi].node_id == n.id {
           if !first { strings.push(&b, ", ") }
           first = false
-          strings.push(&b, dcf_str_lit(all_models[mi].name))
+          push_dcf_str_lit(&b, all_models[mi].name)
           mi += 1
         }
         strings.push(&b, "]\n")
@@ -73,16 +167,24 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
         strings.push(&b, "    props {\n")
         for pi < all_props.len && all_props[pi].node_id == n.id {
           p := all_props[pi]
-          val_out := p.val_dcf
-          if val_out.len == 0 { val_out = dcf_str_lit(p.val_text) }
-          strings.push_format(&b, "      {} = {}\n", p.key, val_out)
+          strings.push(&b, "      ")
+          strings.push(&b, p.key)
+          strings.push(&b, " = ")
+          if p.val_dcf.len > 0 {
+            strings.push(&b, p.val_dcf)
+          } else {
+            push_dcf_str_lit(&b, p.val_text)
+          }
+          strings.push_byte(&b, '\n')
           pi += 1
         }
         strings.push(&b, "    }\n")
       }
 
       if n.body_md.len > 0 {
-        strings.push_format(&b, "    body_md = {}\n", dcf_str_lit(n.body_md))
+        strings.push(&b, "    body_md = ")
+        push_dcf_str_lit(&b, n.body_md)
+        strings.push_byte(&b, '\n')
       }
       strings.push(&b, "  }\n")
     }

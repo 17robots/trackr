@@ -268,7 +268,7 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
   for id in nodes[..] { try set_trash_props(eng, workspace_id, id, stamp, actor) }
   sort_ids(blocks[..])
   for id in blocks[..] {
-    region scratch {
+    region trash_blocks_scratch(block: 64 * 1024) {
       blk := try live_block(eng, workspace_id, id)
       before: str = ""
       after: str = ""
@@ -371,7 +371,7 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
     )
     #push(&block_ids, b.id)
     if b.trash_before.len > 0 || b.trash_after.len > 0 {
-      region scratch {
+      region restore_blocks_scratch(block: 64 * 1024) {
         now := host_body(eng, workspace_id, b.container_id)
         back := place_block_back(b.trash_before, b.trash_after, now, b.id)
         if back != now {
@@ -427,7 +427,7 @@ fn drop_tiles_showing(eng: *Engine, workspace_id: i64, gone: *const map[i64]bool
   )
   for t in tiles {
     if has_id(gone, t.container_id) || !has_id(gone, config_int(t.config_dcf, "node_id")) { continue }
-    region scratch {
+    region drop_tiles_scratch(block: 64 * 1024) {
       // trash_before holds the tile's trash stamp here: "" for a live tile.
       if t.trash_before.len == 0 {
         text := host_body(eng, workspace_id, t.container_id)
@@ -535,6 +535,7 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
 // Returns how many pages and blocks went.
 pub fn purge_trash(eng: *Engine, workspace_id: i64, node_ids: []const i64, block_ids: []const i64, actor: str) i64!io.IoErr in region {
   pages: [..]i64
+  #reserve(&pages, node_ids.len)
   for id in node_ids {
     if is_trashed_node(eng, workspace_id, id) { #push(&pages, id) }
   }
@@ -542,7 +543,7 @@ pub fn purge_trash(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   for id in block_ids {
-    region scratch {
+    region purge_blocks_scratch(block: 64 * 1024) {
       rows := try orm.query_sql<TrashedBlockRow>(
         &eng.db,
         "SELECT b.id AS id, b.container_id AS container_id, b.kind AS kind, b.config_dcf AS config_dcf, b.trashed AS trashed, '' AS host_title FROM container_blocks b WHERE b.workspace_id = {} AND b.id = {} AND b.trashed != ''",

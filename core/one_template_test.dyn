@@ -45,7 +45,7 @@ fn stored_prop(rows: []const PropKeyRow, key: str) str {
   return "<none>"
 }
 
-fn run_migration_8(eng: *Engine) bool in region {
+fn run_migration_8(eng: *Engine) bool {
   _ = orm.exec_compiled(&eng.db, orm.Compiled{ sql: #load("migrations/008_one_template.sql") }) catch {
     testing.expect(false, "migration 8 runs")
     return false

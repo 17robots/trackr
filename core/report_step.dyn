@@ -31,6 +31,8 @@
 // print-ready HTML page and a "note" that the run log shows.
 
 use "core/io"
+use "core/slice"
+use "core/sync/atomic"
 use "heap/compress/gzip"
 use base64 "heap/encoding/base64"
 use json "heap/encoding/json"
@@ -41,6 +43,7 @@ use "std/sync"
 use "std/time"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 pub const ReportScript: str = "web/scripts/render-report.ts"
 // Standalone gzipped ESM bundle of web/scripts/render-report.ts packed by web/scripts/pack-ui.ts,
@@ -54,21 +57,42 @@ pub const ReportOutputLimit: usize = 40 * (1024 * 1024)
 pub const ReportTextLimit: usize = 64 * 1024
 
 // Tests point this at a stand-in program; empty means look bun up.
+report_cfg_lock: sync.Mutex = sync.mutex()
 report_bun_path_buf: [512]u8
 report_bun_path_len: usize
 
 fn set_report_bun_path(path: str) {
+  sync.lock(&report_cfg_lock)
   n := path.len
   if n > report_bun_path_buf.len { n = report_bun_path_buf.len }
   for i in 0..n { report_bun_path_buf[i] = path[i] }
   report_bun_path_len = n
+  sync.unlock(&report_cfg_lock)
 }
 
-fn get_report_bun_path() str {
-  return #cast(str, report_bun_path_buf[..report_bun_path_len])
+fn get_report_bun_path() str in region {
+  buf: [512]u8
+  sync.lock(&report_cfg_lock)
+  n := report_bun_path_len
+  for i in 0..n { buf[i] = report_bun_path_buf[i] }
+  sync.unlock(&report_cfg_lock)
+  if n == 0 { return "" }
+  return #clone(#cast(str, buf[..n]))
 }
 // Tests flip this to exercise the embedded bundle even inside a repo checkout.
-report_force_embedded: bool
+report_force_embedded_flag: atomic.AtomicU32
+
+fn set_report_force_embedded(v: bool) {
+  if v {
+    atomic.store_u32(&report_force_embedded_flag, 1, atomic.Release)
+  } else {
+    atomic.store_u32(&report_force_embedded_flag, 0, atomic.Release)
+  }
+}
+
+fn get_report_force_embedded() bool {
+  return atomic.load_u32(&report_force_embedded_flag, atomic.Acquire) != 0
+}
 
 // The file a generate_report step stored, for {{steps.N.file_url}} and the run log.
 pub struct FileView {
@@ -284,7 +308,7 @@ fn last_error_line(text: str) str {
 // Runs the renderer on input (already JSON). Never fails: problems come back
 // as ok false with a message for the run log.
 pub fn run_report_renderer(input: str) RenderedReport in region out {
-  has_disk_script := !report_force_embedded && fs.exists(ReportScript)
+  has_disk_script := !get_report_force_embedded() && fs.exists(ReportScript)
   use_embedded := !has_disk_script && EmbeddedReportRendererGz.len > 0
   bun := find_js_runtime(use_embedded)
   if bun.path.len == 0 { return render_failed(bun.problem) }
@@ -353,16 +377,16 @@ pub fn run_report_renderer(input: str) RenderedReport in region out {
 
 // Renders a saved report block directly (for preview downloads without running
 // an automation). Holds `lock` only while snapshotting workspace rows/blocks.
-pub fn render_saved_report(eng: *Engine, lock: *sync.Mutex, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) RenderedReport in region out {
+pub fn render_saved_report(eng: *Engine, gate: *sq.Gate, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) RenderedReport in region out {
   if report_id <= 0 { return render_failed("report not found") }
   region scratch {
-    sync.lock(lock)
+    sq.checkout(gate)
     blk := get_block(eng, workspace_id, report_id) catch { break ContainerBlock{} }
     input: str = ""
     if blk.id > 0 && is_report_block(blk) {
       input = report_input_json(eng, workspace_id, report_id, params, filename) catch ""
     }
-    sync.unlock(lock)
+    sq.checkin(gate)
 
     if blk.id <= 0 || !is_report_block(blk) {
       return render_failed("report not found")
@@ -456,7 +480,7 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
   }
 
   region scratch {
-    sync.lock(r.lock)
+    sq.checkout(r.gate)
     report_name := ""
     blk := get_block(r.eng, r.req.workspace_id, report_id) catch { break ContainerBlock{} }
     target_title := ""
@@ -473,7 +497,7 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
       in out { report_name = #clone(report_block_name(blk)) }
       input = report_input_json(r.eng, r.req.workspace_id, report_id, param_values, filename) catch ""
     }
-    sync.unlock(r.lock)
+    sq.checkin(r.gate)
     if blk.id <= 0 || !is_report_block(blk) {
       in out { log_step(r, "generate_report", false, "The report no longer exists") }
       return
@@ -500,14 +524,20 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
     node := orm.none<i64>()
     if target > 0 { node = orm.some<i64>(target) }
     in out {
-      sync.lock(r.lock)
+      err_buf: [512]u8
+      err_len: usize = 0
+      saved_ok := true
+      sq.checkout(r.gate)
       att := save_blob(r.eng, r.req.workspace_id, node, rendered.filename, rendered.mime, rendered.content) catch {
-        msg := strings.format("Could not store {}: {}", rendered.filename, last_error(r.eng))
-        sync.unlock(r.lock)
-        log_step(r, "generate_report", false, msg)
+        saved_ok = false
+        err_len = slice.copy(err_buf[..], last_error(r.eng))
+        break Attachment{}
+      }
+      sq.checkin(r.gate)
+      if !saved_ok {
+        log_step(r, "generate_report", false, strings.format("Could not store {}: {}", rendered.filename, #cast(str, err_buf[..err_len])))
         return
       }
-      sync.unlock(r.lock)
 
       file := FileView{
         valid: true,

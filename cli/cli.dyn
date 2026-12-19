@@ -918,7 +918,7 @@ fn cmd_user(args: []const str) i32 in region {
     users := core.list_users(acc) catch []
     if users.len == 0 { console.println("no accounts; the server is open on this computer only") }
     for u in users {
-      region scratch {
+      region cli_users_scratch(block: 64 * 1024) {
         vaults := core.member_vaults(acc, u.id)
         state: str = ""
         if u.disabled != 0 { state = " (disabled)" }
@@ -1297,7 +1297,7 @@ fn cmd_relay(args: []const str) i32 in region {
       defer core.close_relay_store(store)
       accs := core.relay_list_accounts(store) catch []
       for a in accs {
-        region scratch {
+        region cli_relay_accs_scratch(block: 64 * 1024) {
           used := core.relay_account_bytes_used(store, a.id)
           console.println("{}  plan={}  used={}/{} bytes", a.email, a.plan, used, a.storage_limit_bytes)
         }

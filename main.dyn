@@ -4,8 +4,8 @@ use "std/process"
 use "./cli"
 
 fn main() i32 {
-  program := process.start()
   region {
-    return cli.run(program.args)
+    args := process.arguments() catch { return 1 }
+    return cli.run(args)
   }
 }

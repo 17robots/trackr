@@ -3,10 +3,10 @@
 
 use "heap/strings"
 use json "heap/encoding/json"
-use "std/sync"
 use "std/testing"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 fn test_automation_user_template_and_permissions() {
   region {
@@ -164,13 +164,14 @@ fn test_automation_user_template_and_permissions() {
     testing.expect(!only_if_holds_for_user(eng, ws.id, &submit_def, 0, &clock, "charlie"), "only-if fails for charlie")
 
     // Run Submit Timesheet as alice
-    lock: sync.Mutex
+    lock: sq.Gate
     run := run_automation(eng, &lock, RunRequest{
       workspace_id: ws.id,
       def: submit_def,
       trigger_kind: "manual",
       triggered_by: "alice",
     })
+    _ = lock
     testing.expect(run.status == "ok", "submit automation succeeded")
     testing.expect(prop_of(eng, alice_entry.node.id, "Status") == "Submitted", "alice entry became Submitted")
     testing.expect(prop_of(eng, bob_entry.node.id, "Status") == "Draft", "bob entry stayed Draft")

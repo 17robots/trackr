@@ -22,6 +22,7 @@ use "std/sync"
 use "std/thread"
 use "std/time"
 use core "../core"
+use sq "vendor/sqlite"
 
 const AuthRateWindowSecs: i64 = 60
 const AuthRateMaxAttempts: i64 = 12
@@ -34,7 +35,10 @@ struct RateBucket {
 
 struct RelayApp {
   store: *core.RelayStore,
+  // Fast, allocation-free mutex guarding in-memory rate_buckets.
   lock: sync.Mutex,
+  // Serializes exclusive checkouts of the relay SQLite store.
+  db_gate: sq.Gate,
   allow_signup: bool,
   default_quota_bytes: i64,
   s3: core.RelayS3Config,
@@ -142,8 +146,8 @@ fn relay_require_account(
   acc: core.RelayAccount
   ok := true
   {
-    sync.lock(&app.lock)
-    defer sync.unlock(&app.lock)
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
     acc = core.relay_session_account(app.store, tok) catch {
       ok = false
       break core.RelayAccount{}
@@ -224,8 +228,8 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
     err_status: u16 = 0
     err_body: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       acc = core.relay_create_account_with_hash(app.store, email, pw_hash, "free", app.default_quota_bytes) catch err {
         if err == .AlreadyExists {
           err_status = 409
@@ -272,11 +276,11 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
     }
     pw_hash: str = ""
     {
-      sync.lock(&app.lock)
+      sq.checkout(&app.db_gate)
       pw_hash = core.relay_account_password_hash(app.store, email) catch ""
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
     }
-    // Verify Argon2id password outside RelayApp.lock so concurrent relay sync traffic isn't stalled.
+    // Verify Argon2id password outside db_gate so concurrent relay sync traffic isn't stalled.
     if pw_hash.len == 0 || !core.relay_verify_user_password(pw_hash, pw) {
       try relay_send_json(res, 401, "{\"error\":\"invalid email or password\"}")
       return
@@ -286,8 +290,8 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
     used: i64 = 0
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       acc = core.relay_account_by_email(app.store, email) catch {
         ok = false
         break core.RelayAccount{}
@@ -321,8 +325,8 @@ fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *Rel
     acc := relay_require_account(res, req, app) catch { return }
     used: i64 = 0
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       used = core.relay_account_bytes_used(app.store, acc.id)
     }
     w := json.writer(#alloc([]u8, 1024))
@@ -343,11 +347,11 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
     }
     cur_hash: str = ""
     {
-      sync.lock(&app.lock)
+      sq.checkout(&app.db_gate)
       cur_hash = core.relay_account_password_hash_by_id(app.store, acc.id) catch ""
-      sync.unlock(&app.lock)
+      sq.checkin(&app.db_gate)
     }
-    // Verify current password and hash new password outside RelayApp.lock.
+    // Verify current password and hash new password outside db_gate.
     if cur_hash.len == 0 || !core.relay_verify_user_password(cur_hash, cur_pw) {
       try relay_send_json(res, 403, "{\"error\":\"current password is incorrect\"}")
       return
@@ -359,8 +363,8 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
     tok: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       tok = core.relay_set_password_hash(app.store, acc.id, next_hash) catch {
         ok = false
         break ""
@@ -391,8 +395,8 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
     err_status: u16 = 0
     err_body: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       v = core.relay_create_vault(app.store, acc.id, uid, salt_hex, key_check_hex, name_enc, device_name) catch err {
         if err == .AlreadyExists {
           err_status = 409
@@ -423,8 +427,8 @@ fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: 
     acc := relay_require_account(res, req, app) catch { return }
     vaults: []core.RelayVault
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       vaults = core.relay_list_vaults(app.store, acc.id) catch []
     }
     cap: usize = 256
@@ -451,8 +455,8 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
     joined: core.RelayDeviceJoin
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       joined = core.relay_register_device(app.store, acc.id, uid, device_name) catch {
         ok = false
         break core.RelayDeviceJoin{}
@@ -481,8 +485,8 @@ fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app:
     devs: []core.RelayDevice
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       devs = core.relay_list_devices(app.store, acc.id, uid) catch {
         ok = false
         break []
@@ -523,8 +527,8 @@ fn handle_relay_revoke_device(res: *http.Response, req: *const http.Request, app
     }
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.relay_revoke_device(app.store, acc.id, uid, dev_id) catch {
         ok = false
       }
@@ -544,8 +548,8 @@ fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayA
     h: core.RelayHead
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       h = core.relay_vault_head(app.store, acc.id, uid) catch {
         ok = false
         break core.RelayHead{}
@@ -576,8 +580,8 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
     err_status: u16 = 0
     err_body: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       pruned = core.relay_put_snapshot(app.store, acc.id, uid, device_id, through_seq, env) catch err {
         if err == .PermissionDenied {
           err_status = 403
@@ -612,8 +616,8 @@ fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app:
     snap: core.RelaySnapshot
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       snap = core.relay_get_snapshot(app.store, acc.id, uid) catch {
         ok = false
         break core.RelaySnapshot{}
@@ -646,8 +650,8 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
     err_status: u16 = 0
     err_body: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       seq = core.relay_append_delta(app.store, acc.id, uid, device_id, env) catch err {
         if err == .PermissionDenied {
           err_status = 402
@@ -685,8 +689,8 @@ fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: 
     page: core.RelayDeltaPage
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       page = core.relay_pull_deltas(app.store, acc.id, uid, after_seq, limit) catch {
         ok = false
         break core.RelayDeltaPage{}
@@ -732,8 +736,8 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
     err_status: u16 = 0
     err_body: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.relay_put_blob(app.store, acc.id, uid, blob_id, req.body) catch err {
         if err == .PermissionDenied {
           err_status = 402
@@ -764,8 +768,8 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
       // Verify ownership first via vault head check.
       head_ok := true
       {
-        sync.lock(&app.lock)
-        defer sync.unlock(&app.lock)
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
         _ = core.relay_vault_head(app.store, acc.id, uid) catch {
           head_ok = false
           break core.RelayHead{}
@@ -785,8 +789,8 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
     data: []u8
     blob_ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       data = core.relay_get_blob(app.store, acc.id, uid, blob_id) catch {
         blob_ok = false
         break []
@@ -817,8 +821,8 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
     outcome: core.StripeWebhookResult
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       outcome = core.apply_stripe_webhook_event(app.store, body_str) catch {
         ok = false
         break core.StripeWebhookResult{}

@@ -2,11 +2,11 @@
 
 use "heap/strings"
 use json "heap/encoding/json"
-use "std/sync"
 use "std/testing"
 use zone "std/time/zone"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 struct AutomationCfg {
   title: str,
@@ -95,7 +95,7 @@ fn test_automation_manual_run_steps_and_history() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "auto", "Auto") catch {
       testing.expect(false, "ensure_workspace failed")
       return
@@ -180,7 +180,7 @@ fn test_automation_event_triggers() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "events", "Events") catch {
       testing.expect(false, "ensure_workspace failed")
       return
@@ -261,7 +261,7 @@ fn test_automation_secret_scope_and_tokens() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "scope", "Scope") catch {
       testing.expect(false, "ensure_workspace failed")
       return
@@ -315,7 +315,7 @@ fn test_automation_write_failures_steps_and_scope() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "fail", "Fail") catch {
       testing.expect(false, "ensure_workspace failed")
       return
@@ -416,7 +416,7 @@ fn test_item_triggers_treat_every_page_alike_except_templates() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "alike", "Alike") catch {
       testing.expect(false, "ensure_workspace failed")
       return
@@ -444,7 +444,7 @@ fn test_create_item_copies_triggering_item_props_with_overrides() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "copy_props", "Copy Props") catch {
       testing.expect(false, "ensure_workspace failed")
       return
@@ -500,7 +500,7 @@ fn test_update_item_targets_relation_field() {
       return
     }
     defer close_engine(eng)
-    lock := sync.mutex()
+    lock := sq.gate()
     ws := ensure_workspace(eng, "rel_target", "Relation Target") catch {
       testing.expect(false, "ensure_workspace failed")
       return

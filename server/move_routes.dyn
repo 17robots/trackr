@@ -10,11 +10,12 @@
 //         "nodes":[pages moved, and pages whose text changed]}
 
 use "core/io"
+use "core/slice"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/net/http"
-use "std/sync"
 use core "../core"
+use sq "vendor/sqlite"
 
 fn page_befores_json(pages: []const core.PageBefore) str in region {
   size: usize = 64
@@ -72,13 +73,15 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
     }
     err_status: u16 = 0
     err_msg: str = ""
+    err_buf: [512]u8
+    err_len: usize = 0
     payload: str = ""
     moved: core.MoveResult
     step_nodes: PreloadedNodesPair
     moved_nodes: PreloadedNodesPair
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
       perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
       if perm_ctx.collection_blocks.len > 0 || perm_ctx.has_policies {
@@ -100,10 +103,8 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       }
       if err_status == 0 {
         moved = core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "failed to move" }
           err_status = 422
-          err_msg = #clone(msg)
+          err_len = slice.copy(err_buf[..], core.last_error(app.engine))
           break core.MoveResult{}
         }
         if err_status == 0 {
@@ -123,6 +124,10 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       }
     }
     if err_status != 0 {
+      if err_msg.len == 0 {
+        err_msg = #cast(str, err_buf[..err_len])
+        if err_msg.len == 0 { err_msg = "failed to move" }
+      }
       try send_json(res, err_status, encode_error(err_msg))
       return
     }

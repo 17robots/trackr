@@ -8,6 +8,7 @@
 
 use "core/io"
 use "core/parse"
+use "core/sync/atomic"
 use "heap/compress/gzip"
 use json "heap/encoding/json"
 use "heap/strings"
@@ -24,8 +25,9 @@ use "std/time"
 use core "../core"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
-pub const Version: str = "0.21.4"
+pub const Version: str = "0.21.5"
 
 const MaxPresence: usize = 64
 
@@ -41,7 +43,10 @@ struct PresenceEntry {
 
 struct ServerApp {
   engine: *core.Engine,
+  // Fast, allocation-free mutex for in-memory ServerApp fields (presence, sync status, flags).
   lock: sync.Mutex,
+  // Serializes exclusive checkouts of the vault's SQLite engine across HTTP & background threads.
+  db_gate: sq.Gate,
   // UTC day (seconds / 86400) of the last daily-backup check, under lock.
   backup_day: i64,
   // A synced copy's worker state, under lock (see core/copies.dyn).
@@ -88,6 +93,7 @@ fn ui_root_str() str {
 // The process to outlive no longer than (the desktop app that started this
 // server); 0 when there is none.
 pub parent_pid: isize = 0
+parent_pid_watched: atomic.AtomicU64
 // True when started by trackr-desktop: tells the UI to keep this local server
 // as its home origin even when viewing remote vaults.
 pub desktop_mode: bool = false
@@ -446,8 +452,8 @@ fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !
   region {
     workspaces: []core.Workspace
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       workspaces = core.list_workspaces(app.engine) catch []
     }
     try send_json(res, 200, encode_meta(Version, workspaces))
@@ -460,8 +466,8 @@ fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *Serv
     list: []core.BackupInfo
     bdir: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       list = core.list_backups(app.engine) catch []
       bdir = core.backups_dir(app.engine)
     }
@@ -494,13 +500,9 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
       return
     }
     fpath: str = ""
-    {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      bdir := core.backups_dir(app.engine)
-      if bdir.len > 0 {
-        fpath = strings.format("{}/{}", bdir, name)
-      }
+    bdir := core.backups_dir(app.engine)
+    if bdir.len > 0 {
+      fpath = strings.format("{}/{}", bdir, name)
     }
     if fpath.len == 0 || !fs.exists(fpath) {
       try send_json(res, 404, encode_error("backup not found"))
@@ -532,8 +534,8 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       info = core.create_backup_kind(app.engine, .Manual, BackupsKept) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -556,8 +558,8 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
     workspaces: []core.Workspace
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       workspaces = core.list_workspaces(app.engine) catch {
         ok = false
         break []
@@ -587,8 +589,8 @@ fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       ws = core.create_workspace(app.engine, name, slug) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -639,8 +641,8 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       if has_name {
         ws = core.rename_workspace(app.engine, ws_id, name) catch {
           ok = false
@@ -658,10 +660,12 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
           err_msg = #clone(msg)
           break core.Workspace{}
         }
-        if ok {
-          app.mirror_checked = false
-        }
       }
+    }
+    if ok && has_settings {
+      sync.lock(&app.lock)
+      app.mirror_checked = false
+      sync.unlock(&app.lock)
     }
     if !ok {
       try send_json(res, 404, encode_error(err_msg))
@@ -683,8 +687,8 @@ fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.delete_workspace(app.engine, ws_id) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -709,8 +713,8 @@ fn handle_list_models(res: *http.Response, req: *const http.Request, app: *Serve
     models: []core.Model
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       models = core.list_models(app.engine, ws_id) catch {
         ok = false
         break []
@@ -751,8 +755,8 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       model = core.upsert_model( app.engine, core.CreateModel{
         workspace_id: ws_id,
         scope_node_id: scope_node_id,
@@ -800,8 +804,8 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       form = core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -831,8 +835,8 @@ fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app:
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.delete_model_by_id(app.engine, ws_id, model_id) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -864,8 +868,8 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       if scope_id.valid {
         core.delete_model_scoped(app.engine, ws_id, scope_id, name) catch {
           ok = false
@@ -899,8 +903,8 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
     bp: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       bp = core.export_blueprint_dcf(app.engine, ws_id) catch {
         ok = false
         break ""
@@ -957,8 +961,8 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     max_body_bytes: i64 = -1
     load_err: i64 = 0
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       workspaces = core.list_workspaces(app.engine) catch {
         load_err = 1
         break []
@@ -1072,8 +1076,8 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     max_body_bytes: i64 = -1
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
       cap_bytes: i64 = 0
       if max_body_bytes > 0 { cap_bytes = max_body_bytes }
@@ -1144,8 +1148,8 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
     err_status: u16 = 0
     err_msg: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
       perm := core.check_and_prepare_create_in_collection(app.engine, ws_id, collection_block, parent_id, props, vault_access, caller_user, vault_is_admin)
       if perm.err.len > 0 {
@@ -1259,8 +1263,8 @@ fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerAp
     props: []const core.NodeProp
     found := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       node = core.get_node(app.engine, ws_id, node_id) catch {
         found = false
         break core.Node{}
@@ -1331,8 +1335,8 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
     err_status: u16 = 0
     err_msg: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
       perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, parsed_props, delete_keys, upd.set_parent, vault_access, caller_user, vault_is_admin)
       if perm_err.len == 0 {
@@ -1431,8 +1435,8 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     all_props: []const core.NodeProp
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       nodes = core.query_collection(app.engine, q) catch {
         ok = false
         break []
@@ -1459,8 +1463,8 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
     blocks: []const core.ContainerBlock
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       blocks = core.list_all_blocks(app.engine, ws_id) catch {
         ok = false
         break []
@@ -1487,8 +1491,8 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
     blocks: []const core.ContainerBlock
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       blocks = core.list_blocks(app.engine, ws_id, cid) catch {
         ok = false
         break []
@@ -1536,8 +1540,8 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
     page_models: []const str
     page_props: []const core.NodeProp
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       blk_perm_err := core.check_block_permission_change(app.engine, ws_id, id, kind, config_dcf, vault_access, vault_is_admin)
       if blk_perm_err.len > 0 {
         err_status = 403
@@ -1609,8 +1613,8 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
     all_props: []const core.NodeProp
     found := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       nodes = core.collection_rows(app.engine, ws_id, bid) catch {
         found = false
         break []
@@ -1652,8 +1656,8 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       made := core.insert_template(
         app.engine,
         ws_id,
@@ -1699,8 +1703,8 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       page = core.promote_collection_block(app.engine, ws_id, bid, actor) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -1737,8 +1741,8 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
     all_props: []const core.NodeProp
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       nodes = core.search_nodes(app.engine, ws_id, q, limit) catch {
         ok = false
         break []
@@ -1775,8 +1779,8 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
     events: []const core.EventRecord
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       if order == "desc" {
         events = core.list_recent_events(app.engine, ws_id, limit) catch {
           ok = false
@@ -1921,8 +1925,8 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
     err_msg: str = ""
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
         ok = false
         msg := core.last_error(app.engine)
@@ -1955,8 +1959,8 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
     list: []core.Attachment
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       list = core.list_attachments(app.engine, ws_id, node_opt) catch {
         ok = false
         break []
@@ -1982,8 +1986,8 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
     }
     ok := true
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       core.delete_attachment(app.engine, ws_id, att_id) catch {
         ok = false
       }
@@ -2015,8 +2019,8 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     fname: str = hash
     fpath: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       fpath = core.blob_file_path(app.engine, hash) catch ""
       meta := core.get_blob_meta_by_hash(app.engine, hash, att_id) catch { break core.Attachment{} }
       mime = core.normalize_mime_type(meta.mime_type)
@@ -2074,20 +2078,22 @@ pub const BackupsKept: usize = 7
 // so a server left running keeps getting daily backups.
 fn ensure_daily_backup_today(app: *ServerApp) {
   day := time.realtime_now().seconds / 86400
-  if app.backup_day == day { return }
+  sync.lock(&app.lock)
+  if app.backup_day == day {
+    sync.unlock(&app.lock)
+    return
+  }
+  app.backup_day = day
+  sync.unlock(&app.lock)
   region {
     created := false
-    dir: str = ""
     {
-      sync.lock(&app.lock)
-      defer sync.unlock(&app.lock)
-      if app.backup_day == day { return }
-      app.backup_day = day
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
       created = core.ensure_daily_backup(app.engine, BackupsKept)
-      if created { dir = core.backups_dir(app.engine) }
     }
     if created {
-      console.println("created daily backup snapshot in {}", dir)
+      console.println("created daily backup snapshot in {}", core.backups_dir(app.engine))
     }
   }
 }
@@ -2155,8 +2161,9 @@ fn push_origins(out: *[..]str, list: str) in region {
 // other systems the app stops the server itself when it closes.
 fn parent_watch(app: *ServerApp) {
   _ = app
+  pid := atomic.load_u64(&parent_pid_watched, atomic.Acquire)
   region {
-    path := strings.format("/proc/{}", parent_pid)
+    path := strings.format("/proc/{}", pid)
     if !fs.exists("/proc/self") { return }
     for {
       if !fs.exists(path) {
@@ -2218,6 +2225,7 @@ fn listen_address(host: str, port: u16) socket.Ipv4Address!io.IoErr in region {
 
 fn start_parent_watch(app: *ServerApp) !io.IoErr in region {
   if parent_pid > 0 {
+    atomic.store_u64(&parent_pid_watched, #cast(u64, parent_pid), atomic.Release)
     _ = try thread.spawn<ServerApp>(parent_watch, app, thread.SpawnOptions{ stack_size: 256 * 1024 })
   }
   if !ui_enabled {

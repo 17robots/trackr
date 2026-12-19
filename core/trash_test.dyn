@@ -39,11 +39,13 @@ fn test_remove_vectors_take_a_place_out_as_the_web_client_does() {
     doc := json.parse_borrowed_bytes(#load("testdata/remove_vectors.json")) catch &json.Nil
     testing.expect(json.is_array(doc) && json.count(doc) >= 10, "the vectors load")
     for i in 0..json.count(doc) {
-      v := json.at(doc, i)
-      name := json.get<str>(v, "name") catch ""
-      got := remove_block_from_body(json.get<str>(v, "body") catch "", json.get<i64>(v, "remove") catch 0)
-      want := json.get<str>(v, "after") catch ""
-      testing.expect(got == want, strings.format("{}: gives\n{}", name, got))
+      region scratch(block: 64 * 1024) {
+        v := json.at(doc, i)
+        name := json.get<str>(v, "name") catch ""
+        got := remove_block_from_body(json.get<str>(v, "body") catch "", json.get<i64>(v, "remove") catch 0)
+        want := json.get<str>(v, "after") catch ""
+        testing.expect(got == want, strings.format("{}: gives\n{}", name, got))
+      }
     }
   }
 }
