@@ -13,6 +13,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+#define LOAD_LIBRARY_SEARCH_APPLICATION_DIR 0x00000200
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+
 typedef int (*trackr_check_exit_fn)(void *ctx);
 
 // Minimal WebView2 COM interface declarations (ABI-stable since WebView2 1.0).
@@ -25,6 +32,26 @@ typedef struct ICoreWebView2CreateCoreWebView2ControllerCompletedHandler
     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler;
 typedef struct ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
     ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler;
+
+typedef struct {
+  HRESULT(STDMETHODCALLTYPE *QueryInterface)(void *, REFIID, void **);
+  ULONG(STDMETHODCALLTYPE *AddRef)(void *);
+  ULONG(STDMETHODCALLTYPE *Release)(void *);
+  HRESULT(STDMETHODCALLTYPE *get_IsScriptEnabled)(ICoreWebView2Settings *, BOOL *);
+  HRESULT(STDMETHODCALLTYPE *put_IsScriptEnabled)(ICoreWebView2Settings *, BOOL);
+  HRESULT(STDMETHODCALLTYPE *get_IsWebMessageEnabled)(ICoreWebView2Settings *, BOOL *);
+  HRESULT(STDMETHODCALLTYPE *put_IsWebMessageEnabled)(ICoreWebView2Settings *, BOOL);
+  HRESULT(STDMETHODCALLTYPE *get_AreDefaultScriptDialogsEnabled)(ICoreWebView2Settings *, BOOL *);
+  HRESULT(STDMETHODCALLTYPE *put_AreDefaultScriptDialogsEnabled)(ICoreWebView2Settings *, BOOL);
+  HRESULT(STDMETHODCALLTYPE *get_IsStatusBarEnabled)(ICoreWebView2Settings *, BOOL *);
+  HRESULT(STDMETHODCALLTYPE *put_IsStatusBarEnabled)(ICoreWebView2Settings *, BOOL);
+  HRESULT(STDMETHODCALLTYPE *get_AreDevToolsEnabled)(ICoreWebView2Settings *, BOOL *);
+  HRESULT(STDMETHODCALLTYPE *put_AreDevToolsEnabled)(ICoreWebView2Settings *, BOOL);
+} ICoreWebView2SettingsVtbl;
+
+struct ICoreWebView2Settings {
+  const ICoreWebView2SettingsVtbl *lpVtbl;
+};
 
 typedef struct {
   HRESULT(STDMETHODCALLTYPE *QueryInterface)(void *, REFIID, void **);
@@ -103,14 +130,17 @@ typedef struct {
 
 typedef struct {
   const ControllerHandlerVtbl *lpVtbl;
+  LONG ref_count;
   HWND hwnd;
   wchar_t *url;
   wchar_t *html;
+  int devtools;
   ICoreWebView2Controller *controller;
 } ControllerHandler;
 
 typedef struct {
   const EnvHandlerVtbl *lpVtbl;
+  LONG ref_count;
   ControllerHandler *ctrl_handler;
 } EnvHandler;
 
@@ -125,6 +155,25 @@ static trackr_check_exit_fn g_check_exit = NULL;
 static void *g_check_ctx = NULL;
 static int g_exit_code = 0;
 
+static int is_safe_http_url_utf8(const char *s) {
+  if (!s) return 0;
+  size_t len = strlen(s);
+  if (len < 8) return 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x20 || c == 0x7f || c == ' ' || c == '\t') return 0;
+  }
+  if (_strnicmp(s, "http://", 7) == 0) {
+    char c = s[7];
+    return c != '\0' && c != '/' && c != '?' && c != '#' && c != '\\';
+  }
+  if (_strnicmp(s, "https://", 8) == 0) {
+    char c = s[8];
+    return c != '\0' && c != '/' && c != '?' && c != '#' && c != '\\';
+  }
+  return 0;
+}
+
 static wchar_t *utf8_to_wide(const char *s) {
   if (!s || !s[0]) return NULL;
   int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
@@ -135,23 +184,42 @@ static wchar_t *utf8_to_wide(const char *s) {
   return w;
 }
 
-static HRESULT STDMETHODCALLTYPE noop_qi(void *self, REFIID riid, void **ppv) {
+static ULONG STDMETHODCALLTYPE ctrl_addref(void *self) {
+  ControllerHandler *h = (ControllerHandler *)self;
+  return (ULONG)InterlockedIncrement(&h->ref_count);
+}
+
+static ULONG STDMETHODCALLTYPE ctrl_release(void *self) {
+  ControllerHandler *h = (ControllerHandler *)self;
+  ULONG r = (ULONG)InterlockedDecrement(&h->ref_count);
+  if (r == 0) {
+    if (h->controller) {
+      h->controller->lpVtbl->Close(h->controller);
+      h->controller->lpVtbl->Release(h->controller);
+      h->controller = NULL;
+    }
+    free(h->url);
+    free(h->html);
+    free(h);
+  }
+  return r;
+}
+
+static HRESULT STDMETHODCALLTYPE ctrl_qi(void *self, REFIID riid, void **ppv) {
   (void)riid;
+  if (!ppv) return E_POINTER;
+  ctrl_addref(self);
   *ppv = self;
   return S_OK;
-}
-static ULONG STDMETHODCALLTYPE noop_addref(void *self) {
-  (void)self;
-  return 1;
-}
-static ULONG STDMETHODCALLTYPE noop_release(void *self) {
-  (void)self;
-  return 1;
 }
 
 static HRESULT STDMETHODCALLTYPE ctrl_invoke(void *self, HRESULT hr, ICoreWebView2Controller *ctrl) {
   ControllerHandler *h = (ControllerHandler *)self;
   if (SUCCEEDED(hr) && ctrl) {
+    if (!h->hwnd || !IsWindow(h->hwnd)) {
+      ctrl->lpVtbl->Close(ctrl);
+      return S_OK;
+    }
     ctrl->lpVtbl->AddRef(ctrl);
     h->controller = ctrl;
     RECT rc;
@@ -160,6 +228,11 @@ static HRESULT STDMETHODCALLTYPE ctrl_invoke(void *self, HRESULT hr, ICoreWebVie
     ctrl->lpVtbl->put_IsVisible(ctrl, TRUE);
     ICoreWebView2 *wv = NULL;
     if (SUCCEEDED(ctrl->lpVtbl->get_CoreWebView2(ctrl, &wv)) && wv) {
+      ICoreWebView2Settings *settings = NULL;
+      if (SUCCEEDED(wv->lpVtbl->get_Settings(wv, &settings)) && settings) {
+        settings->lpVtbl->put_AreDevToolsEnabled(settings, h->devtools ? TRUE : FALSE);
+        settings->lpVtbl->Release(settings);
+      }
       if (h->html) {
         wv->lpVtbl->NavigateToString(wv, h->html);
       } else if (h->url) {
@@ -171,18 +244,44 @@ static HRESULT STDMETHODCALLTYPE ctrl_invoke(void *self, HRESULT hr, ICoreWebVie
   return S_OK;
 }
 
-static const ControllerHandlerVtbl kCtrlVtbl = {noop_qi, noop_addref, noop_release, ctrl_invoke};
+static const ControllerHandlerVtbl kCtrlVtbl = {ctrl_qi, ctrl_addref, ctrl_release, ctrl_invoke};
+
+static ULONG STDMETHODCALLTYPE env_addref(void *self) {
+  EnvHandler *h = (EnvHandler *)self;
+  return (ULONG)InterlockedIncrement(&h->ref_count);
+}
+
+static ULONG STDMETHODCALLTYPE env_release(void *self) {
+  EnvHandler *h = (EnvHandler *)self;
+  ULONG r = (ULONG)InterlockedDecrement(&h->ref_count);
+  if (r == 0) {
+    if (h->ctrl_handler) {
+      ctrl_release(h->ctrl_handler);
+      h->ctrl_handler = NULL;
+    }
+    free(h);
+  }
+  return r;
+}
+
+static HRESULT STDMETHODCALLTYPE env_qi(void *self, REFIID riid, void **ppv) {
+  (void)riid;
+  if (!ppv) return E_POINTER;
+  env_addref(self);
+  *ppv = self;
+  return S_OK;
+}
 
 static HRESULT STDMETHODCALLTYPE env_invoke(void *self, HRESULT hr, ICoreWebView2Environment *env) {
   EnvHandler *h = (EnvHandler *)self;
-  if (SUCCEEDED(hr) && env) {
+  if (SUCCEEDED(hr) && env && h->ctrl_handler && h->ctrl_handler->hwnd && IsWindow(h->ctrl_handler->hwnd)) {
     env->lpVtbl->CreateCoreWebView2Controller(
         env, h->ctrl_handler->hwnd, (ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *)h->ctrl_handler);
   }
   return S_OK;
 }
 
-static const EnvHandlerVtbl kEnvVtbl = {noop_qi, noop_addref, noop_release, env_invoke};
+static const EnvHandlerVtbl kEnvVtbl = {env_qi, env_addref, env_release, env_invoke};
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
@@ -201,10 +300,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_DESTROY:
       KillTimer(hwnd, 1);
-      if (g_ctrl && g_ctrl->controller) {
-        g_ctrl->controller->lpVtbl->Close(g_ctrl->controller);
-        g_ctrl->controller->lpVtbl->Release(g_ctrl->controller);
-        g_ctrl->controller = NULL;
+      if (g_ctrl) {
+        g_ctrl->hwnd = NULL;
+        if (g_ctrl->controller) {
+          g_ctrl->controller->lpVtbl->Close(g_ctrl->controller);
+          g_ctrl->controller->lpVtbl->Release(g_ctrl->controller);
+          g_ctrl->controller = NULL;
+        }
       }
       PostQuitMessage(0);
       return 0;
@@ -229,17 +331,20 @@ int trackr_win_run_window(
     int devtools,
     trackr_check_exit_fn check_exit,
     void *ctx) {
-  (void)devtools;
   g_check_exit = check_exit;
   g_check_ctx = ctx;
   g_exit_code = 0;
 
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
-  HMODULE loader = LoadLibraryW(L"WebView2Loader.dll");
+  // Restrict DLL search path to the application directory and System32 (API-SEC-19).
+  HMODULE loader = LoadLibraryExW(
+      L"WebView2Loader.dll",
+      NULL,
+      LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
   create_env_fn create_env = loader ? (create_env_fn)GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions") : NULL;
 
-  wchar_t *wurl = utf8_to_wide(url);
+  wchar_t *wurl = (url && is_safe_http_url_utf8(url)) ? utf8_to_wide(url) : NULL;
   wchar_t *whtml = utf8_to_wide(html);
 
   if (!create_env) {
@@ -257,6 +362,7 @@ int trackr_win_run_window(
     }
     free(wurl);
     free(whtml);
+    if (loader) FreeLibrary(loader);
     CoUninitialize();
     return g_exit_code;
   }
@@ -284,15 +390,43 @@ int trackr_win_run_window(
       wc.hInstance,
       NULL);
 
-  ControllerHandler ctrl = {&kCtrlVtbl, hwnd, wurl, whtml, NULL};
-  EnvHandler env = {&kEnvVtbl, &ctrl};
-  g_ctrl = &ctrl;
+  // Heap-allocate COM completion handlers with proper reference counting so late
+  // async callbacks after window destruction cannot UAF stack memory (API-BUG-15).
+  ControllerHandler *ctrl = (ControllerHandler *)calloc(1, sizeof(ControllerHandler));
+  EnvHandler *env = (EnvHandler *)calloc(1, sizeof(EnvHandler));
+  if (!ctrl || !env || !hwnd) {
+    free(ctrl);
+    free(env);
+    free(wurl);
+    free(whtml);
+    if (hwnd) DestroyWindow(hwnd);
+    if (loader) FreeLibrary(loader);
+    CoUninitialize();
+    return 1;
+  }
+  ctrl->lpVtbl = &kCtrlVtbl;
+  ctrl->ref_count = 1;
+  ctrl->hwnd = hwnd;
+  ctrl->url = wurl;
+  ctrl->html = whtml;
+  ctrl->devtools = devtools;
+  ctrl->controller = NULL;
+
+  env->lpVtbl = &kEnvVtbl;
+  env->ref_count = 1;
+  ctrl_addref(ctrl);
+  env->ctrl_handler = ctrl;
+  g_ctrl = ctrl;
 
   wchar_t data_dir[MAX_PATH] = {0};
-  if (GetEnvironmentVariableW(L"LOCALAPPDATA", data_dir, MAX_PATH) > 0) {
-    wcsncat(data_dir, L"\\Trackr\\webview2", MAX_PATH - wcslen(data_dir) - 1);
+  const wchar_t *suffix = L"\\Trackr\\webview2";
+  DWORD env_len = GetEnvironmentVariableW(L"LOCALAPPDATA", data_dir, MAX_PATH);
+  if (env_len > 0 && env_len < MAX_PATH && (size_t)env_len + wcslen(suffix) < MAX_PATH) {
+    wcscat(data_dir, suffix);
+  } else {
+    data_dir[0] = L'\0';
   }
-  create_env(NULL, data_dir[0] ? data_dir : NULL, NULL, (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)&env);
+  create_env(NULL, data_dir[0] ? data_dir : NULL, NULL, (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)env);
 
   if (check_exit) SetTimer(hwnd, 1, 500, NULL);
   ShowWindow(hwnd, SW_SHOW);
@@ -305,8 +439,8 @@ int trackr_win_run_window(
   }
 
   g_ctrl = NULL;
-  free(wurl);
-  free(whtml);
+  env_release(env);
+  ctrl_release(ctrl);
   if (loader) FreeLibrary(loader);
   CoUninitialize();
   return g_exit_code;

@@ -12,9 +12,9 @@ export interface CanvasDiagramViewProps {
   title: string;
   bodyMd: string;
   allNodes: TrackrNode[];
-  onSaveBody: (nextBodyMd: string) => void;
+  onSaveBody: (nextBodyMd: string, targetNodeId: number) => void;
   /** The page's whole text holding this diagram's JSON (default: the JSON is the text). */
-  bodyFor?: (json: string) => string;
+  bodyFor?: (json: string, targetNodeId?: number) => string;
   /** Escape with nothing selected: the page takes the keys back. */
   onExit?: () => void;
   onOpenNode?: (node: TrackrNode, inNewTab?: boolean) => void;
@@ -26,9 +26,9 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
     nodeId: () => props.nodeId,
     bodyMd: () => props.bodyMd,
     allNodes: () => props.allNodes,
-    onSaveBody: (next) => props.onSaveBody(next),
+    onSaveBody: (next, targetNodeId) => props.onSaveBody(next, targetNodeId),
     title: () => props.title,
-    bodyFor: (json) => (props.bodyFor ? props.bodyFor(json) : json),
+    bodyFor: (json, targetNodeId) => (props.bodyFor ? props.bodyFor(json, targetNodeId) : json),
   });
   const actions = createDiagramActions(state);
   const pointer = createDiagramPointerHandlers(state, actions);

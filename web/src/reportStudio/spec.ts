@@ -340,3 +340,92 @@ export function renameSpecParamKey(
   });
   return changed ? { ...spec, sources } : spec;
 }
+
+const VALID_PAGE_SIZES = new Set<ReportDocStyle["pageSize"]>(["letter", "a4", "legal"]);
+const VALID_ORIENTATIONS = new Set<ReportDocStyle["orientation"]>(["portrait", "landscape"]);
+const VALID_MARGINS = new Set<ReportMargins>(["compact", "normal", "wide"]);
+const VALID_THEMES = new Set<ReportDocTheme>(["invoice", "clean", "executive", "minimal", "mono"]);
+const VALID_FONTS = new Set<ReportFontFamily>(["sans", "serif", "mono"]);
+const VALID_HEADER_ALIGNS = new Set<"split" | "left" | "center">(["split", "left", "center"]);
+const VALID_COL_ALIGNS = new Set<"left" | "center" | "right">(["left", "center", "right"]);
+const VALID_CALC_LAYOUTS = new Set<"totals" | "kpis">(["totals", "kpis"]);
+const VALID_DIVIDER_STYLES = new Set<"line" | "dashed" | "space">(["line", "dashed", "space"]);
+const VALID_ITEMS_LAYOUTS = new Set<"sections" | "cards">(["sections", "cards"]);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+export function sanitizeReportStyle(raw: Partial<ReportDocStyle> | undefined): ReportDocStyle {
+  const def = defaultDocStyle();
+  const s = raw ?? {};
+  const rawSize = Number(s.fontSize);
+  const fontSize = Number.isFinite(rawSize) ? Math.min(24, Math.max(6, Math.round(rawSize * 10) / 10)) : def.fontSize;
+  const accentColor = typeof s.accentColor === "string" && HEX_COLOR_RE.test(s.accentColor.trim())
+    ? s.accentColor.trim()
+    : def.accentColor;
+  return {
+    pageSize: VALID_PAGE_SIZES.has(s.pageSize as ReportDocStyle["pageSize"]) ? s.pageSize! : def.pageSize,
+    orientation: VALID_ORIENTATIONS.has(s.orientation as ReportDocStyle["orientation"]) ? s.orientation! : def.orientation,
+    margins: VALID_MARGINS.has(s.margins as ReportMargins) ? s.margins! : def.margins,
+    theme: VALID_THEMES.has(s.theme as ReportDocTheme) ? s.theme! : def.theme,
+    fontFamily: VALID_FONTS.has(s.fontFamily as ReportFontFamily) ? s.fontFamily! : def.fontFamily,
+    fontSize,
+    accentColor,
+    currencySymbol: typeof s.currencySymbol === "string" ? s.currencySymbol : def.currencySymbol,
+    showPageNumbers: Boolean(s.showPageNumbers),
+    headerText: typeof s.headerText === "string" ? s.headerText : "",
+    footerText: typeof s.footerText === "string" ? s.footerText : "",
+  };
+}
+
+export function sanitizeReportBlock(blk: ReportDocBlock): ReportDocBlock {
+  if (blk.kind === "header") {
+    return {
+      ...blk,
+      align: VALID_HEADER_ALIGNS.has(blk.align) ? blk.align : "left",
+    };
+  }
+  if (blk.kind === "table") {
+    return {
+      ...blk,
+      columns: Array.isArray(blk.columns)
+        ? blk.columns.map((c) => ({
+            ...c,
+            align: VALID_COL_ALIGNS.has(c.align) ? c.align : "left",
+          }))
+        : [],
+    };
+  }
+  if (blk.kind === "calculations") {
+    return {
+      ...blk,
+      layout: VALID_CALC_LAYOUTS.has(blk.layout) ? blk.layout : "totals",
+      rows: Array.isArray(blk.rows) ? blk.rows : [],
+    };
+  }
+  if (blk.kind === "divider") {
+    return {
+      ...blk,
+      style: VALID_DIVIDER_STYLES.has(blk.style) ? blk.style : "line",
+    };
+  }
+  if (blk.kind === "items") {
+    return {
+      ...blk,
+      layout: VALID_ITEMS_LAYOUTS.has(blk.layout) ? blk.layout : "sections",
+    };
+  }
+  return blk;
+}
+
+/**
+ * Strictly allowlists all enum style/layout fields, clamps numeric fontSize (6..24),
+ * and validates hex colors on a ReportDocSpec.
+ */
+export function sanitizeReportSpec(spec: ReportDocSpec): ReportDocSpec {
+  return {
+    version: 2,
+    params: Array.isArray(spec.params) ? spec.params : [],
+    sources: Array.isArray(spec.sources) ? spec.sources : [],
+    style: sanitizeReportStyle(spec.style),
+    blocks: Array.isArray(spec.blocks) ? spec.blocks.map(sanitizeReportBlock) : [],
+  };
+}

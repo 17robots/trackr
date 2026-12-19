@@ -871,16 +871,24 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
   const isHorizontal = data.direction === "LR" || data.direction === "RL";
   const isReversed = data.direction === "BT" || data.direction === "RL";
 
+  // MOB-PERF-07: Cap node count (60) and clamp SVG dimensions (2400px) to prevent native texture OOM
+  const cappedNodes = useMemo(() => data.nodes.slice(0, 60), [data.nodes]);
+  const truncatedCount = Math.max(0, data.nodes.length - cappedNodes.length);
+  const cappedEdges = useMemo(() => {
+    const allowed = new Set(cappedNodes.map((n) => n.id));
+    return data.edges.filter((e) => allowed.has(e.from) && allowed.has(e.to));
+  }, [cappedNodes, data.edges]);
+
   const layout = useMemo(() => {
     const ranks = new Map<string, number>();
     const inDeg = new Map<string, number>();
     const adj = new Map<string, string[]>();
-    for (const n of data.nodes) {
+    for (const n of cappedNodes) {
       ranks.set(n.id, 0);
       inDeg.set(n.id, 0);
       adj.set(n.id, []);
     }
-    for (const e of data.edges) {
+    for (const e of cappedEdges) {
       if (e.from !== e.to) {
         adj.get(e.from)?.push(e.to);
         inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1);
@@ -889,10 +897,10 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
 
     // BFS topological ranking with cycle guard
     const queue: string[] = [];
-    for (const n of data.nodes) {
+    for (const n of cappedNodes) {
       if ((inDeg.get(n.id) ?? 0) === 0) queue.push(n.id);
     }
-    if (queue.length === 0 && data.nodes.length > 0) queue.push(data.nodes[0].id);
+    if (queue.length === 0 && cappedNodes.length > 0) queue.push(cappedNodes[0].id);
 
     const visitedCount = new Map<string, number>();
     while (queue.length > 0) {
@@ -901,7 +909,7 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
       for (const v of adj.get(u) ?? []) {
         const visits = (visitedCount.get(v) ?? 0) + 1;
         visitedCount.set(v, visits);
-        if (visits > data.nodes.length) continue;
+        if (visits > cappedNodes.length) continue;
         if (uRank + 1 > (ranks.get(v) ?? 0)) {
           ranks.set(v, uRank + 1);
           queue.push(v);
@@ -912,7 +920,7 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
     // Group by rank
     const levels = new Map<number, FlowNode[]>();
     let maxRank = 0;
-    for (const n of data.nodes) {
+    for (const n of cappedNodes) {
       const r = ranks.get(n.id) ?? 0;
       if (r > maxRank) maxRank = r;
       const arr = levels.get(r) ?? [];
@@ -935,8 +943,8 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
     const totalCross =
       maxCrossCount * (isHorizontal ? nodeH : nodeW) + (maxCrossCount - 1) * gapCross + pad * 2;
 
-    const width = Math.max(280, isHorizontal ? totalMain : totalCross);
-    const height = Math.max(150, isHorizontal ? totalCross : totalMain);
+    const width = Math.min(2400, Math.max(280, isHorizontal ? totalMain : totalCross));
+    const height = Math.min(2400, Math.max(150, isHorizontal ? totalCross : totalMain));
 
     const pos = new Map<string, { x: number; y: number; w: number; h: number; node: FlowNode }>();
     levels.forEach((arr, rawRank) => {
@@ -960,15 +968,16 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
     });
 
     return { width, height, pos };
-  }, [data, isHorizontal, isReversed]);
+  }, [cappedNodes, cappedEdges, isHorizontal, isReversed]);
 
   const edgeStroke = theme.mode === "light" ? "rgba(55, 53, 47, 0.55)" : "rgba(255, 255, 255, 0.45)";
 
   return (
-    <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>
-      <Svg width={layout.width} height={layout.height}>
-        {/* Edges */}
-        {data.edges.map((e, idx) => {
+    <View>
+      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>
+        <Svg width={layout.width} height={layout.height}>
+          {/* Edges */}
+          {cappedEdges.map((e, idx) => {
           const a = layout.pos.get(e.from);
           const b = layout.pos.get(e.to);
           if (!a || !b) return null;
@@ -1094,7 +1103,13 @@ function FlowchartSvg({ data }: { data: ParsedFlowchart }) {
           );
         })}
       </Svg>
-    </ScrollView>
+      </ScrollView>
+      {truncatedCount > 0 ? (
+        <Text style={{ fontSize: 11, color: theme.textMuted, paddingHorizontal: 8, paddingTop: 4 }}>
+          Showing first 60 of {data.nodes.length} diagram nodes.
+        </Text>
+      ) : null}
+    </View>
   );
 }
 

@@ -1,13 +1,24 @@
+import { Directory, File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
 import React, { createContext, useContext, useEffect, useState } from "react";
 
 export type MobileThemeId =
   | "notion"
   | "notion-light"
+  | "paper"
   | "graphite"
   | "nordic"
   | "tokyo-night"
-  | "catppuccin";
+  | "catppuccin"
+  | "rosepine";
+
+export type MobileUiScale = "compact" | "comfortable" | "spacious";
+
+export const UI_SCALE_FACTOR: Record<MobileUiScale, number> = {
+  compact: 0.92,
+  comfortable: 1.0,
+  spacious: 1.1,
+};
 
 export interface ThemePalette {
   id: MobileThemeId;
@@ -109,6 +120,39 @@ export const MOBILE_THEMES: Record<MobileThemeId, ThemePalette> = {
     err: "#e03e3e",
     errBg: "rgba(224, 62, 62, 0.12)",
     backdrop: "rgba(15, 15, 15, 0.36)",
+  },
+  paper: {
+    id: "paper",
+    name: "Warm Paper",
+    mode: "light",
+    bg: "#fbf7ef",
+    sidebar: "#f3ede1",
+    surface: "#fdfaf3",
+    surfaceHover: "rgba(68, 56, 38, 0.055)",
+    bgCard: "#fdfaf3",
+    bgElevated: "#f4ede0",
+    bgInput: "rgba(68, 56, 38, 0.045)",
+    bgBubble: "#f1e9da",
+    bgCode: "#f1e9da",
+    pillBg: "rgba(68, 56, 38, 0.08)",
+    rowSep: "rgba(68, 56, 38, 0.08)",
+    border: "rgba(68, 56, 38, 0.12)",
+    borderStrong: "rgba(68, 56, 38, 0.22)",
+    text: "#2c2418",
+    textSoft: "rgba(44, 36, 24, 0.74)",
+    textMuted: "rgba(44, 36, 24, 0.52)",
+    textDim: "rgba(44, 36, 24, 0.36)",
+    accent: "#b45309",
+    accentText: "#ffffff",
+    accentBg: "rgba(180, 83, 9, 0.11)",
+    accentBorder: "rgba(180, 83, 9, 0.34)",
+    ok: "#15803d",
+    okBg: "rgba(21, 128, 61, 0.12)",
+    warn: "#b45309",
+    warnBg: "rgba(180, 83, 9, 0.12)",
+    err: "#b91c1c",
+    errBg: "rgba(185, 28, 28, 0.12)",
+    backdrop: "rgba(28, 22, 14, 0.38)",
   },
   graphite: {
     id: "graphite",
@@ -242,57 +286,118 @@ export const MOBILE_THEMES: Record<MobileThemeId, ThemePalette> = {
     errBg: "rgba(243, 139, 168, 0.12)",
     backdrop: "rgba(10, 10, 18, 0.72)",
   },
+  rosepine: {
+    id: "rosepine",
+    name: "Rosé Pine",
+    mode: "dark",
+    bg: "#191724",
+    sidebar: "#1f1d2e",
+    surface: "#1f1d2e",
+    surfaceHover: "rgba(224, 222, 244, 0.06)",
+    bgCard: "#1f1d2e",
+    bgElevated: "#26233a",
+    bgInput: "#1c1a2a",
+    bgBubble: "#26233a",
+    bgCode: "#171522",
+    pillBg: "rgba(224, 222, 244, 0.08)",
+    rowSep: "rgba(224, 222, 244, 0.07)",
+    border: "rgba(224, 222, 244, 0.1)",
+    borderStrong: "rgba(224, 222, 244, 0.2)",
+    text: "#e0def4",
+    textSoft: "#c4a7e7",
+    textMuted: "#908caa",
+    textDim: "#6e6a86",
+    accent: "#ebbcba",
+    accentText: "#191724",
+    accentBg: "rgba(235, 188, 186, 0.15)",
+    accentBorder: "rgba(235, 188, 186, 0.38)",
+    ok: "#9ccfd8",
+    okBg: "rgba(156, 207, 216, 0.14)",
+    warn: "#f6c177",
+    warnBg: "rgba(246, 193, 119, 0.14)",
+    err: "#eb6f92",
+    errBg: "rgba(235, 111, 146, 0.14)",
+    backdrop: "rgba(15, 13, 22, 0.72)",
+  },
 };
 
 export const MOBILE_THEME_LIST: ThemePalette[] = [
   MOBILE_THEMES.notion,
   MOBILE_THEMES["notion-light"],
+  MOBILE_THEMES.paper,
   MOBILE_THEMES.graphite,
   MOBILE_THEMES.nordic,
   MOBILE_THEMES["tokyo-night"],
   MOBILE_THEMES.catppuccin,
+  MOBILE_THEMES.rosepine,
 ];
 
 export const COLORS: ThemePalette = MOBILE_THEMES.notion;
 
-const THEME_KEY = "trackr.mobile.theme.v2";
-const LEGACY_THEME_KEY = "trackr.mobile.theme.v1";
+const LEGACY_THEME_KEY = "trackr.mobile.theme.v2";
+const LEGACY_THEME_V1 = "trackr.mobile.theme.v1";
 
-function resolveThemeId(raw: string | null): MobileThemeId {
+function prefsFile(): File {
+  const dir = new Directory(Paths.document, "trackr-meta");
+  if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+  return new File(dir, "ui_prefs_v1.json");
+}
+
+function resolveThemeId(raw: string | null | undefined): MobileThemeId {
   if (!raw) return "notion";
   if (raw in MOBILE_THEMES) return raw as MobileThemeId;
   if (raw === "nord") return "nordic";
-  if (raw === "paper") return "notion-light";
-  // Map old defaults ("codex", "obsidian") to Trackr's default Notion Dark
+  if (raw === "rose-pine") return "rosepine";
   return "notion";
+}
+
+function resolveUiScale(raw: string | null | undefined): MobileUiScale {
+  if (raw === "compact" || raw === "spacious") return raw;
+  return "comfortable";
 }
 
 interface ThemeCtxValue {
   theme: ThemePalette;
   themeId: MobileThemeId;
   setThemeId: (id: MobileThemeId) => void;
+  uiScale: MobileUiScale;
+  scaleFactor: number;
+  setUiScale: (scale: MobileUiScale) => void;
 }
 
 const ThemeCtx = createContext<ThemeCtxValue>({
   theme: MOBILE_THEMES.notion,
   themeId: "notion",
   setThemeId: () => {},
+  uiScale: "comfortable",
+  scaleFactor: 1.0,
+  setUiScale: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [themeId, setThemeIdState] = useState<MobileThemeId>("notion");
+  const [uiScale, setUiScaleState] = useState<MobileUiScale>("comfortable");
 
   useEffect(() => {
     void (async () => {
       try {
-        const savedV2 = await SecureStore.getItemAsync(THEME_KEY);
-        if (savedV2) {
-          setThemeIdState(resolveThemeId(savedV2));
+        const f = prefsFile();
+        if (f.exists) {
+          const parsed = JSON.parse(await f.text()) as { themeId?: string; uiScale?: string };
+          if (parsed?.themeId) setThemeIdState(resolveThemeId(parsed.themeId));
+          if (parsed?.uiScale) setUiScaleState(resolveUiScale(parsed.uiScale));
           return;
         }
-        const savedLegacy = await SecureStore.getItemAsync(LEGACY_THEME_KEY);
+        const savedV2 = await SecureStore.getItemAsync(LEGACY_THEME_KEY).catch(() => null);
+        const savedLegacy = savedV2 ?? (await SecureStore.getItemAsync(LEGACY_THEME_V1).catch(() => null));
         if (savedLegacy) {
-          setThemeIdState(resolveThemeId(savedLegacy));
+          const resolved = resolveThemeId(savedLegacy);
+          setThemeIdState(resolved);
+          try {
+            f.write(JSON.stringify({ themeId: resolved, uiScale: "comfortable" }));
+          } catch {
+            // ignore
+          }
         }
       } catch {
         // ignore storage errors
@@ -300,14 +405,36 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     })();
   }, []);
 
+  const persist = (nextTheme: MobileThemeId, nextScale: MobileUiScale) => {
+    try {
+      prefsFile().write(JSON.stringify({ themeId: nextTheme, uiScale: nextScale }));
+    } catch {
+      // ignore
+    }
+  };
+
   const setThemeId = (id: MobileThemeId) => {
     setThemeIdState(id);
-    void SecureStore.setItemAsync(THEME_KEY, id).catch(() => {});
+    persist(id, uiScale);
+  };
+
+  const setUiScale = (scale: MobileUiScale) => {
+    setUiScaleState(scale);
+    persist(themeId, scale);
   };
 
   return React.createElement(
     ThemeCtx.Provider,
-    { value: { theme: MOBILE_THEMES[themeId], themeId, setThemeId } },
+    {
+      value: {
+        theme: MOBILE_THEMES[themeId],
+        themeId,
+        setThemeId,
+        uiScale,
+        scaleFactor: UI_SCALE_FACTOR[uiScale],
+        setUiScale,
+      },
+    },
     children,
   );
 }

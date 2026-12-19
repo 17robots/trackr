@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { For, onCleanup, Show } from "solid-js";
 import {
   formulaExprOf,
   isComputedField,
@@ -91,9 +91,16 @@ export function TableView(p: { ctx: CollectionCtx }) {
     rowActionsForItem,
   } = p.ctx;
 
+  let cleanupColResize: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupColResize?.();
+    cleanupColResize = null;
+  });
+
   function startColResize(col: string, e: PointerEvent) {
     e.preventDefault();
     e.stopPropagation();
+    cleanupColResize?.();
     const th = (e.currentTarget as HTMLElement).closest("th");
     const startX = e.clientX;
     const startWidth = th ? th.getBoundingClientRect().width : (activeView().colWidths?.[col] ?? 150);
@@ -103,9 +110,14 @@ export function TableView(p: { ctx: CollectionCtx }) {
       latestWidth = Math.max(84, Math.min(520, Math.round(startWidth + (mv.clientX - startX))));
       setColWidthOverrides((prev) => ({ ...prev, [col]: latestWidth }));
     };
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      cleanupColResize = null;
+    };
+    const onUp = () => {
+      detach();
       const nextWidths = { ...(activeView().colWidths ?? {}), [col]: latestWidth };
       patchActiveView({ colWidths: nextWidths });
       setColWidthOverrides((prev) => {
@@ -114,8 +126,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
         return rest;
       });
     };
+    cleanupColResize = detach;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function widthForTableCol(col: string): number | undefined {

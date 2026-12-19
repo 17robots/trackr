@@ -16,6 +16,7 @@ import {
   IconDatabase,
   IconExternalLink,
   IconFileText,
+  IconPlus,
   IconSearch,
   IconX,
 } from "./Icons";
@@ -35,9 +36,11 @@ export interface SearchModalProps {
   server: SavedServer | null;
   workspaceId: number;
   nodes: TrackrNode[];
+  initialQuery?: string;
   onClose: () => void;
   onSelectNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onCreatePage?: (title: string) => void;
 }
 
 type FilterTab = "all" | "pages" | "collections";
@@ -61,9 +64,11 @@ export function SearchModal({
   server,
   workspaceId,
   nodes,
+  initialQuery,
   onClose,
   onSelectNode,
   onOpenNodeNewTab,
+  onCreatePage,
 }: SearchModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
@@ -77,7 +82,10 @@ export function SearchModal({
       setRemoteResults([]);
       return;
     }
-  }, [visible]);
+    if (initialQuery) {
+      setQuery(initialQuery);
+    }
+  }, [visible, initialQuery]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -107,10 +115,35 @@ export function SearchModal({
     };
   }, [visible, server, workspaceId, query]);
 
-  const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const nodesById = useMemo(
+    () => (visible ? new Map(nodes.map((n) => [n.id, n])) : new Map<number, TrackrNode>()),
+    [visible, nodes],
+  );
+
+  // Parse search operators: model:<name>, #tag, and free text terms
+  const parsedSearch = useMemo(() => {
+    const raw = query.trim();
+    if (!raw) return { modelFilters: [] as string[], tagFilters: [] as string[], freeText: "" };
+    const modelFilters: string[] = [];
+    const tagFilters: string[] = [];
+    const textParts: string[] = [];
+    for (const tok of raw.split(/\s+/)) {
+      if (tok.toLowerCase().startsWith("model:") && tok.length > 6) {
+        modelFilters.push(tok.slice(6).toLowerCase());
+      } else if (tok.startsWith("#") && tok.length > 1) {
+        tagFilters.push(tok.slice(1).toLowerCase());
+      } else {
+        textParts.push(tok);
+      }
+    }
+    return { modelFilters, tagFilters, freeText: textParts.join(" ").toLowerCase() };
+  }, [query]);
 
   const combinedResults = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    // MOB-PERF-01: Skip search indexing when closed
+    if (!visible) return [];
+    const rawQ = query.trim().toLowerCase();
+    const { modelFilters, tagFilters, freeText } = parsedSearch;
     const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
 
     const matchTab = (n: TrackrNode) => {
@@ -119,7 +152,24 @@ export function SearchModal({
       return true;
     };
 
-    if (!q) {
+    const matchOperators = (n: TrackrNode): boolean => {
+      if (modelFilters.length > 0) {
+        const lowerModels = (n.models ?? []).map((m) => m.toLowerCase());
+        for (const mf of modelFilters) {
+          if (!lowerModels.some((m) => m.includes(mf))) return false;
+        }
+      }
+      if (tagFilters.length > 0) {
+        const bodyLow = (n.body_md || "").toLowerCase();
+        const tagsProp = String(n.props?.tags ?? n.props?.Tags ?? "").toLowerCase();
+        for (const tf of tagFilters) {
+          if (!bodyLow.includes(`#${tf}`) && !tagsProp.includes(tf)) return false;
+        }
+      }
+      return true;
+    };
+
+    if (!rawQ) {
       return active
         .filter(matchTab)
         .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))
@@ -130,14 +180,19 @@ export function SearchModal({
     const out: TrackrNode[] = [];
 
     for (const n of active) {
-      if (!matchTab(n)) continue;
-      const inTitle = (n.title || "").toLowerCase().includes(q);
-      const inBody = (n.body_md || "").toLowerCase().includes(q);
+      if (!matchTab(n) || !matchOperators(n)) continue;
+      if (!freeText) {
+        seen.add(n.id);
+        out.push(n);
+        continue;
+      }
+      const inTitle = (n.title || "").toLowerCase().includes(freeText);
+      const inBody = (n.body_md || "").toLowerCase().includes(freeText);
       let inProps = false;
       if (!inTitle && !inBody) {
         for (const [k, v] of Object.entries(n.props ?? {})) {
           if (isInternalPropKey(k)) continue;
-          if (String(v ?? "").toLowerCase().includes(q)) {
+          if (String(v ?? "").toLowerCase().includes(freeText)) {
             inProps = true;
             break;
           }
@@ -151,13 +206,13 @@ export function SearchModal({
 
     for (const r of remoteResults) {
       if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r)) continue;
-      if (!matchTab(r)) continue;
+      if (!matchTab(r) || !matchOperators(r)) continue;
       seen.add(r.id);
       out.push(r);
     }
 
     return out;
-  }, [nodes, remoteResults, query, tab]);
+  }, [visible, nodes, remoteResults, query, parsedSearch, tab]);
 
   return (
     <BottomSheet visible={visible} onClose={onClose} heightFraction={0.84}>
@@ -173,7 +228,7 @@ export function SearchModal({
             <IconSearch size={15} color={theme.textMuted} />
             <TextInput
               style={[styles.input, { color: theme.text }]}
-              placeholder="Jump to page, property, or text..."
+              placeholder="Search pages, #tag, model:Task..."
               placeholderTextColor={theme.textMuted}
               value={query}
               onChangeText={setQuery}
@@ -241,7 +296,65 @@ export function SearchModal({
               <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
                 {query.trim() ? "No matching pages found." : "No pages in this workspace."}
               </Text>
+              {onCreatePage && query.trim() && !query.trim().startsWith("#") && !query.trim().startsWith("model:") ? (
+                <Pressable
+                  style={{
+                    marginTop: 12,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 9,
+                    borderRadius: 8,
+                    backgroundColor: theme.accent,
+                  }}
+                  onPress={() => {
+                    const title = query.trim();
+                    onClose();
+                    onCreatePage(title);
+                  }}
+                >
+                  <IconPlus size={14} color={theme.accentText} />
+                  <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
+                    Create page &ldquo;{query.trim()}&rdquo;
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
+          }
+          ListFooterComponent={
+            onCreatePage &&
+            combinedResults.length > 0 &&
+            query.trim() &&
+            !query.trim().startsWith("#") &&
+            !query.trim().startsWith("model:") &&
+            !combinedResults.some((n) => (n.title || "").toLowerCase() === query.trim().toLowerCase()) ? (
+              <Pressable
+                style={{
+                  marginHorizontal: 14,
+                  marginTop: 10,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  borderRadius: 9,
+                  borderWidth: 1,
+                  borderColor: theme.accentBorder,
+                  backgroundColor: theme.accentBg,
+                }}
+                onPress={() => {
+                  const title = query.trim();
+                  onClose();
+                  onCreatePage(title);
+                }}
+              >
+                <IconPlus size={14} color={theme.accent} />
+                <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.accent }}>
+                  Create page &ldquo;{query.trim()}&rdquo;
+                </Text>
+              </Pressable>
+            ) : undefined
           }
           renderItem={({ item }) => {
             const parent = item.parent_id ? nodesById.get(item.parent_id) : null;

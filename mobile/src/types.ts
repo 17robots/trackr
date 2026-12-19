@@ -18,6 +18,30 @@ export interface ServerVault {
   shared?: boolean;
 }
 
+export interface PublicAuthProvider {
+  id: string;
+  name: string;
+  kind?: string;
+}
+
+export interface PresenceViewer {
+  client_id: string;
+  name: string;
+}
+
+export interface SecretInfo {
+  name: string;
+  updated_at: string;
+}
+
+export interface SyncDeviceInfo {
+  device: number;
+  name: string;
+  created_at?: string;
+  last_seen?: string;
+  revoked?: boolean;
+}
+
 export interface ServerMeta {
   name?: string;
   version?: string;
@@ -28,6 +52,8 @@ export interface ServerMeta {
   setup_needed?: boolean;
   registration?: "open" | "invite" | "closed";
   sso_only?: boolean;
+  email_enabled?: boolean;
+  auth_providers?: PublicAuthProvider[];
   user?: ServerUser | null;
   vaults?: ServerVault[];
   workspaces?: Workspace[];
@@ -64,6 +90,41 @@ export interface Model {
   schema_dcf: string;
   version: number;
   updated_at: string;
+}
+
+/**
+ * Lexically resolve models visible to `scopeNodeId` by walking up its `parent_id` chain
+ * to workspace-global models (`scope_node_id == null`). Innermost scope wins on same name.
+ */
+export function resolveModelsForScope(
+  allModels: readonly Model[],
+  scopeNodeId: number | null,
+  nodesById: Map<number, TrackrNode>,
+): Model[] {
+  const chain: (number | null)[] = [];
+  const visited = new Set<number>();
+  let cur = scopeNodeId;
+  let hops = 0;
+  while (cur !== null && !visited.has(cur) && hops < 64) {
+    visited.add(cur);
+    chain.push(cur);
+    cur = nodesById.get(cur)?.parent_id ?? null;
+    hops += 1;
+  }
+  chain.push(null);
+
+  const chosen = new Map<string, Model>();
+  for (const sid of chain) {
+    for (const m of allModels) {
+      const mScope = m.scope_node_id ?? null;
+      if (mScope === sid && !chosen.has(m.name)) {
+        chosen.set(m.name, m);
+      }
+    }
+  }
+  return Array.from(chosen.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+  );
 }
 
 export interface FormField {
@@ -166,6 +227,24 @@ export interface MadePage {
   node: TrackrNode;
   blocks: PageBlock[];
   pages: TrackrNode[];
+}
+
+export type MoveTo =
+  | { collection_block: number }
+  | { page: number; tile?: boolean; after_block?: number; at_offset?: number };
+
+export interface PageBeforeMove {
+  id: number;
+  parent_id: number | null;
+  models: string[];
+  props: Record<string, PropValue>;
+}
+
+export interface MovedPages {
+  pages: PageBeforeMove[];
+  steps: TrashStep[];
+  made: PageBlock[];
+  nodes: TrackrNode[];
 }
 
 export interface TrashStep {
@@ -396,11 +475,23 @@ export interface SavedBaseView {
   name: string;
   type: BaseViewStyle | string;
   filters?: BaseFilter[];
+  filterScript?: string;
   sortField?: string;
   sortDir?: "asc" | "desc";
   sorts?: BaseSortRule[];
   groupBy?: string;
+  /** Canonical desktop/web key for date grouping bucket. */
+  groupByDateBucket?: "day" | "week" | "month";
+  /** Legacy mobile key — read as fallback only; always write groupByDateBucket. */
   groupByGranularity?: "day" | "week" | "month";
+  colSummaries?: Record<string, string>;
+  highlightRules?: {
+    id: string;
+    field: string;
+    op: BaseFilterOp;
+    value: string;
+    color: "red" | "amber" | "green" | "blue" | "purple" | "gray";
+  }[];
   dateField?: string;
   calendarSpan?: "month" | "week" | "day";
   calendarSummaryCol?: string;
@@ -579,6 +670,100 @@ export function resolvePagePolicy(
   return { policy: null, sourceNode: null, isDirect: false };
 }
 
+export function effectiveDateGroupBucket(
+  v: Pick<SavedBaseView, "groupByDateBucket" | "groupByGranularity"> | null | undefined,
+): "day" | "week" | "month" | undefined {
+  return v?.groupByDateBucket ?? v?.groupByGranularity;
+}
+
+export function canUserCreateRow(
+  policy: PagePolicy | null,
+  isVaultOwner: boolean,
+): { allowed: boolean; reason?: string } {
+  if (!policy || !policy.row.enabled) return { allowed: true };
+  if (policy.row.create === "automations") {
+    return { allowed: false, reason: "Only automations can create rows in this collection." };
+  }
+  if (policy.row.create === "owners" && !isVaultOwner) {
+    return { allowed: false, reason: "Only vault owners can create rows in this collection." };
+  }
+  return { allowed: true };
+}
+
+export function canUserEditRow(
+  policy: PagePolicy | null,
+  node: TrackrNode | null | undefined,
+  opts: { isVaultOwner: boolean; username: string },
+): { allowed: boolean; reason?: string } {
+  if (!policy || !policy.row.enabled || !node) return { allowed: true };
+  if (policy.row.edit === "automations") {
+    return { allowed: false, reason: "Rows here can only be modified by automations." };
+  }
+  if (policy.row.edit === "owners" && !opts.isVaultOwner) {
+    return { allowed: false, reason: "Only vault owners can edit rows here." };
+  }
+  // Lock field check
+  const lockField = policy.row.lockField.trim();
+  const lockVals = policy.row.lockValues
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (lockField && lockVals.length > 0) {
+    const curVal = String(node.props?.[lockField] ?? "").trim().toLowerCase();
+    if (curVal && lockVals.includes(curVal)) {
+      if (policy.row.lockScope === "all" || !opts.isVaultOwner) {
+        return {
+          allowed: false,
+          reason: `Locked because ${lockField} is "${String(node.props?.[lockField])}".`,
+        };
+      }
+    }
+  }
+  // Owner field check
+  const ownerField = policy.row.ownerField.trim();
+  if (ownerField && !opts.isVaultOwner) {
+    const rowOwner = String(node.props?.[ownerField] ?? "").trim().toLowerCase();
+    const me = opts.username.trim().toLowerCase();
+    if (rowOwner && (!me || rowOwner !== me)) {
+      return {
+        allowed: false,
+        reason: `Only ${String(node.props?.[ownerField])} or vault owners can edit this row.`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+export function canUserRunAutomation(
+  policy: PagePolicy | null,
+  automation: Automation,
+  opts: { isVaultOwner: boolean; isViewer: boolean; username: string },
+): { allowed: boolean; reason?: string } {
+  const autoRun = automation.permissions?.run;
+  const autoUsers = automation.permissions?.users ?? [];
+  const effRun = autoRun || (policy?.automation.enabled ? policy.automation.run : "");
+  const effUsers = autoRun ? autoUsers : (policy?.automation.users ?? []);
+  if (!effRun) {
+    if (opts.isViewer) return { allowed: false, reason: "View-only access cannot run automations." };
+    return { allowed: true };
+  }
+  if (effRun === "viewers") return { allowed: true };
+  if (effRun === "owners") {
+    return opts.isVaultOwner
+      ? { allowed: true }
+      : { allowed: false, reason: "Only vault owners can run this automation." };
+  }
+  if (effRun === "users") {
+    const me = opts.username.trim().toLowerCase();
+    const match = opts.isVaultOwner || (me && effUsers.some((u) => u.trim().toLowerCase() === me));
+    return match
+      ? { allowed: true }
+      : { allowed: false, reason: "You are not listed as an allowed runner for this automation." };
+  }
+  if (opts.isViewer) return { allowed: false, reason: "View-only access cannot run automations." };
+  return { allowed: true };
+}
+
 export interface ReportSummary {
   id: number;
   containerId: number;
@@ -629,9 +814,10 @@ export interface AutomationInput {
 }
 
 export type ConnectionProvider = "outlook" | "google" | "github" | "slack" | "custom";
-export type ConnectionAuthKind = "oauth2" | "bearer";
+export type ConnectionAuthKind = "oauth2" | "bearer" | "api_key";
 
 export interface ConnectionInfo {
+  id?: number;
   name: string;
   provider: ConnectionProvider | string;
   auth_kind: ConnectionAuthKind | string;
@@ -644,6 +830,8 @@ export interface ConnectionInfo {
   has_refresh_token: boolean;
   expires_at: number;
   account_label: string;
+  status?: "connected" | "disconnected" | "error" | string;
+  last_error?: string;
   updated_at: string;
 }
 
@@ -686,10 +874,19 @@ export interface Automation {
   rawJson?: Record<string, unknown>;
 }
 
+export interface AutomationRunFile {
+  id: number;
+  url: string;
+  filename: string;
+  mime: string;
+  size: number;
+}
+
 export interface AutomationRunStep {
   kind: string;
   ok: boolean;
   message: string;
+  file?: AutomationRunFile;
   items?: number[];
 }
 
@@ -742,6 +939,12 @@ export function monthStartIso(): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");
   return `${y}-${m}-01`;
+}
+
+export function automationHasReportStep(a: Automation): boolean {
+  const rawSteps = (a.rawJson as { steps?: { kind?: string }[] } | undefined)?.steps;
+  if (!Array.isArray(rawSteps)) return false;
+  return rawSteps.some((s) => s && s.kind === "generate_report");
 }
 
 export function automationNeedsInputs(a: Automation): boolean {

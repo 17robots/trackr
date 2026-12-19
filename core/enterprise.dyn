@@ -5,6 +5,7 @@
 //   - Enforced SSO (`sso_only`) server policy
 //   - Self-hosted Enterprise License parsing (`TRACKR_ENTERPRISE_LICENSE`)
 
+use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
 use "core/io"
 use "core/parse"
@@ -117,6 +118,8 @@ pub fn create_org(
   seats := seats_in
   if seats <= 0 { seats = 5 }
   now := now_iso()
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(
     &acc.db,
     "INSERT INTO orgs (slug, name, owner_user_id, plan, seats, sso_only, created_at) VALUES ({}, {}, {}, 'team', {}, 0, {})",
@@ -134,6 +137,7 @@ pub fn create_org(
     owner_user_id,
     now,
   )
+  try orm.commit(&tx)
   return org
 }
 
@@ -250,12 +254,50 @@ pub fn list_org_vaults(acc: *Accounts, org_id: i64) []str in region {
   return out
 }
 
+// Atomically checks org.seats and adds a new member inside one transaction (API-SEC-15).
+// Updating an existing member's role does not consume an extra seat.
+pub fn add_org_member_within_seats(acc: *Accounts, org_id: i64, user_id: i64, role: str) !io.IoErr in region {
+  if !valid_org_role(role) { fail .InvalidInput }
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
+  existing_role := org_member_role(acc, org_id, user_id)
+  if existing_role.len == 0 {
+    org_rows := orm.query_sql<Org>(
+      &acc.db,
+      "SELECT id, slug, name, owner_user_id, plan, seats, sso_only, created_at FROM orgs WHERE id = {}",
+      org_id,
+    ) catch []
+    if org_rows.len == 0 { fail .NotFound }
+    used := org_member_count(acc, org_id)
+    if used >= org_rows[0].seats { fail .PermissionDenied }
+  }
+  _ = try orm.exec_sql(
+    &acc.db,
+    "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES ({}, {}, {}, {}) ON CONFLICT(org_id, user_id) DO UPDATE SET role = excluded.role",
+    org_id,
+    user_id,
+    role,
+    now_iso(),
+  )
+  try orm.commit(&tx)
+}
+
 pub fn attach_vault_to_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr in region {
   v := strings.trim(vault)
   if v.len == 0 { fail .InvalidInput }
+  // Prevent hijacking a vault that already belongs to another organization (API-SEC-15).
+  existing := orm.query_sql<IdRow>(
+    &acc.db,
+    "SELECT org_id AS id FROM org_vaults WHERE vault = {} LIMIT 1",
+    v,
+  ) catch []
+  if existing.len > 0 {
+    if existing[0].id == org_id { return }
+    fail .AlreadyExists
+  }
   _ = try orm.exec_sql(
     &acc.db,
-    "INSERT INTO org_vaults (org_id, vault, created_at) VALUES ({}, {}, {}) ON CONFLICT(vault) DO UPDATE SET org_id = excluded.org_id",
+    "INSERT INTO org_vaults (org_id, vault, created_at) VALUES ({}, {}, {})",
     org_id,
     v,
     now_iso(),
@@ -407,6 +449,8 @@ pub fn consume_password_reset_with_hash(
     fail .InvalidInput
   }
   h := token_hash(t)
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
   rows := try orm.query_sql<ResetRow>(
     &acc.db,
     "SELECT user_id, expires_at FROM password_resets WHERE hash = {}",
@@ -414,9 +458,14 @@ pub fn consume_password_reset_with_hash(
   )
   if rows.len == 0 { fail .NotFound }
   now_s := time.realtime_now().seconds
-  _ = orm.exec_sql(&acc.db, "DELETE FROM password_resets WHERE hash = {}", h) catch 0
-  if rows[0].expires_at < now_s { fail .PermissionDenied }
-  try set_password_hash(acc, rows[0].user_id, pw_hash)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM password_resets WHERE hash = {}", h)
+  if rows[0].expires_at < now_s {
+    try orm.commit(&tx)
+    fail .PermissionDenied
+  }
+  _ = try orm.exec_sql(&acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", pw_hash, rows[0].user_id)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", rows[0].user_id)
+  try orm.commit(&tx)
   return try user_by_id(acc, rows[0].user_id)
 }
 
@@ -467,7 +516,7 @@ pub fn parse_enterprise_license(raw_in: str, signing_key: str) EnterpriseLicense
     mac: [32]u8
     _ = hmac.sha256(mac[..], signing_key, payload)
     expected := hex.encode_str(mac[..])
-    if strings.ascii_lower(sig) != expected {
+    if !crypto_core.equal_constant_time(strings.ascii_lower(sig), expected) {
       return EnterpriseLicense{ active: false, customer: customer, seats: seats, expires_at: expires, reason: "invalid signature" }
     }
   }

@@ -17,10 +17,10 @@ import {
 import { parseNodeIdFromHash } from "../workspacePrefs";
 import {
   buildSavedServersPayload,
-  foreignBearerFor,
   isForeignUrl,
   persistDesktopState,
   persistLastVault,
+  savedTokenFor,
   saveServerToken,
   serverOrigin,
 } from "../servers";
@@ -38,7 +38,12 @@ import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 import { isLocalVaultUrl, isMobileOfflineEnabled } from "./localVaults";
 import { applyOfflineOpsToNodes } from "./offlineEdits";
-import { readVaultSnapshot, writeVaultSnapshot } from "./vaultSnapshotCache";
+import {
+  purgeAuthCaches,
+  readVaultSnapshot,
+  setSnapshotUserScope,
+  writeVaultSnapshot,
+} from "./vaultSnapshotCache";
 
 function isRelayVaultUrl(url: string): boolean {
   return url.trim().toLowerCase().startsWith("relay://");
@@ -229,7 +234,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
   async function tryAdoptSavedSession(normUrl: string): Promise<boolean> {
     if (typeof window === "undefined" || isForeignUrl(normUrl)) return false;
-    const saved = foreignBearerFor(window.location.origin);
+    const saved = savedTokenFor(window.location.origin);
     if (!saved || !saved.startsWith("trs_")) return false;
     try {
       const res = await fetch("/api/v1/auth/session", {
@@ -244,12 +249,50 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     return false;
   }
 
+  let connectGen = 0;
+  let activeCacheTimer: number | undefined;
+
+  function clearActiveCacheTimer() {
+    if (activeCacheTimer !== undefined) {
+      window.clearTimeout(activeCacheTimer);
+      activeCacheTimer = undefined;
+    }
+  }
+
+  function clearVaultMemoryOnAuthFailure() {
+    setServerWorkspaces([]);
+    setWorkspace(null);
+    setModels([]);
+    setRawNodes([]);
+    setAllBlocks([]);
+    setFormsByModelId({});
+    setTabs([]);
+    setActiveTabId("");
+    setSplitTabId(null);
+    setBlocksLoaded(false);
+  }
+
+  function disposeClientIfNeeded(prev: TrackrClient | null | undefined) {
+    const revoker = (prev as unknown as { revokeObjectUrls?: () => void } | null | undefined)?.revokeObjectUrls;
+    if (typeof revoker === "function") {
+      try {
+        revoker.call(prev);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+  }
+
   async function connectTo(
     url: string,
     preferredWsId?: number,
     preferredPageId?: number,
     opts?: { silent?: boolean; preserveView?: boolean },
   ) {
+    const myGen = ++connectGen;
+    const isStale = () => myGen !== connectGen;
+    clearActiveCacheTimer();
+
     const silent = !!opts?.silent;
     const prevWsId = workspace()?.id ?? null;
     const hadLoadedView = !!opts?.preserveView && prevWsId !== null && nodes().length > 0;
@@ -260,25 +303,34 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       return;
     }
     setActiveUrl(normUrl);
+    let nextClient: TrackrClient;
     if (isRelayVaultUrl(normUrl)) {
       const { RelayLocalClient } = await import("./relayLocalClient");
-      setCachedClient(new RelayLocalClient(normUrl));
+      if (isStale()) return;
+      nextClient = new RelayLocalClient(normUrl);
     } else if (isLocalVaultUrl(normUrl)) {
       const { LocalVaultClient } = await import("./localVaultClient");
-      setCachedClient(new LocalVaultClient(normUrl));
+      if (isStale()) return;
+      nextClient = new LocalVaultClient(normUrl);
     } else {
-      setCachedClient(new TrackrClient(normUrl));
+      nextClient = new TrackrClient(normUrl);
     }
+    if (isStale()) {
+      disposeClientIfNeeded(nextClient);
+      return;
+    }
+    disposeClientIfNeeded(getCachedClient());
+    setCachedClient(nextClient);
     if (!silent) setConnecting(true);
     setGlobalError("");
 
     let hydratedFromCache = hadLoadedView;
     let networkDone = false;
-    const c = getCachedClient();
+    const c = nextClient;
     const initialHashNodeId = parseNodeIdFromHash(window.location.hash);
 
     const applySnapshot = (snap: Awaited<ReturnType<typeof readVaultSnapshot>>) => {
-      if (!snap || networkDone || !snap.workspace || snap.nodes.length === 0) return;
+      if (isStale() || !snap || networkDone || !snap.workspace || snap.nodes.length === 0) return;
       if (preferredWsId !== undefined && snap.workspace.id !== preferredWsId) return;
       const overlaidNodes = applyOfflineOpsToNodes(normUrl, snap.workspace.id, snap.nodes);
       const liveIds = new Set(overlaidNodes.map((n) => n.id));
@@ -349,6 +401,13 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
     // Hydrate from IndexedDB immediately when offline, or after a brief 140ms grace window
     // on slow mobile connections (so fast local/LAN loads never flash stale cached data).
+    const bootMeta =
+      typeof window !== "undefined"
+        ? ((window as unknown as { __trackrBootMeta?: { user?: { username?: string } } }).__trackrBootMeta ?? null)
+        : null;
+    if (bootMeta?.user?.username) {
+      setSnapshotUserScope(bootMeta.user.username);
+    }
     const snapPromise = hadLoadedView
       ? Promise.resolve(null)
       : readVaultSnapshot(normUrl, preferredWsId).catch(() => null);
@@ -358,6 +417,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       : window.setTimeout(() => {
           void snapPromise.then((snap) => applySnapshot(snap));
         }, cacheDelayMs);
+    activeCacheTimer = cacheTimer;
 
     try {
       // Single-request bootstrap collapses meta + models + forms + nodes + blocks + event cursor
@@ -384,14 +444,18 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       try {
         initial = await fetchInitial();
       } catch (err) {
+        if (isStale()) return;
         if (isAuthError(err) && (await tryAdoptSavedSession(normUrl))) {
+          if (isStale()) return;
           initial = await fetchInitial();
         } else {
           throw err;
         }
       }
+      if (isStale()) return;
       const { boot, meta } = initial;
       if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
+      if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
       networkDone = true;
       setServerWorkspaces(meta.workspaces ?? []);
       const ws =
@@ -417,6 +481,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               c.listModels(ws.id),
               c.listNodes(ws.id, { includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto" }),
             ]);
+        if (isStale()) return;
         setModels(mRes.models);
         setRawNodes((prev) => (hydratedFromCache ? reconcileNodesById(prev, nRes.nodes) : nRes.nodes));
 
@@ -462,10 +527,12 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           setEventCursorReady(false);
           void drainEventCursor(c, ws.id, 0)
             .then((latestSeq) => {
+              if (isStale()) return;
               setLastSyncedEventSeq(latestSeq);
               setEventCursorReady(true);
             })
             .catch(() => {
+              if (isStale()) return;
               setEventCursorReady(true);
             });
         }
@@ -491,6 +558,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               }),
             ),
           ]);
+          if (isStale()) return;
           loadedBlocks = bRes.blocks;
           for (const entry of formEntries) {
             if (entry) loadedById[entry[0]] = entry[1];
@@ -594,22 +662,33 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       }
     } catch (e) {
       if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
-      if (!hydratedFromCache) {
-        const snap = await snapPromise;
-        applySnapshot(snap);
-      }
+      if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
+      if (isStale()) return;
       networkDone = true;
       setConnected(false);
       if (isAuthError(e)) {
+        // Never hydrate from cached snapshots on 401; wipe any cached view already hydrated & purge caches.
+        if (hydratedFromCache) {
+          clearVaultMemoryOnAuthFailure();
+        }
+        void purgeAuthCaches();
         setGlobalError("Session expired — reload to sign in.");
-      } else if (hydratedFromCache) {
-        if (!silent) showToast("Offline — showing cached vault");
       } else {
-        setGlobalError(e instanceof Error ? e.message : String(e));
+        if (!hydratedFromCache) {
+          const snap = await snapPromise;
+          if (isStale()) return;
+          applySnapshot(snap);
+        }
+        if (hydratedFromCache) {
+          if (!silent) showToast("Offline — showing cached vault");
+        } else {
+          setGlobalError(e instanceof Error ? e.message : String(e));
+        }
       }
     } finally {
       if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
-      if (!silent) setConnecting(false);
+      if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
+      if (!isStale() && !silent) setConnecting(false);
     }
   }
 

@@ -1288,7 +1288,9 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
       if set_props.len == 1 && new_title.len == 0 {
         failed_what = set_props[0].key
       } else {
-        // Identify the specific field that caused validation/update failure.
+        // Identify the specific field that caused validation/update failure
+        // inside a rolled-back savepoint so failed runs never commit partial edits.
+        _ = orm.exec_sql(&r.eng.db, "SAVEPOINT auto_diag") catch 0
         for p in props {
           ok := true
           if p.val_text.len == 0 {
@@ -1302,6 +1304,8 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
             break
           }
         }
+        _ = orm.exec_sql(&r.eng.db, "ROLLBACK TO SAVEPOINT auto_diag") catch 0
+        _ = orm.exec_sql(&r.eng.db, "RELEASE SAVEPOINT auto_diag") catch 0
         if failed_what.len == 0 {
           if new_title.len > 0 { failed_what = "the title" } else { failed_what = "the item" }
         }
@@ -1403,12 +1407,13 @@ fn step_move_item(r: *Runner, step: *const json.Value) in region {
   log_items_step(r, "move_item", true, strings.format("Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
 
-fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_token: str) []http.Header in region {
+fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_token: str) []http.Header!io.IoErr in region {
   out: [..]http.Header
   if json_body { #push(&out, http.Header{ name: "Content-Type", value: "application/json" }) }
   #push(&out, http.Header{ name: "Accept", value: "application/json" })
   #push(&out, http.Header{ name: "User-Agent", value: "trackr" })
   if auth_token.len > 0 {
+    if !header_value_safe(auth_token) { fail .InvalidInput }
     #push(&out, http.Header{ name: "Authorization", value: strings.format("Bearer {}", auth_token) })
   }
   hs := json.object_get(step, "headers")
@@ -1417,7 +1422,9 @@ fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_t
       h := json.at(hs, i)
       name := strings.trim(json.get<str>(h, "name") catch "")
       if name.len == 0 { continue }
-      #push(&out, http.Header{ name: name, value: strings.trim(tpl_secret(r, json.get<str>(h, "value") catch "")) })
+      val := strings.trim(tpl_secret(r, json.get<str>(h, "value") catch ""))
+      if !header_name_safe(name) || !header_value_safe(val) { fail .InvalidInput }
+      #push(&out, http.Header{ name: name, value: val })
     }
   }
   return out[..]
@@ -1458,7 +1465,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   if preset == "slack" || preset == "discord" {
     msg := tpl(r, json.get<str>(step, "message") catch "")
     if strings.trim(msg).len == 0 { msg = strings.format("{} ran", r.req.def.name) }
-    w := json.writer(#alloc([]u8, msg.len * 2 + 64))
+    w := json.writer(#alloc([]u8, msg.len * 6 + 64))
     json.object_begin(&w)
     if preset == "slack" { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
     json.object_end(&w)
@@ -1476,9 +1483,18 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
       }
     }
   }
-  headers := rendered_headers(r, step, body.len > 0, auth_token)
-  resp := http.client_request(url, method, headers, body) catch {
-    log_step(r, "send_webhook", false, strings.format("Could not reach {}", host_of(url)))
+  headers := rendered_headers(r, step, body.len > 0, auth_token) catch {
+    log_step(r, "send_webhook", false, "Invalid HTTP header name or value")
+    return
+  }
+  resp := safe_http_request(url, method, headers, body, false) catch err {
+    if err == .PermissionDenied {
+      log_step(r, "send_webhook", false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
+    } else if err == .InvalidInput {
+      log_step(r, "send_webhook", false, "Invalid webhook URL")
+    } else {
+      log_step(r, "send_webhook", false, strings.format("Could not reach {}", host_of(url)))
+    }
     return
   }
   resp_body := #cast(str, resp.body)
@@ -1546,9 +1562,18 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
     }
     auth_token = tok.token
   }
-  headers := rendered_headers(r, step, false, auth_token)
-  resp := http.client_request(url, "GET", headers, "") catch {
-    log_step(r, "import_url", false, strings.format("Could not reach {}", host_of(url)))
+  headers := rendered_headers(r, step, false, auth_token) catch {
+    log_step(r, "import_url", false, "Invalid HTTP header name or value")
+    return
+  }
+  resp := safe_http_request(url, "GET", headers, "", false) catch err {
+    if err == .PermissionDenied {
+      log_step(r, "import_url", false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
+    } else if err == .InvalidInput {
+      log_step(r, "import_url", false, "Invalid import URL")
+    } else {
+      log_step(r, "import_url", false, strings.format("Could not reach {}", host_of(url)))
+    }
     return
   }
   if resp.status < 200 || resp.status >= 300 {
@@ -1680,7 +1705,7 @@ fn local_today_and_now(clock: *const Clock) [2]str in region {
 
 fn encode_step_logs(logs: []StepLog) str in region {
   size: usize = 64
-  for l in logs { size += l.message.len * 2 + l.file.url.len * 2 + l.file.filename.len * 6 + l.file.mime.len * 2 + l.items.len * 24 + 256 }
+  for l in logs { size += l.message.len * 6 + l.file.url.len * 6 + l.file.filename.len * 6 + l.file.mime.len * 6 + l.items.len * 24 + 256 }
   w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for l in logs {

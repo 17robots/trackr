@@ -11,6 +11,7 @@ import {
   type CanvasSide,
 } from "../canvasDiagram";
 import { tokenizeInline, type InlineToken } from "../markdownHelpers";
+import { safeUrl } from "../urlSafety";
 import type { DiagramPointerHandlers } from "./diagramInput";
 import type { DiagramState, ResizeHandle } from "./diagramState";
 import { IconCheckSquare, IconSquare } from "../Icons";
@@ -112,11 +113,13 @@ function InlineTokensView(props: {
           </button>
         );
       }
-      case "link":
+      case "link": {
+        const href = safeUrl(t.href, false);
+        if (!href) return <span class="cd-ext-link-unsafe">{t.label}</span>;
         return (
           <a
             class="cd-ext-link"
-            href={t.href}
+            href={href}
             target="_blank"
             rel="noopener noreferrer"
             onPointerDown={(e) => e.stopPropagation()}
@@ -125,11 +128,14 @@ function InlineTokensView(props: {
             {t.label}
           </a>
         );
-      case "autolink":
+      }
+      case "autolink": {
+        const href = safeUrl(t.href, false);
+        if (!href) return <span class="cd-ext-link-unsafe">{t.href}</span>;
         return (
           <a
             class="cd-ext-link"
-            href={t.href}
+            href={href}
             target="_blank"
             rel="noopener noreferrer"
             onPointerDown={(e) => e.stopPropagation()}
@@ -138,6 +144,7 @@ function InlineTokensView(props: {
             {t.href}
           </a>
         );
+      }
       case "tag":
         return <span class="cd-md-tag">#{t.tag}</span>;
       case "math":
@@ -427,16 +434,23 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
           <Show
             when={isEditing()}
             fallback={
-              <a
-                class="cd-ext-link"
-                href={node.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => e.stopPropagation()}
+              <Show
+                when={safeUrl(node.url ?? "", false)}
+                fallback={<span class="cd-ext-link-unsafe">{node.url || "Link"}</span>}
               >
-                {node.url}
-              </a>
+                {(href) => (
+                  <a
+                    class="cd-ext-link"
+                    href={href()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {node.url}
+                  </a>
+                )}
+              </Show>
             }
           >
             <input

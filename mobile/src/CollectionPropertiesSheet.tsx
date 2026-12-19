@@ -1100,6 +1100,7 @@ export interface CollectionPropertiesSheetProps {
     choiceRenames?: Record<string, string>,
   ) => void;
   onDeleteFieldSpec: (name: string) => void;
+  onSaveSchemaAsModel?: (name: string, schemaDcf: string) => Promise<void> | void;
 }
 
 export function CollectionPropertiesSheet({
@@ -1119,9 +1120,43 @@ export function CollectionPropertiesSheet({
   onMoveColumn,
   onSaveFieldSpec,
   onDeleteFieldSpec,
+  onSaveSchemaAsModel,
 }: CollectionPropertiesSheetProps) {
   const { theme } = useTheme();
-  const [screen, setScreen] = useState<"list" | "add" | { editCol: string }>("list");
+  const [screen, setScreen] = useState<"list" | "add" | "graduate" | { editCol: string }>("list");
+  const [gradModelName, setGradModelName] = useState("");
+  const [gradSaving, setGradSaving] = useState(false);
+
+  const buildGraduatedDcf = (): string => {
+    const lines: string[] = [];
+    for (const col of orderedColumns) {
+      if (col === "page" || col === "collection" || sharedModelCols.has(col)) continue;
+      const cleanName = col.trim().replace(/[^A-Za-z0-9_]/g, "_");
+      if (!cleanName) continue;
+      const spec = specByName.get(col);
+      const ftype = inferCollectionFieldType(col, spec, modelForm, rows);
+      const choices = spec?.choices?.length ? spec.choices : existingChoicesFor(col);
+      const annots: string[] = [];
+      if (ftype === "relation") annots.push(`@relation(${spec?.relationTarget || "any"})`);
+      if (ftype === "multiselect") annots.push(`@multiselect(${choices.join(",")})`);
+      if (ftype === "currency") annots.push(`@currency(${spec?.currencySymbol || "$"})`);
+      if (ftype === "rating") annots.push("@rating");
+      if (ftype === "progress") annots.push("@progress");
+      if (annots.length > 0) lines.push(`/// ${annots.join(" ")}`);
+      if (ftype === "select" && choices.length > 0) {
+        const union = choices.map((c) => (/^[A-Za-z0-9_.-]+$/.test(c) ? c : JSON.stringify(c))).join(" | ");
+        lines.push(`${cleanName}?: ${union}`);
+      } else if (ftype === "multiselect") lines.push(`${cleanName}?: [string]`);
+      else if (ftype === "checkbox") lines.push(`${cleanName}?: bool`);
+      else if (ftype === "number" || ftype === "currency" || ftype === "progress") lines.push(`${cleanName}?: f64`);
+      else if (ftype === "rating" || ftype === "relation") lines.push(`${cleanName}?: i64`);
+      else if (ftype === "date") lines.push(`${cleanName}?: string format date`);
+      else if (ftype === "url") lines.push(`${cleanName}?: string format url`);
+      else if (ftype === "email") lines.push(`${cleanName}?: string format email`);
+      else lines.push(`${cleanName}?: string`);
+    }
+    return lines.join("\n");
+  };
 
   useEffect(() => {
     if (visible) {
@@ -1211,6 +1246,7 @@ export function CollectionPropertiesSheet({
   };
 
   const isAdd = screen === "add";
+  const isGraduate = screen === "graduate";
   const editingCol = typeof screen === "object" ? screen.editCol : null;
   const editingInitialSpec: CollectionFieldSpec | undefined = useMemo(() => {
     if (!editingCol) return undefined;
@@ -1225,9 +1261,11 @@ export function CollectionPropertiesSheet({
 
   const sheetTitle = isAdd
     ? "New Property"
-    : editingCol
-      ? `Edit "${editingCol}"`
-      : "Properties";
+    : isGraduate
+      ? "Save Schema as Model"
+      : editingCol
+        ? `Edit "${editingCol}"`
+        : "Properties";
 
   return (
     <BottomSheet
@@ -1274,7 +1312,67 @@ export function CollectionPropertiesSheet({
         contentContainerStyle={styles.scrollBody}
         keyboardShouldPersistTaps="handled"
       >
-        {isAdd ? (
+        {isGraduate ? (
+          <View style={{ gap: 12 }}>
+            <Text style={{ fontSize: 13, color: theme.textMuted, lineHeight: 19 }}>
+              Graduate this collection's ad-hoc properties into a reusable workspace Model so other collections and pages can share the same schema.
+            </Text>
+            <TextInput
+              style={{
+                height: 40,
+                borderRadius: 9,
+                borderWidth: 1,
+                borderColor: theme.borderStrong,
+                backgroundColor: theme.bgInput,
+                color: theme.text,
+                paddingHorizontal: 12,
+                fontSize: 14,
+              }}
+              value={gradModelName}
+              onChangeText={setGradModelName}
+              placeholder="Model name (e.g. invoice, book, sprint)"
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+            />
+            <Pressable
+              disabled={!gradModelName.trim() || gradSaving}
+              style={[
+                styles.fullAddBtn,
+                {
+                  backgroundColor: theme.accent,
+                  borderColor: theme.accent,
+                  opacity: !gradModelName.trim() || gradSaving ? 0.5 : 1,
+                },
+              ]}
+              onPress={() => {
+                const clean = gradModelName.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "_");
+                if (!clean || !onSaveSchemaAsModel) return;
+                const dcf = buildGraduatedDcf();
+                if (!dcf.trim()) {
+                  Alert.alert("No fields to save", "Add at least one property first.");
+                  return;
+                }
+                setGradSaving(true);
+                void Promise.resolve(onSaveSchemaAsModel(clean, dcf))
+                  .then(() => {
+                    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                    setGradModelName("");
+                    setScreen("list");
+                  })
+                  .catch((err) =>
+                    Alert.alert("Save Model Failed", err instanceof Error ? err.message : String(err)),
+                  )
+                  .finally(() => setGradSaving(false));
+              }}
+            >
+              <Text style={[styles.fullAddBtnTxt, { color: theme.accentText }]}>
+                {gradSaving ? "Saving Model..." : "Save as Reusable Model"}
+              </Text>
+            </Pressable>
+          </View>
+        ) : isAdd ? (
           <CollectionPropertyEditorForm
             mode="create"
             availableModels={availableModels}
@@ -1463,19 +1561,39 @@ export function CollectionPropertiesSheet({
             )}
 
             {canMutateSchema && (
-              <Pressable
-                style={[
-                  styles.fullAddBtn,
-                  { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setScreen("add");
-                }}
-              >
-                <IconPlus size={14} color={theme.accent} strokeWidth={2.4} />
-                <Text style={[styles.fullAddBtnTxt, { color: theme.accent }]}>Add property</Text>
-              </Pressable>
+              <View style={{ gap: 8 }}>
+                <Pressable
+                  style={[
+                    styles.fullAddBtn,
+                    { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setScreen("add");
+                  }}
+                >
+                  <IconPlus size={14} color={theme.accent} strokeWidth={2.4} />
+                  <Text style={[styles.fullAddBtnTxt, { color: theme.accent }]}>Add property</Text>
+                </Pressable>
+                {onSaveSchemaAsModel && orderedColumns.length > 0 && (
+                  <Pressable
+                    style={[
+                      styles.fullAddBtn,
+                      { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setGradModelName("");
+                      setScreen("graduate");
+                    }}
+                  >
+                    <IconTag size={14} color={theme.accent} />
+                    <Text style={[styles.fullAddBtnTxt, { color: theme.accent }]}>
+                      Save schema as Model…
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
             )}
           </View>
         )}

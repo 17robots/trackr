@@ -68,6 +68,34 @@ struct LocalServer {
   url: str,
 }
 
+fn is_safe_http_url(raw: str) bool {
+  if raw.len < 8 { return false }
+  for b in raw {
+    if b < 0x20 || b == 0x7f || b == ' ' || b == '\t' { return false }
+  }
+  // Case-insensitive http:// or https:// prefix with non-empty authority.
+  b0 := if raw[0] >= 'A' && raw[0] <= 'Z' { raw[0] + 32 } else { raw[0] }
+  b1 := if raw[1] >= 'A' && raw[1] <= 'Z' { raw[1] + 32 } else { raw[1] }
+  b2 := if raw[2] >= 'A' && raw[2] <= 'Z' { raw[2] + 32 } else { raw[2] }
+  b3 := if raw[3] >= 'A' && raw[3] <= 'Z' { raw[3] + 32 } else { raw[3] }
+  if b0 != 'h' || b1 != 't' || b2 != 't' || b3 != 'p' { return false }
+  rest_start: usize = 0
+  if raw[4] == ':' && raw[5] == '/' && raw[6] == '/' {
+    rest_start = 7
+  } else {
+    b4 := if raw[4] >= 'A' && raw[4] <= 'Z' { raw[4] + 32 } else { raw[4] }
+    if b4 == 's' && raw.len > 8 && raw[5] == ':' && raw[6] == '/' && raw[7] == '/' {
+      rest_start = 8
+    } else {
+      return false
+    }
+  }
+  if rest_start >= raw.len { return false }
+  first := raw[rest_start]
+  if first == '/' || first == '?' || first == '#' || first == '\\' { return false }
+  return true
+}
+
 fn usage() i32 {
   console.println("usage: trackr-desktop                open this computer's vaults")
   console.println("       trackr-desktop FOLDER         open the vaults in FOLDER")
@@ -109,6 +137,11 @@ fn main() i32 {
       if target.len > 0 { return usage() }
       target = a
       i += 1
+    }
+
+    if url.len > 0 && !is_safe_http_url(url) {
+      tell("only http:// and https:// URLs are allowed with --url")
+      return 2
     }
 
     server: LocalServer

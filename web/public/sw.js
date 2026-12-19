@@ -1,8 +1,8 @@
 // Trackr PWA Service Worker: instant app-shell loading + offline read fallback.
 // Never caches auth endpoints or non-GET mutations.
 
-const SHELL_CACHE = "trackr-shell-v78";
-const DATA_CACHE = "trackr-data-v78";
+const SHELL_CACHE = "trackr-shell-v79";
+const DATA_CACHE = "trackr-data-v79";
 const APP_SHELL_KEY = "/__trackr_app_shell__";
 const PRECACHE = ["/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"];
 
@@ -15,6 +15,16 @@ self.addEventListener("install", (event) => {
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
+  } else if (event.data && event.data.type === "CLEAR_DATA_CACHE") {
+    const replyPort = event.ports && event.ports[0];
+    event.waitUntil(
+      caches
+        .delete(DATA_CACHE)
+        .catch(() => false)
+        .finally(() => {
+          if (replyPort) replyPort.postMessage({ ok: true });
+        }),
+    );
   }
 });
 
@@ -67,7 +77,15 @@ self.addEventListener("fetch", (event) => {
       caches.open(DATA_CACHE).then(async (cache) => {
         try {
           const res = await fetch(req);
-          if (res.ok) cache.put(req, res.clone());
+          if (res.ok) {
+            cache.put(req, res.clone());
+          } else if (res.status === 401 || res.status === 403) {
+            // Never retain authenticated API data after a 401/403.
+            await cache.delete(req).catch(() => undefined);
+            if (res.status === 401) {
+              await caches.delete(DATA_CACHE).catch(() => undefined);
+            }
+          }
           return res;
         } catch {
           const hit = await cache.match(req);

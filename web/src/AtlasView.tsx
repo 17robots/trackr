@@ -4,6 +4,7 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   Show,
   type Element as SolidElement,
 } from "solid-js";
@@ -125,10 +126,17 @@ export function AtlasView(props: AtlasViewProps) {
     }
   }
 
+  let cleanupPointerDrag: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupPointerDrag?.();
+    cleanupPointerDrag = null;
+  });
+
   function handlePinPointerDown(e: PointerEvent, node: TrackrNode, xPct: number, yPct: number) {
     e.stopPropagation();
     setSelectedId(node.id);
     if (!props.onQuickPropChange || e.button !== 0) return;
+    cleanupPointerDrag?.();
     const startX = e.clientX;
     const startY = e.clientY;
     let moved = false;
@@ -138,10 +146,18 @@ export function AtlasView(props: AtlasViewProps) {
       const pct = clientToPct(ev.clientX, ev.clientY);
       if (pct) setDragPos({ id: node.id, xPct: pct.xPct, yPct: pct.yPct });
     };
-    const onUp = (ev: PointerEvent) => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      cleanupPointerDrag = null;
+    };
+    const onCancel = () => {
+      detach();
+      setDragPos(null);
+    };
+    const onUp = (ev: PointerEvent) => {
+      detach();
       const finalDrag = dragPos();
       setDragPos(null);
       if (moved) {
@@ -151,16 +167,18 @@ export function AtlasView(props: AtlasViewProps) {
         setSelectedId(node.id);
       }
     };
+    cleanupPointerDrag = detach;
     setDragPos({ id: node.id, xPct, yPct });
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   function handleStagePointerDown(e: PointerEvent) {
     if (e.button !== 0 || placingNodeId() !== null) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest(".atlas-pin, .atlas-spotlight, .atlas-zoom-pill, button")) return;
+    cleanupPointerDrag?.();
     const startX = e.clientX;
     const startY = e.clientY;
     const initPan = pan();
@@ -171,7 +189,9 @@ export function AtlasView(props: AtlasViewProps) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      cleanupPointerDrag = null;
     };
+    cleanupPointerDrag = onUp;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);

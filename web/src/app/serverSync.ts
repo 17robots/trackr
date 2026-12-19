@@ -48,7 +48,14 @@ export function createServerSync(deps: ServerSyncDeps) {
   let lastSyncedEventSeq = 0;
   let eventCursorReady = false;
   let lastLocalMutationAt = 0;
-  const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("trackr-live-sync") : null;
+  let channel: BroadcastChannel | null =
+    typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("trackr-live-sync") : null;
+  function ensureChannel(): BroadcastChannel | null {
+    if (!channel && typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("trackr-live-sync");
+    }
+    return channel;
+  }
   function markLocalMutation() {
     lastLocalMutationAt = Date.now();
     try {
@@ -118,12 +125,13 @@ export function createServerSync(deps: ServerSyncDeps) {
   /** Polls the event log with adaptive backoff so active edits sync fast while idle tabs save battery. */
   function startPolling(): () => void {
     let syncBusy = false;
-    let supportsDeltaEndpoint = true;
-    let supportsHeadEndpoint = true;
+    const unsupportedDeltaOrigins = new Set<string>();
+    const unsupportedHeadOrigins = new Set<string>();
     let lastActivityAt = Date.now();
     let consecutiveNoops = 0;
     let consecutiveNetworkErrors = 0;
     let syncTimer: number | undefined;
+    const liveChannel = ensureChannel();
 
     const noteActivity = () => {
       lastActivityAt = Date.now();
@@ -150,6 +158,7 @@ export function createServerSync(deps: ServerSyncDeps) {
     };
 
     const applyDeltaNodes = (
+      originUrl: string,
       wsId: number,
       changedNodes: TrackrNode[],
       deletedIds: number[],
@@ -165,7 +174,7 @@ export function createServerSync(deps: ServerSyncDeps) {
           if (upd) {
             seen.add(existing.id);
             next.push(
-              isBodyDirty(`${wsId}:${existing.id}`)
+              isBodyDirty(`${originUrl}|${wsId}|${existing.id}`)
                 ? { ...upd, body_md: existing.body_md }
                 : upd,
             );
@@ -182,20 +191,21 @@ export function createServerSync(deps: ServerSyncDeps) {
       });
     };
 
-    const pullFullWorkspace = async (wsId: number) => {
+    const pullFullWorkspace = async (originUrl: string, wsId: number, c: TrackrClient) => {
       const askedAt = Date.now();
       const [nRes, bRes, meta] = await Promise.all([
-        client().listNodes(wsId, { includeBodies: "auto" }),
-        client().listAllBlocks(wsId),
-        client().meta(),
+        c.listNodes(wsId, { includeBodies: "auto" }),
+        c.listAllBlocks(wsId),
+        c.meta(),
       ]);
+      if (activeUrl().replace(/\/+$/, "") !== originUrl || workspace()?.id !== wsId) return;
       setRawNodes((prev) => {
         // Keep bodies that still have a queued or retrying save, and preserve already-hydrated
         // bodies whose updated_at did not change when the server omits bodies on large vaults.
         const prevById = new Map(prev.map((n) => [n.id, n]));
         const fresh = nRes.nodes.map((n) => {
           const old = prevById.get(n.id);
-          if (old && isBodyDirty(`${wsId}:${n.id}`)) {
+          if (old && isBodyDirty(`${originUrl}|${wsId}|${n.id}`)) {
             return { ...n, body_md: old.body_md, body_omitted: false };
           }
           if (n.body_omitted && old && !old.body_omitted && old.updated_at === n.updated_at) {
@@ -216,59 +226,70 @@ export function createServerSync(deps: ServerSyncDeps) {
       if (!ws || !connected() || connecting()) return;
       if (Date.now() - lastLocalMutationAt < 700) return;
       if (isTypingTarget(document.activeElement)) return;
+      const originUrl = activeUrl().replace(/\/+$/, "");
+      const wsId = ws.id;
+      const c = client();
+      const stillCurrent = () => activeUrl().replace(/\/+$/, "") === originUrl && workspace()?.id === wsId;
       syncBusy = true;
       try {
-        if (supportsDeltaEndpoint) {
+        if (!unsupportedDeltaOrigins.has(originUrl)) {
           try {
-            const delta = await client().eventsDelta(ws.id, lastSyncedEventSeq);
+            const delta = await c.eventsDelta(wsId, lastSyncedEventSeq);
+            if (!stillCurrent()) return;
             consecutiveNetworkErrors = 0;
             if (typeof delta?.seq === "number" && delta.seq > lastSyncedEventSeq) {
               lastSyncedEventSeq = delta.seq;
               consecutiveNoops = 0;
               if (delta.mode === "delta") {
-                applyDeltaNodes(ws.id, delta.nodes ?? [], delta.deleted_ids ?? []);
+                applyDeltaNodes(originUrl, wsId, delta.nodes ?? [], delta.deleted_ids ?? []);
               } else if (delta.mode === "full") {
-                await pullFullWorkspace(ws.id);
+                await pullFullWorkspace(originUrl, wsId, c);
               }
             } else {
               consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
             }
             return;
           } catch (err) {
+            if (!stillCurrent()) return;
             const msg = err instanceof Error ? err.message : String(err);
             if (msg.includes("404")) {
-              supportsDeltaEndpoint = false;
+              unsupportedDeltaOrigins.add(originUrl);
             } else {
               throw err;
             }
           }
         }
         let latestSeq = lastSyncedEventSeq;
-        if (supportsHeadEndpoint) {
+        if (!unsupportedHeadOrigins.has(originUrl)) {
           try {
-            const head = await client().eventsHead(ws.id);
+            const head = await c.eventsHead(wsId);
+            if (!stillCurrent()) return;
             latestSeq = typeof head?.seq === "number" ? head.seq : lastSyncedEventSeq;
           } catch (err) {
+            if (!stillCurrent()) return;
             const msg = err instanceof Error ? err.message : String(err);
             if (msg.includes("404")) {
-              supportsHeadEndpoint = false;
-              latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
+              unsupportedHeadOrigins.add(originUrl);
+              latestSeq = await drainEventCursor(c, wsId, lastSyncedEventSeq);
+              if (!stillCurrent()) return;
             } else {
               throw err;
             }
           }
         } else {
-          latestSeq = await drainEventCursor(client(), ws.id, lastSyncedEventSeq);
+          latestSeq = await drainEventCursor(c, wsId, lastSyncedEventSeq);
+          if (!stillCurrent()) return;
         }
         consecutiveNetworkErrors = 0;
         if (latestSeq > lastSyncedEventSeq) {
           lastSyncedEventSeq = latestSeq;
           consecutiveNoops = 0;
-          await pullFullWorkspace(ws.id);
+          await pullFullWorkspace(originUrl, wsId, c);
         } else {
           consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
         }
       } catch (err) {
+        if (!stillCurrent()) return;
         if (isNetworkLikeError(err)) {
           consecutiveNetworkErrors += 1;
           if (consecutiveNetworkErrors >= 3) {
@@ -312,7 +333,7 @@ export function createServerSync(deps: ServerSyncDeps) {
     window.addEventListener("online", onOnline);
     window.addEventListener("pointerdown", noteActivity, { passive: true });
     window.addEventListener("keydown", noteActivity, { passive: true });
-    channel?.addEventListener("message", onBroadcast);
+    liveChannel?.addEventListener("message", onBroadcast);
     return () => {
       if (syncTimer !== undefined) {
         window.clearTimeout(syncTimer);
@@ -324,7 +345,15 @@ export function createServerSync(deps: ServerSyncDeps) {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("pointerdown", noteActivity);
       window.removeEventListener("keydown", noteActivity);
-      channel?.removeEventListener("message", onBroadcast);
+      liveChannel?.removeEventListener("message", onBroadcast);
+      if (liveChannel) {
+        try {
+          liveChannel.close();
+        } catch {
+          // ignore close errors
+        }
+        if (channel === liveChannel) channel = null;
+      }
     };
   }
 

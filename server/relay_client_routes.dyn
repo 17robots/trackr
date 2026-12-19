@@ -33,17 +33,19 @@ fn relay_http_call(
   body: []const u8,
 ) http.ClientResponse!io.IoErr in region {
   url := strings.format("{}{}", trim_trailing_slash(base_url), path)
+  // Apply SSRF filtering on relay URLs (allow loopback/private only on local non-exposed servers — API-SEC-13).
+  allow_priv := !server_is_exposed()
   if token.len > 0 {
     headers: [2]http.Header = [
       http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) },
       http.Header{ name: "Content-Type", value: content_type },
     ]
-    return try http.client_request(url, method, headers[..], body)
+    return try core.safe_http_request(url, method, headers[..], body, allow_priv)
   }
   headers: [1]http.Header = [
     http.Header{ name: "Content-Type", value: content_type },
   ]
-  return try http.client_request(url, method, headers[..], body)
+  return try core.safe_http_request(url, method, headers[..], body, allow_priv)
 }
 
 fn relay_err_msg(fallback: str, resp: *const http.ClientResponse) str in region {
@@ -540,6 +542,7 @@ fn handle_vault_relay_create(
 }
 
 fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   region {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
@@ -557,7 +560,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
     }
 
     // 1. Authenticate (or register) on the Relay server.
-    auth_w := json.writer(#alloc([]u8, email.len * 2 + pw.len * 2 + 128))
+    auth_w := json.writer(#alloc([]u8, email.len * 6 + pw.len * 6 + 128))
     json.object_begin(&auth_w)
     json.field(&auth_w, "email", email)
     json.field(&auth_w, "password", pw)
@@ -597,6 +600,7 @@ fn handle_vault_relay_sync_now(res: *http.Response, req: *const http.Request, ap
 
 fn handle_vault_relay_disconnect(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
+  if !(try require_vault_owner(res)) { return }
   region {
     {
       sq.checkout(&app.db_gate)
@@ -615,6 +619,7 @@ fn handle_vault_relay_disconnect(res: *http.Response, req: *const http.Request, 
 // (decrypting vault names locally when a passphrase is supplied) for the UI Vault Picker.
 fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = app
+  if !(try require_vault_owner(res)) { return }
   region {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
@@ -625,7 +630,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
       try send_json(res, 400, encode_error("relay_url, email, and password are required"))
       return
     }
-    aw := json.writer(#alloc([]u8, email.len * 2 + pw.len * 2 + 128))
+    aw := json.writer(#alloc([]u8, email.len * 6 + pw.len * 6 + 128))
     json.object_begin(&aw)
     json.field(&aw, "email", email)
     json.field(&aw, "password", pw)
@@ -651,7 +656,9 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
     vdoc := json.parse_borrowed_bytes(vresp.body) catch &json.Nil
     arr := json.object_get(vdoc, "vaults")
     n := json.count(arr)
-    w := json.writer(#alloc([]u8, 512 + n * 512))
+    // Cap PBKDF2 vault unlock iterations so a huge relay vault list cannot DoS HTTP workers (API-SEC-14).
+    if n > 64 { n = 64 }
+    w := json.writer(#alloc([]u8, 512 + n * 1024))
     json.object_begin(&w)
     json.key(&w, "vaults")
     json.array_begin(&w)
@@ -690,6 +697,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
 
 fn handle_vault_relay_devices(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
+  if !(try require_vault_owner(res)) { return }
   region {
     cfg: core.RelaySyncConfig
     {
@@ -711,6 +719,7 @@ fn handle_vault_relay_devices(res: *http.Response, req: *const http.Request, app
 }
 
 fn handle_vault_relay_revoke_device(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   region {
     dev_id := http.param(req, "device_id") catch ""
     cfg: core.RelaySyncConfig
@@ -735,6 +744,7 @@ fn handle_vault_relay_revoke_device(res: *http.Response, req: *const http.Reques
 // Uploads a fresh encrypted checkpoint snapshot to the Relay and prunes older deltas.
 fn handle_vault_relay_compact(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
+  if !(try require_vault_owner(res)) { return }
   region {
     // First sync so we are completely up to date before compacting.
     sync_err := run_relay_sync_round(app)

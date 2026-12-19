@@ -36,7 +36,7 @@ fn write_run(w: *json.Writer, run: *const core.AutomationRun) {
 }
 
 fn run_size(run: *const core.AutomationRun) usize {
-  return run.automation_name.len * 2 + run.summary.len * 2 + run.steps_json.len + 512
+  return run.automation_name.len * 6 + run.summary.len * 6 + run.steps_json.len + 512
 }
 
 fn encode_run(run: *const core.AutomationRun) str in region {
@@ -370,6 +370,7 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
 
 // PUT /workspaces/:ws/secrets/:name  {"value": "..."}
 fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   // Home runs automations and keeps secrets; a synced device asks it.
   if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
@@ -408,6 +409,7 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
 }
 
 fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   // Home runs automations and keeps secrets; a synced device asks it.
   if automations_elsewhere(app) {
     try proxy_to_home(res, req, app)
@@ -554,27 +556,12 @@ fn hash_mirror_path(s: str) u64 {
   return h
 }
 
-fn resolve_mirror_dir(settings_dcf: str) str in region {
+fn resolve_mirror_dir(settings_dcf: str, vault_path: str) str in region {
   if settings_dcf.len == 0 { return "" }
   root := dcf.parse_value(settings_dcf) catch { return "" }
   raw := strings.trim(dcf.text(dcf.get(root, "mirror_dir")))
   if raw.len == 0 { return "" }
-  // Reject relative parent traversals and root-only paths.
-  if strings.contains(raw, "..") { return "" }
-  home := strings.trim(process.environment_or("HOME", ""))
-  resolved := raw
-  if raw == "~" { return "" }
-  if strings.starts_with(raw, "~/") {
-    if home.len == 0 { return "" }
-    resolved = strings.format("{}{}", home, raw[1..])
-  }
-  // Trim trailing slashes.
-  for resolved.len > 1 && resolved[resolved.len - 1] == '/' {
-    resolved = resolved[..resolved.len - 1]
-  }
-  if resolved.len <= 1 || resolved == "/" { return "" }
-  if home.len > 0 && resolved == home { return "" }
-  return resolved
+  return core.validate_mirror_dir(raw, server_is_exposed(), mirror_root_env(), vault_path) catch ""
 }
 
 fn step_workspace_mirror(
@@ -583,7 +570,7 @@ fn step_workspace_mirror(
   mirrors: []MirrorSlot,
   now: i64,
 ) in region {
-  dir := resolve_mirror_dir(ws.settings_dcf)
+  dir := resolve_mirror_dir(ws.settings_dcf, core.backups_dir(app.engine))
   slot_idx: i64 = -1
   free_idx: i64 = -1
   for i in 0..mirrors.len {
@@ -608,20 +595,17 @@ fn step_workspace_mirror(
   dh := hash_mirror_path(dir)
   prev_seq := slot.last_seq
   prev_fp := slot.last_fp
-  sq.checkout(&app.db_gate)
+  // Gated sync keeps db_gate released across directory walks and export disk I/O (API-PERF-03).
   if slot.dir_hash != dh {
-    core.sync_mirror_init(app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
-      sq.checkin(&app.db_gate)
+    core.sync_mirror_init_gated(app.engine, &app.db_gate, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
       return
     }
     slot.dir_hash = dh
   } else {
-    _ = core.sync_watch_step(app.engine, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
-      sq.checkin(&app.db_gate)
+    _ = core.sync_watch_step_gated(app.engine, &app.db_gate, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
       return
     }
   }
-  sq.checkin(&app.db_gate)
   if (slot.last_seq != prev_seq || slot.last_fp != prev_fp) && mirror_git_auto_enabled(ws.settings_dcf) {
     maybe_git_commit_mirror(dir, slot, now)
   }
@@ -668,7 +652,7 @@ fn step_app_automations(
     if !mirror_checked {
       found_mirror := false
       for i in 0..workspaces.len {
-        if resolve_mirror_dir(workspaces[i].settings_dcf).len > 0 {
+        if resolve_mirror_dir(workspaces[i].settings_dcf, core.backups_dir(app.engine)).len > 0 {
           found_mirror = true
           break
         }

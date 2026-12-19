@@ -84,10 +84,23 @@ pub fn configure_relay_sync(eng: *Engine, cfg: RelaySyncConfig) !io.IoErr in reg
 
 pub fn disconnect_relay_sync(eng: *Engine) !io.IoErr in region {
   try ensure_relay_sync_table(&eng.db)
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(
     &eng.db,
     "UPDATE relay_sync SET enabled = 0, last_error = '' WHERE one = 1",
   )
+  // Reset sync_self.device to 0 when not attached to a home-server copy so
+  // local vault automations resume cleanly after disconnecting from relay (API-BUG-08).
+  me := sync_self(eng)
+  if me.remote.len == 0 {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE sync_self SET device = 0, applying = 0, pulled_seq = 0, events_pushed = 0 WHERE one = 1",
+    )
+    eng.device = 0
+  }
+  try orm.commit(&tx)
 }
 
 pub fn update_relay_sync_progress(
@@ -223,7 +236,7 @@ pub fn relay_apply_remote_batch(
 
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 1")
   defer { _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0") catch 0 }
-  outcome := try merge_push_opts(eng, sender_device, plaintext_json, false)
+  outcome := try merge_push_opts(eng, sender_device, plaintext_json, false, "", "", false)
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
 
   // Emit PulledEvent so any open browser/mobile tabs refresh live.

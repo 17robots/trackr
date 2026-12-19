@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -7,14 +7,16 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { BottomSheet } from "./BottomSheet";
-import { clearOfflineCache, getOfflineCacheStats } from "./cache";
+import { clearOfflineCache, clearServerOfflineData, getOfflineCacheStats } from "./cache";
 import { pickReachableServerUrl } from "./hosts";
 import {
   IconCheck,
   IconDatabase,
+  IconEdit,
   IconLogout,
   IconPlus,
   IconRefresh,
@@ -22,17 +24,23 @@ import {
   IconShield,
   IconTrash,
 } from "./Icons";
-import { MOBILE_THEME_LIST, useTheme } from "./theme";
-import type { SavedServer, ServerVault } from "./types";
+import { MOBILE_THEME_LIST, useTheme, type MobileUiScale } from "./theme";
+import type { SavedServer, ServerVault, Workspace } from "./types";
 
 export interface SettingsModalProps {
   visible: boolean;
   servers: SavedServer[];
   activeServer: SavedServer | null;
+  workspaces?: Workspace[];
+  activeWorkspace?: Workspace | null;
   connected: boolean;
   onClose: () => void;
   onSelectServer: (server: SavedServer) => void;
   onSwitchVault: (vault: ServerVault) => void;
+  onSelectWorkspace?: (ws: Workspace) => void;
+  onCreateWorkspace?: (name: string) => Promise<void>;
+  onRenameWorkspace?: (ws: Workspace, nextName: string) => Promise<void>;
+  onDeleteWorkspace?: (ws: Workspace) => Promise<void>;
   onAddServer: () => void;
   onRemoveServer: (serverId: string) => void;
   onServerUrlUpdated: (serverId: string, url: string) => void;
@@ -40,24 +48,47 @@ export interface SettingsModalProps {
   onCacheCleared: () => void;
 }
 
+const UI_SCALES: { id: MobileUiScale; label: string }[] = [
+  { id: "compact", label: "Compact" },
+  { id: "comfortable", label: "Comfortable" },
+  { id: "spacious", label: "Spacious" },
+];
+
 export function SettingsModal({
   visible,
   servers,
   activeServer,
+  workspaces = [],
+  activeWorkspace,
   connected,
   onClose,
   onSelectServer,
   onSwitchVault,
+  onSelectWorkspace,
+  onCreateWorkspace,
+  onRenameWorkspace,
+  onDeleteWorkspace,
   onAddServer,
   onRemoveServer,
   onServerUrlUpdated,
   onOpenServerAdmin,
   onCacheCleared,
 }: SettingsModalProps) {
-  const { theme, themeId, setThemeId } = useTheme();
+  const { theme, themeId, setThemeId, uiScale, setUiScale } = useTheme();
   const [pinging, setPinging] = useState(false);
   const [pingNote, setPingNote] = useState("");
   const [cacheCount, setCacheCount] = useState(() => getOfflineCacheStats().fileCount);
+  const [newWsName, setNewWsName] = useState("");
+  const [renamingWsId, setRenamingWsId] = useState<number | null>(null);
+  const [renameWsDraft, setRenameWsDraft] = useState("");
+  const [wsBusy, setWsBusy] = useState(false);
+
+  // MOB-BUG-11: Refresh offline cache count whenever modal becomes visible
+  useEffect(() => {
+    if (visible) {
+      setCacheCount(getOfflineCacheStats().fileCount);
+    }
+  }, [visible]);
 
   const handlePing = async () => {
     if (!activeServer) return;
@@ -77,11 +108,44 @@ export function SettingsModal({
   };
 
   const handleClearCache = async () => {
-    const n = await clearOfflineCache();
-    setCacheCount(0);
+    let n = 0;
+    if (activeServer) {
+      n = await clearServerOfflineData(activeServer.id);
+    }
+    n += await clearOfflineCache();
+    setCacheCount(getOfflineCacheStats().fileCount);
     onCacheCleared();
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert("Offline Cache Cleared", `Removed ${n} cached snapshot${n === 1 ? "" : "s"}.`);
+    Alert.alert("Offline Cache Cleared", `Removed ${n} cached item${n === 1 ? "" : "s"}.`);
+  };
+
+  const handleCreateWs = async () => {
+    const clean = newWsName.trim();
+    if (!clean || !onCreateWorkspace) return;
+    setWsBusy(true);
+    try {
+      await onCreateWorkspace(clean);
+      setNewWsName("");
+    } catch (err) {
+      Alert.alert("Create Workspace Failed", err instanceof Error ? err.message : String(err));
+    } finally {
+      setWsBusy(false);
+    }
+  };
+
+  const handleRenameWs = async (ws: Workspace) => {
+    const clean = renameWsDraft.trim();
+    if (!clean || !onRenameWorkspace) return;
+    setWsBusy(true);
+    try {
+      await onRenameWorkspace(ws, clean);
+      setRenamingWsId(null);
+      setRenameWsDraft("");
+    } catch (err) {
+      Alert.alert("Rename Workspace Failed", err instanceof Error ? err.message : String(err));
+    } finally {
+      setWsBusy(false);
+    }
   };
 
   return (
@@ -96,8 +160,8 @@ export function SettingsModal({
         </Pressable>
       }
     >
-      <ScrollView contentContainerStyle={styles.scroll}>
-        {/* Theme Picker (first for quick access, matching Trackr Settings) */}
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        {/* Theme Picker */}
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>THEME</Text>
           <View style={styles.themeGrid}>
@@ -131,6 +195,181 @@ export function SettingsModal({
             })}
           </View>
         </View>
+
+        {/* UI Scale Preference */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>UI SCALE</Text>
+          <View
+            style={[
+              styles.segmented,
+              { backgroundColor: theme.bg, borderColor: theme.border },
+            ]}
+          >
+            {UI_SCALES.map((s) => {
+              const active = uiScale === s.id;
+              return (
+                <Pressable
+                  key={s.id}
+                  style={[
+                    styles.segBtn,
+                    active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder, borderWidth: 1 },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setUiScale(s.id);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: "600",
+                      color: active ? theme.accent : theme.textSoft,
+                    }}
+                  >
+                    {s.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* Workspaces CRUD */}
+        {activeServer && onSelectWorkspace && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>WORKSPACES</Text>
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: theme.bg, borderColor: theme.border, padding: 10, gap: 8 },
+              ]}
+            >
+              {workspaces.map((ws) => {
+                const active = ws.id === activeWorkspace?.id;
+                const isRenaming = renamingWsId === ws.id;
+                return (
+                  <View
+                    key={ws.id}
+                    style={[
+                      styles.vaultRow,
+                      {
+                        borderColor: active ? theme.accentBorder : theme.border,
+                        backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                      },
+                    ]}
+                  >
+                    {isRenaming ? (
+                      <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <TextInput
+                          style={[
+                            styles.wsInput,
+                            { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                          ]}
+                          value={renameWsDraft}
+                          onChangeText={setRenameWsDraft}
+                          placeholder="Workspace name"
+                          placeholderTextColor={theme.textDim}
+                          autoFocus
+                        />
+                        <Pressable
+                          style={[styles.wsSmallBtn, { backgroundColor: theme.accent }]}
+                          onPress={() => void handleRenameWs(ws)}
+                          disabled={wsBusy}
+                        >
+                          <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: "600" }}>Save</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.wsSmallBtn, { borderColor: theme.border, borderWidth: 1 }]}
+                          onPress={() => setRenamingWsId(null)}
+                        >
+                          <Text style={{ color: theme.textSoft, fontSize: 12 }}>Cancel</Text>
+                        </Pressable>
+                      </View>
+                    ) : (
+                      <>
+                        <Pressable
+                          style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            onSelectWorkspace(ws);
+                            onClose();
+                          }}
+                        >
+                          <IconDatabase size={14} color={active ? theme.accent : theme.textMuted} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.rowTxt, { color: theme.text }]} numberOfLines={1}>
+                              {ws.name}
+                            </Text>
+                            <Text style={[styles.rowSub, { color: theme.textMuted }]}>/{ws.slug}</Text>
+                          </View>
+                          {active ? <IconCheck size={14} color={theme.accent} /> : null}
+                        </Pressable>
+                        {onRenameWorkspace && (
+                          <Pressable
+                            hitSlop={6}
+                            onPress={() => {
+                              setRenamingWsId(ws.id);
+                              setRenameWsDraft(ws.name);
+                            }}
+                          >
+                            <IconEdit size={13} color={theme.textSoft} />
+                          </Pressable>
+                        )}
+                        {onDeleteWorkspace && workspaces.length > 1 && (
+                          <Pressable
+                            hitSlop={6}
+                            onPress={() => {
+                              Alert.alert(
+                                `Delete workspace "${ws.name}"?`,
+                                "All pages and blocks in this workspace will be deleted.",
+                                [
+                                  { text: "Cancel", style: "cancel" },
+                                  {
+                                    text: "Delete",
+                                    style: "destructive",
+                                    onPress: () => void onDeleteWorkspace(ws),
+                                  },
+                                ],
+                              );
+                            }}
+                          >
+                            <IconTrash size={13} color={theme.err} />
+                          </Pressable>
+                        )}
+                      </>
+                    )}
+                  </View>
+                );
+              })}
+
+              {onCreateWorkspace && (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
+                  <TextInput
+                    style={[
+                      styles.wsInput,
+                      { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                    ]}
+                    placeholder="New workspace name..."
+                    placeholderTextColor={theme.textDim}
+                    value={newWsName}
+                    onChangeText={setNewWsName}
+                    onSubmitEditing={() => void handleCreateWs()}
+                  />
+                  <Pressable
+                    style={[
+                      styles.wsSmallBtn,
+                      { backgroundColor: theme.accent, opacity: newWsName.trim() && !wsBusy ? 1 : 0.5 },
+                    ]}
+                    disabled={!newWsName.trim() || wsBusy}
+                    onPress={() => void handleCreateWs()}
+                  >
+                    <Text style={{ color: theme.accentText, fontSize: 12.5, fontWeight: "600" }}>Create</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
+          </View>
+        )}
 
         {/* Active Server & Vaults */}
         {activeServer && (
@@ -296,7 +535,7 @@ export function SettingsModal({
                     Server Accounts, Vaults &amp; Backups
                   </Text>
                   <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    Sessions, API keys, members, users, invites &amp; backups
+                    Password, email, sessions, devices, API keys, members &amp; backups
                   </Text>
                 </View>
               </Pressable>
@@ -312,7 +551,7 @@ export function SettingsModal({
               <View style={{ flex: 1 }}>
                 <Text style={[styles.rowTxt, { color: theme.text }]}>Clear Offline Cache</Text>
                 <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {cacheCount} cached snapshot{cacheCount === 1 ? "" : "s"} on device
+                  {cacheCount} cached file{cacheCount === 1 ? "" : "s"} on device
                 </Text>
               </View>
             </Pressable>
@@ -323,7 +562,7 @@ export function SettingsModal({
                 onPress={() => {
                   Alert.alert(
                     "Sign Out & Remove Server",
-                    `Disconnect from ${activeServer.name}?`,
+                    `Disconnect from ${activeServer.name} and clear its offline cache?`,
                     [
                       { text: "Cancel", style: "cancel" },
                       {
@@ -398,9 +637,37 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1.5,
     padding: 10,
-    gap: 7,
+    gap: 8,
   },
   swatchRow: { flexDirection: "row", gap: 5 },
-  swatch: { width: 14, height: 14, borderRadius: 7 },
+  swatch: { width: 12, height: 12, borderRadius: 6 },
   themeName: { fontSize: 12.5, fontWeight: "600" },
+  segmented: {
+    flexDirection: "row",
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 3,
+    gap: 4,
+  },
+  segBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 7,
+    alignItems: "center",
+  },
+  wsInput: {
+    flex: 1,
+    height: 34,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    fontSize: 13,
+  },
+  wsSmallBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
 });

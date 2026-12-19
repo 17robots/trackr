@@ -1,8 +1,11 @@
-import { For, Show, type Element as SolidElement } from "solid-js";
+import { createMemo, For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { resolveCardThumbnail } from "../pageCovers";
+import { shallowArrayEqual } from "../reactive";
+import { VIRTUAL_TABLE_MIN_ROWS, virtualSliceWindow } from "./collectionHelpers";
+import { createElementScrollWindow } from "./tableVirtualization";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
 
@@ -37,12 +40,60 @@ export interface CardsViewProps {
 }
 
 export function CardsView(props: CardsViewProps) {
+  const cardsScroll = createElementScrollWindow({
+    enabled: () => props.visibleNodes.length >= VIRTUAL_TABLE_MIN_ROWS,
+  });
+
+  const virtualCardsWindow = createMemo(
+    () => {
+      const nodes = props.visibleNodes;
+      if (nodes.length < VIRTUAL_TABLE_MIN_ROWS) {
+        return { items: nodes, topPad: 0, bottomPad: 0 };
+      }
+      const minCardW = props.cardSize === "lg" ? 290 : 220;
+      const cols = Math.max(1, Math.floor((cardsScroll.containerWidth() + 12) / (minCardW + 12)));
+      const rowH = props.cardSize === "lg" ? 240 : 185;
+      return virtualSliceWindow(
+        nodes,
+        cardsScroll.viewportHeight(),
+        cardsScroll.scrollTop(),
+        -1,
+        VIRTUAL_TABLE_MIN_ROWS,
+        rowH,
+        cols,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
+
   return (
-    <div class={props.cardSize === "lg" ? "cards-view large" : "cards-view"}>
-      <For each={props.visibleNodes}>
+    <div
+      class={props.cardSize === "lg" ? "cards-view large" : "cards-view"}
+      ref={(el) => cardsScroll.setEl(el)}
+    >
+      <Show when={virtualCardsWindow().topPad > 0}>
+        <div
+          aria-hidden="true"
+          style={`grid-column: 1 / -1; height: ${virtualCardsWindow().topPad}px`}
+        />
+      </Show>
+      <For each={virtualCardsWindow().items}>
         {(n) => {
           const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
-          const thumb = () => resolveCardThumbnail(n);
+          const thumb = createMemo(() => resolveCardThumbnail(n));
+          const rowActions = createMemo(() =>
+            props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
+          );
+          const excerpt = createMemo(() => {
+            if (!props.showExcerpt) return "";
+            const stripped = stripAllEmbedMarkers(n.body_md);
+            return stripped ? stripped.replace(/^#+\s*/gm, "").trim().slice(0, 120) : "";
+          });
           return (
             <div
               data-item-id={n.id}
@@ -115,16 +166,9 @@ export function CardsView(props: CardsViewProps) {
                   />
                 </Show>
               </div>
-              {(() => {
-                if (!props.showExcerpt) return null;
-                const stripped = stripAllEmbedMarkers(n.body_md);
-                if (stripped.length === 0) return null;
-                return (
-                  <div class="base-card-excerpt">
-                    {stripped.replace(/^#+\s*/gm, "").trim().slice(0, 120)}
-                  </div>
-                );
-              })()}
+              <Show when={excerpt()}>
+                {(text) => <div class="base-card-excerpt">{text()}</div>}
+              </Show>
               <Show when={props.previewCols.length > 0}>
                 <div class="card-props-wrap">
                   <For each={props.previewCols}>
@@ -144,9 +188,9 @@ export function CardsView(props: CardsViewProps) {
                   </For>
                 </div>
               </Show>
-              <Show when={props.onRunRowAction && (props.rowActionsForNode?.(n).length ?? 0) > 0}>
+              <Show when={rowActions().length > 0}>
                 <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
-                  <For each={props.rowActionsForNode?.(n) ?? []}>
+                  <For each={rowActions()}>
                     {(a) => (
                       <button
                         type="button"
@@ -170,6 +214,12 @@ export function CardsView(props: CardsViewProps) {
           );
         }}
       </For>
+      <Show when={virtualCardsWindow().bottomPad > 0}>
+        <div
+          aria-hidden="true"
+          style={`grid-column: 1 / -1; height: ${virtualCardsWindow().bottomPad}px`}
+        />
+      </Show>
 
       <Show when={props.canQuickCreate}>
         <form class="base-card quick-add-card" onSubmit={(e) => props.onSubmitQuickAdd(e)}>

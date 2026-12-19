@@ -471,10 +471,98 @@ const FUNCTIONS = new Set([
   "sum", "avg", "count", "first", "last",
 ]);
 
+const MAX_EXPR_DEPTH = 64;
+const MAX_REGEX_LEN = 256;
+const MAX_EVAL_STEPS = 50_000;
+const MAX_AGG_DEPTH = 3;
+
+interface EvalBudget {
+  steps: number;
+  aggDepth: number;
+}
+
+/** Rejects long patterns or patterns with nested quantifiers (catastrophic backtracking / ReDoS). */
+export function isSafeRegexPattern(pat: string): boolean {
+  if (pat.length > MAX_REGEX_LEN) return false;
+  let inClass = false;
+  const groupHasQuant: boolean[] = [false];
+  let prevWasAtomQuant = false;
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === "\\") {
+      const next = pat[i + 1];
+      if (!inClass && next && next >= "1" && next <= "9") return false;
+      i++;
+      prevWasAtomQuant = false;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      prevWasAtomQuant = false;
+      continue;
+    }
+    if (ch === "(") {
+      groupHasQuant.push(false);
+      prevWasAtomQuant = false;
+      continue;
+    }
+    if (ch === ")") {
+      const closedHadQuant = groupHasQuant.length > 1 ? groupHasQuant.pop()! : false;
+      const q = pat[i + 1];
+      if (q === "+" || q === "*" || q === "{") {
+        if (closedHadQuant) return false;
+        groupHasQuant[groupHasQuant.length - 1] = true;
+      } else if (closedHadQuant) {
+        groupHasQuant[groupHasQuant.length - 1] = true;
+      }
+      prevWasAtomQuant = false;
+      continue;
+    }
+    if (ch === "+" || ch === "*") {
+      if (prevWasAtomQuant) return false;
+      groupHasQuant[groupHasQuant.length - 1] = true;
+      prevWasAtomQuant = true;
+      continue;
+    }
+    if (ch === "{") {
+      const close = pat.indexOf("}", i + 1);
+      if (close > i + 1 && /^\d+(?:,\d*)?$/.test(pat.slice(i + 1, close))) {
+        if (prevWasAtomQuant) return false;
+        groupHasQuant[groupHasQuant.length - 1] = true;
+        prevWasAtomQuant = true;
+        i = close;
+        continue;
+      }
+    }
+    if (ch === "?") {
+      prevWasAtomQuant = false;
+      continue;
+    }
+    prevWasAtomQuant = false;
+  }
+  return true;
+}
+
 class ExprParser {
   private pos = 0;
+  private depth = 0;
 
   constructor(private tokens: Token[]) {}
+
+  private enterDepth(): void {
+    this.depth++;
+    if (this.depth > MAX_EXPR_DEPTH) {
+      throw new Error("Expression nested too deeply");
+    }
+  }
+
+  private exitDepth(): void {
+    this.depth--;
+  }
 
   private peek(): Token {
     return this.tokens[this.pos] ?? { kind: "eof", value: "" };
@@ -539,11 +627,21 @@ class ExprParser {
   private parseUnary(): ExprNode {
     if (this.isOp("-")) {
       this.next();
-      return { t: "neg", e: this.parseUnary() };
+      this.enterDepth();
+      try {
+        return { t: "neg", e: this.parseUnary() };
+      } finally {
+        this.exitDepth();
+      }
     }
     if (this.isOp("!")) {
       this.next();
-      return { t: "not", e: this.parseUnary() };
+      this.enterDepth();
+      try {
+        return { t: "not", e: this.parseUnary() };
+      } finally {
+        this.exitDepth();
+      }
     }
     return this.parsePrimary();
   }
@@ -560,25 +658,35 @@ class ExprParser {
     }
     if (t.kind === "lparen") {
       this.next();
-      const e = this.parseOr();
-      if (this.peek().kind === "rparen") this.next();
-      return e;
+      this.enterDepth();
+      try {
+        const e = this.parseOr();
+        if (this.peek().kind === "rparen") this.next();
+        return e;
+      } finally {
+        this.exitDepth();
+      }
     }
     if (t.kind === "id") {
       this.next();
       if (this.peek().kind === "lparen") {
         this.next();
-        const args: ExprNode[] = [];
-        if (this.peek().kind !== "rparen") {
-          args.push(this.parseOr());
-          while (this.peek().kind === "comma") {
-            this.next();
+        this.enterDepth();
+        try {
+          const args: ExprNode[] = [];
+          if (this.peek().kind !== "rparen") {
             args.push(this.parseOr());
+            while (this.peek().kind === "comma") {
+              this.next();
+              args.push(this.parseOr());
+            }
           }
+          if (this.peek().kind === "rparen") this.next();
+          if (!FUNCTIONS.has(t.value.toLowerCase())) throw new Error(`Unknown function "${t.value}"`);
+          return { t: "call", name: t.value.toLowerCase(), args };
+        } finally {
+          this.exitDepth();
         }
-        if (this.peek().kind === "rparen") this.next();
-        if (!FUNCTIONS.has(t.value.toLowerCase())) throw new Error(`Unknown function "${t.value}"`);
-        return { t: "call", name: t.value.toLowerCase(), args };
       }
       if (t.value === "true") return { t: "lit", v: true };
       if (t.value === "false") return { t: "lit", v: false };
@@ -591,24 +699,27 @@ class ExprParser {
 
 /* ---------------- Evaluation ---------------- */
 
-function evalNode(e: ExprNode, env: ExprEnv): FormulaVal {
+function evalNode(e: ExprNode, env: ExprEnv, budget: EvalBudget = { steps: 0, aggDepth: 0 }): FormulaVal {
+  if (++budget.steps > MAX_EVAL_STEPS) {
+    throw new Error("Expression exceeded evaluation limit");
+  }
   switch (e.t) {
     case "lit":
       return e.v;
     case "var":
       return env.resolveVar(e.name) ?? null;
     case "not":
-      return !isTruthy(evalNode(e.e, env));
+      return !isTruthy(evalNode(e.e, env, budget));
     case "neg": {
-      const v = evalNode(e.e, env);
+      const v = evalNode(e.e, env, budget);
       const n = toNumber(v);
       return isBlank(v) || !Number.isFinite(n) ? null : -n;
     }
     case "bin": {
-      const l = evalNode(e.l, env);
-      if (e.op === "||") return isTruthy(l) ? l : evalNode(e.r, env);
-      if (e.op === "&&") return isTruthy(l) ? evalNode(e.r, env) : l;
-      const r = evalNode(e.r, env);
+      const l = evalNode(e.l, env, budget);
+      if (e.op === "||") return isTruthy(l) ? l : evalNode(e.r, env, budget);
+      if (e.op === "&&") return isTruthy(l) ? evalNode(e.r, env, budget) : l;
+      const r = evalNode(e.r, env, budget);
       if (e.op === "==") return valuesEqual(l, r);
       if (e.op === "!=") return !valuesEqual(l, r);
       if (e.op === "+") return addValues(l, r);
@@ -617,14 +728,15 @@ function evalNode(e: ExprNode, env: ExprEnv): FormulaVal {
     }
     case "call":
       if (e.name === "if") {
-        const cond = e.args[0] ? evalNode(e.args[0], env) : null;
+        const cond = e.args[0] ? evalNode(e.args[0], env, budget) : null;
         const branch = isTruthy(cond) ? e.args[1] : e.args[2];
-        return branch ? evalNode(branch, env) : null;
+        return branch ? evalNode(branch, env, budget) : null;
       }
       return callFunction(
         e.name,
-        e.args.map((a) => evalNode(a, env)),
+        e.args.map((a) => evalNode(a, env, budget)),
         env,
+        budget,
       );
   }
 }
@@ -643,12 +755,20 @@ function aggregateRows(fn: string, env: ExprEnv, name?: FormulaVal): TrackrNode[
   return rows;
 }
 
-function rowValues(env: ExprEnv, rows: TrackrNode[], rowExpr: string): FormulaVal[] {
+function rowValues(env: ExprEnv, rows: TrackrNode[], rowExpr: string, budget: EvalBudget): FormulaVal[] {
+  if (budget.aggDepth >= MAX_AGG_DEPTH) {
+    throw new Error("Nested aggregate expressions too deep");
+  }
   const compiled = compileExprOrThrow(rowExpr);
-  return rows.map((r) => evalNode(compiled, env.sources!.rowEnv(r)));
+  budget.aggDepth++;
+  try {
+    return rows.map((r) => evalNode(compiled, env.sources!.rowEnv(r), budget));
+  } finally {
+    budget.aggDepth--;
+  }
 }
 
-function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal {
+function callFunction(fn: string, args: FormulaVal[], env: ExprEnv, budget: EvalBudget): FormulaVal {
   const a0 = args[0] ?? null;
   if (fn === "prop" || fn === "field") return env.resolveVar(isBlank(a0) ? "" : String(a0)) ?? null;
   if (fn === "today") return todayIso();
@@ -726,6 +846,7 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
   if (fn === "matches" || fn === "regex") {
     const pat = String(args[1] ?? "");
     if (!pat) return true;
+    if (!isSafeRegexPattern(pat)) return false;
     try {
       return new RegExp(pat, "i").test(String(a0 ?? ""));
     } catch {
@@ -831,7 +952,7 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
       const hasName = args.length >= 2;
       const rows = aggregateRows(fn, env, hasName ? a0 : undefined);
       const rowExpr = String((hasName ? args[1] : a0) ?? "").trim();
-      nums = rowExpr ? rowValues(env, rows, rowExpr).filter((v) => !isBlank(v)).map(toNumber) : [];
+      nums = rowExpr ? rowValues(env, rows, rowExpr, budget).filter((v) => !isBlank(v)).map(toNumber) : [];
     } else {
       nums = args.filter((v) => !isBlank(v)).map(toNumber);
     }
@@ -844,7 +965,7 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
     const rows = aggregateRows(fn, env, hasName ? a0 : undefined);
     const rowExpr = String((hasName ? args[1] : a0) ?? "").trim();
     if (!rowExpr) return 0;
-    const nums = rowValues(env, rows, rowExpr)
+    const nums = rowValues(env, rows, rowExpr, budget)
       .filter((v) => !isBlank(v))
       .map(toNumber)
       .filter((x) => Number.isFinite(x));
@@ -856,7 +977,7 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv): FormulaVal 
     const rows = aggregateRows(fn, env, args.length >= 1 ? a0 : undefined);
     const cond = String(args[1] ?? "").trim();
     if (!cond) return rows.length;
-    return rowValues(env, rows, cond).filter(isTruthy).length;
+    return rowValues(env, rows, cond, budget).filter(isTruthy).length;
   }
   if (fn === "first" || fn === "last") {
     const hasName = args.length >= 2;
@@ -891,7 +1012,7 @@ function compileExprOrThrow(src: string): ExprNode {
 export function compileExpr(src: string): { ok: true; expr: CompiledExpr } | { ok: false; error: string } {
   try {
     const tree = compileExprOrThrow(src);
-    return { ok: true, expr: { run: (env) => evalNode(tree, env) } };
+    return { ok: true, expr: { run: (env) => evalNode(tree, env, { steps: 0, aggDepth: 0 }) } };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -904,7 +1025,7 @@ export function evaluateExpr(
 ): { ok: true; value: FormulaVal } | { ok: false; error: string } {
   if (!src.trim()) return { ok: true, value: "" };
   try {
-    return { ok: true, value: evalNode(compileExprOrThrow(src), env) };
+    return { ok: true, value: evalNode(compileExprOrThrow(src), env, { steps: 0, aggDepth: 0 }) };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

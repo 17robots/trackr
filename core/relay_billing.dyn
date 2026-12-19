@@ -41,24 +41,32 @@ pub fn verify_stripe_signature(
   if sec.len == 0 || hdr.len == 0 { return false }
 
   ts_str: str = ""
-  v1_sig: str = ""
+  v1_sigs: [..]str
   parts := strings.split(hdr, ",")
   for part in parts {
     p := strings.trim(part)
-    if strings.starts_with(p, "t=") {
+    if strings.starts_with(p, "t=") && ts_str.len == 0 {
       ts_str = strings.trim(p[2..])
-    } else if strings.starts_with(p, "v1=") && v1_sig.len == 0 {
-      v1_sig = strings.trim(p[3..])
+    } else if strings.starts_with(p, "v1=") {
+      cand := strings.trim(p[3..])
+      if cand.len == 64 { #push(&v1_sigs, cand) }
     }
   }
-  if ts_str.len == 0 || v1_sig.len != 64 { return false }
+  if ts_str.len == 0 || v1_sigs.len == 0 { return false }
   ts := parse.value<i64>(ts_str) catch { return false }
   diff := now_seconds - ts
   if diff < 0 { diff = -diff }
   if diff > StripeToleranceSeconds { return false }
 
   expected := compute_stripe_v1_sig(sec, ts_str, body)
-  return crypto_core.equal_constant_time(expected, v1_sig)
+  // Check every v1= signature so Stripe webhook secret rotation works seamlessly (API-BUG-03).
+  matched := false
+  for cand in v1_sigs[..] {
+    if crypto_core.equal_constant_time(expected, cand) {
+      matched = true
+    }
+  }
+  return matched
 }
 
 fn extract_stripe_email(obj: *const json.Value) str {

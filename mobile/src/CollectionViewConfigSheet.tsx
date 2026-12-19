@@ -1,7 +1,8 @@
+import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Linking,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,9 +11,12 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { openSafeExternalUrl, trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import { AMOUNT_OPS, NO_VALUE_OPS } from "./filterEval";
 import {
+  compileFilterScript,
+  filtersToScript,
   HIGHLIGHT_COLOR_META,
   type ColumnSummaryAgg,
   type ViewHighlightColor,
@@ -61,6 +65,7 @@ import {
 } from "./Icons";
 import { useTheme } from "./theme";
 import {
+  effectiveDateGroupBucket,
   isTemplateNode,
   isTrashedNode,
   parseCheckboxValue,
@@ -76,8 +81,118 @@ import {
   type CollectionFieldType,
   type PropValue,
   type SavedBaseView,
+  type SavedServer,
   type TrackrNode,
 } from "./types";
+
+const VIEW_PRESETS: { id: string; label: string; type: BaseViewStyle; description: string }[] = [
+  { id: "project-board", label: "Project Board", type: "board", description: "Kanban columns grouped by status" },
+  { id: "world-chronicle", label: "World Timeline", type: "chronicle", description: "Chronicle with eras & dates" },
+  { id: "habit-heatmap", label: "Habit Heatmap", type: "heatmap", description: "52-week contribution heatmap" },
+  { id: "wiki-atlas", label: "Wiki Atlas", type: "atlas", description: "Interactive map pins (X/Y)" },
+  { id: "knowledge-graph", label: "Knowledge Graph", type: "graph", description: "Wikilink & relation graph" },
+  { id: "media-gallery", label: "Media Gallery", type: "lightbox", description: "Visual lightbox gallery" },
+  { id: "pivot-matrix", label: "Pivot Matrix", type: "matrix", description: "2D cross-tab pivot table" },
+  { id: "task-tracker", label: "Task Tracker", type: "tracker", description: "Daily check-in streak grid" },
+];
+
+function buildMobilePresetView(
+  presetId: string,
+  allCols: string[],
+  numericCols: string[],
+): { name: string; type: BaseViewStyle; patch: Partial<SavedBaseView> } | null {
+  const usable = allCols.filter((c) => c !== "page");
+  const pick = (patterns: RegExp[], fallback = "") => {
+    for (const re of patterns) {
+      const hit = usable.find((c) => re.test(c));
+      if (hit) return hit;
+    }
+    return fallback;
+  };
+  switch (presetId) {
+    case "project-board": {
+      const groupBy = pick([/^status$/i, /^stage$/i, /^state$/i, /^priority$/i], usable[0] || "status");
+      return { name: "Project Board", type: "board", patch: { groupBy } };
+    }
+    case "world-chronicle": {
+      const axis = pick([/^year$/i, /^date$/i, /^when$/i, /^start/i], "");
+      const era = pick([/^era$/i, /^age$/i, /^epoch$/i, /^arc$/i, /^region$/i]);
+      return {
+        name: "World Timeline",
+        type: "chronicle",
+        patch: {
+          chronicleOrientation: "horizontal",
+          chronicleScale: "proportional",
+          ...(axis ? { chronicleDateField: axis } : {}),
+          ...(era ? { chronicleEraField: era } : {}),
+          showExcerpt: true,
+        },
+      };
+    }
+    case "habit-heatmap": {
+      const dateField = pick([/^completed_dates$/i, /^date$/i, /^logged$/i, /^due/i], "updated_at");
+      const valField = numericCols.find((c) => /count|score|minutes|hours|amount|value/i.test(c));
+      return {
+        name: "Habit Heatmap",
+        type: "heatmap",
+        patch: {
+          heatmapDateField: dateField,
+          heatmapMetric: valField ? "sum" : "count",
+          ...(valField ? { heatmapValueField: valField } : {}),
+        },
+      };
+    }
+    case "wiki-atlas":
+      return {
+        name: "Wiki Atlas",
+        type: "atlas",
+        patch: {
+          atlasXField: pick([/^map_x$/i, /^x$/i, /^lng$/i], "map_x"),
+          atlasYField: pick([/^map_y$/i, /^y$/i, /^lat$/i], "map_y"),
+          atlasColorField: pick([/^region$/i, /^faction$/i, /^type$/i, /^status$/i]) || undefined,
+        },
+      };
+    case "knowledge-graph":
+      return {
+        name: "Knowledge Graph",
+        type: "graph",
+        patch: {
+          graphLayout: "force",
+          graphColorField: pick([/^category$/i, /^type$/i, /^status$/i]) || undefined,
+        },
+      };
+    case "media-gallery":
+      return {
+        name: "Media Gallery",
+        type: "lightbox",
+        patch: {
+          lightboxImageField: pick([/^image$/i, /^cover$/i, /^photo$/i, /^thumbnail$/i]) || undefined,
+        },
+      };
+    case "pivot-matrix": {
+      const rowField = pick([/^status$/i, /^category$/i, /^owner$/i, /^type$/i], usable[0] || "status");
+      const colField =
+        usable.find((c) => c !== rowField && /^priority$|^quarter$|^stage$|^team$/i.test(c)) ||
+        usable.find((c) => c !== rowField) ||
+        "priority";
+      return {
+        name: "Pivot Matrix",
+        type: "matrix",
+        patch: {
+          matrixMode: "pivot",
+          matrixRowField: rowField,
+          matrixColField: colField,
+          matrixMetric: numericCols[0] ? "sum" : "count",
+          ...(numericCols[0] ? { matrixValueField: numericCols[0] } : {}),
+        },
+      };
+    }
+    case "task-tracker":
+      return { name: "Task Tracker", type: "tracker", patch: {} };
+    default:
+      return null;
+  }
+}
 
 export type { ColumnSummaryAgg, ViewHighlightColor, ViewHighlightRule };
 
@@ -628,22 +743,24 @@ function LayoutSubSettingsPanel({
           )}
           {renderSelectButton(
             "Group By (X-Axis / Slices)",
-            view.chartGroupBy || "Auto",
+            view.chartGroupBy === "_source" ? "Source (_source)" : view.chartGroupBy || "Auto",
             () =>
               openPicker(
                 "Chart Group By",
-                fieldOptsWithEmpty("Auto", ["collection", "page", "view"]),
+                fieldOptsWithEmpty("Auto", ["_source", "collection", "page", "view"]),
                 view.chartGroupBy || "",
                 (val) => onPatch({ chartGroupBy: val || undefined }),
               ),
           )}
           {renderSelectButton(
             "Split By (Series)",
-            view.chartSplitBy || "None (single series)",
+            view.chartSplitBy === "_source"
+              ? "Source (_source)"
+              : view.chartSplitBy || "None (single series)",
             () =>
               openPicker(
                 "Chart Split By",
-                fieldOptsWithEmpty("None (single series)", ["collection", "page", "view"]),
+                fieldOptsWithEmpty("None (single series)", ["_source", "collection", "page", "view"]),
                 view.chartSplitBy || "",
                 (val) => onPatch({ chartSplitBy: val || undefined }),
               ),
@@ -1029,6 +1146,8 @@ export interface CollectionViewsSheetProps {
   onSelectLayout?: (mode: BaseViewStyle) => void;
   onPatchActiveView?: (patch: Partial<SavedBaseView>) => void;
   onSaveViews: (nextViews: SavedBaseView[], nextActiveId: string) => void;
+  server?: SavedServer | null;
+  workspaceId?: number | null;
 }
 
 export function CollectionViewsSheet({
@@ -1045,6 +1164,8 @@ export function CollectionViewsSheet({
   onSelectLayout,
   onPatchActiveView,
   onSaveViews,
+  server,
+  workspaceId,
 }: CollectionViewsSheetProps) {
   const { theme } = useTheme();
   const [creatingNew, setCreatingNew] = useState(false);
@@ -1417,6 +1538,34 @@ export function CollectionViewsSheet({
                         Duplicate
                       </Text>
                     </Pressable>
+                    {editingView.type === "calendar" && server && workspaceId && (
+                      <Pressable
+                        style={[
+                          styles.smallPrimaryBtn,
+                          {
+                            flex: 1,
+                            justifyContent: "center",
+                            backgroundColor: theme.accentBg,
+                            borderColor: theme.accentBorder,
+                          },
+                        ]}
+                        onPress={() => {
+                          const icsUrl = trackrApi.calendarIcsUrl(
+                            server,
+                            workspaceId,
+                            editingView.dateField || "Date",
+                            editingView.name || "Trackr Calendar",
+                          );
+                          void Clipboard.setStringAsync(icsUrl);
+                          Alert.alert("Calendar Feed Copied", `Subscribed .ics URL copied:\n${icsUrl}`);
+                        }}
+                      >
+                        <IconCalendar size={13} color={theme.accent} />
+                        <Text style={[styles.smallPrimaryBtnText, { color: theme.accent }]}>
+                          Copy .ics
+                        </Text>
+                      </Pressable>
+                    )}
                     {effectiveViews.length > 1 && (
                       <Pressable
                         style={[
@@ -1579,6 +1728,57 @@ export function CollectionViewsSheet({
                     Create View
                   </Text>
                 </Pressable>
+
+                {/* 8 View Presets (v0.20.0 parity) */}
+                <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border, gap: 8 }}>
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    OR START FROM A PRESET
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    {VIEW_PRESETS.map((preset) => (
+                      <Pressable
+                        key={preset.id}
+                        style={{
+                          width: "48.5%",
+                          padding: 9,
+                          borderRadius: 9,
+                          borderWidth: 1,
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgInput,
+                          gap: 2,
+                        }}
+                        onPress={() => {
+                          const built = buildMobilePresetView(
+                            preset.id,
+                            allColumns,
+                            numericColumns ?? [],
+                          );
+                          if (!built) return;
+                          const created: ExtendedSavedBaseView = {
+                            ...(built.patch as Partial<ExtendedSavedBaseView>),
+                            id: makeId("view"),
+                            name: built.name,
+                            type: built.type,
+                            filters: [],
+                            sortField: "title",
+                            sortDir: "asc",
+                          };
+                          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                          onSaveViews([...effectiveViews, created], created.id);
+                          setCreatingNew(false);
+                          onClose();
+                        }}
+                      >
+                        <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.text }}>
+                          {preset.label}
+                        </Text>
+                        <Text style={{ fontSize: 10.5, color: theme.textMuted }} numberOfLines={2}>
+                          {preset.description}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
               </View>
             </View>
           ) : (
@@ -2191,7 +2391,7 @@ export function CollectionViewConfigSheet({
                 <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
                   <IconFilter size={20} color={theme.textDim} />
                   <Text style={[styles.emptyCardText, { color: theme.textMuted }]}>
-                    No filters on this view. Tap "Add Filter" to narrow down items.
+                    No filters on this view. Tap "Add Filter" or write a Filter Script below.
                   </Text>
                 </View>
               ) : (
@@ -2302,6 +2502,64 @@ export function CollectionViewConfigSheet({
                   );
                 })
               )}
+
+              {/* Filter Script Editor (filterScript parity with desktop) */}
+              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 8 }]}>
+                <View style={styles.sectionHeadRow}>
+                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
+                    Filter Script (Advanced)
+                  </Text>
+                  {filters.length > 0 && (
+                    <Pressable
+                      onPress={() => {
+                        const script = filtersToScript(filters);
+                        if (script) patchActiveView({ filterScript: script });
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                        Convert rules
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                <TextInput
+                  style={[
+                    styles.textInput,
+                    {
+                      minHeight: 68,
+                      textAlignVertical: "top",
+                      fontFamily: "monospace",
+                      backgroundColor: theme.bgInput,
+                      borderColor: theme.borderStrong,
+                      color: theme.text,
+                    },
+                  ]}
+                  multiline
+                  value={activeView.filterScript ?? ""}
+                  onChangeText={(txt) =>
+                    patchActiveView({ filterScript: txt.trim() ? txt : undefined })
+                  }
+                  placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
+                  placeholderTextColor={theme.textDim}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {(() => {
+                  const raw = (activeView.filterScript || "").trim();
+                  if (!raw) return null;
+                  const compiled = compileFilterScript(raw);
+                  return (
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: compiled.ok ? theme.ok : theme.err,
+                      }}
+                    >
+                      {compiled.ok ? "Valid filter script" : `Syntax error: ${compiled.error}`}
+                    </Text>
+                  );
+                })()}
+              </View>
             </View>
           )}
 
@@ -2425,6 +2683,54 @@ export function CollectionViewConfigSheet({
                       activeView.groupBy || "",
                       (val) => patchActiveView({ groupBy: val || undefined }),
                     ),
+                )}
+
+                {Boolean(activeView.groupBy) && (
+                  <View style={styles.fieldGroup}>
+                    <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                      Date Group Bucket (for date fields)
+                    </Text>
+                    <View style={styles.hintChipRow}>
+                      {(
+                        [
+                          { id: undefined, label: "Exact" },
+                          { id: "day", label: "Day" },
+                          { id: "week", label: "Week" },
+                          { id: "month", label: "Month" },
+                        ] as const
+                      ).map((b) => {
+                        const active = effectiveDateGroupBucket(activeView) === b.id;
+                        return (
+                          <Pressable
+                            key={b.label}
+                            style={[
+                              styles.hintChip,
+                              {
+                                backgroundColor: active ? theme.accentBg : theme.pillBg,
+                                borderColor: active ? theme.accentBorder : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              patchActiveView({
+                                groupByDateBucket: b.id,
+                                groupByGranularity: undefined,
+                              });
+                            }}
+                          >
+                            <Text
+                              style={[
+                                styles.hintChipText,
+                                { color: active ? theme.accent : theme.textSoft },
+                              ]}
+                            >
+                              {b.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
                 )}
 
                 {/* Page Limit Stepper */}
@@ -2596,6 +2902,64 @@ export function CollectionViewConfigSheet({
                   );
                 })
               )}
+
+              {/* Filter Script Editor (filterScript parity with desktop) */}
+              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 8 }]}>
+                <View style={styles.sectionHeadRow}>
+                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
+                    Filter Script (Advanced)
+                  </Text>
+                  {filters.length > 0 && (
+                    <Pressable
+                      onPress={() => {
+                        const script = filtersToScript(filters);
+                        if (script) patchActiveView({ filterScript: script });
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                        Convert rules
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                <TextInput
+                  style={[
+                    styles.textInput,
+                    {
+                      minHeight: 68,
+                      textAlignVertical: "top",
+                      fontFamily: "monospace",
+                      backgroundColor: theme.bgInput,
+                      borderColor: theme.borderStrong,
+                      color: theme.text,
+                    },
+                  ]}
+                  multiline
+                  value={activeView.filterScript ?? ""}
+                  onChangeText={(txt) =>
+                    patchActiveView({ filterScript: txt.trim() ? txt : undefined })
+                  }
+                  placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
+                  placeholderTextColor={theme.textDim}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {(() => {
+                  const raw = (activeView.filterScript || "").trim();
+                  if (!raw) return null;
+                  const compiled = compileFilterScript(raw);
+                  return (
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: compiled.ok ? theme.ok : theme.err,
+                      }}
+                    >
+                      {compiled.ok ? "Valid filter script" : `Syntax error: ${compiled.error}`}
+                    </Text>
+                  );
+                })()}
+              </View>
             </View>
           )}
 
@@ -2724,6 +3088,64 @@ export function CollectionViewConfigSheet({
                   );
                 })
               )}
+
+              {/* Filter Script Editor (filterScript parity with desktop) */}
+              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 8 }]}>
+                <View style={styles.sectionHeadRow}>
+                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
+                    Filter Script (Advanced)
+                  </Text>
+                  {filters.length > 0 && (
+                    <Pressable
+                      onPress={() => {
+                        const script = filtersToScript(filters);
+                        if (script) patchActiveView({ filterScript: script });
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                        Convert rules
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                <TextInput
+                  style={[
+                    styles.textInput,
+                    {
+                      minHeight: 68,
+                      textAlignVertical: "top",
+                      fontFamily: "monospace",
+                      backgroundColor: theme.bgInput,
+                      borderColor: theme.borderStrong,
+                      color: theme.text,
+                    },
+                  ]}
+                  multiline
+                  value={activeView.filterScript ?? ""}
+                  onChangeText={(txt) =>
+                    patchActiveView({ filterScript: txt.trim() ? txt : undefined })
+                  }
+                  placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
+                  placeholderTextColor={theme.textDim}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {(() => {
+                  const raw = (activeView.filterScript || "").trim();
+                  if (!raw) return null;
+                  const compiled = compileFilterScript(raw);
+                  return (
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: compiled.ok ? theme.ok : theme.err,
+                      }}
+                    >
+                      {compiled.ok ? "Valid filter script" : `Syntax error: ${compiled.error}`}
+                    </Text>
+                  );
+                })()}
+              </View>
             </View>
           )}
 
@@ -3094,13 +3516,12 @@ export function RichPropertyWidget({
     );
   }
 
-  // 4. URL (tappable Linking.openURL + edit)
+  // 4. URL (MOB-SEC-03: validated external URL)
   if (field.type === "url") {
     const trimmed = strVal.trim();
     const openUrl = () => {
       if (!trimmed) return;
-      const target = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-      void Linking.openURL(target).catch(() => {});
+      void openSafeExternalUrl(trimmed);
     };
     return (
       <View style={styles.richCol}>
@@ -3155,12 +3576,12 @@ export function RichPropertyWidget({
     );
   }
 
-  // 5. Email (mailto: + edit)
+  // 5. Email (MOB-SEC-03: strictly validated mailto:)
   if (field.type === "email") {
     const trimmed = strVal.trim();
     const openMail = () => {
       if (!trimmed) return;
-      void Linking.openURL(`mailto:${trimmed}`).catch(() => {});
+      void openSafeExternalUrl(`mailto:${trimmed}`);
     };
     return (
       <View style={styles.richCol}>
@@ -3215,12 +3636,34 @@ export function RichPropertyWidget({
     );
   }
 
-  // 6. Date (inline input + Today / Tomorrow / +7d / Clear chips)
+  // 6. Date (inline input + Today / Tomorrow / +7d / Optional HH:MM Time / Date Range / Clear)
   if (field.type === "date") {
     const pickDate = (val: string | null) => {
       if (readonly) return;
       void Haptics.selectionAsync();
       onChange(val);
+    };
+    const hasTime = /T\d{2}:\d{2}/.test(strVal);
+    const hasRange = /\s*(?:->|\.\.)\s*/.test(strVal);
+    const toggleTime = () => {
+      const base = strVal.trim() || todayIso();
+      if (hasTime) {
+        pickDate(base.replace(/T\d{2}:\d{2}(?::\d{2})?/g, ""));
+      } else if (hasRange) {
+        const parts = base.split(/\s*(?:->|\.\.)\s*/);
+        pickDate(`${parts[0].slice(0, 10)}T09:00 -> ${(parts[1] || parts[0]).slice(0, 10)}T17:00`);
+      } else {
+        pickDate(`${base.slice(0, 10)}T09:00`);
+      }
+    };
+    const toggleRange = () => {
+      const base = strVal.trim() || todayIso();
+      if (hasRange) {
+        pickDate(base.split(/\s*(?:->|\.\.)\s*/)[0].trim());
+      } else {
+        const endDay = shiftIsoDate(1);
+        pickDate(`${base} -> ${endDay}${hasTime ? "T17:00" : ""}`);
+      }
     };
     return (
       <View style={styles.richCol}>
@@ -3231,7 +3674,7 @@ export function RichPropertyWidget({
             editable={!readonly}
             value={strVal}
             onChangeText={(txt) => onChange(txt.trim() ? txt : null)}
-            placeholder="YYYY-MM-DD"
+            placeholder="YYYY-MM-DD or YYYY-MM-DDTHH:MM -> YYYY-MM-DD"
             placeholderTextColor={theme.textDim}
             autoCapitalize="none"
             autoCorrect={false}
@@ -3256,6 +3699,34 @@ export function RichPropertyWidget({
               onPress={() => pickDate(shiftIsoDate(7))}
             >
               <Text style={[styles.hintChipText, { color: theme.textSoft }]}>+7d</Text>
+            </Pressable>
+            <Pressable
+              style={[
+                styles.hintChip,
+                {
+                  backgroundColor: hasTime ? theme.accentBg : theme.pillBg,
+                  borderColor: hasTime ? theme.accentBorder : theme.border,
+                },
+              ]}
+              onPress={toggleTime}
+            >
+              <Text style={[styles.hintChipText, { color: hasTime ? theme.accent : theme.textSoft }]}>
+                {hasTime ? "HH:MM ✓" : "+ Time"}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[
+                styles.hintChip,
+                {
+                  backgroundColor: hasRange ? theme.accentBg : theme.pillBg,
+                  borderColor: hasRange ? theme.accentBorder : theme.border,
+                },
+              ]}
+              onPress={toggleRange}
+            >
+              <Text style={[styles.hintChipText, { color: hasRange ? theme.accent : theme.textSoft }]}>
+                {hasRange ? "Range ✓" : "+ End date"}
+              </Text>
             </Pressable>
             {strVal.trim().length > 0 && (
               <Pressable

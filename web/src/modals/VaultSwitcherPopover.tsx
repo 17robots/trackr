@@ -22,7 +22,15 @@ import {
   subscribeLocalDeviceVaults,
   subscribeMobileOffline,
 } from "../app/localVaults";
-import { countOfflineEditsFor, downloadVaultForOffline, subscribeOfflineEdits } from "../app/offlineEdits";
+import {
+  clearAllOfflineEdits,
+  clearOfflineEditsForOrigin,
+  countOfflineEditsFor,
+  downloadVaultForOffline,
+  subscribeOfflineEdits,
+} from "../app/offlineEdits";
+import { clearAllOfflineAttachments, clearOfflineAttachmentsForOrigin } from "../app/offlineAttachments";
+import { deleteVaultSnapshotsForOrigin, purgeAuthCaches } from "../app/vaultSnapshotCache";
 import {
   blockedByMixedContent,
   canCreateVaults,
@@ -229,7 +237,12 @@ function ServerGroup(props: ServerGroupProps) {
   async function signOut() {
     if (props.current) {
       saveServerToken(window.location.origin, "");
-      await fetch("/api/v1/auth/logout", { method: "POST" }).catch(() => undefined);
+      clearAllOfflineEdits();
+      await Promise.allSettled([
+        fetch("/api/v1/auth/logout", { method: "POST" }),
+        purgeAuthCaches(),
+        clearAllOfflineAttachments(),
+      ]);
       window.location.reload();
       return;
     }
@@ -239,6 +252,12 @@ function ServerGroup(props: ServerGroupProps) {
       await serverCall(props.origin, "POST", "/api/v1/auth/logout", { token }).catch(() => undefined);
     }
     setToken("");
+    clearOfflineEditsForOrigin(props.origin);
+    await Promise.allSettled([
+      registerRemoteProxy(props.origin, ""),
+      deleteVaultSnapshotsForOrigin(props.origin),
+      clearOfflineAttachmentsForOrigin(props.origin),
+    ]);
     if (viewingThisRemote) {
       saveDesktopRemoteVault("");
       setVaultAccess("");

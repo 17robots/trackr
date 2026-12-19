@@ -1343,3 +1343,29 @@ export function extractPlainMarkdownExcerpt(md: string | undefined, maxChars = 1
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
+
+const CHECKLIST_STATS_CACHE_MAX = 512;
+const checklistStatsCache = new Map<string, { done: number; total: number }>();
+
+/** Counts completed and total markdown checklist items, memoized by body string. */
+export function checklistStatsOf(md: string): { done: number; total: number } {
+  if (!md) return { done: 0, total: 0 };
+  const cached = checklistStatsCache.get(md);
+  if (cached) return cached;
+  let done = 0;
+  let total = 0;
+  for (const line of md.split(/\r?\n/)) {
+    const m = line.match(/^\s*[-*]\s+\[([ xX])\]\s*/);
+    if (m) {
+      total += 1;
+      if (m[1].toLowerCase() === "x") done += 1;
+    }
+  }
+  const result = { done, total };
+  if (checklistStatsCache.size >= CHECKLIST_STATS_CACHE_MAX) {
+    const oldest = checklistStatsCache.keys().next().value;
+    if (oldest !== undefined) checklistStatsCache.delete(oldest);
+  }
+  checklistStatsCache.set(md, result);
+  return result;
+}

@@ -65,8 +65,11 @@ function readBraceGroup(src: string, idx: number): { content: string; nextIdx: n
   return { content: out, nextIdx: i };
 }
 
-export function renderMathHtml(src: string): string {
+const MAX_MATH_DEPTH = 64;
+
+export function renderMathHtml(src: string, depth = 0): string {
   if (!src) return "";
+  if (depth >= MAX_MATH_DEPTH) return escapeHtml(src);
   let out = "";
   let i = 0;
   while (i < src.length) {
@@ -77,7 +80,7 @@ export function renderMathHtml(src: string): string {
       let k = num.nextIdx;
       while (k < src.length && src[k] === " ") k++;
       const den = readBraceGroup(src, k);
-      out += `<span class="math-frac"><span class="math-num">${renderMathHtml(num.content)}</span><span class="math-den">${renderMathHtml(den.content)}</span></span>`;
+      out += `<span class="math-frac"><span class="math-num">${renderMathHtml(num.content, depth + 1)}</span><span class="math-den">${renderMathHtml(den.content, depth + 1)}</span></span>`;
       i = den.nextIdx;
       continue;
     }
@@ -93,7 +96,7 @@ export function renderMathHtml(src: string): string {
       let j = i + 5;
       while (j < src.length && src[j] === " ") j++;
       const body = readBraceGroup(src, j);
-      out += `<span class="math-sqrt"><span class="math-rad">√</span><span class="math-over">${renderMathHtml(body.content)}</span></span>`;
+      out += `<span class="math-sqrt"><span class="math-rad">√</span><span class="math-over">${renderMathHtml(body.content, depth + 1)}</span></span>`;
       i = body.nextIdx;
       continue;
     }
@@ -109,13 +112,13 @@ export function renderMathHtml(src: string): string {
     }
     if (src[i] === "^" && i + 1 < src.length) {
       const grp = readBraceGroup(src, i + 1);
-      out += `<sup>${renderMathHtml(grp.content)}</sup>`;
+      out += `<sup>${renderMathHtml(grp.content, depth + 1)}</sup>`;
       i = grp.nextIdx;
       continue;
     }
     if (src[i] === "_" && i + 1 < src.length) {
       const grp = readBraceGroup(src, i + 1);
-      out += `<sub>${renderMathHtml(grp.content)}</sub>`;
+      out += `<sub>${renderMathHtml(grp.content, depth + 1)}</sub>`;
       i = grp.nextIdx;
       continue;
     }

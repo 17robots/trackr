@@ -10,6 +10,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -119,6 +120,8 @@ export function SidebarDrawer({
 }: SidebarDrawerProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
+  const { width: winWidth } = useWindowDimensions();
+  const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
   const [filterText, setFilterText] = useState("");
   const [recentCollapsed, setRecentCollapsed] = useState(false);
   const [menuNode, setMenuNode] = useState<TrackrNode | null>(null);
@@ -131,23 +134,24 @@ export function SidebarDrawer({
         onMoveShouldSetPanResponder: (_evt, g) =>
           g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.35,
         onPanResponderMove: (_evt, g) => {
-          const progress = Math.max(0, Math.min(1, 1 + g.dx / DRAWER_WIDTH));
+          const progress = Math.max(0, Math.min(1, 1 + g.dx / drawerWidth));
           drawerAnim.setValue(progress);
         },
         onPanResponderRelease: (_evt, g) => {
-          if (g.dx < -DRAWER_WIDTH * 0.25 || g.vx < -0.45) {
+          if (g.dx < -drawerWidth * 0.25 || g.vx < -0.45) {
             onClose();
           } else {
             onSnapOpen();
           }
         },
       }),
-    [drawerAnim, onClose, onSnapOpen],
+    [drawerAnim, drawerWidth, onClose, onSnapOpen],
   );
 
   const filterTerm = filterText.trim().toLowerCase();
 
   const rows: SidebarRow[] = useMemo(() => {
+    if (!visible) return [];
     const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
     const byId = new Map(active.map((n) => [n.id, n]));
 
@@ -234,7 +238,7 @@ export function SidebarDrawer({
     }
 
     return out;
-  }, [nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, expandedIds]);
+  }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, expandedIds]);
 
   const renderNodeIcon = (node: TrackrNode, active: boolean) => {
     const color = active ? theme.accent : theme.textMuted;
@@ -247,7 +251,7 @@ export function SidebarDrawer({
 
   const drawerTranslateX = drawerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-DRAWER_WIDTH - 12, 0],
+    outputRange: [-drawerWidth - 12, 0],
   });
 
   const backdropOpacity = drawerAnim.interpolate({
@@ -275,7 +279,7 @@ export function SidebarDrawer({
         style={[
           styles.drawer,
           {
-            width: DRAWER_WIDTH,
+            width: drawerWidth,
             backgroundColor: theme.sidebar,
             borderRightColor: theme.border,
             paddingTop: insets.top,

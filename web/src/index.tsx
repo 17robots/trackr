@@ -3,7 +3,7 @@ import { render } from "@solidjs/web";
 import { App } from "./App";
 import type { LoginKind } from "./LoginScreen";
 import "./styles.css";
-import { foreignBearerFor, saveServerToken, serverLabel, serverOrigin, takeHandoff } from "./servers";
+import { isLoopbackOrigin, savedTokenFor, saveServerToken, serverLabel, serverOrigin, takeHandoff } from "./servers";
 import { pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
 
 const LoginScreen = lazy(() =>
@@ -131,12 +131,15 @@ function suppressPasswordManagers(rootEl: HTMLElement) {
 async function adoptHandoff() {
   const handoff = takeHandoff(window.location.hash);
   if (!handoff) return;
+  // Strip #trackr-token= / #trackr-home= from the URL immediately before any async work.
   window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${handoff.rest}`);
+  // Only auto-adopt #trackr-home= if it is a loopback origin or already in the saved vault list.
   if (handoff.home && handoff.home !== window.location.origin) {
     try {
       const raw = JSON.parse(localStorage.getItem(VAULTS_STORAGE_KEY) ?? "[]") as { label?: string; url?: string }[];
       const list = Array.isArray(raw) ? raw : [];
-      if (!list.some((v) => serverOrigin(v?.url ?? "") === handoff.home)) {
+      const alreadyKnown = list.some((v) => serverOrigin(v?.url ?? "") === handoff.home);
+      if (!alreadyKnown && isLoopbackOrigin(handoff.home)) {
         list.push({ label: serverLabel(handoff.home), url: handoff.home });
         localStorage.setItem(VAULTS_STORAGE_KEY, JSON.stringify(list));
       }
@@ -161,7 +164,7 @@ async function needsLogin(): Promise<LoginKind | null> {
     if (res.status === 401) {
       // If the browser/WebView/PWA cleared its session cookie across restarts,
       // silently restore it from this origin's saved session token before prompting.
-      const saved = foreignBearerFor(window.location.origin);
+      const saved = savedTokenFor(window.location.origin);
       if (saved && saved.startsWith("trs_")) {
         const adopted = await fetch("/api/v1/auth/session", {
           method: "POST",

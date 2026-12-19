@@ -3,7 +3,6 @@
     "name": "Trackr",
     "slug": "trackr-mobile",
     "version": "0.1.0",
-    "scheme": "trackr",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#191919",
@@ -19,7 +18,10 @@
       "infoPlist": {
         "NSCameraUsageDescription": "Scan server QR codes and capture photos for Trackr notes.",
         "NSPhotoLibraryUsageDescription": "Attach images and screenshots to Trackr pages.",
-        "NSLocalNetworkUsageDescription": "Connect to your Trackr server over local Wi-Fi or Tailscale."
+        "NSLocalNetworkUsageDescription": "Connect to your Trackr server over local Wi-Fi or Tailscale.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
       }
     },
     "android": {

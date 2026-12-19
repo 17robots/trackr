@@ -44,10 +44,29 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [modelFilter, setModelFilter] = createSignal("");
   const [recentSearches, setRecentSearches] = createSignal<string[]>(loadRecentSearches());
   const [activeHitIdx, setActiveHitIdx] = createSignal(0);
+  const [debouncedQuery, setDebouncedQuery] = createSignal(props.initialQuery ?? "");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   const [ftsExtraNodes, setFtsExtraNodes] = createSignal<TrackrNode[]>([]);
   let ftsTimer: number | undefined;
+  let localTimer: number | undefined;
   const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
+
+  createEffect(
+    () => query(),
+    (q) => {
+      if (localTimer !== undefined) window.clearTimeout(localTimer);
+      if (!q.trim()) {
+        setDebouncedQuery(q);
+        return;
+      }
+      localTimer = window.setTimeout(() => {
+        setDebouncedQuery(q);
+      }, 75);
+      return () => {
+        if (localTimer !== undefined) window.clearTimeout(localTimer);
+      };
+    },
+  );
 
   createEffect(
     () => query().trim(),
@@ -80,7 +99,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       const byId = new Map(extra.map((n) => [n.id, n]));
       searchNodes = props.nodes.map((n) => (n.body_omitted && byId.has(n.id) ? byId.get(n.id)! : n));
     }
-    const local = searchWorkspaceMatches(searchNodes, query(), {
+    const local = searchWorkspaceMatches(searchNodes, debouncedQuery(), {
       caseSensitive: caseSensitive(),
       viewFilter: viewFilter(),
       modelFilter: modelFilter(),

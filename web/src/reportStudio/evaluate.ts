@@ -146,9 +146,11 @@ export function rawReportValue(raw: FormulaVal, format: ReportValueFormat, curre
 
 /** Interpolates {{param}} into a source's filter script and compiles it. */
 function compileSourceFilter(src: ReportDataSource, params: ReportRuntimeParams) {
-  const interpolated = (src.filterScript ?? "").replace(/\{\{([^}]+)\}\}/g, (_, k: string) =>
-    JSON.stringify(params[k.trim()] ?? ""),
-  );
+  const interpolated = (src.filterScript ?? "").replace(/\{\{([^}]+)\}\}/g, (_, k: string) => {
+    const key = k.trim();
+    const val = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : "";
+    return JSON.stringify(val ?? "");
+  });
   return compileFilterScript(interpolated);
 }
 
@@ -525,11 +527,11 @@ export function evaluateStudioSpec(
     ...resolveDefaultRuntimeParams(spec),
     ...(runtimeParams ?? {}),
   };
-  const sourcesById: Record<string, TrackrNode[]> = {};
-  const sourcesByName: Record<string, TrackrNode[]> = {};
+  const sourcesById: Record<string, TrackrNode[]> = Object.create(null);
+  const sourcesByName: Record<string, TrackrNode[]> = Object.create(null);
   // Items the report covers: each counted once, even when two sources share it.
   const covered = new Set<number>();
-  const sourceErrors: Record<string, string> = {};
+  const sourceErrors: Record<string, string> = Object.create(null);
 
   for (const src of spec.sources) {
     const { rows, error } = resolveReportSourceRows(src, page, allNodes, allBlocks, mergedParams, formsByModel);
@@ -540,14 +542,15 @@ export function evaluateStudioSpec(
   }
   const totalRows = covered.size;
 
-  const vars: Record<string, FormulaVal> = {
+  const vars: Record<string, FormulaVal> = Object.assign(Object.create(null), {
     today: todayIso(),
     month_start: monthStartIso(),
     page: page.title,
     report: reportName,
     count: totalRows,
-  };
+  });
   for (const [k, v] of Object.entries(mergedParams)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
     vars[k] = paramValue(spec.params.find((p) => p.key === k), v);
   }
 
@@ -560,7 +563,7 @@ export function evaluateStudioSpec(
   };
 
   // Pre-evaluate all calculation blocks in order so chained variables are available across the whole doc!
-  const calcResults: Record<string, { value: FormulaVal; formatted: string; error?: string }> = {};
+  const calcResults: Record<string, { value: FormulaVal; formatted: string; error?: string }> = Object.create(null);
   for (const blk of spec.blocks) {
     if (blk.kind !== "calculations") continue;
     for (const row of blk.rows) {
@@ -568,8 +571,9 @@ export function evaluateStudioSpec(
       if (res.ok) {
         const formatted = formatReportValue(res.value, row.format, env.currencySymbol);
         calcResults[row.id] = { value: res.value, formatted };
-        if (row.key.trim()) {
-          env.vars[row.key.trim()] = res.value;
+        const varKey = row.key.trim();
+        if (varKey && varKey !== "__proto__" && varKey !== "constructor" && varKey !== "prototype") {
+          env.vars[varKey] = res.value;
         }
       } else {
         calcResults[row.id] = { value: null, formatted: `ERR: ${res.error}`, error: res.error };
@@ -585,11 +589,12 @@ function blockSourceRows(sourceId: string, ctx: EvaluatedStudioContext): { rows:
   const ids = Object.keys(ctx.sourcesById);
   // A block with no source picked uses the report's only source, never one of several.
   const id = !sourceId && ids.length === 1 ? ids[0] : sourceId;
-  const rows = ctx.sourcesById[id];
+  const rows = Object.prototype.hasOwnProperty.call(ctx.sourcesById, id) ? ctx.sourcesById[id] : undefined;
   if (!rows) {
     return { rows: [], error: sourceId ? "This block's data source was deleted; pick another." : "Pick a data source for this block." };
   }
-  return { rows, error: ctx.sourceErrors[id] };
+  const err = Object.prototype.hasOwnProperty.call(ctx.sourceErrors, id) ? ctx.sourceErrors[id] : undefined;
+  return { rows, error: err };
 }
 
 export function evalTableBlockData(

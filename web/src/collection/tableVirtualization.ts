@@ -150,3 +150,84 @@ export function createTableVirtualization(deps: {
 
   return { setTableEl, virtualTableWindow, virtualGroupedTableWindow };
 }
+
+/**
+ * Reusable scroll/viewport window tracker for any scrollable container
+ * (ListView, CardsView, TreeView, long BoardView columns).
+ */
+export function createElementScrollWindow(deps: {
+  enabled: Accessor<boolean>;
+  headerOffset?: (el: HTMLElement) => number;
+}) {
+  const [el, setEl] = createSignal<HTMLElement | null>(null);
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [viewportHeight, setViewportHeight] = createSignal(800);
+  const [containerWidth, setContainerWidth] = createSignal(960);
+
+  createEffect(
+    () => ({ active: deps.enabled(), target: el() }),
+    ({ active, target }) => {
+      if (!active || !target) {
+        setScrollTop(0);
+        return;
+      }
+
+      let disposed = false;
+      let rafId = 0;
+      let initRaf = 0;
+      let ro: ResizeObserver | null = null;
+
+      const measure = () => {
+        if (disposed || !target.isConnected) return;
+        let viewTop = 0;
+        let viewBottom = window.innerHeight;
+        let cur: HTMLElement | null = target.parentElement;
+        while (cur && cur !== document.documentElement) {
+          const oy = window.getComputedStyle(cur).overflowY;
+          if (oy !== "visible") {
+            const r = cur.getBoundingClientRect();
+            viewTop = Math.max(viewTop, r.top);
+            viewBottom = Math.min(viewBottom, r.bottom);
+          }
+          cur = cur.parentElement;
+        }
+        const rect = target.getBoundingClientRect();
+        const headH = deps.headerOffset ? deps.headerOffset(target) : 0;
+        const offset = Math.max(0, viewTop - (rect.top + headH));
+        const vh = Math.max(240, viewBottom - viewTop);
+        setScrollTop(offset);
+        setViewportHeight(vh);
+        if (rect.width > 0) setContainerWidth(rect.width);
+      };
+
+      const scheduleMeasure = () => {
+        if (disposed || rafId) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          measure();
+        });
+      };
+
+      document.addEventListener("scroll", scheduleMeasure, { passive: true, capture: true });
+      window.addEventListener("resize", scheduleMeasure, { passive: true });
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(scheduleMeasure);
+        ro.observe(target);
+      }
+
+      measure();
+      initRaf = window.requestAnimationFrame(measure);
+
+      return () => {
+        disposed = true;
+        if (rafId) window.cancelAnimationFrame(rafId);
+        if (initRaf) window.cancelAnimationFrame(initRaf);
+        document.removeEventListener("scroll", scheduleMeasure, { capture: true });
+        window.removeEventListener("resize", scheduleMeasure);
+        ro?.disconnect();
+      };
+    },
+  );
+
+  return { setEl, scrollTop, viewportHeight, containerWidth };
+}

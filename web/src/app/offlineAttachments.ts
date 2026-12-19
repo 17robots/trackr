@@ -3,7 +3,7 @@
 // instant UI badges, and uploads + rewrites inline markdown URLs on reconnect.
 
 import type { Attachment, TrackrClient, TrackrNode } from "../api";
-import { isNetworkLikeError, loadOfflineEdits } from "./offlineEdits";
+import { isPermanentClientRejectError, rewriteOfflineEditUrls } from "./offlineEdits";
 
 const DB_NAME = "trackr-offline-attachments-v1";
 const STORE_NAME = "blobs";
@@ -225,6 +225,19 @@ export async function resolveOfflineAttachmentUrl(rawUrl: string): Promise<strin
   }
 }
 
+function revokeCachedObjectUrl(id: string) {
+  const cachedObj = objectUrlCache.get(id);
+  if (!cachedObj) return;
+  try {
+    URL.revokeObjectURL(cachedObj);
+  } catch {
+    // ignore
+  }
+  objectUrlCache.delete(id);
+}
+
+const inFlightAttachmentFlushes = new Map<string, Promise<number>>();
+
 /**
  * Uploads queued offline attachments for `(url, wsId)` and rewrites any
  * `trackr-offline://<id>` links in the target page's body (both on the server
@@ -238,86 +251,81 @@ export async function flushOfflineAttachmentsFor(
   tempIdMap?: Map<number, number>,
 ): Promise<number> {
   const u = normUrl(url);
-  const metas = listOfflineAttachmentMeta().filter((m) => m.url === u && m.wsId === wsId);
-  if (metas.length === 0) return 0;
+  const flightKey = `${u}::${wsId}`;
+  const existing = inFlightAttachmentFlushes.get(flightKey);
+  if (existing) return existing;
 
-  let uploaded = 0;
-  const completedIds = new Set<string>();
+  const run = (async () => {
+    const metas = listOfflineAttachmentMeta().filter((m) => m.url === u && m.wsId === wsId);
+    if (metas.length === 0) return 0;
 
-  for (const meta of metas) {
-    const rec = await getRecord(meta.id);
-    if (!rec) {
-      completedIds.add(meta.id);
-      continue;
-    }
-    const targetNodeId =
-      meta.nodeId !== null && meta.nodeId < 0
-        ? (tempIdMap?.get(meta.nodeId) ?? null)
-        : meta.nodeId;
-    try {
-      const file =
-        typeof File !== "undefined"
-          ? new File([rec.blob], rec.filename, { type: rec.mimeType })
-          : (rec.blob as unknown as File);
-      const res = await client.uploadBlob(wsId, file, rec.filename, targetNodeId);
-      const placeholder = `${OFFLINE_ATTACHMENT_SCHEME}${meta.id}`;
-      const realUrl = res.attachment.url;
+    let uploaded = 0;
+    const completedIds = new Set<string>();
 
-      // Rewrite in server node body if targetNodeId exists
-      if (targetNodeId && targetNodeId > 0) {
-        try {
-          const live = await client.getNode(wsId, targetNodeId);
-          if (live.body_md && live.body_md.includes(placeholder)) {
-            const nextBody = live.body_md.split(placeholder).join(realUrl);
-            const updated = await client.updateNode(wsId, targetNodeId, { body_md: nextBody });
-            onNodeRewritten?.(updated);
+    for (const meta of metas) {
+      const rec = await getRecord(meta.id);
+      if (!rec) {
+        revokeCachedObjectUrl(meta.id);
+        completedIds.add(meta.id);
+        continue;
+      }
+      const targetNodeId =
+        meta.nodeId !== null && meta.nodeId < 0
+          ? (tempIdMap?.get(meta.nodeId) ?? null)
+          : meta.nodeId;
+      try {
+        const file =
+          typeof File !== "undefined"
+            ? new File([rec.blob], rec.filename, { type: rec.mimeType })
+            : (rec.blob as unknown as File);
+        const res = await client.uploadBlob(wsId, file, rec.filename, targetNodeId);
+        const placeholder = `${OFFLINE_ATTACHMENT_SCHEME}${meta.id}`;
+        const realUrl = res.attachment.url;
+
+        // Rewrite in server node body if targetNodeId exists
+        if (targetNodeId && targetNodeId > 0) {
+          try {
+            const live = await client.getNode(wsId, targetNodeId);
+            if (live.body_md && live.body_md.includes(placeholder)) {
+              const nextBody = live.body_md.split(placeholder).join(realUrl);
+              const updated = await client.updateNode(wsId, targetNodeId, { body_md: nextBody });
+              onNodeRewritten?.(updated);
+            }
+          } catch {
+            // Best-effort rewrite; if a queued edit still holds the placeholder, rewrite it below.
           }
-        } catch {
-          // Best-effort rewrite; if a queued edit still holds the placeholder, rewrite it below.
         }
-      }
 
-      // Also rewrite any pending localStorage offline edit that still references the placeholder
-      const edits = loadOfflineEdits();
-      let editedQueue = false;
-      for (const e of edits) {
-        if (e.url === u && e.wsId === wsId && e.body_md && e.body_md.includes(placeholder)) {
-          e.body_md = e.body_md.split(placeholder).join(realUrl);
-          editedQueue = true;
-        }
-      }
-      if (editedQueue) {
-        try {
-          localStorage.setItem("trackr.offlineEdits.v1", JSON.stringify(edits));
-        } catch {
-          // ignore
-        }
-      }
+        // Also rewrite any pending localStorage offline edit via offlineEdits so its cache stays coherent.
+        rewriteOfflineEditUrls(u, wsId, placeholder, realUrl);
 
-      await deleteRecord(meta.id);
-      const cachedObj = objectUrlCache.get(meta.id);
-      if (cachedObj) {
-        try {
-          URL.revokeObjectURL(cachedObj);
-        } catch {
-          // ignore
-        }
-        objectUrlCache.delete(meta.id);
+        await deleteRecord(meta.id);
+        revokeCachedObjectUrl(meta.id);
+        completedIds.add(meta.id);
+        uploaded += 1;
+      } catch (err) {
+        if (!isPermanentClientRejectError(err)) break;
+        // Deterministic permanent server rejection (e.g. 413 too large, 415/422): drop & revoke object URL.
+        await deleteRecord(meta.id);
+        revokeCachedObjectUrl(meta.id);
+        completedIds.add(meta.id);
       }
-      completedIds.add(meta.id);
-      uploaded += 1;
-    } catch (err) {
-      if (isNetworkLikeError(err)) break;
-      // Permanent server error (e.g., 413 too large): drop to prevent infinite retry loop
-      await deleteRecord(meta.id);
-      completedIds.add(meta.id);
+    }
+
+    if (completedIds.size > 0) {
+      saveOfflineAttachmentMeta(listOfflineAttachmentMeta().filter((m) => !completedIds.has(m.id)));
+    }
+    return uploaded;
+  })();
+
+  inFlightAttachmentFlushes.set(flightKey, run);
+  try {
+    return await run;
+  } finally {
+    if (inFlightAttachmentFlushes.get(flightKey) === run) {
+      inFlightAttachmentFlushes.delete(flightKey);
     }
   }
-
-  if (completedIds.size > 0) {
-    saveOfflineAttachmentMeta(listOfflineAttachmentMeta().filter((m) => !completedIds.has(m.id)));
-  }
-  return uploaded;
 }
 
 export async function clearOfflineAttachmentsFor(url: string): Promise<void> {
@@ -326,15 +334,42 @@ export async function clearOfflineAttachmentsFor(url: string): Promise<void> {
   const mine = all.filter((m) => m.url === u);
   for (const m of mine) {
     await deleteRecord(m.id);
-    const cachedObj = objectUrlCache.get(m.id);
-    if (cachedObj) {
-      try {
-        URL.revokeObjectURL(cachedObj);
-      } catch {
-        // ignore
-      }
-      objectUrlCache.delete(m.id);
-    }
+    revokeCachedObjectUrl(m.id);
   }
   saveOfflineAttachmentMeta(all.filter((m) => m.url !== u));
+}
+
+export async function clearOfflineAttachmentsForOrigin(origin: string): Promise<void> {
+  const clean = normUrl(origin);
+  if (!clean) return;
+  const all = listOfflineAttachmentMeta();
+  const mine = all.filter((m) => m.url === clean || m.url.startsWith(`${clean}/`));
+  for (const m of mine) {
+    await deleteRecord(m.id);
+    revokeCachedObjectUrl(m.id);
+  }
+  saveOfflineAttachmentMeta(all.filter((m) => !(m.url === clean || m.url.startsWith(`${clean}/`))));
+}
+
+export async function clearAllOfflineAttachments(): Promise<void> {
+  const all = listOfflineAttachmentMeta();
+  for (const m of all) {
+    revokeCachedObjectUrl(m.id);
+  }
+  for (const id of [...objectUrlCache.keys()]) {
+    revokeCachedObjectUrl(id);
+  }
+  saveOfflineAttachmentMeta([]);
+  const db = await openAttachmentsDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }

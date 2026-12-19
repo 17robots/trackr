@@ -1,4 +1,4 @@
-import { createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import { createMemo, createSignal, For, Show, type Element as SolidElement } from "solid-js";
 import { MobileSheetPortal } from "../MobileSheetPortal";
 import {
   isMultiSelectField,
@@ -8,13 +8,17 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { checklistStatsOf } from "../PageBody";
-import { createKeySelector } from "../reactive";
+import { checklistStatsOf } from "../markdownHelpers";
+import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { BLOCK_DRAG_TYPE, readDraggedNodeIds } from "../dragTransfer";
 import type { Automation } from "../automations/model";
+import { virtualSliceWindow } from "./collectionHelpers";
+import { createElementScrollWindow } from "./tableVirtualization";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
+
+const VIRTUAL_BOARD_COL_MIN = 80;
 
 export interface BoardViewProps {
   colNames: string[];
@@ -99,9 +103,36 @@ export function BoardView(props: BoardViewProps) {
               colName === UNASSIGNED_GROUP);
           const colColor = () => notionColorForValue(colName, props.groupColors);
           const canEditThisOpt = () => colName !== UNASSIGNED_GROUP && canEditLocalSelectGroup();
+          const colScroll = createElementScrollWindow({
+            enabled: () => items().length >= VIRTUAL_BOARD_COL_MIN,
+            headerOffset: () => 40,
+          });
+          const virtualColWindow = createMemo(
+            () => {
+              const list = items();
+              if (list.length < VIRTUAL_BOARD_COL_MIN) {
+                return { items: list, topPad: 0, bottomPad: 0 };
+              }
+              return virtualSliceWindow(
+                list,
+                colScroll.viewportHeight(),
+                colScroll.scrollTop(),
+                -1,
+                VIRTUAL_BOARD_COL_MIN,
+                110,
+              );
+            },
+            {
+              equals: (a, b) =>
+                a.topPad === b.topPad &&
+                a.bottomPad === b.bottomPad &&
+                shallowArrayEqual(a.items, b.items),
+            },
+          );
 
           return (
             <div
+              ref={(el) => colScroll.setEl(el)}
               class={isColDragOver(colName) ? "board-col drag-over" : "board-col"}
               onDragOver={(e) => {
                 if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
@@ -166,8 +197,17 @@ export function BoardView(props: BoardViewProps) {
                 <span class="base-count">{items().length}</span>
               </div>
 
-              <For each={items()}>
-                {(n) => (
+              <Show when={virtualColWindow().topPad > 0}>
+                <div aria-hidden="true" style={`height: ${virtualColWindow().topPad}px`} />
+              </Show>
+              <For each={virtualColWindow().items}>
+                {(n) => {
+                  const stats = createMemo(() => checklistStatsOf(n.body_md));
+                  const hasNotes = () => n.body_md.trim().length > 0;
+                  const rowActions = createMemo(() =>
+                    props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
+                  );
+                  return (
                   <div
                     data-item-id={n.id}
                     class={[
@@ -295,32 +335,26 @@ export function BoardView(props: BoardViewProps) {
                         )}
                       </For>
                     </div>
-                    {(() => {
-                      const stats = checklistStatsOf(n.body_md);
-                      const hasNotes = n.body_md.trim().length > 0;
-                      if (!hasNotes && stats.total === 0) return null;
-                      const allDone = stats.total > 0 && stats.done === stats.total;
-                      return (
-                        <div class="trello-card-badges">
-                          <Show when={hasNotes}>
-                            <span class="trello-badge" title="Has notes">
-                              ≡
-                            </span>
-                          </Show>
-                          <Show when={stats.total > 0}>
-                            <span
-                              class={allDone ? "trello-badge done" : "trello-badge"}
-                              title={`${stats.done} of ${stats.total} checklist items done`}
-                            >
-                              ✓ {stats.done}/{stats.total}
-                            </span>
-                          </Show>
-                        </div>
-                      );
-                    })()}
-                    <Show when={props.onRunRowAction && (props.rowActionsForNode?.(n).length ?? 0) > 0}>
+                    <Show when={hasNotes() || stats().total > 0}>
+                      <div class="trello-card-badges">
+                        <Show when={hasNotes()}>
+                          <span class="trello-badge" title="Has notes">
+                            ≡
+                          </span>
+                        </Show>
+                        <Show when={stats().total > 0}>
+                          <span
+                            class={stats().done === stats().total ? "trello-badge done" : "trello-badge"}
+                            title={`${stats().done} of ${stats().total} checklist items done`}
+                          >
+                            ✓ {stats().done}/{stats().total}
+                          </span>
+                        </Show>
+                      </div>
+                    </Show>
+                    <Show when={rowActions().length > 0}>
                       <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
-                        <For each={props.rowActionsForNode?.(n) ?? []}>
+                        <For each={rowActions()}>
                           {(a) => (
                             <button
                               type="button"
@@ -341,8 +375,12 @@ export function BoardView(props: BoardViewProps) {
                       </div>
                     </Show>
                   </div>
-                )}
+                  );
+                }}
               </For>
+              <Show when={virtualColWindow().bottomPad > 0}>
+                <div aria-hidden="true" style={`height: ${virtualColWindow().bottomPad}px`} />
+              </Show>
 
               {/* Quick-Add directly inside this Board column */}
               <Show when={props.canQuickCreate}>

@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.21.5"
+pub const Version: str = "0.22.0"
 
 const MaxPresence: usize = 64
 
@@ -115,6 +115,8 @@ thread_local vault_access: str
 thread_local vault_is_admin: bool
 thread_local vault_user_buf: [128]u8
 thread_local vault_user_len: usize
+thread_local vault_name_buf: [64]u8
+thread_local vault_name_len: usize
 
 fn set_vault_username(name: str) {
   n := name.len
@@ -128,16 +130,22 @@ fn current_vault_username() str {
   return #cast(str, vault_user_buf[0..vault_user_len])
 }
 
+fn current_vault_name() str {
+  if vault_name_len == 0 { return "" }
+  return #cast(str, vault_name_buf[0..vault_name_len])
+}
+
 fn reset_vault_caller() {
   vault_account = 0
   vault_access = ""
   vault_is_admin = false
   vault_user_len = 0
+  vault_name_len = 0
 }
 
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
-routes: [85]http.Route<ServerApp> = [
+routes: [86]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
   http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
   http.post("/api/v1/workspaces/:ws/presence", handle_presence),
@@ -207,6 +215,7 @@ routes: [85]http.Route<ServerApp> = [
   http.delete("/api/v1/workspaces/:ws/connections/:name", handle_delete_connection),
   http.post("/api/v1/workspaces/:ws/connections/:name/refresh", handle_refresh_connection),
   http.get("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start),
+  http.post("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start_post),
   http.get("/api/v1/connections/oauth/callback", handle_connection_oauth_callback),
   http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/login", handle_login),
@@ -264,8 +273,33 @@ fn is_loopback_authority(authority: str) bool {
   return host == "127.0.0.1" || ascii_equal_ci(host, "localhost") || host == "[::1]"
 }
 
+fn server_is_exposed() bool {
+  return require_login || exposed
+}
+
+fn is_vault_owner_caller() bool {
+  return vault_access.len == 0 || vault_access == "owner" || vault_is_admin
+}
+
+fn require_vault_owner(res: *http.Response) bool !io.IoErr {
+  if is_vault_owner_caller() { return true }
+  try send_json(res, 403, "{\"error\":\"vault owner permission required\"}")
+  return false
+}
+
+fn mirror_root_env() str in region {
+  return strings.trim(process.environment_or("TRACKR_MIRROR_ROOT", ""))
+}
+
+fn extract_dcf_setting_text(settings_dcf: str, key: str) str in region {
+  if settings_dcf.len == 0 { return "" }
+  root := dcf.parse_value(settings_dcf) catch { return "" }
+  return strings.trim(dcf.text(dcf.get(root, key)))
+}
+
 // Whether a browser page at origin may call this API: the server's own
-// origin (Host), a loopback origin, or one from the allowlist.
+// origin (Host), an allowlisted origin, or (only for non-desktop local dev
+// servers) a loopback origin (API-SEC-18).
 pub fn origin_allowed(origin: str, host: str) bool {
   if origin.len == 0 { return false }
   for i in 0..allowed_origins_count {
@@ -275,6 +309,9 @@ pub fn origin_allowed(origin: str, host: str) bool {
   authority := strip_scheme(origin)
   if authority.len == 0 || strings.contains(authority, "/") { return false }
   if host.len > 0 && ascii_equal_ci(authority, host) { return true }
+  // Desktop mode pins CORS strictly to its own exact host:port; exposed servers
+  // never trust arbitrary loopback origins unless explicitly allowlisted.
+  if desktop_mode || server_is_exposed() { return false }
   return is_loopback_authority(authority)
 }
 
@@ -335,7 +372,35 @@ fn static_mime_for_path(path: str) str {
   return "application/octet-stream"
 }
 
-fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool !io.IoErr {
+fn is_compressible_mime(mime: str) bool {
+  return strings.starts_with(mime, "text/") ||
+    strings.starts_with(mime, "application/javascript") ||
+    strings.starts_with(mime, "application/json") ||
+    strings.starts_with(mime, "application/manifest+json") ||
+    mime == "image/svg+xml"
+}
+
+fn stream_file_response(res: *http.Response, fpath: str, opts: http.ResponseOptions) !io.IoErr {
+  f := try fs.open(fpath)
+  defer fs.close(&f)
+  body := try http.respond_stream(res, opts)
+  w := http.body_writer(&body)
+  buf: [65536]u8
+  for {
+    n := fs.read(&f, buf[..]) catch err {
+      http.body_abort(&body)
+      fail err
+    }
+    if n == 0 { break }
+    io.write(w, buf[..n]) catch err {
+      http.body_abort(&body)
+      fail err
+    }
+  }
+  try http.body_finish(&body)
+}
+
+fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: str, immutable: bool) bool !io.IoErr {
   if !fs.exists(fpath) { return false }
   info := fs.metadata(fpath) catch { return false }
   if (info.mode & 0xF000) != 0x8000 { return false }
@@ -343,14 +408,39 @@ fn try_serve_static_file(res: *http.Response, fpath: str, immutable: bool) bool 
   fsize := #cast(usize, info.size)
   if fsize > max_bytes { return false }
   region {
-    data := fs.read_all(fpath, max_bytes) catch { return false }
-    mime := static_mime_for_path(fpath)
+    etag := strings.format("\"{}-{}-{}\"", info.size, info.modified_seconds, info.modified_nanoseconds)
     cache: str = "no-cache"
     if immutable { cache = "public, max-age=31536000, immutable" }
-    headers: [2]http.Header = [
+    inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
+    if inm.len > 0 && (inm == etag || inm == strings.format("W/{}", etag)) {
+      headers_304: [3]http.Header = [
+        http.Header{ name: "ETag", value: etag },
+        http.Header{ name: "Cache-Control", value: cache },
+        http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+      ]
+      try http.respond(res, "", http.ResponseOptions{
+        status: 304,
+        content_type: "",
+        headers: headers_304[..],
+      })
+      return true
+    }
+    data := fs.read_all(fpath, max_bytes) catch { return false }
+    mime := static_mime_for_path(fpath)
+    headers: [4]http.Header = [
+      http.Header{ name: "ETag", value: etag },
       http.Header{ name: "Cache-Control", value: cache },
       http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+      http.Header{ name: "Vary", value: "Accept-Encoding" },
     ]
+    if req_accepts_gzip && is_compressible_mime(mime) && data.len >= 1024 {
+      try evented.respond_gzip(res, req, data, http.ResponseOptions{
+        status: 200,
+        content_type: mime,
+        headers: headers[..],
+      })
+      return true
+    }
     try http.respond(res, data, http.ResponseOptions{
       status: 200,
       content_type: mime,
@@ -364,11 +454,11 @@ fn try_serve_ui_path(res: *http.Response, req: *const http.Request, p: str, immu
   if !ui_enabled { return false }
   ui_root := ui_root_str()
   if ui_root.len > 0 {
-    if try try_serve_static_file(res, strings.format("{}{}", ui_root, p), immutable) { return true }
+    if try try_serve_static_file(res, req, strings.format("{}{}", ui_root, p), immutable) { return true }
   }
   if try try_serve_embedded_ui(res, req, p, immutable) { return true }
   if ui_root.len == 0 {
-    if try try_serve_static_file(res, strings.format("web/dist{}", p), immutable) { return true }
+    if try try_serve_static_file(res, req, strings.format("web/dist{}", p), immutable) { return true }
   }
   return false
 }
@@ -462,6 +552,7 @@ fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 
 fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
+  if !(try require_vault_owner(res)) { return }
   region {
     list: []core.BackupInfo
     bdir: str = ""
@@ -490,6 +581,7 @@ fn is_safe_backup_filename(name: str) bool {
 }
 
 fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   region {
     name := http.param(req, "name") catch {
       try send_json(res, 400, encode_error("missing backup name"))
@@ -508,27 +600,27 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 404, encode_error("backup not found"))
       return
     }
-    max_bytes: usize = 256 * (1024 * 1024)
-    data := fs.read_all(fpath, max_bytes) catch {
-      try send_json(res, 500, encode_error("failed to read backup"))
-      return
-    }
     disp := strings.format("attachment; filename=\"{}\"", name)
     headers: [6]http.Header
     headers[0] = http.Header{ name: "Content-Disposition", value: disp }
     headers[1] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
     headers[2] = http.Header{ name: "Cache-Control", value: "no-store" }
     n := add_cors_headers(headers[..], 3)
-    try http.respond(res, data, http.ResponseOptions{
+    stream_file_response(res, fpath, http.ResponseOptions{
       status: 200,
       content_type: "application/octet-stream",
       headers: headers[..n],
-    })
+    }) catch {
+      if !res.finished {
+        try send_json(res, 500, encode_error("failed to read backup"))
+      }
+    }
   }
 }
 
 fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
+  if !(try require_vault_owner(res)) { return }
   region {
     info: core.BackupInfo
     err_msg: str = ""
@@ -638,23 +730,55 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
       settings_dcf = json.get<str>(doc, "settings_dcf") catch ""
     }
     ws: core.Workspace = core.Workspace{}
+    err_status: u16 = 0
     err_msg: str = ""
-    ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      if has_name {
+      if has_settings {
+        // Enforce owner-only + canonicalized/allowlisted mirror_dir rules (API-SEC-01).
+        cur_ws_list := core.list_workspaces(app.engine) catch []
+        cur_settings := ""
+        for cw in cur_ws_list {
+          if cw.id == ws_id {
+            cur_settings = cw.settings_dcf
+            break
+          }
+        }
+        old_mirror := extract_dcf_setting_text(cur_settings, "mirror_dir")
+        new_mirror := extract_dcf_setting_text(settings_dcf, "mirror_dir")
+        old_git := extract_dcf_setting_text(cur_settings, "mirror_git_auto")
+        new_git := extract_dcf_setting_text(settings_dcf, "mirror_git_auto")
+        if new_mirror != old_mirror || new_git != old_git {
+          if !is_vault_owner_caller() {
+            err_status = 403
+            err_msg = "only vault owners can change folder mirror settings"
+          } else if new_mirror.len > 0 {
+            _ = core.validate_mirror_dir(new_mirror, server_is_exposed(), mirror_root_env(), core.backups_dir(app.engine)) catch err {
+              if err == .PermissionDenied {
+                err_status = 403
+                err_msg = "mirror_dir is disabled on exposed servers or outside TRACKR_MIRROR_ROOT"
+              } else {
+                err_status = 400
+                err_msg = "invalid mirror_dir path"
+              }
+              break ""
+            }
+          }
+        }
+      }
+      if err_status == 0 && has_name {
         ws = core.rename_workspace(app.engine, ws_id, name) catch {
-          ok = false
+          err_status = 404
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "workspace not found" }
           err_msg = #clone(msg)
           break core.Workspace{}
         }
       }
-      if ok && has_settings {
+      if err_status == 0 && has_settings {
         ws = core.update_workspace_settings(app.engine, ws_id, settings_dcf) catch {
-          ok = false
+          err_status = 404
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "workspace not found" }
           err_msg = #clone(msg)
@@ -662,13 +786,13 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
         }
       }
     }
-    if ok && has_settings {
+    if err_status == 0 && has_settings {
       sync.lock(&app.lock)
       app.mirror_checked = false
       sync.unlock(&app.lock)
     }
-    if !ok {
-      try send_json(res, 404, encode_error(err_msg))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     if has_name {
@@ -679,6 +803,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   region {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
@@ -955,11 +1080,10 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     all_props: []const core.NodeProp
     blocks: []const core.ContainerBlock
     event_seq: i64 = 0
-    form_ids: []i64
-    forms: []core.ModelForm
-    form_count: usize = 0
+    forms_json: str = "{}"
     max_body_bytes: i64 = -1
     load_err: i64 = 0
+    inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
@@ -980,18 +1104,12 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
           ws_id = workspaces[0].id
         }
         if ws_id > 0 {
+          event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
           models = core.list_models(app.engine, ws_id) catch []
-          if models.len > 0 {
-            form_ids = #alloc([]i64, models.len)
-            forms = #alloc([]core.ModelForm, models.len)
-            for m in models {
-              f := core.describe_model_form_scoped(app.engine, ws_id, m.scope_node_id, m.name) catch { continue }
-              form_ids[form_count] = m.id
-              forms[form_count] = f
-              form_count += 1
-            }
-          }
           max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
+          if models.len > 0 {
+            forms_json = core.workspace_model_forms_json(app.engine, ws_id, models)
+          }
           cap_bytes: i64 = 0
           if max_body_bytes > 0 { cap_bytes = max_body_bytes }
           res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
@@ -1012,7 +1130,6 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
               all_props = core.list_workspace_props(app.engine, ws_id) catch []
             }
             blocks = core.list_all_blocks(app.engine, ws_id) catch []
-            event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
           }
         }
       }
@@ -1025,13 +1142,12 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
       try send_json(res, 500, encode_error("failed to query nodes"))
       return
     }
-    try send_json(res, 200, encode_bootstrap_preloaded_with_omitted(
+    payload := encode_bootstrap_preloaded_with_forms_json(
       Version,
       workspaces,
       ws_id,
       models,
-      form_ids[..form_count],
-      forms[..form_count],
+      forms_json,
       nodes,
       all_models,
       all_props,
@@ -1039,7 +1155,48 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
       event_seq,
       max_body_bytes,
       body_omitted,
-    ))
+    )
+    if payload != EncodeFailed {
+      // Content-exact ETag avoids stale 304s when workspace settings_dcf or blocks change
+      // without bumping events_log.seq, while still saving gzip + transfer on unchanged reloads.
+      h: u64 = 2166136261
+      for b in payload {
+        h ^= #cast(u64, b)
+        h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+      }
+      boot_etag := strings.format("\"bs-{}-{:x}-{}\"", Version, h, payload.len)
+      if inm.len > 0 && (inm == boot_etag || inm == strings.format("W/{}", boot_etag)) {
+        headers_304: [8]http.Header
+        headers_304[0] = http.Header{ name: "ETag", value: boot_etag }
+        headers_304[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
+        n304 := add_cors_headers(headers_304[..], 2)
+        try http.respond(res, "", http.ResponseOptions{
+          status: 304,
+          content_type: "",
+          headers: headers_304[..n304],
+        })
+        return
+      }
+      headers_ok: [8]http.Header
+      headers_ok[0] = http.Header{ name: "ETag", value: boot_etag }
+      headers_ok[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
+      nok := add_cors_headers(headers_ok[..], 2)
+      if req_accepts_gzip && current_req != nil && payload.len >= 1024 {
+        try evented.respond_gzip(res, current_req, payload, http.ResponseOptions{
+          status: 200,
+          content_type: "application/json",
+          headers: headers_ok[..nok],
+        })
+        return
+      }
+      try http.respond_str(res, payload, http.ResponseOptions{
+        status: 200,
+        content_type: "application/json",
+        headers: headers_ok[..nok],
+      })
+      return
+    }
+    try send_json(res, 200, payload)
   }
 }
 
@@ -1155,7 +1312,14 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
       if perm.err.len > 0 {
         err_status = 403
         err_msg = perm.err
-      } else {
+      } else if template > 0 {
+        tpl_err := core.check_template_source_perms(app.engine, ws_id, template, vault_access, vault_is_admin)
+        if tpl_err.len > 0 {
+          err_status = 403
+          err_msg = tpl_err
+        }
+      }
+      if err_status == 0 {
         create_props := props
         if perm.owner_field.len > 0 {
           stamped: [..]core.PropInput
@@ -1339,11 +1503,36 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
       defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
       perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, parsed_props, delete_keys, upd.set_parent, vault_access, caller_user, vault_is_admin)
+      patch_props := parsed_props
+      if perm_err.len == 0 && upd.set_parent {
+        perm_err = core.check_reparent_destination_perms(app.engine, ws_id, upd.parent_id, parsed_props, vault_access, caller_user, vault_is_admin)
+      }
       if perm_err.len == 0 {
+        target_parent := orm.none<i64>()
+        if upd.set_parent { target_parent = upd.parent_id }
+        has_col_prop := false
         for p in parsed_props {
           if p.key == "_collection" && strings.trim(p.val_text).len > 0 {
-            perm_err = core.check_create_in_collection(app.engine, ws_id, 0, orm.none<i64>(), parsed_props, vault_access, caller_user, vault_is_admin)
+            has_col_prop = true
             break
+          }
+        }
+        if has_col_prop {
+          perm_err = core.check_create_in_collection(app.engine, ws_id, 0, target_parent, parsed_props, vault_access, caller_user, vault_is_admin)
+        }
+        if perm_err.len == 0 && (has_col_prop || upd.set_parent) {
+          owner_field := core.default_owner_field_for_create(app.engine, ws_id, 0, target_parent, parsed_props, vault_access, caller_user, vault_is_admin)
+          if owner_field.len > 0 {
+            stamped: [..]core.PropInput
+            #reserve(&stamped, parsed_props.len + 1)
+            for p in parsed_props { #push(&stamped, p) }
+            #push(&stamped, core.PropInput{
+              key: owner_field,
+              val_type: .String,
+              val_text: caller_user,
+              val_dcf: caller_user,
+            })
+            patch_props = stamped[..]
           }
         }
       }
@@ -1355,7 +1544,7 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
           update: upd,
           set_models: json.is_array(models_v),
           models: parsed_models,
-          props: parsed_props,
+          props: patch_props,
           delete_keys: delete_keys,
         }) catch {
           msg := core.last_error(app.engine)
@@ -1542,7 +1731,7 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      blk_perm_err := core.check_block_permission_change(app.engine, ws_id, id, kind, config_dcf, vault_access, vault_is_admin)
+      blk_perm_err := core.check_block_permission_change_full(app.engine, ws_id, id, cid, kind, config_dcf, vault_access, vault_is_admin)
       if blk_perm_err.len > 0 {
         err_status = 403
         err_msg = blk_perm_err
@@ -1653,31 +1842,41 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
     at_offset := json.get<i64>(doc, "at_offset") catch -1
     actor := request_actor(req)
     preloaded: PreloadedMadePage
+    err_status: u16 = 0
     err_msg: str = ""
-    ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      made := core.insert_template(
-        app.engine,
-        ws_id,
-        id,
-        tmpl_id,
-        at_offset,
-        actor,
-      ) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "failed to insert the template" }
-        err_msg = #clone(msg)
-        break core.MadePage{}
+      caller_user := current_vault_username()
+      perm_err := core.check_edit_node_collections(app.engine, ws_id, id, [], [], false, vault_access, caller_user, vault_is_admin)
+      if perm_err.len == 0 {
+        perm_err = core.check_template_source_perms(app.engine, ws_id, tmpl_id, vault_access, vault_is_admin)
       }
-      if ok {
-        preloaded = preload_made_page(app.engine, made)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = perm_err
+      } else {
+        made := core.insert_template(
+          app.engine,
+          ws_id,
+          id,
+          tmpl_id,
+          at_offset,
+          actor,
+        ) catch {
+          err_status = 400
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to insert the template" }
+          err_msg = #clone(msg)
+          break core.MadePage{}
+        }
+        if err_status == 0 {
+          preloaded = preload_made_page(app.engine, made)
+        }
       }
     }
-    if !ok {
-      try send_json(res, 400, encode_error(err_msg))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 200, encode_made_page_preloaded(preloaded))
@@ -1700,25 +1899,38 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
     page: core.Node
     pmodels: []const str
     pprops: []const core.NodeProp
+    err_status: u16 = 0
     err_msg: str = ""
-    ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      page = core.promote_collection_block(app.engine, ws_id, bid, actor) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "failed to turn the block into a page" }
-        err_msg = #clone(msg)
-        break core.Node{}
+      caller_user := current_vault_username()
+      perm_err := core.check_delete_block_perms(app.engine, ws_id, bid, vault_access, vault_is_admin)
+      if perm_err.len == 0 {
+        blk := core.get_block(app.engine, ws_id, bid) catch { break core.ContainerBlock{} }
+        if blk.id > 0 {
+          perm_err = core.check_edit_node_collections(app.engine, ws_id, blk.container_id, [], [], false, vault_access, caller_user, vault_is_admin)
+        }
       }
-      if ok {
-        pmodels = core.list_node_models(app.engine, page.id) catch []
-        pprops = core.list_props(app.engine, page.id) catch []
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = perm_err
+      } else {
+        page = core.promote_collection_block(app.engine, ws_id, bid, actor) catch {
+          err_status = 400
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to turn the block into a page" }
+          err_msg = #clone(msg)
+          break core.Node{}
+        }
+        if err_status == 0 {
+          pmodels = core.list_node_models(app.engine, page.id) catch []
+          pprops = core.list_props(app.engine, page.id) catch []
+        }
       }
     }
-    if !ok {
-      try send_json(res, 400, encode_error(err_msg))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 201, encode_node_parts(page, pmodels, pprops))
@@ -1880,7 +2092,7 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
       try send_json(res, 200, "{\"viewers\":[]}")
       return
     }
-    w := json.writer(#alloc([]u8, 8192))
+    w := json.writer(#alloc([]u8, 256 + viewer_count * 768))
     json.object_begin(&w)
     json.key(&w, "viewers")
     json.array_begin(&w)
@@ -2014,6 +2226,9 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     abuf := #alloc([]u8, 32)
     astr := http.query_or(req, "att", abuf, "") catch ""
     att_id := parse.value<i64>(astr) catch 0
+    wbuf := #alloc([]u8, 32)
+    wstr := http.query_or(req, "ws", wbuf, "") catch ""
+    ws_scope := parse.value<i64>(wstr) catch 0
 
     mime: str = ""
     fname: str = hash
@@ -2022,7 +2237,7 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       fpath = core.blob_file_path(app.engine, hash) catch ""
-      meta := core.get_blob_meta_by_hash(app.engine, hash, att_id) catch { break core.Attachment{} }
+      meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_scope, hash, att_id) catch { break core.Attachment{} }
       mime = core.normalize_mime_type(meta.mime_type)
       if meta.filename.len > 0 { fname = meta.filename }
     }
@@ -2055,7 +2270,7 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     if core.blob_active(mime) { disposition = "attachment" }
     disp := strings.format("{}; filename=\"{}\"", disposition, core.sanitize_blob_filename(fname))
     headers: [8]http.Header
-    headers[0] = http.Header{ name: "Cache-Control", value: "public, max-age=31536000, immutable" }
+    headers[0] = http.Header{ name: "Cache-Control", value: "private, max-age=31536000, immutable" }
     headers[1] = http.Header{ name: "Content-Disposition", value: disp }
     headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
     n: usize = 3
@@ -2138,6 +2353,8 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
 
 fn handle_too_large(res: *http.Response, req: *const http.Request) !io.IoErr {
   defer cors_origin = ""
+  defer req_accepts_gzip = false
+  defer current_req = nil
   _ = accept_origin(req, req.path, false)
   try send_json(res, 413, "{\"error\":\"request body too large (limit 16 MiB)\"}")
 }
@@ -2243,7 +2460,8 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   router.fallback = handle_fallback
   config := server_config(&spawner)
 
-  workers: [2]evented.Worker
+  workers: [4]evented.Worker
+  worker_count: usize = if desktop_mode { 2 } else { 4 }
   region {
     setup_origins(allow_origins)
 
@@ -2267,7 +2485,7 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
       console.println("trackr: listening beyond this computer, so the API needs an access token (trackr token new)")
     }
     if router.failed { fail router.failure }
-    try evented.serve(workers[..], address, config, cors_dispatch, &router)
+    try evented.serve(workers[..worker_count], address, config, cors_dispatch, &router)
   }
 }
 

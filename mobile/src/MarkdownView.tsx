@@ -3,15 +3,15 @@ import * as Haptics from "expo-haptics";
 import React, { memo, useMemo, useState } from "react";
 import {
   Image,
-  Linking,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import { authHeaders, resolveBlobUrl } from "./api";
-import { IconCheck, IconCheckSquare, IconCopy, IconSquare } from "./Icons";
+import { authenticatedImageSource, openSafeExternalUrl } from "./api";
+import { IconCheck, IconCheckSquare, IconCopy, IconSquare, IconX } from "./Icons";
 import {
   CalloutBlock,
   formatLatexMath,
@@ -37,8 +37,8 @@ type MdBlock =
   | { type: "math"; latex: string }
   | { type: "transclusion"; target: string }
   | { type: "table"; headers: string[]; rows: string[][] }
-  | { type: "heading"; level: number; text: string }
-  | { type: "callout"; kind: CalloutKind; title: string; text: string }
+  | { type: "heading"; level: number; text: string; slug: string }
+  | { type: "callout"; kind: CalloutKind; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean }
   | { type: "quote"; text: string }
   | { type: "hr" }
   | { type: "list"; items: ListItem[] }
@@ -52,7 +52,51 @@ const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
 const EMBED_LINE_RE = /^:::trackr-embed\s+(\d+):::$/;
 const ROW_LINE_RE = /^:::trackr-row\s+(.+?)(:::)?$/;
 const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
-const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|TODO|QUOTE)\](?:\s+(.*))?$/i;
+const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|TODO|QUOTE)\]([+-])?(?:\s+(.*))?$/i;
+const FOOTNOTE_DEF_RE = /^\[\^([^\]]+)\]:\s*(.*)$/;
+
+function headingSlug(text: string): string {
+  return (text || "")
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-");
+}
+
+function stripObsidianComments(raw: string): string {
+  // Strip %% ... %% comments outside fenced code blocks
+  const lines = (raw || "").replace(/\r\n/g, "\n").split("\n");
+  let inFence = false;
+  let inBlockComment = false;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+    let cur = line;
+    if (inBlockComment) {
+      const endIdx = cur.indexOf("%%");
+      if (endIdx < 0) continue;
+      inBlockComment = false;
+      cur = cur.slice(endIdx + 2);
+    }
+    // Remove inline %%...%% pairs on the same line
+    cur = cur.replace(/%%[^%\n]*%%/g, "");
+    const openIdx = cur.indexOf("%%");
+    if (openIdx >= 0) {
+      cur = cur.slice(0, openIdx);
+      inBlockComment = true;
+    }
+    out.push(cur);
+  }
+  return out.join("\n");
+}
 
 function parseTableRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -72,9 +116,13 @@ function extractRowBlockIds(spec: string): number[] {
   return ids;
 }
 
-function parseBlocks(raw: string): MdBlock[] {
+function parseBlocksAndFootnotes(raw: string): {
+  blocks: MdBlock[];
+  footnotes: { id: string; text: string }[];
+} {
   const blocks: MdBlock[] = [];
-  const normalized = (raw || "").replace(/\r\n/g, "\n");
+  const footnotes: { id: string; text: string }[] = [];
+  const normalized = stripObsidianComments(raw || "");
   const lines = normalized.split("\n");
   let i = 0;
 
@@ -84,6 +132,14 @@ function parseBlocks(raw: string): MdBlock[] {
     const trimmed = line.trim();
 
     if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Footnote definition: [^1]: Footnote text
+    const fnMatch = FOOTNOTE_DEF_RE.exec(trimmed);
+    if (fnMatch) {
+      footnotes.push({ id: fnMatch[1].trim(), text: fnMatch[2].trim() });
       i += 1;
       continue;
     }
@@ -176,7 +232,12 @@ function parseBlocks(raw: string): MdBlock[] {
     // Headings
     const hMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
     if (hMatch) {
-      blocks.push({ type: "heading", level: hMatch[1].length, text: hMatch[2] });
+      blocks.push({
+        type: "heading",
+        level: hMatch[1].length,
+        text: hMatch[2],
+        slug: headingSlug(hMatch[2]),
+      });
       i += 1;
       continue;
     }
@@ -198,7 +259,7 @@ function parseBlocks(raw: string): MdBlock[] {
       continue;
     }
 
-    // Blockquote / Callout
+    // Blockquote / Callout (supports [!note]- collapsed and [!note]+ expanded)
     if (trimmed.startsWith(">")) {
       const qLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith(">")) {
@@ -209,12 +270,15 @@ function parseBlocks(raw: string): MdBlock[] {
       const cMatch = CALLOUT_RE.exec(first.trim());
       if (cMatch) {
         const kind = cMatch[1].toLowerCase() as CalloutKind;
-        const title = (cMatch[2] || cMatch[1]).trim();
+        const foldFlag = cMatch[2];
+        const title = (cMatch[3] || cMatch[1]).trim();
         blocks.push({
           type: "callout",
           kind,
           title,
           text: qLines.slice(1).join("\n").trim(),
+          collapsible: foldFlag === "-" || foldFlag === "+" || true,
+          defaultCollapsed: foldFlag === "-",
         });
       } else {
         blocks.push({ type: "quote", text: qLines.join("\n") });
@@ -276,13 +340,15 @@ function parseBlocks(raw: string): MdBlock[] {
       continue;
     }
 
-    // Paragraph
+    // Paragraph (MOB-BUG-10: break on $$ math blocks, ![[Transclusions]], and [^footnotes])
     const pBuf: string[] = [];
     while (i < lines.length) {
       const cur = lines[i];
       const ct = cur.trim();
       if (!ct) break;
       if (ct.startsWith("```")) break;
+      if (ct.startsWith("$$") || TRANSCLUSION_LINE_RE.test(ct)) break;
+      if (FOOTNOTE_DEF_RE.test(ct)) break;
       if (EMBED_LINE_RE.test(ct) || ROW_LINE_RE.test(ct) || ct === ":::trackr-text:::" || ct === ":::") break;
       if (IMG_LINE_RE.test(ct)) break;
       if (/^#{1,4}\s+/.test(ct)) break;
@@ -300,7 +366,7 @@ function parseBlocks(raw: string): MdBlock[] {
     blocks.push({ type: "paragraph", text: pBuf.join("\n") });
   }
 
-  return blocks;
+  return { blocks, footnotes };
 }
 
 /** Toggle a markdown task checkbox on a given 0-based line index. */
@@ -362,6 +428,9 @@ export interface MarkdownViewProps {
   allNodes?: TrackrNode[];
   onOpenNode?: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string) => void;
+  onOpenTag?: (tag: string) => void;
+  onJumpToHeading?: (slug: string) => void;
+  onHeadingLayout?: (slug: string, y: number) => void;
   onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
   onRenderEmbedBlock?: (blockId: number) => React.ReactNode;
 }
@@ -372,23 +441,30 @@ export const MarkdownView = memo(function MarkdownView({
   allNodes,
   onOpenNode,
   onOpenWikilink,
+  onOpenTag,
+  onJumpToHeading,
+  onHeadingLayout,
   onToggleTask,
   onRenderEmbedBlock,
 }: MarkdownViewProps) {
   const { theme } = useTheme();
-  const blocks = useMemo(() => parseBlocks(text || ""), [text]);
+  const { blocks, footnotes } = useMemo(() => parseBlocksAndFootnotes(text || ""), [text]);
+  const [zoomImage, setZoomImage] = useState<{
+    source: { uri: string; headers?: Record<string, string> };
+    alt: string;
+  } | null>(null);
 
-  if (blocks.length === 0) return null;
+  if (blocks.length === 0 && footnotes.length === 0) return null;
 
   const renderInline = (input: string): React.ReactNode[] => {
-    // Splits on [[wikilink]], [label](url), `code`, $inline math$, **bold**, ~~strike~~, *italic*
+    // Splits on [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, #tag
     const parts = input.split(
-      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|`[^`]+`|\$[^$\n]+\$|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*)/g,
+      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|\$[^$\n]+\$|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
     );
     return parts.map((part, idx) => {
       if (!part) return null;
 
-      // [[target]] or [[target|alias]]
+      // [[target]] or [[target|alias]] or [[#heading]]
       const wikiMatch = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part);
       if (wikiMatch) {
         const target = wikiMatch[1].trim();
@@ -402,10 +478,30 @@ export const MarkdownView = memo(function MarkdownView({
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
-              onOpenWikilink?.(target);
+              if (target.startsWith("#")) {
+                onJumpToHeading?.(headingSlug(target.slice(1)));
+              } else {
+                onOpenWikilink?.(target);
+              }
             }}
           >
             {` ${label} `}
+          </Text>
+        );
+      }
+
+      // [^footnote]
+      const fnRefMatch = /^\[\^([^\]]+)\]$/.exec(part);
+      if (fnRefMatch) {
+        return (
+          <Text
+            key={idx}
+            style={[
+              styles.footnoteBadge,
+              { color: theme.accent, backgroundColor: theme.accentBg },
+            ]}
+          >
+            {`[${fnRefMatch[1]}]`}
           </Text>
         );
       }
@@ -421,14 +517,53 @@ export const MarkdownView = memo(function MarkdownView({
             style={[styles.link, { color: theme.accent }]}
             onPress={() => {
               void Haptics.selectionAsync();
-              if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
-                void Linking.openURL(href).catch(() => {});
+              if (href.startsWith("#")) {
+                onJumpToHeading?.(headingSlug(href.slice(1)));
+              } else if (/^(https?:|mailto:)/i.test(href)) {
+                void openSafeExternalUrl(href);
               } else {
                 onOpenWikilink?.(href);
               }
             }}
           >
             {label}
+          </Text>
+        );
+      }
+
+      // ==highlight==
+      if (part.startsWith("==") && part.endsWith("==") && part.length >= 5) {
+        return (
+          <Text
+            key={idx}
+            style={[
+              styles.highlight,
+              {
+                backgroundColor: theme.mode === "light" ? "rgba(250, 204, 21, 0.35)" : "rgba(234, 179, 8, 0.28)",
+                color: theme.text,
+              },
+            ]}
+          >
+            {part.slice(2, -2)}
+          </Text>
+        );
+      }
+
+      // #tag
+      if (/^#[A-Za-z][A-Za-z0-9_/-]*$/.test(part)) {
+        return (
+          <Text
+            key={idx}
+            style={[
+              styles.tagPill,
+              { color: theme.accent, backgroundColor: theme.accentBg },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onOpenTag?.(part);
+            }}
+          >
+            {` ${part} `}
           </Text>
         );
       }
@@ -494,21 +629,6 @@ export const MarkdownView = memo(function MarkdownView({
     });
   };
 
-  const calloutAccent = (kind: CalloutKind): { border: string; bg: string; fg: string } => {
-    switch (kind) {
-      case "tip":
-        return { border: theme.ok, bg: theme.okBg, fg: theme.ok };
-      case "warning":
-        return { border: theme.warn, bg: theme.warnBg, fg: theme.warn };
-      case "caution":
-        return { border: theme.err, bg: theme.errBg, fg: theme.err };
-      case "important":
-        return { border: theme.accent, bg: theme.accentBg, fg: theme.accent };
-      default:
-        return { border: theme.borderStrong, bg: theme.bgCard, fg: theme.textSoft };
-    }
-  };
-
   return (
     <View style={styles.root}>
       {blocks.map((block, bIdx) => {
@@ -522,21 +642,29 @@ export const MarkdownView = memo(function MarkdownView({
             const fontSize =
               block.level === 1 ? 22 : block.level === 2 ? 18.5 : block.level === 3 ? 16 : 14.5;
             return (
-              <Text
+              <View
                 key={bIdx}
-                selectable
-                style={[
-                  styles.heading,
-                  {
-                    fontSize,
-                    lineHeight: Math.round(fontSize * 1.35),
-                    color: theme.text,
-                    marginTop: bIdx === 0 ? 0 : 12,
-                  },
-                ]}
+                onLayout={
+                  onHeadingLayout
+                    ? (e) => onHeadingLayout(block.slug, e.nativeEvent.layout.y)
+                    : undefined
+                }
               >
-                {renderInline(block.text)}
-              </Text>
+                <Text
+                  selectable
+                  style={[
+                    styles.heading,
+                    {
+                      fontSize,
+                      lineHeight: Math.round(fontSize * 1.35),
+                      color: theme.text,
+                      marginTop: bIdx === 0 ? 0 : 12,
+                    },
+                  ]}
+                >
+                  {renderInline(block.text)}
+                </Text>
+              </View>
             );
           }
 
@@ -590,7 +718,13 @@ export const MarkdownView = memo(function MarkdownView({
 
           case "callout":
             return (
-              <CalloutBlock key={bIdx} kind={block.kind} title={block.title}>
+              <CalloutBlock
+                key={bIdx}
+                kind={block.kind}
+                title={block.title}
+                collapsible={block.collapsible}
+                defaultCollapsed={block.defaultCollapsed}
+              >
                 {block.text ? (
                   <Text selectable style={[styles.quoteText, { color: theme.textSoft }]}>
                     {renderInline(block.text)}
@@ -694,21 +828,24 @@ export const MarkdownView = memo(function MarkdownView({
             );
 
           case "image": {
-            const uri = server ? resolveBlobUrl(server, block.url) : block.url;
-            if (!uri) return null;
+            // MOB-SEC-01: Only attach Bearer auth header on exact same-origin server URLs
+            const source = server
+              ? authenticatedImageSource(server, block.url)
+              : /^https?:\/\//i.test(block.url) || /^data:image\//i.test(block.url)
+                ? { uri: block.url }
+                : null;
+            if (!source) return null;
             return (
-              <View
+              <Pressable
                 key={bIdx}
+                onPress={() => setZoomImage({ source, alt: block.alt })}
                 style={[
                   styles.imageWrap,
                   { borderColor: theme.border, backgroundColor: theme.bgCard },
                 ]}
               >
                 <Image
-                  source={{
-                    uri,
-                    headers: server?.token ? authHeaders(server.token) : undefined,
-                  }}
+                  source={source}
                   style={styles.image}
                   resizeMode="contain"
                 />
@@ -717,7 +854,7 @@ export const MarkdownView = memo(function MarkdownView({
                     {block.alt}
                   </Text>
                 ) : null}
-              </View>
+              </Pressable>
             );
           }
 
@@ -725,6 +862,55 @@ export const MarkdownView = memo(function MarkdownView({
             return null;
         }
       })}
+
+      {/* Footnotes Section */}
+      {footnotes.length > 0 && (
+        <View style={[styles.footnotesWrap, { borderTopColor: theme.border }]}>
+          {footnotes.map((fn) => (
+            <View key={fn.id} style={styles.footnoteRow}>
+              <Text style={[styles.footnoteKey, { color: theme.accent }]}>[{fn.id}]</Text>
+              <Text selectable style={[styles.footnoteText, { color: theme.textMuted }]}>
+                {renderInline(fn.text)}
+              </Text>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {/* Image Tap-to-Zoom Lightbox */}
+      {zoomImage ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setZoomImage(null)}
+        >
+          <View style={styles.lightboxBackdrop}>
+            <Pressable
+              style={styles.lightboxClose}
+              onPress={() => setZoomImage(null)}
+              hitSlop={12}
+            >
+              <IconX size={20} color="#ffffff" />
+            </Pressable>
+            <ScrollView
+              maximumZoomScale={4}
+              minimumZoomScale={1}
+              contentContainerStyle={styles.lightboxScroll}
+              centerContent
+            >
+              <Image
+                source={zoomImage.source}
+                style={styles.lightboxImg}
+                resizeMode="contain"
+              />
+            </ScrollView>
+            {zoomImage.alt && zoomImage.alt !== "Image" ? (
+              <Text style={styles.lightboxCaption}>{zoomImage.alt}</Text>
+            ) : null}
+          </View>
+        </Modal>
+      ) : null}
     </View>
   );
 });
@@ -737,6 +923,19 @@ const styles = StyleSheet.create({
   italic: { fontStyle: "italic" },
   strike: { textDecorationLine: "line-through" },
   link: { textDecorationLine: "underline" },
+  highlight: { borderRadius: 3, overflow: "hidden" },
+  tagPill: {
+    fontWeight: "600",
+    fontSize: 13,
+    borderRadius: 5,
+    overflow: "hidden",
+  },
+  footnoteBadge: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    borderRadius: 4,
+    overflow: "hidden",
+  },
   wikilink: {
     fontWeight: "600",
     borderRadius: 5,
@@ -776,15 +975,6 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 6,
   },
-  callout: {
-    borderLeftWidth: 3,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 8,
-    gap: 4,
-  },
-  calloutTitle: { fontSize: 12.5, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
   quoteText: { fontSize: 14.5, lineHeight: 21 },
   list: { gap: 6 },
   listRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
@@ -807,10 +997,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 13,
   },
-  tableHeadCell: { fontWeight: "700" },
+  tableHeadCell: {
+    fontWeight: "700",
+  },
   imageWrap: {
     borderWidth: 1,
-    borderRadius: 11,
+    borderRadius: 10,
     overflow: "hidden",
   },
   image: {
@@ -822,5 +1014,60 @@ const styles = StyleSheet.create({
     textAlign: "center",
     paddingVertical: 6,
     paddingHorizontal: 10,
+  },
+  footnotesWrap: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    marginTop: 6,
+    gap: 6,
+  },
+  footnoteRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+  },
+  footnoteKey: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  footnoteText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  lightboxBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.92)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  lightboxClose: {
+    position: "absolute",
+    top: 48,
+    right: 20,
+    zIndex: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "rgba(255,255,255,0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lightboxScroll: {
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    width: "100%",
+  },
+  lightboxImg: {
+    width: "96%",
+    height: 440,
+  },
+  lightboxCaption: {
+    color: "rgba(255,255,255,0.78)",
+    fontSize: 13,
+    paddingBottom: 34,
+    paddingHorizontal: 20,
+    textAlign: "center",
   },
 });

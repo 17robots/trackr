@@ -271,6 +271,7 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
       nodes = core.query_collection( app.engine, core.CollectionQuery{
         workspace_id: ws_id,
         scope: .Global,
+        live_only: true,
         limit: core.NoLimit,
       }) catch {
         load_ok = false
@@ -344,7 +345,13 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
       }
       if node.body_md.len > 0 {
         cap := node.body_md.len
-        if cap > 600 { cap = 600 }
+        if cap > 600 {
+          cap = 600
+          // Back up past UTF-8 continuation bytes (10xxxxxx) so truncation never splits a codepoint (API-BUG-13).
+          for cap > 0 && (node.body_md[cap] & 0xC0) == 0x80 {
+            cap -= 1
+          }
+        }
         strings.push(&out, "DESCRIPTION:")
         push_ics_escaped(&out, node.body_md[0..cap])
         strings.push(&out, "\r\n")
@@ -613,11 +620,16 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
         }
         if has_collections {
           col_rows = #alloc([][]core.Node, page_blocks.len)
+          visible_nodes: [..]core.Node
           for bi in 0..page_blocks.len {
             if page_blocks[bi].kind != "collection" { continue }
-            col_rows[bi] = core.collection_rows(app.engine, node.workspace_id, page_blocks[bi].id) catch []
+            rows := core.collection_rows(app.engine, node.workspace_id, page_blocks[bi].id) catch []
+            col_rows[bi] = rows
+            for rn in rows { #push(&visible_nodes, rn) }
           }
-          ws_props = core.list_workspace_props(app.engine, node.workspace_id) catch []
+          if visible_nodes.len > 0 {
+            ws_props = core.list_props_for_nodes(app.engine, node.workspace_id, visible_nodes[..]) catch []
+          }
         }
       }
     }

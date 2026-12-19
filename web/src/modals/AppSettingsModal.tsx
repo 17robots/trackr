@@ -32,6 +32,9 @@ import {
   type GithubReleaseCheck,
 } from "../app/versionWatcher";
 import { isLocalVaultUrl } from "../app/localVaults";
+import { clearAllOfflineAttachments } from "../app/offlineAttachments";
+import { clearAllOfflineEdits } from "../app/offlineEdits";
+import { purgeAuthCaches } from "../app/vaultSnapshotCache";
 import { AddServerForm } from "./AddServerForm";
 import { DesktopSharingPanel } from "./DesktopSharingPanel";
 import { OfflineStorageCard } from "./OfflineStorageCard";
@@ -172,7 +175,12 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
 
   async function logOutCurrentServer() {
     saveServerToken(window.location.origin, "");
-    await fetch("/api/v1/auth/logout", { method: "POST" }).catch(() => undefined);
+    clearAllOfflineEdits();
+    await Promise.allSettled([
+      fetch("/api/v1/auth/logout", { method: "POST" }),
+      purgeAuthCaches(),
+      clearAllOfflineAttachments(),
+    ]);
     window.location.reload();
   }
 

@@ -4,6 +4,7 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   Show,
   type Element as SolidElement,
 } from "solid-js";
@@ -129,10 +130,17 @@ export function GraphView(props: GraphViewProps) {
     setZoom(Math.max(0.4, Math.min(3, +next.toFixed(2))));
   }
 
+  let cleanupPointerDrag: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupPointerDrag?.();
+    cleanupPointerDrag = null;
+  });
+
   function handleNodePointerDown(e: PointerEvent, id: number, baseX: number, baseY: number) {
     e.stopPropagation();
     setSelectedId(id);
     if (e.button !== 0 || !svgRef) return;
+    cleanupPointerDrag?.();
     const rect = svgRef.getBoundingClientRect();
     const scaleX = graph().width / Math.max(1, rect.width) / zoom();
     const scaleY = graph().height / Math.max(1, rect.height) / zoom();
@@ -148,7 +156,9 @@ export function GraphView(props: GraphViewProps) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      cleanupPointerDrag = null;
     };
+    cleanupPointerDrag = onUp;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
@@ -158,6 +168,7 @@ export function GraphView(props: GraphViewProps) {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest(".graph-node-g, .atlas-spotlight, .atlas-zoom-pill, button")) return;
+    cleanupPointerDrag?.();
     const sx = e.clientX;
     const sy = e.clientY;
     const init = pan();
@@ -168,7 +179,9 @@ export function GraphView(props: GraphViewProps) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      cleanupPointerDrag = null;
     };
+    cleanupPointerDrag = onUp;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);

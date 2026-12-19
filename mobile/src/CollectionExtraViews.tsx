@@ -11,7 +11,7 @@ import {
   View,
 } from "react-native";
 import Svg, { Circle, Line, Path, Polyline, Rect, Text as SvgText } from "react-native-svg";
-import { resolveBlobUrl } from "./api";
+import { authenticatedImageSource, resolveBlobUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import { ChronicleView } from "./ChronicleView";
 import {
@@ -1598,11 +1598,13 @@ function AtlasCollectionView({
   const xField = activeSavedView?.atlasXField || "map_x";
   const yField = activeSavedView?.atlasYField || "map_y";
   const colorField = activeSavedView?.atlasColorField || "";
-  const mapUrl = activeSavedView?.atlasMapUrl
-    ? server
-      ? resolveBlobUrl(server, activeSavedView.atlasMapUrl)
-      : activeSavedView.atlasMapUrl
-    : "";
+  const mapSource = useMemo(() => {
+    if (!activeSavedView?.atlasMapUrl) return null;
+    if (server) return authenticatedImageSource(server, activeSavedView.atlasMapUrl);
+    return /^https?:\/\//i.test(activeSavedView.atlasMapUrl)
+      ? { uri: activeSavedView.atlasMapUrl }
+      : null;
+  }, [activeSavedView?.atlasMapUrl, server]);
 
   const [selectedPinId, setSelectedPinId] = useState<number | null>(null);
 
@@ -1638,8 +1640,8 @@ function AtlasCollectionView({
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        {mapUrl ? (
-          <Image source={{ uri: mapUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        {mapSource ? (
+          <Image source={mapSource} style={StyleSheet.absoluteFill} resizeMode="cover" />
         ) : (
           <View style={styles.atlasGridBg}>
             <Text style={[styles.metaTxt, { color: theme.textDim }]}>
@@ -2287,10 +2289,21 @@ function LightboxCollectionView({
 
   const items = useMemo(
     () =>
-      rows.map((n) => ({
-        node: n,
-        imageUrl: extractImageUrl(n, imgField, server),
-      })),
+      rows.map((n) => {
+        const rawUrl = extractImageUrl(n, imgField, server);
+        const imageSource = rawUrl
+          ? server
+            ? authenticatedImageSource(server, rawUrl)
+            : /^https?:\/\//i.test(rawUrl) || /^data:image\//i.test(rawUrl)
+              ? { uri: rawUrl }
+              : null
+          : null;
+        return {
+          node: n,
+          imageUrl: rawUrl,
+          imageSource,
+        };
+      }),
     [rows, imgField, server],
   );
 
@@ -2312,8 +2325,8 @@ function LightboxCollectionView({
               else onOpenRow(item.node);
             }}
           >
-            {item.imageUrl ? (
-              <Image source={{ uri: item.imageUrl }} style={styles.lightboxThumb} resizeMode="cover" />
+            {item.imageSource ? (
+              <Image source={item.imageSource} style={styles.lightboxThumb} resizeMode="cover" />
             ) : (
               <View style={[styles.lightboxThumbPlaceholder, { backgroundColor: theme.bgElevated }]}>
                 <IconImage size={24} color={theme.textDim} />
@@ -2357,9 +2370,9 @@ function LightboxCollectionView({
               </View>
             </View>
 
-            {current.imageUrl && (
+            {current.imageSource && (
               <Image
-                source={{ uri: current.imageUrl }}
+                source={current.imageSource}
                 style={styles.lightboxFullImg}
                 resizeMode="contain"
               />
@@ -2528,10 +2541,11 @@ function TrackerCollectionView({
 }
 
 /* ============================================================================
- * 11. CHART VIEW (SVG Bar / H-Bar / Line / Donut charts)
+ * 11. CHART VIEW (SVG Bar / H-Bar / Line / Donut + Multi-Series Stacked/Grouped + _source)
  * ============================================================================ */
 function ChartCollectionView({
   rows,
+  allNodes,
   fields,
   activeSavedView,
   primarySelectField,
@@ -2544,51 +2558,118 @@ function ChartCollectionView({
     fields.find((f) => f.kind === "select" || f.kind === "checkbox")?.name ||
     fields[0]?.name ||
     "";
+  const splitField = (activeSavedView?.chartSplitBy || "").trim();
+  const stackMode: "stacked" | "grouped" =
+    activeSavedView?.chartStackMode === "grouped" ? "grouped" : "stacked";
   const metric = activeSavedView?.chartMetric || "count";
   const valField = activeSavedView?.chartValueField || "";
 
-  const series = useMemo(() => {
+  const nodesById = useMemo(() => {
+    const m = new Map<number, TrackrNode>();
+    for (const n of allNodes ?? []) m.set(n.id, n);
+    return m;
+  }, [allNodes]);
+
+  const readChartDim = (r: TrackrNode, field: string): string => {
+    if (!field) return "All";
+    if (field === "_source" || field === "page") {
+      if (r.parent_id !== null) {
+        const p = nodesById.get(r.parent_id);
+        if (p?.title) return p.title;
+      }
+      const tag = typeof r.props?._collection === "string" ? r.props._collection.trim() : "";
+      return tag || "Workspace";
+    }
+    if (field === "title") return r.title || "Untitled";
+    if (field === "updated_at") return (r.updated_at || "").slice(0, 10) || "Unknown";
+    const rawKey = r.props?.[field];
+    if (rawKey === undefined || rawKey === null || rawKey === "") return "Unassigned";
+    if (typeof rawKey === "boolean") return rawKey ? "Checked" : "Unchecked";
+    return String(rawKey);
+  };
+
+  const aggregateNums = (vals: number[]): number => {
+    if (vals.length === 0) return 0;
+    let value = vals.length;
+    if (metric === "sum") value = vals.reduce((a, b) => a + b, 0);
+    else if (metric === "avg") value = vals.reduce((a, b) => a + b, 0) / vals.length;
+    else if (metric === "min") value = Math.min(...vals);
+    else if (metric === "max") value = Math.max(...vals);
+    return Math.round(value * 100) / 100;
+  };
+
+  const hasSplit = Boolean(splitField && splitField !== groupField && chartKind !== "donut");
+
+  const { series, splitKeys, splitSeries } = useMemo(() => {
     const buckets = new Map<string, number[]>();
+    const splitMap = new Map<string, Map<string, number[]>>();
+    const splitSet = new Set<string>();
+
     for (const r of rows) {
-      const rawKey = groupField ? r.props?.[groupField] : undefined;
-      const key =
-        rawKey === undefined || rawKey === null || rawKey === ""
-          ? "Unassigned"
-          : typeof rawKey === "boolean"
-            ? rawKey
-              ? "Checked"
-              : "Unchecked"
-            : String(rawKey);
+      const key = readChartDim(r, groupField);
       const arr = buckets.get(key) ?? [];
       const num = valField ? Number(r.props?.[valField]) : 1;
-      arr.push(Number.isFinite(num) ? num : 0);
+      const safeNum = Number.isFinite(num) ? num : 0;
+      arr.push(safeNum);
       buckets.set(key, arr);
+
+      if (hasSplit) {
+        const sk = readChartDim(r, splitField);
+        splitSet.add(sk);
+        let inner = splitMap.get(key);
+        if (!inner) {
+          inner = new Map<string, number[]>();
+          splitMap.set(key, inner);
+        }
+        const sArr = inner.get(sk) ?? [];
+        sArr.push(safeNum);
+        inner.set(sk, sArr);
+      }
     }
 
-    const out = Array.from(buckets.entries()).map(([label, vals], i) => {
-      let value = vals.length;
-      if (metric === "sum") value = vals.reduce((a, b) => a + b, 0);
-      else if (metric === "avg") value = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-      else if (metric === "min") value = vals.length ? Math.min(...vals) : 0;
-      else if (metric === "max") value = vals.length ? Math.max(...vals) : 0;
-      return {
-        label,
-        value: Math.round(value * 100) / 100,
-        color: CHART_PALETTE[i % CHART_PALETTE.length],
-      };
-    });
+    const out = Array.from(buckets.entries()).map(([label, vals], i) => ({
+      label,
+      value: aggregateNums(vals),
+      color: CHART_PALETTE[i % CHART_PALETTE.length],
+    }));
     out.sort((a, b) => b.value - a.value);
-    return out.slice(0, 10);
-  }, [rows, groupField, metric, valField]);
+    const top = out.slice(0, 10);
 
-  const maxVal = Math.max(1, ...series.map((s) => s.value));
+    const sKeys = Array.from(splitSet).slice(0, 8);
+    const sSeries = top.map((cat) => {
+      const inner = splitMap.get(cat.label);
+      const parts = sKeys.map((sk, si) => ({
+        splitKey: sk,
+        value: aggregateNums(inner?.get(sk) ?? []),
+        color: CHART_PALETTE[si % CHART_PALETTE.length],
+      }));
+      const total = parts.reduce((acc, p) => acc + Math.max(0, p.value), 0);
+      return { label: cat.label, parts, total };
+    });
+
+    return { series: top, splitKeys: sKeys, splitSeries: sSeries };
+  }, [rows, groupField, splitField, hasSplit, metric, valField, nodesById]);
+
+  const maxVal = useMemo(() => {
+    if (!hasSplit) return Math.max(1, ...series.map((s) => s.value));
+    if (stackMode === "stacked" && (chartKind === "bar" || chartKind === "hbar")) {
+      return Math.max(1, ...splitSeries.map((c) => c.total));
+    }
+    let m = 1;
+    for (const c of splitSeries) {
+      for (const p of c.parts) if (p.value > m) m = p.value;
+    }
+    return m;
+  }, [hasSplit, stackMode, chartKind, series, splitSeries]);
+
   const totalVal = series.reduce((a, b) => a + Math.max(0, b.value), 0) || 1;
 
   return (
     <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 12, gap: 10 }]}>
       <View style={styles.viewInfoRow}>
         <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
-          {metric.toUpperCase()} by {groupField || "items"}
+          {metric.toUpperCase()} by {groupField === "_source" ? "Source" : groupField || "items"}
+          {hasSplit ? ` · split by ${splitField === "_source" ? "Source" : splitField} (${stackMode})` : ""}
         </Text>
         <View style={styles.segWrap}>
           {(
@@ -2624,83 +2705,250 @@ function ChartCollectionView({
         </View>
       </View>
 
-      {chartKind === "hbar" ? (
-        <View style={{ gap: 8 }}>
-          {series.map((s) => (
-            <View key={s.label} style={{ gap: 3 }}>
-              <View style={styles.viewInfoRow}>
-                <Text style={[styles.chartLabel, { color: theme.text }]} numberOfLines={1}>
-                  {s.label}
-                </Text>
-                <Text style={[styles.chartVal, { color: theme.textSoft }]}>{s.value}</Text>
-              </View>
-              <View style={[styles.hbarTrack, { backgroundColor: theme.bgElevated }]}>
-                <View
-                  style={[
-                    styles.hbarFill,
-                    {
-                      width: `${Math.max(4, (s.value / maxVal) * 100)}%`,
-                      backgroundColor: s.color,
-                    },
-                  ]}
-                />
-              </View>
+      {hasSplit && splitKeys.length > 0 && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {splitKeys.map((sk, si) => (
+            <View key={sk} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <View
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: CHART_PALETTE[si % CHART_PALETTE.length],
+                }}
+              />
+              <Text style={{ fontSize: 11, color: theme.textSoft }}>{sk}</Text>
             </View>
           ))}
         </View>
+      )}
+
+      {chartKind === "hbar" ? (
+        hasSplit ? (
+          <View style={{ gap: 10 }}>
+            {splitSeries.map((cat) => (
+              <View key={cat.label} style={{ gap: 4 }}>
+                <View style={styles.viewInfoRow}>
+                  <Text style={[styles.chartLabel, { color: theme.text }]} numberOfLines={1}>
+                    {cat.label}
+                  </Text>
+                  <Text style={[styles.chartVal, { color: theme.textSoft }]}>
+                    {Math.round(cat.total * 100) / 100}
+                  </Text>
+                </View>
+                {stackMode === "stacked" ? (
+                  <View
+                    style={[
+                      styles.hbarTrack,
+                      { backgroundColor: theme.bgElevated, flexDirection: "row" },
+                    ]}
+                  >
+                    {cat.parts
+                      .filter((p) => p.value > 0)
+                      .map((p) => (
+                        <View
+                          key={p.splitKey}
+                          style={{
+                            width: `${Math.max(2, (p.value / maxVal) * 100)}%`,
+                            height: "100%",
+                            backgroundColor: p.color,
+                          }}
+                        />
+                      ))}
+                  </View>
+                ) : (
+                  <View style={{ gap: 3 }}>
+                    {cat.parts
+                      .filter((p) => p.value > 0)
+                      .map((p) => (
+                        <View key={p.splitKey} style={[styles.hbarTrack, { backgroundColor: theme.bgElevated, height: 8 }]}>
+                          <View
+                            style={{
+                              width: `${Math.max(3, (p.value / maxVal) * 100)}%`,
+                              height: "100%",
+                              borderRadius: 4,
+                              backgroundColor: p.color,
+                            }}
+                          />
+                        </View>
+                      ))}
+                  </View>
+                )}
+              </View>
+            ))}
+          </View>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {series.map((s) => (
+              <View key={s.label} style={{ gap: 3 }}>
+                <View style={styles.viewInfoRow}>
+                  <Text style={[styles.chartLabel, { color: theme.text }]} numberOfLines={1}>
+                    {s.label}
+                  </Text>
+                  <Text style={[styles.chartVal, { color: theme.textSoft }]}>{s.value}</Text>
+                </View>
+                <View style={[styles.hbarTrack, { backgroundColor: theme.bgElevated }]}>
+                  <View
+                    style={[
+                      styles.hbarFill,
+                      {
+                        width: `${Math.max(4, (s.value / maxVal) * 100)}%`,
+                        backgroundColor: s.color,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+            ))}
+          </View>
+        )
       ) : chartKind === "bar" ? (
-        <Svg width="100%" height={190} viewBox="0 0 320 190">
-          {series.map((s, i) => {
-            const slotW = 300 / Math.max(1, series.length);
-            const barW = Math.min(36, slotW * 0.68);
-            const x = 10 + i * slotW + (slotW - barW) / 2;
-            const h = Math.max(6, (s.value / maxVal) * 130);
-            const y = 152 - h;
-            return (
-              <React.Fragment key={s.label}>
-                <Rect x={x} y={y} width={barW} height={h} rx={4} fill={s.color} />
-                <SvgText x={x + barW / 2} y={y - 5} fontSize={9.5} fill={theme.textSoft} textAnchor="middle">
-                  {s.value}
-                </SvgText>
-                <SvgText x={x + barW / 2} y={170} fontSize={9} fill={theme.textMuted} textAnchor="middle">
-                  {s.label.slice(0, 8)}
-                </SvgText>
-              </React.Fragment>
-            );
-          })}
-        </Svg>
+        hasSplit ? (
+          <Svg width="100%" height={195} viewBox="0 0 320 195">
+            {splitSeries.map((cat, i) => {
+              const slotW = 300 / Math.max(1, splitSeries.length);
+              if (stackMode === "stacked") {
+                const barW = Math.min(36, slotW * 0.68);
+                const x = 10 + i * slotW + (slotW - barW) / 2;
+                let curY = 152;
+                return (
+                  <React.Fragment key={cat.label}>
+                    {cat.parts
+                      .filter((p) => p.value > 0)
+                      .map((p) => {
+                        const h = Math.max(3, (p.value / maxVal) * 130);
+                        curY -= h;
+                        return (
+                          <Rect
+                            key={p.splitKey}
+                            x={x}
+                            y={curY}
+                            width={barW}
+                            height={h}
+                            rx={2}
+                            fill={p.color}
+                          />
+                        );
+                      })}
+                    <SvgText x={x + barW / 2} y={Math.max(12, curY - 4)} fontSize={9} fill={theme.textSoft} textAnchor="middle">
+                      {Math.round(cat.total * 10) / 10}
+                    </SvgText>
+                    <SvgText x={x + barW / 2} y={172} fontSize={9} fill={theme.textMuted} textAnchor="middle">
+                      {cat.label.slice(0, 8)}
+                    </SvgText>
+                  </React.Fragment>
+                );
+              }
+              // Grouped bars
+              const groupW = slotW * 0.78;
+              const subW = Math.max(4, groupW / Math.max(1, cat.parts.length) - 1);
+              const startX = 10 + i * slotW + (slotW - groupW) / 2;
+              return (
+                <React.Fragment key={cat.label}>
+                  {cat.parts.map((p, pi) => {
+                    const h = Math.max(2, (p.value / maxVal) * 130);
+                    const x = startX + pi * (subW + 1);
+                    const y = 152 - h;
+                    return <Rect key={p.splitKey} x={x} y={y} width={subW} height={h} rx={2} fill={p.color} />;
+                  })}
+                  <SvgText x={startX + groupW / 2} y={172} fontSize={9} fill={theme.textMuted} textAnchor="middle">
+                    {cat.label.slice(0, 8)}
+                  </SvgText>
+                </React.Fragment>
+              );
+            })}
+          </Svg>
+        ) : (
+          <Svg width="100%" height={190} viewBox="0 0 320 190">
+            {series.map((s, i) => {
+              const slotW = 300 / Math.max(1, series.length);
+              const barW = Math.min(36, slotW * 0.68);
+              const x = 10 + i * slotW + (slotW - barW) / 2;
+              const h = Math.max(6, (s.value / maxVal) * 130);
+              const y = 152 - h;
+              return (
+                <React.Fragment key={s.label}>
+                  <Rect x={x} y={y} width={barW} height={h} rx={4} fill={s.color} />
+                  <SvgText x={x + barW / 2} y={y - 5} fontSize={9.5} fill={theme.textSoft} textAnchor="middle">
+                    {s.value}
+                  </SvgText>
+                  <SvgText x={x + barW / 2} y={170} fontSize={9} fill={theme.textMuted} textAnchor="middle">
+                    {s.label.slice(0, 8)}
+                  </SvgText>
+                </React.Fragment>
+              );
+            })}
+          </Svg>
+        )
       ) : chartKind === "line" ? (
-        <Svg width="100%" height={190} viewBox="0 0 320 190">
-          {series.length > 1 && (
-            <Polyline
-              fill="none"
-              stroke={theme.accent}
-              strokeWidth={2.4}
-              points={series
-                .map((s, i) => {
-                  const x = 24 + (i / Math.max(1, series.length - 1)) * 272;
-                  const y = 150 - (s.value / maxVal) * 124;
-                  return `${x},${y}`;
-                })
-                .join(" ")}
-            />
-          )}
-          {series.map((s, i) => {
-            const x = series.length === 1 ? 160 : 24 + (i / (series.length - 1)) * 272;
-            const y = 150 - (s.value / maxVal) * 124;
-            return (
-              <React.Fragment key={s.label}>
-                <Circle cx={x} cy={y} r={4.5} fill={s.color} stroke={theme.bgCard} strokeWidth={1.5} />
-                <SvgText x={x} y={y - 8} fontSize={9.5} fill={theme.textSoft} textAnchor="middle">
-                  {s.value}
+        hasSplit ? (
+          <Svg width="100%" height={190} viewBox="0 0 320 190">
+            {splitKeys.map((sk, si) => {
+              const color = CHART_PALETTE[si % CHART_PALETTE.length];
+              const pts = splitSeries.map((cat, ci) => {
+                const x = splitSeries.length === 1 ? 160 : 24 + (ci / (splitSeries.length - 1)) * 272;
+                const val = cat.parts[si]?.value ?? 0;
+                const y = 150 - (val / maxVal) * 124;
+                return { x, y, val };
+              });
+              return (
+                <React.Fragment key={sk}>
+                  {pts.length > 1 && (
+                    <Polyline
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={2.1}
+                      points={pts.map((p) => `${p.x},${p.y}`).join(" ")}
+                    />
+                  )}
+                  {pts.map((p, pi) => (
+                    <Circle key={pi} cx={p.x} cy={p.y} r={3.5} fill={color} stroke={theme.bgCard} strokeWidth={1.2} />
+                  ))}
+                </React.Fragment>
+              );
+            })}
+            {splitSeries.map((cat, ci) => {
+              const x = splitSeries.length === 1 ? 160 : 24 + (ci / (splitSeries.length - 1)) * 272;
+              return (
+                <SvgText key={cat.label} x={x} y={172} fontSize={9} fill={theme.textMuted} textAnchor="middle">
+                  {cat.label.slice(0, 8)}
                 </SvgText>
-                <SvgText x={x} y={172} fontSize={9} fill={theme.textMuted} textAnchor="middle">
-                  {s.label.slice(0, 8)}
-                </SvgText>
-              </React.Fragment>
-            );
-          })}
-        </Svg>
+              );
+            })}
+          </Svg>
+        ) : (
+          <Svg width="100%" height={190} viewBox="0 0 320 190">
+            {series.length > 1 && (
+              <Polyline
+                fill="none"
+                stroke={theme.accent}
+                strokeWidth={2.4}
+                points={series
+                  .map((s, i) => {
+                    const x = 24 + (i / Math.max(1, series.length - 1)) * 272;
+                    const y = 150 - (s.value / maxVal) * 124;
+                    return `${x},${y}`;
+                  })
+                  .join(" ")}
+              />
+            )}
+            {series.map((s, i) => {
+              const x = series.length === 1 ? 160 : 24 + (i / (series.length - 1)) * 272;
+              const y = 150 - (s.value / maxVal) * 124;
+              return (
+                <React.Fragment key={s.label}>
+                  <Circle cx={x} cy={y} r={4.5} fill={s.color} stroke={theme.bgCard} strokeWidth={1.5} />
+                  <SvgText x={x} y={y - 8} fontSize={9.5} fill={theme.textSoft} textAnchor="middle">
+                    {s.value}
+                  </SvgText>
+                  <SvgText x={x} y={172} fontSize={9} fill={theme.textMuted} textAnchor="middle">
+                    {s.label.slice(0, 8)}
+                  </SvgText>
+                </React.Fragment>
+              );
+            })}
+          </Svg>
+        )
       ) : (
         /* Donut chart */
         <View style={styles.donutWrap}>

@@ -29,7 +29,7 @@ import Svg, {
   Stop,
   Text as SvgText,
 } from "react-native-svg";
-import { authHeaders, resolveBlobUrl, trackrApi } from "./api";
+import { authenticatedImageSource, trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
   IconCheck,
@@ -172,10 +172,10 @@ export function PageCoverIconSheet({
     [coverDraft],
   );
 
-  const resolvedCoverImage = useMemo(() => {
+  const resolvedCoverSource = useMemo(() => {
     const c = coverDraft.trim();
-    if (!c || c.startsWith("gradient:")) return "";
-    return resolveBlobUrl(server, c);
+    if (!c || c.startsWith("gradient:")) return null;
+    return authenticatedImageSource(server, c);
   }, [coverDraft, server]);
 
   const handleUploadCover = async () => {
@@ -250,12 +250,9 @@ export function PageCoverIconSheet({
         <View style={[styles.coverPreviewCard, { borderColor: theme.border, backgroundColor: theme.bgCard }]}>
           {activeGradient ? (
             <CoverGradientSvg preset={activeGradient} height={96} borderRadius={0} />
-          ) : resolvedCoverImage ? (
+          ) : resolvedCoverSource ? (
             <Image
-              source={{
-                uri: resolvedCoverImage,
-                headers: server.token ? authHeaders(server.token) : undefined,
-              }}
+              source={resolvedCoverSource}
               style={{ width: "100%", height: 96 }}
               resizeMode="cover"
             />
@@ -494,7 +491,7 @@ function safeHistoryKey(raw: string): string {
 }
 
 function ensureHistoryDir(): Directory {
-  const dir = new Directory(Paths.document, HISTORY_DIR_NAME);
+  const dir = new Directory(Paths.cache, HISTORY_DIR_NAME);
   if (!dir.exists) {
     dir.create({ intermediates: true, idempotent: true });
   }
@@ -1189,10 +1186,17 @@ export function PageBacklinksSheet({
 }: PageBacklinksSheetProps) {
   const { theme } = useTheme();
 
-  const backlinks = useMemo<BacklinkEntry[]>(() => {
-    const titleLower = (node.title || "").trim().toLowerCase();
+  const { backlinks, unlinkedMentions } = useMemo<{
+    backlinks: BacklinkEntry[];
+    unlinkedMentions: BacklinkEntry[];
+  }>(() => {
+    if (!visible) return { backlinks: [], unlinkedMentions: [] };
+    const titleTrim = (node.title || "").trim();
+    const titleLower = titleTrim.toLowerCase();
     const idStr = String(node.id);
     const out: BacklinkEntry[] = [];
+    const unlinked: BacklinkEntry[] = [];
+    const linkedIds = new Set<number>();
 
     for (const other of allNodes) {
       if (other.id === node.id || isTrashedNode(other)) continue;
@@ -1206,12 +1210,12 @@ export function PageBacklinksSheet({
           const body = other.body_md || "";
           const start = Math.max(0, link.index - 45);
           const end = Math.min(body.length, link.index + link.raw.length + 65);
-          const snippet = (
+          const snippet =
             (start > 0 ? "..." : "") +
             body.slice(start, end).replace(/\s+/g, " ").trim() +
-            (end < body.length ? "..." : "")
-          );
+            (end < body.length ? "..." : "");
           out.push({ source: other, kind: "wikilink", snippet });
+          linkedIds.add(other.id);
           matchedBody = true;
           break;
         }
@@ -1245,21 +1249,36 @@ export function PageBacklinksSheet({
               propKey: key,
               snippet: `${key}: ${strVal}`,
             });
+            linkedIds.add(other.id);
             if (matchedBody) break;
           }
         }
       }
+
+      // 3. Unlinked Mentions (plain-text mentions of page title >= 3 chars not already linked)
+      if (!linkedIds.has(other.id) && titleLower.length >= 3 && other.body_md) {
+        const idx = other.body_md.toLowerCase().indexOf(titleLower);
+        if (idx >= 0) {
+          const start = Math.max(0, idx - 45);
+          const end = Math.min(other.body_md.length, idx + titleTrim.length + 65);
+          const snippet =
+            (start > 0 ? "..." : "") +
+            other.body_md.slice(start, end).replace(/\s+/g, " ").trim() +
+            (end < other.body_md.length ? "..." : "");
+          unlinked.push({ source: other, kind: "wikilink", snippet });
+        }
+      }
     }
 
-    return out;
-  }, [allNodes, node.id, node.title]);
+    return { backlinks: out, unlinkedMentions: unlinked.slice(0, 30) };
+  }, [visible, allNodes, node.id, node.title]);
 
   return (
     <BottomSheet
       visible={visible}
       onClose={onClose}
       title={`Backlinks (${backlinks.length})`}
-      maxHeightFraction={0.8}
+      maxHeightFraction={0.82}
     >
       <ScrollView contentContainerStyle={styles.sheetScroll}>
         {backlinks.length === 0 ? (
@@ -1314,6 +1333,43 @@ export function PageBacklinksSheet({
             </Pressable>
           ))
         )}
+
+        {unlinkedMentions.length > 0 && (
+          <View style={{ gap: 8, marginTop: 8 }}>
+            <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.6, color: theme.textMuted }}>
+              UNLINKED MENTIONS ({unlinkedMentions.length})
+            </Text>
+            {unlinkedMentions.map((entry, idx) => (
+              <Pressable
+                key={`unlinked-${entry.source.id}-${idx}`}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onOpenNode(entry.source);
+                  onClose();
+                }}
+                style={[
+                  styles.backlinkCard,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                ]}
+              >
+                <View style={styles.backlinkHead}>
+                  <IconFileText size={14} color={theme.textMuted} />
+                  <Text style={[styles.backlinkTitle, { color: theme.text }]} numberOfLines={1}>
+                    {entry.source.title || "Untitled"}
+                  </Text>
+                  <View style={[styles.kindPill, { backgroundColor: theme.pillBg }]}>
+                    <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }}>
+                      Mention
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.backlinkSnippet, { color: theme.textMuted }]} numberOfLines={3}>
+                  {entry.snippet}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
       </ScrollView>
     </BottomSheet>
   );
@@ -1335,7 +1391,10 @@ export interface PageExportSheetProps {
 type ExportFormat = "markdown" | "json" | "csv";
 
 function csvEscape(value: unknown): string {
-  const s = value === undefined || value === null ? "" : String(value);
+  let s = value === undefined || value === null ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -1741,12 +1800,13 @@ export function KnowledgeGraphModal({
   }, [visible, currentNodeId]);
 
   const activeNodes = useMemo(
-    () => allNodes.filter((n) => !isTrashedNode(n)),
-    [allNodes],
+    () => (visible ? allNodes.filter((n) => !isTrashedNode(n)) : []),
+    [visible, allNodes],
   );
 
   // Full graph edges across activeNodes
   const allEdges = useMemo<GraphEdge[]>(() => {
+    if (!visible || activeNodes.length === 0) return [];
     const byId = new Map(activeNodes.map((n) => [n.id, n]));
     const byLowerTitle = new Map<string, TrackrNode>();
     for (const n of activeNodes) {
@@ -1776,10 +1836,11 @@ export function KnowledgeGraphModal({
       }
     }
     return out;
-  }, [activeNodes]);
+  }, [visible, activeNodes]);
 
   // Filter nodes by local 1-hop neighborhood and search cap (max 120 nodes for smooth mobile SVG)
   const { visibleNodes, visibleEdges, matchedIds } = useMemo(() => {
+    if (!visible) return { visibleNodes: [], visibleEdges: [], matchedIds: new Set<number>() };
     const q = search.trim().toLowerCase();
     const matched = new Set<number>();
     if (q) {
@@ -1816,11 +1877,11 @@ export function KnowledgeGraphModal({
     const poolIds = new Set(pool.map((n) => n.id));
     const edges = allEdges.filter((e) => poolIds.has(e.from) && poolIds.has(e.to));
     return { visibleNodes: pool, visibleEdges: edges, matchedIds: matched };
-  }, [activeNodes, allEdges, currentNodeId, localOnly, search]);
+  }, [visible, activeNodes, allEdges, currentNodeId, localOnly, search]);
 
   const layoutMap = useMemo(
-    () => buildGraphLayout(visibleNodes, visibleEdges, currentNodeId),
-    [visibleNodes, visibleEdges, currentNodeId],
+    () => (visible ? buildGraphLayout(visibleNodes, visibleEdges, currentNodeId) : new Map()),
+    [visible, visibleNodes, visibleEdges, currentNodeId],
   );
 
   // Refs for pan + tap hit-testing

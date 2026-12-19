@@ -1,6 +1,7 @@
 import * as Clipboard from "expo-clipboard";
+import { File, Paths } from "expo-file-system";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -17,7 +18,9 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { isSafeRegexPattern } from "./formulas";
 import {
   IconAlertCircle,
   IconArrowLeft,
@@ -48,6 +51,7 @@ import {
   todayIso,
   type PageBlock,
   type PropValue,
+  type SavedServer,
   type TrackrNode,
 } from "./types";
 
@@ -230,6 +234,8 @@ export interface ReportStudioModalProps {
   page: TrackrNode | null;
   allNodes: TrackrNode[];
   allBlocks: PageBlock[];
+  server?: SavedServer | null;
+  workspaceId?: number | null;
   onClose: () => void;
   onSave: (configDcf: string, existingBlock?: PageBlock) => Promise<void> | void;
   onDelete?: (block: PageBlock) => Promise<void> | void;
@@ -583,6 +589,17 @@ function evalExpression(
   }
 
   let pos = 0;
+  let exprDepth = 0;
+  const MAX_EXPR_DEPTH = 64;
+  const enterDepth = () => {
+    exprDepth += 1;
+    if (exprDepth > MAX_EXPR_DEPTH) {
+      throw new Error("Expression exceeds maximum nesting depth");
+    }
+  };
+  const leaveDepth = () => {
+    exprDepth = Math.max(0, exprDepth - 1);
+  };
   const peek = (): Tok | undefined => tokens[pos];
   const consume = (): Tok | undefined => tokens[pos++];
 
@@ -669,9 +686,23 @@ function evalExpression(
     const args = rawArgTokens.map(evalSub);
     if (fn === "round") {
       const n = toNum(args[0]);
-      const d = Number.isFinite(toNum(args[1])) ? Math.max(0, Math.round(toNum(args[1]))) : 0;
+      // MOB-BUG-12: Clamp decimal places d to 0..10
+      const d = Number.isFinite(toNum(args[1]))
+        ? Math.min(10, Math.max(0, Math.round(toNum(args[1]))))
+        : 0;
       const f = Math.pow(10, d);
       return Number.isFinite(n) ? Math.round(n * f) / f : 0;
+    }
+    if (fn === "regex" || fn === "matches") {
+      // MOB-SEC-07: Guard regex against ReDoS
+      const text = String(args[0] ?? "");
+      const pat = String(args[1] ?? "");
+      if (text.length > 4096 || !isSafeRegexPattern(pat)) return false;
+      try {
+        return new RegExp(pat, "i").test(text);
+      } catch {
+        return false;
+      }
     }
     if (fn === "abs") {
       const n = toNum(args[0]);
@@ -686,24 +717,29 @@ function evalExpression(
   };
 
   function parseCompare(): EvalVal {
-    let left = parseAddSub();
-    while (
-      peek()?.t === "op" &&
-      ["==", "!=", ">", ">=", "<", "<="].includes((peek() as { t: "op"; v: string }).v)
-    ) {
-      const op = (consume() as { t: "op"; v: string }).v;
-      const right = parseAddSub();
-      const ln = toNum(left);
-      const rn = toNum(right);
-      const numeric = Number.isFinite(ln) && Number.isFinite(rn);
-      if (op === "==") left = numeric ? ln === rn : String(left ?? "") === String(right ?? "");
-      else if (op === "!=") left = numeric ? ln !== rn : String(left ?? "") !== String(right ?? "");
-      else if (op === ">") left = numeric ? ln > rn : String(left ?? "") > String(right ?? "");
-      else if (op === ">=") left = numeric ? ln >= rn : String(left ?? "") >= String(right ?? "");
-      else if (op === "<") left = numeric ? ln < rn : String(left ?? "") < String(right ?? "");
-      else left = numeric ? ln <= rn : String(left ?? "") <= String(right ?? "");
+    enterDepth();
+    try {
+      let left = parseAddSub();
+      while (
+        peek()?.t === "op" &&
+        ["==", "!=", ">", ">=", "<", "<="].includes((peek() as { t: "op"; v: string }).v)
+      ) {
+        const op = (consume() as { t: "op"; v: string }).v;
+        const right = parseAddSub();
+        const ln = toNum(left);
+        const rn = toNum(right);
+        const numeric = Number.isFinite(ln) && Number.isFinite(rn);
+        if (op === "==") left = numeric ? ln === rn : String(left ?? "") === String(right ?? "");
+        else if (op === "!=") left = numeric ? ln !== rn : String(left ?? "") !== String(right ?? "");
+        else if (op === ">") left = numeric ? ln > rn : String(left ?? "") > String(right ?? "");
+        else if (op === ">=") left = numeric ? ln >= rn : String(left ?? "") >= String(right ?? "");
+        else if (op === "<") left = numeric ? ln < rn : String(left ?? "") < String(right ?? "");
+        else left = numeric ? ln <= rn : String(left ?? "") <= String(right ?? "");
+      }
+      return left;
+    } finally {
+      leaveDepth();
     }
-    return left;
   }
 
   function parseAddSub(): EvalVal {
@@ -740,17 +776,22 @@ function evalExpression(
   }
 
   function parseUnary(): EvalVal {
-    if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "-") {
-      consume();
-      const val = parseUnary();
-      const n = toNum(val);
-      return Number.isFinite(n) ? -n : 0;
+    enterDepth();
+    try {
+      if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "-") {
+        consume();
+        const val = parseUnary();
+        const n = toNum(val);
+        return Number.isFinite(n) ? -n : 0;
+      }
+      if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "+") {
+        consume();
+        return parseUnary();
+      }
+      return parsePrimary();
+    } finally {
+      leaveDepth();
     }
-    if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "+") {
-      consume();
-      return parseUnary();
-    }
-    return parsePrimary();
   }
 
   function parsePrimary(): EvalVal {
@@ -1132,8 +1173,10 @@ function evalItemsBlock(
 }
 
 function csvCell(v: string): string {
-  if (/[",\n\r]/.test(v)) return `"${v.replace(/"/g, '""')}"`;
-  return v;
+  // MOB-SEC-08: Neutralize CSV formula prefixes to prevent spreadsheet formula injection
+  const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  if (/[",\n\r]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+  return safe;
 }
 
 function escapeHtml(s: string): string {
@@ -1267,7 +1310,9 @@ function renderExportOutput(
   }
 
   // HTML (used for both html and pdf)
-  const accent = spec.style.accentColor || "#1d4ed8";
+  // MOB-SEC-08: Validate accentColor as strict hex before interpolating into CSS
+  const rawAccent = (spec.style.accentColor || "").trim();
+  const accent = /^#[0-9a-fA-F]{3,8}$/.test(rawAccent) ? rawAccent : "#1d4ed8";
   const bodyParts: string[] = [];
   for (const blk of spec.blocks) {
     if (blk.kind === "header") {
@@ -1362,6 +1407,8 @@ export function ReportStudioModal({
   page,
   allNodes,
   allBlocks,
+  server,
+  workspaceId,
   onClose,
   onSave,
   onDelete,
@@ -1375,7 +1422,24 @@ export function ReportStudioModal({
   const [runtimeParams, setRuntimeParams] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [renderingServer, setRenderingServer] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 3-step Quick Report Wizard state
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [wizSourceBlockId, setWizSourceBlockId] = useState<string>("");
+  const [wizKind, setWizKind] = useState<ReportKind>("pdf");
+  const [wizColsCsv, setWizColsCsv] = useState("title, status, updated_at");
+  const [wizSummaryCol, setWizSummaryCol] = useState("");
+  const [wizName, setWizName] = useState("");
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   const [pickerState, setPickerState] = useState<{
     title: string;
@@ -1408,11 +1472,13 @@ export function ReportStudioModal({
 
   const pageTitleById = useMemo(() => {
     const map = new Map<number, string>();
+    if (!visible) return map;
     for (const n of allNodes) map.set(n.id, n.title || `Page #${n.id}`);
     return map;
-  }, [allNodes]);
+  }, [visible, allNodes]);
 
   const collectionOptions = useMemo(() => {
+    if (!visible) return [];
     return allBlocks
       .filter((b) => isCollectionBlock(b))
       .map((b) => {
@@ -1425,9 +1491,20 @@ export function ReportStudioModal({
             : undefined,
         };
       });
-  }, [allBlocks, pageTitleById]);
+  }, [visible, allBlocks, pageTitleById]);
 
   const evaluated = useMemo(() => {
+    if (!visible) {
+      return {
+        vars: {},
+        sourcesById: {},
+        sourcesByName: {},
+        sourceErrors: {},
+        calcResults: {},
+        currencySymbol: "$",
+        totalRows: 0,
+      };
+    }
     const merged: Record<string, string> = {};
     const today = todayIso();
     const mStart = monthStartIso();
@@ -1438,7 +1515,19 @@ export function ReportStudioModal({
       merged[p.key] = runtimeParams[p.key] !== undefined ? runtimeParams[p.key] : def;
     }
     return evaluateSpec(spec, name || "Report", page, allNodes, allBlocks, merged);
-  }, [spec, name, page, allNodes, allBlocks, runtimeParams]);
+  }, [visible, spec, name, page, allNodes, allBlocks, runtimeParams]);
+
+  // MOB-PERF-05: Memoize evaluated preview table blocks so typing doesn't recompute everything
+  const previewTableById = useMemo(() => {
+    const map: Record<string, ReturnType<typeof evalTableBlock>> = {};
+    if (!visible || tab !== "preview") return map;
+    for (const blk of spec.blocks) {
+      if (blk.kind === "table") {
+        map[blk.id] = evalTableBlock(blk, evaluated);
+      }
+    }
+    return map;
+  }, [visible, tab, spec.blocks, evaluated]);
 
   const updateBlock = (id: string, updater: (b: ReportDocBlock) => ReportDocBlock) => {
     setSpec((prev) => ({
@@ -1515,7 +1604,77 @@ export function ReportStudioModal({
     await Clipboard.setStringAsync(output);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setCopiedNotice(true);
-    setTimeout(() => setCopiedNotice(false), 1800);
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = setTimeout(() => setCopiedNotice(false), 1800);
+  };
+
+  const handleServerRender = async () => {
+    if (!server || !workspaceId || !existingBlock || renderingServer) return;
+    setRenderingServer(true);
+    setError("");
+    try {
+      const res = await trackrApi.renderReport(server, workspaceId, existingBlock.id, {
+        params: runtimeParams,
+      });
+      const safeName = (res.filename || `${name || "report"}.${kind}`).replace(/[^A-Za-z0-9._-]/g, "_");
+      const out = new File(Paths.cache, `studio_${Date.now()}_${safeName}`);
+      out.write(res.bytes);
+      await Share.share({ url: out.uri, title: res.filename });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Server render failed");
+    } finally {
+      setRenderingServer(false);
+    }
+  };
+
+  const applyQuickWizard = () => {
+    const cols = parseCsvStrings(wizColsCsv);
+    const chosenCols = cols.length > 0 ? cols : ["title", "updated_at"];
+    const sumField = wizSummaryCol.trim().toLowerCase();
+    const srcId = "src_items";
+    const srcBlockNum = wizSourceBlockId ? Number(wizSourceBlockId) : undefined;
+    const nextSpec: ReportDocSpec = {
+      ...defaultReportSpec(),
+      sources: [
+        {
+          id: srcId,
+          name: "items",
+          collectionBlockId: Number.isFinite(srcBlockNum) ? srcBlockNum : undefined,
+        },
+      ],
+      blocks: [
+        {
+          id: makeStudioId("b_hdr"),
+          kind: "header",
+          title: "{{report}}",
+          subtitle: "{{page}} · {{today}}",
+          align: "left",
+          showAccentBar: true,
+        },
+        {
+          id: makeStudioId("b_tbl"),
+          kind: "table",
+          sourceId: srcId,
+          heading: "Items",
+          striped: true,
+          columns: chosenCols.map((c) => ({
+            id: makeStudioId("col"),
+            label: c,
+            mode: "field" as const,
+            field: c,
+            format: sumField && c.toLowerCase() === sumField ? ("number" as const) : ("text" as const),
+            align: (sumField && c.toLowerCase() === sumField ? "right" : "left") as "left" | "center" | "right",
+            summary: sumField && c.toLowerCase() === sumField ? ("sum" as const) : ("none" as const),
+          })),
+        },
+      ],
+    };
+    if (wizName.trim()) setName(wizName.trim());
+    setKind(wizKind);
+    setSpec(nextSpec);
+    setWizardOpen(false);
+    setTab("preview");
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
   const handleShareOutput = async () => {
@@ -1616,6 +1775,158 @@ export function ReportStudioModal({
             {/* ================= TAB 1: SETUP ================= */}
             {tab === "setup" ? (
               <>
+                {/* 3-Step Quick Report Wizard Banner */}
+                <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.accentBorder, gap: 8 }]}>
+                  <View style={styles.rowBetween}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.label, { color: theme.accent, marginBottom: 2 }]}>
+                        QUICK REPORT WIZARD
+                      </Text>
+                      <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                        Build a ready-to-export report in 3 quick steps.
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={[
+                        styles.choicePill,
+                        { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                      ]}
+                      onPress={() => {
+                        setWizardStep(1);
+                        setWizName(name || "Quick Report");
+                        setWizKind(kind);
+                        setWizSourceBlockId(collectionOptions[0]?.value ?? "");
+                        setWizardOpen((v) => !v);
+                      }}
+                    >
+                      <Text style={[styles.choicePillTxt, { color: theme.accent }]}>
+                        {wizardOpen ? "Hide Wizard" : "Start Wizard"}
+                      </Text>
+                    </Pressable>
+                  </View>
+                  {wizardOpen && (
+                    <View style={{ gap: 10, paddingTop: 6 }}>
+                      <Text style={[styles.smallLabel, { color: theme.textSoft }]}>
+                        Step {wizardStep} of 3:{" "}
+                        {wizardStep === 1
+                          ? "Pick Source & Format"
+                          : wizardStep === 2
+                            ? "Columns & Summary"
+                            : "Name & Generate"}
+                      </Text>
+                      {wizardStep === 1 && (
+                        <>
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                            <Pressable
+                              onPress={() => setWizSourceBlockId("")}
+                              style={[
+                                styles.choicePill,
+                                {
+                                  backgroundColor: !wizSourceBlockId ? theme.accentBg : theme.bgInput,
+                                  borderColor: !wizSourceBlockId ? theme.accent : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text style={[styles.choicePillTxt, { color: !wizSourceBlockId ? theme.accent : theme.textSoft }]}>
+                                This page&apos;s items
+                              </Text>
+                            </Pressable>
+                            {collectionOptions.map((c) => (
+                              <Pressable
+                                key={c.value}
+                                onPress={() => setWizSourceBlockId(c.value)}
+                                style={[
+                                  styles.choicePill,
+                                  {
+                                    backgroundColor: wizSourceBlockId === c.value ? theme.accentBg : theme.bgInput,
+                                    borderColor: wizSourceBlockId === c.value ? theme.accent : theme.border,
+                                  },
+                                ]}
+                              >
+                                <Text style={[styles.choicePillTxt, { color: wizSourceBlockId === c.value ? theme.accent : theme.textSoft }]}>
+                                  {c.label}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </ScrollView>
+                          <View style={styles.pillRow}>
+                            {REPORT_KINDS.map((rk) => (
+                              <Pressable
+                                key={rk.id}
+                                onPress={() => setWizKind(rk.id)}
+                                style={[
+                                  styles.choicePill,
+                                  {
+                                    backgroundColor: wizKind === rk.id ? theme.accentBg : theme.bgInput,
+                                    borderColor: wizKind === rk.id ? theme.accent : theme.border,
+                                  },
+                                ]}
+                              >
+                                <Text style={[styles.choicePillTxt, { color: wizKind === rk.id ? theme.accent : theme.textSoft }]}>
+                                  {rk.label}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        </>
+                      )}
+                      {wizardStep === 2 && (
+                        <>
+                          <TextInput
+                            style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                            value={wizColsCsv}
+                            onChangeText={setWizColsCsv}
+                            placeholder="Columns CSV (e.g. title, status, hours)"
+                            placeholderTextColor={theme.textDim}
+                            autoCapitalize="none"
+                          />
+                          <TextInput
+                            style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                            value={wizSummaryCol}
+                            onChangeText={setWizSummaryCol}
+                            placeholder="Optional numeric column to SUM (e.g. hours)"
+                            placeholderTextColor={theme.textDim}
+                            autoCapitalize="none"
+                          />
+                        </>
+                      )}
+                      {wizardStep === 3 && (
+                        <TextInput
+                          style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                          value={wizName}
+                          onChangeText={setWizName}
+                          placeholder="Report name"
+                          placeholderTextColor={theme.textDim}
+                        />
+                      )}
+                      <View style={styles.rowBetween}>
+                        <Pressable
+                          disabled={wizardStep === 1}
+                          onPress={() => setWizardStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3) : 1))}
+                          style={[styles.choicePill, { borderColor: theme.border, opacity: wizardStep === 1 ? 0.4 : 1 }]}
+                        >
+                          <Text style={[styles.choicePillTxt, { color: theme.textSoft }]}>Back</Text>
+                        </Pressable>
+                        {wizardStep < 3 ? (
+                          <Pressable
+                            onPress={() => setWizardStep((s) => (s < 3 ? ((s + 1) as 1 | 2 | 3) : 3))}
+                            style={[styles.choicePill, { backgroundColor: theme.accent, borderColor: theme.accent }]}
+                          >
+                            <Text style={[styles.choicePillTxt, { color: theme.accentText }]}>Next →</Text>
+                          </Pressable>
+                        ) : (
+                          <Pressable
+                            onPress={applyQuickWizard}
+                            style={[styles.choicePill, { backgroundColor: theme.accent, borderColor: theme.accent }]}
+                          >
+                            <Text style={[styles.choicePillTxt, { color: theme.accentText }]}>Build & Preview</Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    </View>
+                  )}
+                </View>
+
                 {/* Report Name & Output Kind */}
                 <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 10 }]}>
                   <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
@@ -3009,6 +3320,29 @@ export function ReportStudioModal({
                     <Text style={[styles.exportBtnTxt, { color: theme.accentText }]}>Share / Export</Text>
                   </Pressable>
                 </View>
+                {existingBlock && server && workspaceId ? (
+                  <Pressable
+                    disabled={renderingServer}
+                    style={[
+                      styles.exportBtn,
+                      {
+                        backgroundColor: theme.accentBg,
+                        borderColor: theme.accentBorder,
+                        opacity: renderingServer ? 0.6 : 1,
+                      },
+                    ]}
+                    onPress={() => void handleServerRender()}
+                  >
+                    {renderingServer ? (
+                      <ActivityIndicator size={14} color={theme.accent} />
+                    ) : (
+                      <IconFileText size={15} color={theme.accent} />
+                    )}
+                    <Text style={[styles.exportBtnTxt, { color: theme.accent }]}>
+                      {renderingServer ? "Rendering on server..." : `Render ${kind.toUpperCase()} on Server`}
+                    </Text>
+                  </Pressable>
+                ) : null}
 
                 {/* Native Rendered Document Preview */}
                 <View style={[styles.previewSheet, { backgroundColor: theme.bgCard, borderColor: theme.borderStrong }]}>
@@ -3090,7 +3424,7 @@ export function ReportStudioModal({
                     }
 
                     if (blk.kind === "table") {
-                      const td = evalTableBlock(blk, evaluated);
+                      const td = previewTableById[blk.id] ?? evalTableBlock(blk, evaluated);
                       return (
                         <View key={blk.id} style={styles.pvSection}>
                           {blk.heading ? (

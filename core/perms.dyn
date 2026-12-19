@@ -522,7 +522,9 @@ pub fn check_edit_node_collections_with_ctx(
     }
   }
   need_move_policy := moving_parent && !is_owner_or_local(role, is_admin) && ctx.has_policies
-  if ctx.collection_blocks.len == 0 && !need_move_policy { return "" }
+  touching_template_marker := find_prop_input(patch_props, "_page_template").valid || list_has_key_ci(delete_keys, "_page_template")
+  need_template_policy := touching_template_marker && !is_owner_or_local(role, is_admin) && ctx.has_policies
+  if ctx.collection_blocks.len == 0 && !need_move_policy && !need_template_policy { return "" }
   parent_id := get_node_parent_id(eng, ws_id, node_id) catch { return "" }
   // Prevent non-owners from reparenting a page to escape an active policy scope.
   if need_move_policy {
@@ -531,20 +533,65 @@ pub fn check_edit_node_collections_with_ctx(
       return "Only vault owners can move a page inside a protected policy scope"
     }
   }
-  if ctx.collection_blocks.len == 0 { return "" }
-  props := list_props(eng, node_id) catch []
-  // Template pages are edited by vault editors/owners as templates, not rows.
-  for p in props {
-    if p.key == "_page_template" && (p.val_text == "true" || (p.val_bool.valid && p.val_bool.value != 0)) {
-      return ""
+  if need_template_policy {
+    if !is_page_template(eng, node_id) {
+      pol := resolve_page_policy_known(eng, ws_id, node_id, true)
+      if pol.found && (pol.row_enabled || pol.auto_enabled) {
+        return "Only vault owners can mark a protected page as a template"
+      }
     }
   }
+  if ctx.collection_blocks.len == 0 { return "" }
+  props := list_props(eng, node_id) catch []
+  already_template := false
+  for p in props {
+    if p.key == "_page_template" && (p.val_text == "true" || (p.val_bool.valid && p.val_bool.value != 0)) {
+      already_template = true
+      break
+    }
+  }
+  // Prevent non-owners from flipping _page_template on a row inside a protected
+  // collection or policy scope to escape row-level permissions on subsequent edits.
+  if !is_owner_or_local(role, is_admin) && touching_template_marker && !already_template {
+    tag_check := collection_tag_of_props(props)
+    for blk in ctx.collection_blocks {
+      if !block_matches_target(&blk, tag_check, parent_id) { continue }
+      p := effective_collection_perms_known(eng, ws_id, &blk, ctx.has_policies)
+      if collection_has_custom_perms(&p) {
+        return "Only vault owners can mark a protected collection item as a template"
+      }
+    }
+  }
+  // Template pages are edited by vault editors/owners as templates, not rows.
+  if already_template { return "" }
   tag := collection_tag_of_props(props)
   for blk in ctx.collection_blocks {
     if !block_matches_target(&blk, tag, parent_id) { continue }
     p := effective_collection_perms_known(eng, ws_id, &blk, ctx.has_policies)
     err := collection_allows_edit(&p, props, patch_props, delete_keys, role, username, is_admin)
     if err.len > 0 { return err }
+  }
+  return ""
+}
+
+// Checks destination permissions when reparenting or moving a node into new_parent_id.
+pub fn check_reparent_destination_perms(
+  eng: *const Engine,
+  ws_id: i64,
+  new_parent_id: orm.Null<i64>,
+  props: []const PropInput,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if !new_parent_id.valid { return "" }
+  err := check_create_in_collection(eng, ws_id, 0, new_parent_id, props, role, username, is_admin)
+  if err.len > 0 { return err }
+  if !is_owner_or_local(role, is_admin) && has_any_perm_policy(eng, ws_id) {
+    pol := resolve_page_policy_known(eng, ws_id, new_parent_id.value, true)
+    if pol.found && pol.auto_enabled && pol.auto_run != "editors" {
+      return "Only vault owners can move pages into a restricted policy scope"
+    }
   }
   return ""
 }
@@ -581,12 +628,14 @@ pub fn check_edit_node_collections(
   )
 }
 
-// Prevents non-owners from modifying permission settings on collections or
-// restricted automations (including escaping an inherited page policy).
-pub fn check_block_permission_change(
+// Prevents non-owners from modifying permission settings on collections,
+// changing a protected collection's kind/tag/container, or creating/editing
+// automations (which execute with elevated vault privileges and secret access).
+pub fn check_block_permission_change_full(
   eng: *const Engine,
   ws_id: i64,
   block_id: i64,
+  new_container_id: i64,
   new_kind: str,
   new_cfg: str,
   role: str,
@@ -599,7 +648,26 @@ pub fn check_block_permission_change(
     old_blk = get_block(eng, ws_id, block_id) catch { break ContainerBlock{} }
     has_old = old_blk.id > 0
   }
+  // Automations execute with automation:<id> privileges and can access vault
+  // secrets and OAuth connections, so only vault owners may create or edit them.
+  if new_kind == "automation" || (has_old && old_blk.kind == "automation") {
+    return "Only vault owners can create or edit automations"
+  }
   if new_kind == "collection" || (has_old && old_blk.kind == "collection") {
+    if has_old && old_blk.kind == "collection" {
+      old_eff := effective_collection_perms(eng, ws_id, &old_blk)
+      if new_kind != "collection" && collection_has_custom_perms(&old_eff) {
+        return "Only vault owners can change the kind of a protected collection"
+      }
+      if new_container_id > 0 && new_container_id != old_blk.container_id && collection_has_custom_perms(&old_eff) {
+        return "Only vault owners can move a protected collection to another page"
+      }
+      old_tag := strings.trim(config_text(old_blk.config_dcf, "collection_tag"))
+      new_tag := strings.trim(config_text(new_cfg, "collection_tag"))
+      if old_tag != new_tag && collection_has_custom_perms(&old_eff) {
+        return "Only vault owners can change the collection tag of a protected collection"
+      }
+    }
     new_p := parse_collection_perms(new_cfg)
     if !has_old {
       if collection_has_custom_perms(&new_p) {
@@ -613,24 +681,55 @@ pub fn check_block_permission_change(
     }
     return ""
   }
-  if new_kind == "automation" || (has_old && old_blk.kind == "automation") {
-    if has_old && old_blk.kind == "automation" {
-      old_def := parse_automation(old_blk) catch { break AutomationDef{} }
-      if old_def.block_id > 0 {
-        if automation_has_custom_perms(&old_def) {
-          return "Only vault owners can edit an automation with custom permissions"
-        }
-        pol := resolve_page_policy(eng, ws_id, old_blk.container_id)
-        if pol.found && pol.auto_enabled && pol.auto_run != "editors" {
-          return "Only vault owners can edit an automation under a restricted page policy"
-        }
-      }
+  return ""
+}
+
+pub fn check_block_permission_change(
+  eng: *const Engine,
+  ws_id: i64,
+  block_id: i64,
+  new_kind: str,
+  new_cfg: str,
+  role: str,
+  is_admin: bool,
+) str in region {
+  return check_block_permission_change_full(eng, ws_id, block_id, 0, new_kind, new_cfg, role, is_admin)
+}
+
+pub fn is_page_template(eng: *const Engine, node_id: i64) bool in region {
+  props := list_props(eng, node_id) catch []
+  for p in props {
+    if p.key == "_page_template" && (p.val_text == "true" || (p.val_bool.valid && p.val_bool.value != 0)) {
+      return true
     }
-    if new_kind == "automation" {
-      probe := ContainerBlock{ id: block_id, kind: "automation", config_dcf: new_cfg }
-      new_def := parse_automation(probe) catch { break AutomationDef{} }
-      if automation_has_custom_perms(&new_def) {
-        return "Only vault owners can set automation permissions"
+  }
+  return false
+}
+
+// Verifies a caller may clone or insert from template_id: requires the source
+// page to carry _page_template == "true" and forbids non-owners from cloning
+// automation blocks or collections with custom permission rules.
+pub fn check_template_source_perms(
+  eng: *const Engine,
+  ws_id: i64,
+  template_id: i64,
+  role: str,
+  is_admin: bool,
+) str in region {
+  if template_id <= 0 { return "" }
+  if is_owner_or_local(role, is_admin) { return "" }
+  if !is_page_template(eng, template_id) {
+    return "Template source page must have _page_template = true"
+  }
+  blocks := list_blocks(eng, ws_id, template_id) catch []
+  for b in blocks {
+    if b.kind == "automation" {
+      return "Only vault owners can clone templates containing automations"
+    }
+    if b.kind == "collection" {
+      p := parse_collection_perms(b.config_dcf)
+      if collection_has_custom_perms(&p) {
+        return "Only vault owners can clone templates with custom collection permissions"
       }
     }
   }
@@ -652,16 +751,7 @@ pub fn check_delete_block_perms(
       return "Only vault owners can delete a collection with permission rules"
     }
   } else if blk.kind == "automation" {
-    def := parse_automation(blk) catch { break AutomationDef{} }
-    if def.block_id > 0 {
-      if automation_has_custom_perms(&def) {
-        return "Only vault owners can delete an automation with custom permissions"
-      }
-      pol := resolve_page_policy(eng, ws_id, blk.container_id)
-      if pol.found && pol.auto_enabled && pol.auto_run != "editors" {
-        return "Only vault owners can delete an automation under a restricted page policy"
-      }
-    }
+    return "Only vault owners can delete automations"
   }
   return ""
 }

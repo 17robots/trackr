@@ -786,12 +786,21 @@ export function NodePageView(props: NodePageViewProps) {
 
   // The diagram saves its JSON; the page's stored text goes with it. The
   // diagram pushes its own undo steps, so the save is "typed".
-  function diagramBody(json: string) {
-    return joinCanvasBody(splitCanvasBody(props.node.body_md).prose, json);
+  // Always resolve against the explicit targetNodeId (not reactive props.node)
+  // so a debounced flush on page switch never overwrites the destination page.
+  function diagramOwnerNode(targetNodeId?: number): TrackrNode | undefined {
+    if (targetNodeId === undefined || targetNodeId === props.node.id) return props.node;
+    return props.allNodes.find((n) => n.id === targetNodeId);
   }
-  function saveDiagram(json: string) {
-    const next = diagramBody(json);
-    if (next !== props.node.body_md) props.onUpdateBody(props.node, next, "typed");
+  function diagramBody(json: string, targetNodeId?: number) {
+    const owner = diagramOwnerNode(targetNodeId);
+    return joinCanvasBody(splitCanvasBody(owner?.body_md ?? "").prose, json);
+  }
+  function saveDiagram(json: string, targetNodeId?: number) {
+    const owner = diagramOwnerNode(targetNodeId);
+    if (!owner) return;
+    const next = joinCanvasBody(splitCanvasBody(owner.body_md).prose, json);
+    if (next !== owner.body_md) props.onUpdateBody(owner, next, "typed");
   }
 
   // The view this screen shows the page in.

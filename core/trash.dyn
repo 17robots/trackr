@@ -497,6 +497,11 @@ fn block_in_step(eng: *const Engine, id: i64, stamp: str) bool in region {
   return rows.len > 0 && rows[0].seq > 0
 }
 
+struct TrashStampRow {
+  id: i64,
+  stamp: str,
+}
+
 // The blocks in Trash that come back on their own, newest step first: every
 // trashed block but a tile showing a page trashed in the same step (it comes
 // back with that page) and a block inside a section trashed in the same step
@@ -507,15 +512,50 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
     "SELECT b.id AS id, b.container_id AS container_id, b.kind AS kind, b.config_dcf AS config_dcf, b.trashed AS trashed, n.title AS host_title FROM container_blocks b JOIN nodes n ON n.id = b.container_id WHERE b.workspace_id = {} AND b.trashed != '' ORDER BY b.trashed DESC, b.id",
     workspace_id,
   )
+  if rows.len == 0 { return [] }
+
+  // Preload trashed node stamps & trashed block stamps in 2 queries to avoid
+  // N+1 per-row lookups (API-PERF-11).
+  node_stamps := orm.query_sql<TrashStampRow>(
+    &eng.db,
+    "SELECT node_id AS id, COALESCE(val_text, '') AS stamp FROM node_props WHERE workspace_id = {} AND key = '_trashed_at'",
+    workspace_id,
+  ) catch []
+  trashed_nodes := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT node_id AS id FROM node_props WHERE workspace_id = {} AND key = '_trashed' AND val_text = 'true'",
+    workspace_id,
+  ) catch []
+  stamp_by_node: map[i64]str
+  #reserve(&stamp_by_node, node_stamps.len)
+  for s in node_stamps { stamp_by_node[s.id] = s.stamp }
+  defer #clear(&stamp_by_node)
+
+  trashed_node_set: map[i64]bool
+  #reserve(&trashed_node_set, trashed_nodes.len)
+  for t in trashed_nodes { trashed_node_set[t.id] = true }
+  defer #clear(&trashed_node_set)
+
+  stamp_by_block: map[i64]str
+  #reserve(&stamp_by_block, rows.len)
+  for r in rows { stamp_by_block[r.id] = r.trashed }
+  defer #clear(&stamp_by_block)
+
   out: [..]TrashedBlock
   #reserve(&out, rows.len)
   for r in rows {
     if r.kind == "page" {
       shown := config_int(r.config_dcf, "node_id")
-      if shown > 0 && trash_stamp_of(eng, workspace_id, shown) == r.trashed { continue }
+      if shown > 0 {
+        st := stamp_by_node[shown] catch ""
+        if st.len > 0 && st == r.trashed { continue }
+      }
     }
     section := config_int(r.config_dcf, "section_id")
-    if section > 0 && block_in_step(eng, section, r.trashed) { continue }
+    if section > 0 {
+      bst := stamp_by_block[section] catch ""
+      if bst.len > 0 && bst == r.trashed { continue }
+    }
     #push(&out, TrashedBlock{
       id: r.id,
       container_id: r.container_id,
@@ -523,7 +563,7 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
       config_dcf: r.config_dcf,
       trashed: r.trashed,
       host_title: r.host_title,
-      host_trashed: is_trashed_node(eng, workspace_id, r.container_id),
+      host_trashed: (r.container_id in trashed_node_set),
     })
   }
   return out[..]

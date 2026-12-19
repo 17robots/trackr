@@ -58,7 +58,14 @@ export interface ModelEditorModalProps {
   onDelete?: (model: Model) => Promise<void> | void;
 }
 
-export type ModelFieldType = CollectionFieldType;
+export type ModelFieldType =
+  | CollectionFieldType
+  | "formula"
+  | "rollup"
+  | "datetime"
+  | "duration"
+  | "size"
+  | "dcf";
 
 interface BuilderField {
   id: string;
@@ -70,6 +77,10 @@ interface BuilderField {
   defaultValue: string;
   required: boolean;
   doc: string;
+  formulaExpr?: string;
+  rollupRelation?: string;
+  rollupAgg?: "count" | "sum" | "avg" | "min" | "max" | "percent_done";
+  rollupProp?: string;
   /** Preserves raw @colors(...) annotation if present in existing DCF. */
   colorsAnnotation?: string;
 }
@@ -84,9 +95,15 @@ const FIELD_TYPES: { type: ModelFieldType; label: string; dcfHint: string }[] = 
   { type: "multiselect", label: "Multi-Select", dcfHint: "[string]" },
   { type: "checkbox", label: "Checkbox", dcfHint: "bool" },
   { type: "date", label: "Date", dcfHint: "format date" },
+  { type: "datetime", label: "DateTime", dcfHint: "format rfc3339" },
+  { type: "duration", label: "Duration", dcfHint: "duration" },
+  { type: "size", label: "Size", dcfHint: "size" },
   { type: "url", label: "URL", dcfHint: "format url" },
   { type: "email", label: "Email", dcfHint: "format email" },
   { type: "relation", label: "Relation", dcfHint: "i64" },
+  { type: "formula", label: "Formula", dcfHint: "@formula(...)" },
+  { type: "rollup", label: "Rollup", dcfHint: "@rollup(...)" },
+  { type: "dcf", label: "DCF Data", dcfHint: "dcf" },
 ];
 
 const MODEL_PRESETS: {
@@ -138,6 +155,46 @@ const MODEL_PRESETS: {
       { name: "budget", type: "currency", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "", required: false, doc: "" },
       { name: "rating", type: "rating", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "", required: false, doc: "" },
     ],
+  },
+  {
+    id: "habit",
+    label: "Habit",
+    defaultName: "habit",
+    fields: [
+      { name: "cadence", type: "select", choicesCsv: "daily, weekdays, weekly", relationTarget: "any", currencySymbol: "$", defaultValue: "daily", required: false, doc: "" },
+      { name: "target", type: "number", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "1", required: false, doc: "" },
+      { name: "category", type: "select", choicesCsv: "health, focus, learning, mind", relationTarget: "any", currencySymbol: "$", defaultValue: "health", required: false, doc: "" },
+      { name: "active", type: "checkbox", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "true", required: false, doc: "" },
+    ],
+  },
+  {
+    id: "bug",
+    label: "Bug",
+    defaultName: "bug",
+    fields: [
+      { name: "status", type: "select", choicesCsv: "triage, open, in_progress, fixed, wontfix", relationTarget: "any", currencySymbol: "$", defaultValue: "triage", required: false, doc: "" },
+      { name: "severity", type: "select", choicesCsv: "low, medium, high, critical", relationTarget: "any", currencySymbol: "$", defaultValue: "medium", required: false, doc: "" },
+      { name: "area", type: "text", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "", required: false, doc: "" },
+      { name: "reported", type: "date", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "today", required: false, doc: "" },
+    ],
+  },
+  {
+    id: "work_entry",
+    label: "Work Entry",
+    defaultName: "work_entry",
+    fields: [
+      { name: "date", type: "date", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "today", required: true, doc: "" },
+      { name: "hours", type: "number", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "1", required: true, doc: "" },
+      { name: "rate", type: "currency", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "", required: false, doc: "" },
+      { name: "billable", type: "checkbox", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "true", required: false, doc: "" },
+      { name: "total", type: "formula", choicesCsv: "", relationTarget: "any", currencySymbol: "$", defaultValue: "", required: false, doc: "", formulaExpr: "hours * rate" },
+    ],
+  },
+  {
+    id: "blank",
+    label: "Blank",
+    defaultName: "item",
+    fields: [],
   },
 ];
 
@@ -274,6 +331,14 @@ export function buildModelDcfSchema(extendModel: string, fields: BuilderField[])
         : [];
 
     const annotations: string[] = [];
+    if (f.type === "formula" && f.formulaExpr?.trim()) {
+      annotations.push(`@formula(${f.formulaExpr.trim()})`);
+    }
+    if (f.type === "rollup") {
+      const rParts = [`relation=${(f.rollupRelation || "").trim()}`, `agg=${f.rollupAgg || "count"}`];
+      if (f.rollupProp?.trim()) rParts.push(`prop=${f.rollupProp.trim()}`);
+      annotations.push(`@rollup(${rParts.join(", ")})`);
+    }
     if (f.type === "relation") {
       annotations.push(`@relation(${f.relationTarget.trim() || "any"})`);
     }
@@ -321,6 +386,23 @@ export function buildModelDcfSchema(extendModel: string, fields: BuilderField[])
       case "date":
         baseType = "string";
         formatSuffix = " format date";
+        break;
+      case "datetime":
+        baseType = "string";
+        formatSuffix = " format rfc3339";
+        break;
+      case "duration":
+        baseType = "duration";
+        break;
+      case "size":
+        baseType = "size";
+        break;
+      case "dcf":
+        baseType = "dcf";
+        break;
+      case "formula":
+      case "rollup":
+        baseType = "string";
         break;
       case "url":
         baseType = "string";
@@ -419,6 +501,8 @@ export function parseModelDcfSchema(dcf: string): {
     const fullDoc = pendingDocLines.join(" ").trim();
     pendingDocLines = [];
 
+    const formulaMatch = fullDoc.match(/@formula\((.+)\)/);
+    const rollupMatch = fullDoc.match(/@rollup\(([^)]*)\)/);
     const relMatch = fullDoc.match(/@relation\(([^)]*)\)/);
     const multiMatch = fullDoc.match(/@multiselect\(([^)]*)\)/);
     const curMatch = fullDoc.match(/@currency\(([^)]*)\)/);
@@ -428,6 +512,8 @@ export function parseModelDcfSchema(dcf: string): {
     const hasProgress = /@progress\b/.test(fullDoc);
 
     const cleanedDoc = fullDoc
+      .replace(/@formula\(.+\)/g, "")
+      .replace(/@rollup\([^)]*\)/g, "")
       .replace(/@relation\([^)]*\)/g, "")
       .replace(/@multiselect\([^)]*\)/g, "")
       .replace(/@currency\([^)]*\)/g, "")
@@ -442,8 +528,26 @@ export function parseModelDcfSchema(dcf: string): {
     let choicesCsv = "";
     let relationTarget = "any";
     let currencySymbol = "$";
+    let formulaExpr = "";
+    let rollupRelation = "";
+    let rollupAgg: BuilderField["rollupAgg"] = "count";
+    let rollupProp = "";
 
-    if (relMatch) {
+    if (formulaMatch) {
+      type = "formula";
+      formulaExpr = formulaMatch[1].trim();
+    } else if (rollupMatch) {
+      type = "rollup";
+      for (const part of rollupMatch[1].split(",")) {
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        const k = part.slice(0, eq).trim().toLowerCase();
+        const v = part.slice(eq + 1).trim();
+        if (k === "relation") rollupRelation = v;
+        else if (k === "agg") rollupAgg = v as BuilderField["rollupAgg"];
+        else if (k === "prop") rollupProp = v;
+      }
+    } else if (relMatch) {
       type = "relation";
       relationTarget = relMatch[1].trim() || "any";
     } else if (multiMatch) {
@@ -456,7 +560,15 @@ export function parseModelDcfSchema(dcf: string): {
       type = "multiselect";
     } else if (rawType === "bool") {
       type = "checkbox";
-    } else if (format === "date" || format === "rfc3339") {
+    } else if (rawType === "duration") {
+      type = "duration";
+    } else if (rawType === "size") {
+      type = "size";
+    } else if (rawType === "dcf") {
+      type = "dcf";
+    } else if (format === "rfc3339") {
+      type = "datetime";
+    } else if (format === "date") {
       type = "date";
     } else if (format === "url") {
       type = "url";
@@ -486,13 +598,17 @@ export function parseModelDcfSchema(dcf: string): {
       defaultValue = defAnnotMatch[1].trim();
     }
 
-    fields.push({
+      fields.push({
       id: nextFieldId(),
       name,
       type,
       choicesCsv,
       relationTarget,
       currencySymbol,
+      formulaExpr: formulaExpr || undefined,
+      rollupRelation: rollupRelation || undefined,
+      rollupAgg: type === "rollup" ? rollupAgg : undefined,
+      rollupProp: rollupProp || undefined,
       defaultValue,
       required: !isOptionalMark && !rawDefault,
       doc: cleanedDoc,
@@ -1191,6 +1307,90 @@ export function ModelEditorModal({
                                 );
                               })}
                             </View>
+
+                            {/* Formula expression */}
+                            {field.type === "formula" ? (
+                              <>
+                                <Text style={[styles.label, { color: theme.textMuted, marginTop: 10 }]}>
+                                  FORMULA EXPRESSION
+                                </Text>
+                                <TextInput
+                                  style={[
+                                    styles.input,
+                                    { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                                  ]}
+                                  value={field.formulaExpr ?? ""}
+                                  onChangeText={(v) => updateField(field.id, { formulaExpr: v })}
+                                  placeholder="e.g. hours * rate or days_until(due)"
+                                  placeholderTextColor={theme.textDim}
+                                  autoCapitalize="none"
+                                  autoCorrect={false}
+                                />
+                              </>
+                            ) : null}
+
+                            {/* Rollup configuration */}
+                            {field.type === "rollup" ? (
+                              <>
+                                <Text style={[styles.label, { color: theme.textMuted, marginTop: 10 }]}>
+                                  ROLLUP RELATION FIELD
+                                </Text>
+                                <TextInput
+                                  style={[
+                                    styles.input,
+                                    { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                                  ]}
+                                  value={field.rollupRelation ?? ""}
+                                  onChangeText={(v) => updateField(field.id, { rollupRelation: v })}
+                                  placeholder="e.g. project"
+                                  placeholderTextColor={theme.textDim}
+                                  autoCapitalize="none"
+                                />
+                                <Text style={[styles.label, { color: theme.textMuted, marginTop: 8 }]}>
+                                  AGGREGATION
+                                </Text>
+                                <View style={styles.typeGrid}>
+                                  {(["count", "sum", "avg", "min", "max", "percent_done"] as const).map((agg) => {
+                                    const active = (field.rollupAgg || "count") === agg;
+                                    return (
+                                      <Pressable
+                                        key={agg}
+                                        style={[
+                                          styles.typeChip,
+                                          {
+                                            backgroundColor: active ? theme.accentBg : theme.bgInput,
+                                            borderColor: active ? theme.accent : theme.border,
+                                          },
+                                        ]}
+                                        onPress={() => updateField(field.id, { rollupAgg: agg })}
+                                      >
+                                        <Text style={[styles.typeChipTxt, { color: active ? theme.accent : theme.textSoft }]}>
+                                          {agg}
+                                        </Text>
+                                      </Pressable>
+                                    );
+                                  })}
+                                </View>
+                                {(field.rollupAgg || "count") !== "count" && (
+                                  <>
+                                    <Text style={[styles.label, { color: theme.textMuted, marginTop: 8 }]}>
+                                      TARGET PROPERTY
+                                    </Text>
+                                    <TextInput
+                                      style={[
+                                        styles.input,
+                                        { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                                      ]}
+                                      value={field.rollupProp ?? ""}
+                                      onChangeText={(v) => updateField(field.id, { rollupProp: v })}
+                                      placeholder="e.g. status or amount"
+                                      placeholderTextColor={theme.textDim}
+                                      autoCapitalize="none"
+                                    />
+                                  </>
+                                )}
+                              </>
+                            ) : null}
 
                             {/* Choices CSV for select / multiselect */}
                             {(field.type === "select" || field.type === "multiselect") ? (

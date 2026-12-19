@@ -115,7 +115,11 @@ fn request_user(req: *const http.Request) core.User in region {
 
 fn make_setup_code() str in region {
   raw: [5]u8
-  random.fill(raw[..]) catch {}
+  random.fill(raw[..]) catch {
+    console.eprintln("trackr: CSPRNG failed while generating setup code")
+    setup_code_len = 0
+    return ""
+  }
   code := hex.encode_str(raw[..])
   setup_code_len = code.len
   for i in 0..code.len {
@@ -276,7 +280,7 @@ fn body_bool(v: *const json.Value, key: str) bool {
   return json.get<bool>(v, key) catch false
 }
 
-fn send_session(res: *http.Response, user: core.User, token: str) !io.IoErr in region {
+fn send_session(res: *http.Response, req: *const http.Request, user: core.User, token: str) !io.IoErr in region {
   w := json.writer(#alloc([]u8, 1024 + 6 * (user.username.len + token.len)))
   json.object_begin(&w)
   json.field(&w, "token", token)
@@ -289,11 +293,20 @@ fn send_session(res: *http.Response, user: core.User, token: str) !io.IoErr in r
     path: "/",
     max_age: 365 * 86400,
     http_only: true,
+    secure: cookie_is_secure(req),
     same_site: .Lax,
   })
 }
 
 fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  client_ip := request_client_ip_from(res, req)
+  if client_ip.len > 0 {
+    ra := rate_limit_hit("setup_ip", client_ip, 300, 10, false)
+    if ra > 0 {
+      try send_rate_limited(res, ra)
+      return
+    }
+  }
   body := body_json(req)
   code := strings.trim(json.get<str>(body, "code") catch "")
   username := strings.trim(json.get<str>(body, "username") catch "")
@@ -302,9 +315,9 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
     try send_json(res, 409, "{\"error\":\"this server already has accounts; sign in\"}")
     return
   }
-  // On this computer alone, no code is needed.
-  if exposed && (setup_code_len == 0 || code != #cast(str, setup_code_buf[..setup_code_len])) {
-    time.sleep(500 * time.Millisecond)
+  // On this computer alone, no code is needed. Use constant-time compare (API-SEC-29).
+  if exposed && (setup_code_len == 0 || !core.constant_time_equal(code, #cast(str, setup_code_buf[..setup_code_len]))) {
+    if client_ip.len > 0 { _ = rate_limit_hit("setup_ip", client_ip, 300, 10, true) }
     try send_json(res, 403, "{\"error\":\"that setup code is not right; it is printed where the server runs\"}")
     return
   }
@@ -355,25 +368,45 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
   }
   setup_code_len = 0
   console.println("trackr: {} is now this server's admin", user.username)
-  try send_session(res, user, token)
+  try send_session(res, req, user, token)
 }
 
 fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  client_ip := request_client_ip_from(res, req)
+  if client_ip.len > 0 {
+    ra_ip := rate_limit_hit("login_ip", client_ip, 300, 30, false)
+    if ra_ip > 0 {
+      try send_rate_limited(res, ra_ip)
+      return
+    }
+  }
   body := body_json(req)
   username := strings.trim(json.get<str>(body, "username") catch "")
   pw := json.get<str>(body, "password") catch ""
+  if username.len > 0 {
+    ra_u := rate_limit_hit("login_user", username, 300, 15, false)
+    if ra_u > 0 {
+      try send_rate_limited(res, ra_u)
+      return
+    }
+  }
   pw_hash: str = ""
   {
     sq.checkout(&accounts_gate)
     pw_hash = core.user_password_hash(accounts_holder.acc, username) catch ""
     sq.checkin(&accounts_gate)
   }
-  // Run Argon2id verification outside accounts_gate so concurrent requests aren't stalled.
-  pw_ok := core.verify_user_password(pw_hash, pw)
+  // Run Argon2id verification outside accounts_gate so concurrent requests aren't stalled;
+  // run a dummy Argon2id check on missing users to avoid username timing oracle (API-SEC-28).
+  pw_ok := false
+  if pw_hash.len > 0 {
+    pw_ok = core.verify_user_password(pw_hash, pw)
+  } else {
+    core.dummy_verify_password(pw)
+  }
   user: core.User
   token: str = ""
   sso_blocked := false
-  client_ip := request_client_ip(req)
   if pw_ok {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
@@ -399,12 +432,14 @@ fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr
     return
   }
   if user.id == 0 || token.len == 0 {
-    // Slow every wrong guess down.
-    time.sleep(500 * time.Millisecond)
+    // Non-blocking rate-limit accounting instead of sleeping on the HTTP worker (API-SEC-14).
+    if client_ip.len > 0 { _ = rate_limit_hit("login_ip", client_ip, 300, 30, true) }
+    if username.len > 0 { _ = rate_limit_hit("login_user", username, 300, 15, true) }
     try send_json(res, 401, "{\"error\":\"wrong username or password\"}")
     return
   }
-  try send_session(res, user, token)
+  if username.len > 0 { rate_limit_reset("login_user", username) }
+  try send_session(res, req, user, token)
 }
 
 fn create_personal_vault_for_user(username: str) usize in region {
@@ -475,8 +510,15 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
       }
     }
   }
+  client_ip := request_client_ip_from(res, req)
+  if client_ip.len > 0 {
+    ra_reg := rate_limit_hit("register_ip", client_ip, 900, 10, true)
+    if ra_reg > 0 {
+      try send_rate_limited(res, ra_reg)
+      return
+    }
+  }
   if bad_invite {
-    time.sleep(500 * time.Millisecond)
     try send_json(res, 403, "{\"error\":\"that invite code is not valid or has already been used\"}")
     return
   }
@@ -524,7 +566,6 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     }
   }
   if bad_invite {
-    time.sleep(500 * time.Millisecond)
     try send_json(res, 403, "{\"error\":\"that invite code is not valid or has already been used\"}")
     return
   }
@@ -541,7 +582,6 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     return
   }
 
-  client_ip := request_client_ip(req)
   assigned_vault := false
   landing_vault: str = ""
   if used_invite && inv.vault.len > 0 {
@@ -561,7 +601,8 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     if org_slug.len > 0 {
       org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
       if org.id > 0 {
-        core.set_org_member(accounts_holder.acc, org.id, user.id, "member") catch {}
+        // Enforce org.seats atomically on invite redemption (API-SEC-15).
+        core.add_org_member_within_seats(accounts_holder.acc, org.id, user.id, "member") catch {}
         org_vs := core.list_org_vaults(accounts_holder.acc, org.id)
         if !assigned_vault && org_vs.len > 0 {
           assigned_vault = true
@@ -602,6 +643,7 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     path: "/",
     max_age: 365 * 86400,
     http_only: true,
+    secure: cookie_is_secure(req),
     same_site: .Lax,
   })
 }
@@ -636,7 +678,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
         try send_json(res, 404, "{\"error\":\"no such vault\"}")
         return
       }
-      client_ip := request_client_ip(req)
+      client_ip := request_client_ip_from(res, req)
       sq.checkout(&accounts_gate)
       inv := core.create_invite(accounts_holder.acc, user.id, vault, role, can_create, max_uses) catch {
         sq.checkin(&accounts_gate)
@@ -653,9 +695,9 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
       if invite_email.len > 0 && email_delivery_enabled() {
         html := strings.format(
           "<p>You've been invited to join Trackr by <strong>{}</strong>.</p><p><a href=\"{}\">Accept invite &amp; create account</a></p><p>Or use invite code: <code>{}</code></p>",
-          user.username,
-          invite_url,
-          inv.code,
+          html_escape_str(user.username),
+          html_escape_str(invite_url),
+          html_escape_str(inv.code),
         )
         emailed = send_resend_email(invite_email, "You're invited to Trackr", html)
       }
@@ -917,11 +959,18 @@ fn handle_adopt_session(res: *http.Response, req: *const http.Request) !io.IoErr
     sq.checkin(&accounts_gate)
   }
   if user.id == 0 {
-    time.sleep(500 * time.Millisecond)
+    client_ip := request_client_ip_from(res, req)
+    if client_ip.len > 0 {
+      ra := rate_limit_hit("adopt_ip", client_ip, 300, 20, true)
+      if ra > 0 {
+        try send_rate_limited(res, ra)
+        return
+      }
+    }
     try send_json(res, 401, "{\"error\":\"that session has ended; sign in again\",\"login\":\"account\"}")
     return
   }
-  try send_session(res, user, t)
+  try send_session(res, req, user, t)
 }
 
 // Whether req's Origin is this server itself (or it has none: not a browser).
@@ -943,21 +992,19 @@ fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
   #reserve(&vnames, slot_n)
   #reserve(&vtitles, slot_n)
   #reserve(&vroles, slot_n)
-  roles_raw := #alloc([]str, slot_n)
+  roles_map: map[str]str
+  defer #clear(&roles_map)
   {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
-    for i in 0..slot_n {
-      idx := idxs[i]
-      if vault_host.slots[idx].removed { continue }
-      roles_raw[i] = core.vault_role(accounts_holder.acc, vault_host.slots[idx].name, user.id)
-    }
+    roles_map = core.batch_user_vault_roles(accounts_holder.acc, user.id)
   }
   size: usize = 1024 + 6 * user.username.len
   for i in 0..slot_n {
     idx := idxs[i]
-    if vault_host.slots[idx].removed { continue }
-    role := roles_raw[i]
+    if !acquire_vault_idx_by_idx(idx) { continue }
+    defer release_vault_idx(idx)
+    role := roles_map[vault_host.slots[idx].name] catch ""
     if role.len == 0 && user.is_admin == 0 { continue }
     vname := #clone(vault_host.slots[idx].name)
     vtitle := vault_slot_title(vault_host.slots[idx])
@@ -1380,9 +1427,13 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
   del_id: i64 = 0
   if rest.len > 1 && req.method == "DELETE" {
     del_id = parse.value<i64>(rest[1..]) catch 0
+    if del_id <= 0 {
+      try send_json(res, 400, "{\"error\":\"invalid member user id\"}")
+      return
+    }
   }
 
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   err_status: u16 = 0
   err_body: str = ""
   members: []core.Member
@@ -1420,7 +1471,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
             )
           }
         }
-        if err_status == 0 && existing_role == "owner" && put_role != "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
+        if err_status == 0 && existing_role == "owner" && put_role != "owner" && core.effective_owner_count(accounts_holder.acc, vault) <= 1 {
           err_status = 400
           err_body = "{\"error\":\"a vault keeps at least one owner\"}"
         }
@@ -1436,7 +1487,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
         }
       }
     } else if rest.len > 1 && req.method == "DELETE" {
-      if core.vault_role(accounts_holder.acc, vault, del_id) == "owner" && core.owner_count(accounts_holder.acc, vault) <= 1 {
+      if core.vault_role(accounts_holder.acc, vault, del_id) == "owner" && core.effective_owner_count(accounts_holder.acc, vault) <= 1 {
         err_status = 400
         err_body = "{\"error\":\"a vault keeps at least one owner\"}"
       } else {

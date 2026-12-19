@@ -4,6 +4,7 @@ use "core/io"
 use orm "../deps/dyn_orm/orm"
 
 pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
+  const VaultSchemaStamp: i64 = 1810
   if db.dialect == .Sqlite {
     _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
@@ -12,6 +13,14 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     _ = try orm.exec_sql(db, "PRAGMA cache_size = -2000")
     _ = try orm.exec_sql(db, "PRAGMA temp_store = MEMORY")
     _ = orm.exec_sql(db, "PRAGMA mmap_size = 0") catch 0
+
+    // Fast-path: vaults already stamped at VaultSchemaStamp skip all redundant
+    // migration & CREATE TABLE/INDEX/TRIGGER IF NOT EXISTS DDL on open (API-PERF-10).
+    uv_rows := orm.query_sql<IdRow>(db, "PRAGMA user_version") catch []
+    if uv_rows.len > 0 && uv_rows[0].id >= VaultSchemaStamp {
+      _ = orm.exec_sql(db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch 0
+      return
+    }
   }
   migrations: [12]orm.Migration = [
     .{ version: 1, name: "init_trackr_core", sql: #load("migrations/001_init.sql") },
@@ -164,29 +173,21 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   // text before and after their place went. Stamped via PRAGMA user_version so
   // already-current vaults skip 54+ unbatched DDL trigger writes on every open.
   if db.dialect == .Sqlite {
-    const VaultSchemaStamp: i64 = 1809
-    uv_rows := orm.query_sql<IdRow>(db, "PRAGMA user_version") catch []
-    cur_uv: i64 = 0
-    if uv_rows.len > 0 { cur_uv = uv_rows[0].id }
-    if cur_uv < VaultSchemaStamp {
-      tx := try orm.begin(db)
-      defer orm.rollback_if_open(&tx)
-      try add_column_if_missing(db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
-      try add_column_if_missing(db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
-      try add_column_if_missing(db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
-      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch 0
-      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch 0
-      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch 0
-      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node ON events_log(workspace_id, event_type, node_id)") catch 0
-      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node_at ON events_log(workspace_id, event_type, node_id, created_at)") catch 0
-      _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch 0
-      try ensure_relay_sync_table(db)
-      try ensure_sync_tables(db)
-      try ensure_prop_time_triggers(db)
-      _ = orm.exec_sql(db, "PRAGMA user_version = 1809") catch 0
-      try orm.commit(&tx)
-    } else {
-      _ = orm.exec_sql(db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch 0
-    }
+    tx := try orm.begin(db)
+    defer orm.rollback_if_open(&tx)
+    try add_column_if_missing(db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
+    try add_column_if_missing(db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
+    try add_column_if_missing(db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node ON events_log(workspace_id, event_type, node_id)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node_at ON events_log(workspace_id, event_type, node_id, created_at)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch 0
+    try ensure_relay_sync_table(db)
+    try ensure_sync_tables(db)
+    try ensure_prop_time_triggers(db)
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1810") catch 0
+    try orm.commit(&tx)
   }
 }

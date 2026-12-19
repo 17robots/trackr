@@ -284,31 +284,42 @@ export function flattenGroupedTableItems(
   return out;
 }
 
-// Generic row windowing helper shared by flat and grouped tables.
+// Generic row windowing helper shared by flat/grouped tables, lists, trees, cards, and board columns.
 export function virtualSliceWindow<T>(
   rows: T[],
   viewportHeight: number,
   scrollTop: number,
   focusIndex: number,
   minRows = VIRTUAL_TABLE_MIN_ROWS,
+  rowH = 40,
+  itemsPerRow = 1,
 ): VirtualSliceWindow<T> {
   if (rows.length < minRows) {
     return { items: rows, topPad: 0, bottomPad: 0 };
   }
-  const rowH = 40;
-  const overscan = 20;
-  const windowSize = Math.max(64, Math.ceil(viewportHeight / rowH) + overscan * 2);
-  const maxStart = Math.max(0, rows.length - windowSize);
-  let start = Math.min(maxStart, Math.max(0, Math.floor(scrollTop / rowH) - overscan));
-  let end = Math.min(rows.length, start + windowSize);
-  if (focusIndex >= 0 && (focusIndex < start || focusIndex >= end)) {
-    start = Math.min(maxStart, Math.max(0, focusIndex - overscan));
-    end = Math.min(rows.length, start + windowSize);
+  const cols = Math.max(1, Math.floor(itemsPerRow));
+  const totalVisualRows = Math.ceil(rows.length / cols);
+  const overscanRows = cols > 1 ? 4 : 20;
+  const windowRows = Math.max(
+    cols > 1 ? 12 : 64,
+    Math.ceil(viewportHeight / Math.max(16, rowH)) + overscanRows * 2,
+  );
+  const maxStartRow = Math.max(0, totalVisualRows - windowRows);
+  let startRow = Math.min(maxStartRow, Math.max(0, Math.floor(scrollTop / Math.max(16, rowH)) - overscanRows));
+  let endRow = Math.min(totalVisualRows, startRow + windowRows);
+  if (focusIndex >= 0) {
+    const focusRow = Math.floor(focusIndex / cols);
+    if (focusRow < startRow || focusRow >= endRow) {
+      startRow = Math.min(maxStartRow, Math.max(0, focusRow - overscanRows));
+      endRow = Math.min(totalVisualRows, startRow + windowRows);
+    }
   }
+  const start = startRow * cols;
+  const end = Math.min(rows.length, endRow * cols);
   return {
     items: rows.slice(start, end),
-    topPad: start * rowH,
-    bottomPad: Math.max(0, (rows.length - end) * rowH),
+    topPad: startRow * rowH,
+    bottomPad: Math.max(0, (totalVisualRows - endRow) * rowH),
   };
 }
 

@@ -597,6 +597,12 @@ export function ChronicleView(props: ChronicleViewProps) {
   }
 
   // Click-and-drag background panning (diagram-style)
+  let cleanupStageDrag: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupStageDrag?.();
+    cleanupStageDrag = null;
+  });
+
   function handlePointerDown(e: PointerEvent) {
     if (e.button !== 0 && e.button !== 1) return;
     if (e.pointerType === "touch") return;
@@ -612,6 +618,7 @@ export function ChronicleView(props: ChronicleViewProps) {
     if (searchOpen()) setSearchOpen(false);
     const el = scrollerRef;
     if (!el) return;
+    cleanupStageDrag?.();
 
     const startX = e.clientX;
     const startY = e.clientY;
@@ -633,8 +640,10 @@ export function ChronicleView(props: ChronicleViewProps) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      cleanupStageDrag = null;
       setIsDragging(false);
     };
+    cleanupStageDrag = onUp;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);

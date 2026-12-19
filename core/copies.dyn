@@ -135,6 +135,12 @@ pub fn valid_vault_url(url: str) bool {
   return name.len > 0 && !strings.contains(name, "/")
 }
 
+// Validates a copy source URL against both structural vault URL syntax and SSRF rules (API-SEC-13).
+pub fn validate_copy_vault_url(url: str, allow_private: bool) !io.IoErr {
+  if !valid_vault_url(url) { fail .InvalidInput }
+  try validate_outbound_url(url, allow_private)
+}
+
 // base, or base-2, base-3, ... : the first that is not in taken.
 pub fn free_vault_name(taken: []const str, base: str) str in region {
   b := base

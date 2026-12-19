@@ -8,8 +8,11 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import { type PropValue, type TrackrNode } from "./api";
+import { VIRTUAL_TABLE_MIN_ROWS, virtualSliceWindow } from "./collection/collectionHelpers";
+import { createElementScrollWindow } from "./collection/tableVirtualization";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { buildTreeHierarchy } from "./collectionViewsEngine";
+import { createKeySelector, shallowArrayEqual } from "./reactive";
 
 export interface TreeViewProps {
   nodes: TrackrNode[];
@@ -33,10 +36,51 @@ export function TreeView(props: TreeViewProps) {
   const [focusedId, setFocusedId] = createSignal<number | null>(null);
   const [dragNodeId, setDragNodeId] = createSignal<number | null>(null);
   const [dragOverId, setDragOverId] = createSignal<number | null>(null);
+  const isRowFocused = createKeySelector(focusedId);
+  const isRowDragOver = createKeySelector(dragOverId);
   let rootRef: HTMLDivElement | undefined;
 
   const rows = createMemo(() =>
     buildTreeHierarchy(props.nodes, props.parentField, collapsedIds()),
+  );
+  const rowsById = createMemo(() => {
+    const m = new Map<number, ReturnType<typeof rows>[number]>();
+    for (const r of rows()) m.set(r.node.id, r);
+    return m;
+  });
+  const rowIds = createMemo(() => rows().map((r) => r.node.id), { equals: shallowArrayEqual });
+
+  const treeScroll = createElementScrollWindow({
+    enabled: () => rowIds().length >= VIRTUAL_TABLE_MIN_ROWS,
+    headerOffset: (el) => {
+      const thead = (el as HTMLTableElement).tHead;
+      return thead ? thead.getBoundingClientRect().height : 36;
+    },
+  });
+
+  const virtualTreeWindow = createMemo(
+    () => {
+      const ids = rowIds();
+      if (ids.length < VIRTUAL_TABLE_MIN_ROWS) {
+        return { items: ids, topPad: 0, bottomPad: 0 };
+      }
+      const fid = focusedId();
+      const focusIdx = fid !== null ? ids.indexOf(fid) : -1;
+      return virtualSliceWindow(
+        ids,
+        treeScroll.viewportHeight(),
+        treeScroll.scrollTop(),
+        focusIdx,
+        VIRTUAL_TABLE_MIN_ROWS,
+        38,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
   );
 
   function toggleCollapse(id: number) {
@@ -199,7 +243,7 @@ export function TreeView(props: TreeViewProps) {
         fallback={<div class="base-empty">No pages in this tree yet.</div>}
       >
         <div class="tree-table-wrap">
-          <table class="base-table tree-table">
+          <table class="base-table tree-table" ref={(el) => treeScroll.setEl(el)}>
             <thead>
               <tr>
                 <th>Name</th>
@@ -210,108 +254,127 @@ export function TreeView(props: TreeViewProps) {
               </tr>
             </thead>
             <tbody>
-              <For each={rows()}>
-                {(row) => {
-                  const isFoc = () => focusedId() === row.node.id;
-                  const isCollapsed = () => collapsedIds().has(row.node.id);
-                  const isOver = () => dragOverId() === row.node.id;
+              <Show when={virtualTreeWindow().topPad > 0}>
+                <tr aria-hidden="true">
+                  <td
+                    colspan={1 + shownCols().length + (props.onAddNew && props.parentField ? 1 : 0)}
+                    style={`height: ${virtualTreeWindow().topPad}px; padding: 0; border: none`}
+                  />
+                </tr>
+              </Show>
+              <For each={virtualTreeWindow().items}>
+                {(id) => {
+                  const row = () => rowsById().get(id);
+                  const isCollapsed = () => collapsedIds().has(id);
                   return (
-                    <tr
-                      data-item-id={row.node.id}
-                      class={`tree-row${isFoc() ? " row-focused" : ""}${isOver() ? " drag-over" : ""}`}
-                      draggable={canReparent() ? "true" : "false"}
-                      onClick={() => setFocusedId(row.node.id)}
-                      onDragStart={(e) => {
-                        setDragNodeId(row.node.id);
-                        e.dataTransfer?.setData("text/plain", String(row.node.id));
-                      }}
-                      onDragEnd={() => {
-                        setDragNodeId(null);
-                        setDragOverId(null);
-                      }}
-                      onDragOver={(e) => {
-                        if (!canReparent() || dragNodeId() === row.node.id) return;
-                        e.preventDefault();
-                        if (dragOverId() !== row.node.id) setDragOverId(row.node.id);
-                      }}
-                      onDragLeave={(e) => {
-                        if (e.currentTarget === e.target) setDragOverId(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const cid = dragNodeId();
-                        setDragNodeId(null);
-                        setDragOverId(null);
-                        if (cid) reparent(cid, row.node);
-                      }}
-                    >
-                      <td class="tree-name-cell">
-                        <div
-                          class="tree-name-inner"
-                          style={{ "padding-left": `${row.depth * 20}px` }}
+                    <Show when={row()}>
+                      {(r) => (
+                        <tr
+                          data-item-id={id}
+                          class={`tree-row${isRowFocused(id) ? " row-focused" : ""}${isRowDragOver(id) ? " drag-over" : ""}`}
+                          draggable={canReparent() ? "true" : "false"}
+                          onClick={() => setFocusedId(id)}
+                          onDragStart={(e) => {
+                            setDragNodeId(id);
+                            e.dataTransfer?.setData("text/plain", String(id));
+                          }}
+                          onDragEnd={() => {
+                            setDragNodeId(null);
+                            setDragOverId(null);
+                          }}
+                          onDragOver={(e) => {
+                            if (!canReparent() || dragNodeId() === id) return;
+                            e.preventDefault();
+                            if (dragOverId() !== id) setDragOverId(id);
+                          }}
+                          onDragLeave={(e) => {
+                            if (e.currentTarget === e.target) setDragOverId(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const cid = dragNodeId();
+                            setDragNodeId(null);
+                            setDragOverId(null);
+                            if (cid) reparent(cid, r().node);
+                          }}
                         >
-                          <Show when={row.depth > 0}>
-                            <span class="tree-guide-rail" aria-hidden="true" />
-                          </Show>
-                          <Show
-                            when={row.hasChildren}
-                            fallback={<span class="tree-leaf-dot" aria-hidden="true">·</span>}
-                          >
-                            <button
-                              type="button"
-                              class="tree-caret-btn"
-                              aria-label={isCollapsed() ? "Expand" : "Collapse"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleCollapse(row.node.id);
-                              }}
+                          <td class="tree-name-cell">
+                            <div
+                              class="tree-name-inner"
+                              style={{ "padding-left": `${r().depth * 20}px` }}
                             >
-                              {isCollapsed() ? "▸" : "▾"}
-                            </button>
-                          </Show>
-                          <button
-                            type="button"
-                            class="tree-title-btn"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              props.onOpenNode(row.node);
-                            }}
-                          >
-                            {row.node.title || "Untitled"}
-                          </button>
-                          <Show when={row.hasChildren}>
-                            <span class="tree-child-count">{row.childCount}</span>
-                          </Show>
-                        </div>
-                      </td>
-                      <For each={shownCols()}>
-                        {(col) => (
-                          <td class="tree-prop-cell">
-                            {props.renderPropCell
-                              ? props.renderPropCell(row.node, col)
-                              : props.renderPropBadge?.(row.node, col)}
+                              <Show when={r().depth > 0}>
+                                <span class="tree-guide-rail" aria-hidden="true" />
+                              </Show>
+                              <Show
+                                when={r().hasChildren}
+                                fallback={<span class="tree-leaf-dot" aria-hidden="true">·</span>}
+                              >
+                                <button
+                                  type="button"
+                                  class="tree-caret-btn"
+                                  aria-label={isCollapsed() ? "Expand" : "Collapse"}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCollapse(id);
+                                  }}
+                                >
+                                  {isCollapsed() ? "▸" : "▾"}
+                                </button>
+                              </Show>
+                              <button
+                                type="button"
+                                class="tree-title-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  props.onOpenNode(r().node);
+                                }}
+                              >
+                                {r().node.title || "Untitled"}
+                              </button>
+                              <Show when={r().hasChildren}>
+                                <span class="tree-child-count">{r().childCount}</span>
+                              </Show>
+                            </div>
                           </td>
-                        )}
-                      </For>
-                      <Show when={props.onAddNew && props.parentField}>
-                        <td class="tree-act-cell">
-                          <button
-                            type="button"
-                            class="ghost-tool"
-                            title={`Add child under "${row.node.title}"`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              props.onAddNew?.({ [props.parentField]: String(row.node.id) });
-                            }}
-                          >
-                            +
-                          </button>
-                        </td>
-                      </Show>
-                    </tr>
+                          <For each={shownCols()}>
+                            {(col) => (
+                              <td class="tree-prop-cell">
+                                {props.renderPropCell
+                                  ? props.renderPropCell(r().node, col)
+                                  : props.renderPropBadge?.(r().node, col)}
+                              </td>
+                            )}
+                          </For>
+                          <Show when={props.onAddNew && props.parentField}>
+                            <td class="tree-act-cell">
+                              <button
+                                type="button"
+                                class="ghost-tool"
+                                title={`Add child under "${r().node.title}"`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  props.onAddNew?.({ [props.parentField]: String(id) });
+                                }}
+                              >
+                                +
+                              </button>
+                            </td>
+                          </Show>
+                        </tr>
+                      )}
+                    </Show>
                   );
                 }}
               </For>
+              <Show when={virtualTreeWindow().bottomPad > 0}>
+                <tr aria-hidden="true">
+                  <td
+                    colspan={1 + shownCols().length + (props.onAddNew && props.parentField ? 1 : 0)}
+                    style={`height: ${virtualTreeWindow().bottomPad}px; padding: 0; border: none`}
+                  />
+                </tr>
+              </Show>
             </tbody>
           </table>
         </div>

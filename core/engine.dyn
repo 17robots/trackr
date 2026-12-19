@@ -28,6 +28,17 @@ pub struct Engine {
   // Set when attachments or sync pulls may introduce missing local blobs;
   // cleared once missing_blobs() verifies every attachment blob exists on disk.
   blobs_dirty: bool,
+  // In-memory cache of pre-encoded compiled model forms JSON for the active workspace (API-PERF-04).
+  form_cache_ws: i64,
+  form_cache_valid: bool,
+  form_cache_json_buf: [65536]u8,
+  form_cache_json_len: usize,
+}
+
+pub fn invalidate_model_form_cache(eng: *Engine) {
+  eng.form_cache_valid = false
+  eng.form_cache_ws = 0
+  eng.form_cache_json_len = 0
 }
 
 pub fn events_dirty(eng: *const Engine) bool {
@@ -133,6 +144,7 @@ pub fn open_memory() *Engine!io.IoErr in region {
 }
 
 pub fn close_engine(eng: *Engine) {
+  invalidate_model_form_cache(eng)
   orm.close(&eng.db)
 }
 
@@ -327,6 +339,8 @@ pub fn delete_workspace(eng: *Engine, workspace_id: i64) !io.IoErr in region {
     set_last_error(eng, "cannot delete the only workspace on this server")
     fail .InvalidInput
   }
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM events_log WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM node_props WHERE workspace_id = {}", workspace_id)
@@ -338,6 +352,9 @@ pub fn delete_workspace(eng: *Engine, workspace_id: i64) !io.IoErr in region {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM nodes WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM workspaces WHERE id = {}", workspace_id)
+  try orm.commit(&tx)
+  invalidate_model_form_cache(eng)
+  _ = gc_unreferenced_blobs(eng) catch 0
 }
 
 // --- Events ---
@@ -809,7 +826,7 @@ fn current_prop_text(eng: *const Engine, node_id: i64, key: str) str in region {
 // prop.updated payload: which key changed and its text before and after.
 // Automations match prop_changed triggers on it.
 fn prop_event_payload(key: str, from: str, to: str) str in region {
-  w := json.writer(#alloc([]u8, key.len + from.len + to.len + 256))
+  w := json.writer(#alloc([]u8, (key.len + from.len + to.len) * 6 + 256))
   json.object_begin(&w)
   json.field(&w, "key", key)
   json.field(&w, "from", from)

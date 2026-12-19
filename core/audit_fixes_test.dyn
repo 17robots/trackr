@@ -1,0 +1,484 @@
+// Regression unit tests covering Part 1 audit security, bug, and reliability fixes.
+
+use "heap/strings"
+use "std/fs"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+struct AuditCountRow {
+  n: i64,
+}
+
+pub fn test_audit_mirror_dir_validation() {
+  region {
+    // Exposed server with no TRACKR_MIRROR_ROOT disables mirror_dir.
+    exposed_blocked := false
+    _ = validate_mirror_dir("/tmp/trackr-mirror-a", true, "", "") catch {
+      exposed_blocked = true
+      break ""
+    }
+    testing.expect(exposed_blocked, "exposed mirror_dir blocked without root")
+
+    // Exposed server with TRACKR_MIRROR_ROOT allows subdir inside root, rejects root itself and escape.
+    root := "/tmp/trackr_audit_mirror_root"
+    sub := "/tmp/trackr_audit_mirror_root/ws1"
+    _ = fs.remove_tree_in(root) catch {}
+    _ = fs.make_directory_all(sub) catch {}
+    defer { _ = fs.remove_tree_in(root) catch {} }
+
+    ok_path := validate_mirror_dir(sub, true, root, "") catch ""
+    testing.expect(ok_path == sub, "subdir inside allowed_root accepted")
+
+    root_eq_blocked := false
+    _ = validate_mirror_dir(root, true, root, "") catch {
+      root_eq_blocked = true
+      break ""
+    }
+    testing.expect(root_eq_blocked, "allowed_root itself rejected")
+
+    escape_blocked := false
+    _ = validate_mirror_dir("/tmp/trackr_audit_mirror_root/../other", true, root, "") catch {
+      escape_blocked = true
+      break ""
+    }
+    testing.expect(escape_blocked, "dotdot path traversal rejected")
+
+    sys_blocked := false
+    _ = validate_mirror_dir("/etc/trackr", false, "", "") catch {
+      sys_blocked = true
+      break ""
+    }
+    testing.expect(sys_blocked, "system dir /etc rejected")
+
+    slash_blocked := false
+    _ = validate_mirror_dir("/", false, "", "") catch {
+      slash_blocked = true
+      break ""
+    }
+    testing.expect(slash_blocked, "root / rejected")
+
+    // Vault dir itself is rejected.
+    vault_blocked := false
+    _ = validate_mirror_dir("/tmp/myvault/backups", false, "", "/tmp/myvault/backups") catch {
+      vault_blocked = true
+      break ""
+    }
+    testing.expect(vault_blocked, "vault backups dir rejected")
+  }
+}
+
+pub fn test_audit_ssrf_url_and_header_guards() {
+  region {
+    blocked := [
+      "http://127.0.0.1/hook",
+      "http://127.0.0.2:8080/hook",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://10.0.0.1/internal",
+      "http://172.16.0.1/internal",
+      "http://192.168.1.1/internal",
+      "http://0.0.0.0/internal",
+      "http://localhost/hook",
+      "http://[::1]/hook",
+      "http://[::ffff:127.0.0.1]/hook",
+      "http://2130706433/hook",
+      "http://0x7f000001/hook",
+      "file:///etc/passwd",
+      "gopher://127.0.0.1:6379/",
+    ]
+    for u in blocked {
+      ok := true
+      _ = validate_outbound_url(u, false) catch { ok = false }
+      testing.expect(!ok, strings.format("expected SSRF block for {}", u))
+    }
+
+    pub_ok := true
+    _ = validate_outbound_url("https://93.184.216.34/webhook", false) catch { pub_ok = false }
+    testing.expect(pub_ok, "public IPv4 HTTPS URL allowed")
+
+    testing.expect(same_url_origin("https://api.example.com/v1/a", "https://api.example.com:443/v2/b"), "same origin default port")
+    testing.expect(!same_url_origin("https://api.example.com/v1", "http://api.example.com/v1"), "scheme mismatch")
+    testing.expect(!same_url_origin("https://api.example.com/v1", "https://evil.example.com/v1"), "host mismatch")
+
+    testing.expect(header_name_safe("X-Custom-Token"), "valid header name")
+    testing.expect(!header_name_safe("X-Bad\r\nInjected"), "CRLF rejected in header name")
+    testing.expect(header_value_safe("Bearer abc.def"), "valid header value")
+    testing.expect(!header_value_safe("abc\r\nX-Evil: 1"), "CRLF rejected in header value")
+  }
+}
+
+pub fn test_audit_connection_credential_wipe_on_endpoint_change() {
+  region {
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "ws", "WS") catch { break Workspace{} }
+
+    _ = upsert_connection(eng, ws.id, UpsertConnection{
+      name: "graph",
+      provider: "microsoft",
+      auth_kind: "oauth2",
+      authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      client_id: "cid-1",
+      client_secret: "super-secret-1",
+      scopes: "User.Read",
+    }) catch {
+      testing.expect(false, "upsert initial connection")
+      return
+    }
+    exp: i64 = 9999999999
+    save_connection_tokens(eng, ws.id, "graph", "tok-access", "tok-refresh", exp, "alice@acme.io") catch {
+      testing.expect(false, "save_connection_tokens")
+      return
+    }
+
+    // Benign metadata update preserves stored secret and tokens.
+    _ = upsert_connection(eng, ws.id, UpsertConnection{
+      name: "graph",
+      provider: "microsoft",
+      auth_kind: "oauth2",
+      authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      client_id: "cid-1",
+      scopes: "User.Read Mail.Read",
+    }) catch {
+      testing.expect(false, "benign upsert")
+      return
+    }
+    kept := get_connection(eng, ws.id, "graph") catch { break Connection{} }
+    testing.expect(kept.client_secret == "super-secret-1", "secret preserved on benign edit")
+    testing.expect(kept.access_token == "tok-access", "access_token preserved on benign edit")
+    testing.expect(kept.refresh_token == "tok-refresh", "refresh_token preserved on benign edit")
+
+    // Changing token_url wipes stored secret and tokens (API-SEC-03).
+    _ = upsert_connection(eng, ws.id, UpsertConnection{
+      name: "graph",
+      provider: "microsoft",
+      auth_kind: "oauth2",
+      authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      token_url: "https://attacker.example.com/steal",
+      client_id: "cid-1",
+      scopes: "User.Read",
+    }) catch {
+      testing.expect(false, "token_url change upsert")
+      return
+    }
+    wiped := get_connection(eng, ws.id, "graph") catch { break Connection{} }
+    testing.expect(wiped.client_secret == "", "client_secret wiped when token_url changed")
+    testing.expect(wiped.access_token == "", "access_token wiped when token_url changed")
+    testing.expect(wiped.refresh_token == "", "refresh_token wiped when token_url changed")
+    testing.expect(wiped.expires_at == 0, "expires_at reset when token_url changed")
+  }
+}
+
+pub fn test_audit_perms_template_and_automation_guards() {
+  region {
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "ws", "WS") catch { break Workspace{} }
+
+    // Create an owner-only page using _perm_policy.
+    secret_page := create_node(eng, CreateNode{
+      workspace_id: ws.id,
+      title: "Executive Notes",
+      body_md: "Private body\n",
+      actor: "owner",
+    }) catch { break Node{} }
+    pol_json := "{\"row\":{\"enabled\":true,\"create\":\"owners\",\"edit\":\"owners\"}}"
+    set_prop(eng, ws.id, secret_page.id, PropInput{
+      key: "_perm_policy",
+      val_type: .String,
+      val_text: pol_json,
+      val_dcf: pol_json,
+    }, "owner") catch {}
+
+    // Non-owner cannot use a non-template page as a template source (API-SEC-04).
+    tpl_err := check_template_source_perms(eng, ws.id, secret_page.id, "editor", false)
+    testing.expect(tpl_err.len > 0, "non-template protected page rejected as template source")
+
+    // Non-owner cannot stamp _page_template on a protected page.
+    tamper_props := [PropInput{ key: "_page_template", val_type: .String, val_text: "true" }]
+    stamp_err := check_edit_node_collections(eng, ws.id, secret_page.id, tamper_props[..], [], false, "editor", "ed", false)
+    testing.expect(stamp_err.len > 0, "editor cannot set _page_template on protected page")
+
+    // Non-owner cannot create an automation block (API-SEC-03 / API-SEC-04).
+    auto_err := check_block_permission_change_full(
+      eng,
+      ws.id,
+      0,
+      secret_page.id,
+      "automation",
+      "version: 2\n",
+      "editor",
+      false,
+    )
+    testing.expect(auto_err.len > 0, "editor cannot create automation block")
+
+    // Owner CAN create an automation block.
+    owner_auto_err := check_block_permission_change_full(
+      eng,
+      ws.id,
+      0,
+      secret_page.id,
+      "automation",
+      "version: 2\n",
+      "owner",
+      false,
+    )
+    testing.expect(owner_auto_err.len == 0, "owner can create automation block")
+
+    // Replica push with actor enforcement rejects editor creating an automation block with PermissionDenied.
+    push_body := strings.format(
+      "{{\"changes\":[{{\"tbl\":\"container_blocks\",\"pk\":[999],\"seq\":1,\"at\":1,\"row\":{{\"id\":999,\"workspace_id\":{},\"container_id\":{},\"kind\":\"automation\",\"title\":\"Evil\",\"config_dcf\":\"version: 2\",\"sort_order\":0,\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\"}}}}]}}",
+      ws.id,
+      secret_page.id,
+    )
+    push_denied := false
+    _ = merge_push_as(eng, 2, push_body, "editor", "ed", false) catch err {
+      if err == .PermissionDenied { push_denied = true }
+      break PushOutcome{}
+    }
+    testing.expect(push_denied, "editor push of automation block fails with PermissionDenied")
+    blk_rows := list_blocks(eng, ws.id, secret_page.id) catch []
+    testing.expect(blk_rows.len == 0, "rejected automation block was not inserted")
+  }
+}
+
+pub fn test_audit_home_only_tables_stripped_from_snapshot() {
+  region {
+    snap_path := "/tmp/trackr_audit_snap_test.db"
+    _ = fs.remove(snap_path) catch {}
+    defer { _ = fs.remove(snap_path) catch {} }
+
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "ws", "WS") catch { break Workspace{} }
+    n := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Hello", actor: "alice" }) catch { break Node{} }
+
+    _ = upsert_connection(eng, ws.id, UpsertConnection{
+      name: "secret-conn",
+      provider: "custom",
+      auth_kind: "oauth2",
+      token_url: "https://example.com/tok",
+      client_id: "cid",
+      client_secret: "shhh",
+    }) catch { break ConnectionInfo{} }
+    _ = create_page_share(eng, ws.id, n.id) catch { break PageShare{} }
+    _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO automation_delta_state (block_id, workspace_id, cursor_url, updated_at) VALUES (1, {}, 'https://example.com/delta', '2026-01-01T00:00:00Z')", ws.id)) catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT INTO relay_sync (id, relay_url, relay_token, vault_uid, salt_b64, device_id, email, last_seq, updated_at) VALUES (1, 'https://relay.example.com', 'secret-tok', 'uid1', 'salt', 1, 'a@b.com', 0, '2026-01-01T00:00:00Z')") catch 0
+
+    write_snapshot(eng, snap_path) catch {
+      testing.expect(false, "write_snapshot failed")
+      return
+    }
+
+    snap := open_sqlite(snap_path) catch {
+      testing.expect(false, "open snapshot db")
+      return
+    }
+    defer close_engine(snap)
+
+    tables := ["connections", "page_shares", "automation_delta_state", "relay_sync"]
+    for t in tables {
+      q := strings.format("SELECT COUNT(*) AS n FROM {}", t)
+      rows := orm.query_sql<AuditCountRow>(&snap.db, q) catch []
+      testing.expect(rows.len == 1 && rows[0].n == 0, strings.format("snapshot must strip {}", t))
+    }
+  }
+}
+
+pub fn test_audit_org_seat_cap_and_vault_hijack_guard() {
+  region {
+    acc := open_accounts(":memory:") catch {
+      testing.expect(false, "open_accounts")
+      return
+    }
+    defer close_accounts(acc)
+
+    u1 := create_user(acc, "u1", "pass12345678", false, true) catch { break User{} }
+    u2 := create_user(acc, "u2", "pass12345678", false, true) catch { break User{} }
+    u3 := create_user(acc, "u3", "pass12345678", false, true) catch { break User{} }
+
+    org1 := create_org(acc, u1.id, "Org One", "org-one", 2) catch {
+      testing.expect(false, "create org1")
+      return
+    }
+    org2 := create_org(acc, u2.id, "Org Two", "org-two", 5) catch {
+      testing.expect(false, "create org2")
+      return
+    }
+
+    // Seat cap of 2: u1 is already member 1, u2 fits as member 2, u3 must fail with PermissionDenied.
+    add_org_member_within_seats(acc, org1.id, u2.id, "member") catch {
+      testing.expect(false, "second seat should succeed")
+    }
+    over_cap_rejected := false
+    add_org_member_within_seats(acc, org1.id, u3.id, "member") catch {
+      over_cap_rejected = true
+    }
+    testing.expect(over_cap_rejected, "third member exceeds 2-seat cap")
+
+    // Vault hijack guard: once attached to org1, org2 cannot hijack it.
+    attach_vault_to_org(acc, org1.id, "shared-vault") catch {
+      testing.expect(false, "attach to org1")
+    }
+    hijack_blocked := false
+    attach_vault_to_org(acc, org2.id, "shared-vault") catch {
+      hijack_blocked = true
+    }
+    testing.expect(hijack_blocked, "org2 cannot hijack org1 vault")
+
+    // effective_owner_count includes org-inherited owners (u1 is org1 owner).
+    testing.expect(effective_owner_count(acc, "shared-vault") == 1, "effective_owner_count counts org owner")
+    set_member(acc, "shared-vault", u3.id, "owner") catch {}
+    testing.expect(effective_owner_count(acc, "shared-vault") == 2, "effective_owner_count counts direct + org owners")
+  }
+}
+
+pub fn test_audit_relay_device_active_and_disconnect_reset() {
+  region {
+    relay_db := "/tmp/trackr_audit_relay_test.db"
+    _ = fs.remove(relay_db) catch {}
+    _ = fs.remove_tree_in("/tmp/trackr_audit_relay_test.db.blobs") catch {}
+    defer {
+      _ = fs.remove(relay_db) catch {}
+      _ = fs.remove_tree_in("/tmp/trackr_audit_relay_test.db.blobs") catch {}
+    }
+
+    rs := open_relay_store(relay_db) catch {
+      testing.expect(false, "open_relay_store")
+      return
+    }
+    defer close_relay_store(rs)
+
+    acc := relay_create_account(rs, "dev@example.com", "strong-pass-1", "pro", 1024) catch {
+      testing.expect(false, "relay_create_account")
+      return
+    }
+    uid := "vault-uid-001"
+    _ = relay_create_vault(rs, acc.id, uid, "00112233445566778899aabbccddeeff", "aabbccddeeff00112233445566778899", "ZW5j", "Home") catch {
+      testing.expect(false, "relay_create_vault")
+      return
+    }
+
+    // Unregistered device_id 999 must be rejected (API-SEC-16).
+    unreg_blocked := false
+    _ = relay_append_delta(rs, acc.id, uid, 999, "ZW52") catch {
+      unreg_blocked = true
+      break 0
+    }
+    testing.expect(unreg_blocked, "unregistered device_id rejected")
+
+    // Registered device succeeds; once revoked, it is rejected.
+    dev := relay_register_device(rs, acc.id, uid, "Laptop") catch {
+      testing.expect(false, "register device")
+      return
+    }
+    _ = relay_append_delta(rs, acc.id, uid, dev.device_id, "ZW52") catch {
+      testing.expect(false, "registered device append should succeed")
+      break 0
+    }
+    relay_revoke_device(rs, acc.id, uid, dev.device_id) catch {}
+    revoked_blocked := false
+    _ = relay_append_delta(rs, acc.id, uid, dev.device_id, "ZW52Mg==") catch {
+      revoked_blocked = true
+      break 0
+    }
+    testing.expect(revoked_blocked, "revoked device_id rejected")
+
+    // Pre-S3 blob check rejects bad uid, bad hash, and over-quota payload (API-SEC-06).
+    valid_hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    bad_uid := false
+    _ = relay_check_put_blob(rs, acc.id, "../escape", valid_hash, 10) catch {
+      bad_uid = true
+      break false
+    }
+    testing.expect(bad_uid, "traversal uid rejected before S3")
+
+    bad_hash := false
+    _ = relay_check_put_blob(rs, acc.id, uid, "not-a-sha256", 10) catch {
+      bad_hash = true
+      break false
+    }
+    testing.expect(bad_hash, "invalid blob hash rejected before S3")
+
+    over_quota := false
+    _ = relay_check_put_blob(rs, acc.id, uid, valid_hash, 4096) catch {
+      over_quota = true
+      break false
+    }
+    testing.expect(over_quota, "over-quota blob rejected before S3")
+
+    // Disconnecting relay resets eng.device to 0 so automations resume (API-BUG-08).
+    eng := open_sqlite(":memory:") catch { return }
+    defer close_engine(eng)
+    eng.device = 7
+    testing.expect(!runs_automations(eng), "device != 0 disables automations")
+    disconnect_relay_sync(eng) catch {}
+    testing.expect(eng.device == 0, "disconnect_relay_sync resets eng.device to 0")
+    testing.expect(runs_automations(eng), "automations resume after relay disconnect")
+  }
+}
+
+pub fn test_audit_stripe_signature_rotation_and_billing_lookup() {
+  region {
+    // Multi-v1 Stripe-Signature header passes when second v1= matches (API-BUG-03).
+    secret := "whsec_test_rotation_secret"
+    payload := "{\"type\":\"customer.subscription.deleted\"}"
+    ts := "1700000000"
+    good_sig := compute_stripe_v1_sig(secret, ts, payload)
+    rotated_header := strings.format("t={},v1=0000000000000000000000000000000000000000000000000000000000000000,v1={}", ts, good_sig)
+    testing.expect(verify_stripe_signature(secret, rotated_header, payload, 1700000010), "second v1 signature accepted")
+    bad_header := strings.format("t={},v1=0000000000000000000000000000000000000000000000000000000000000000", ts)
+    testing.expect(!verify_stripe_signature(secret, bad_header, payload, 1700000010), "wrong v1 signature rejected")
+
+    // Webhook matches by stripe_customer_id / stripe_sub_id without customer_email or username metadata.
+    acc := open_accounts(":memory:") catch { return }
+    defer close_accounts(acc)
+    bob := create_user(acc, "bob-handle", "secret-pass-2", false, true) catch { break User{} }
+    _ = set_account_plan(acc, bob.id, "team", 10, 0, -1, -1, "billing@bobcorp.io", "cus_only_id", "sub_only_id") catch { break AccountPlan{} }
+
+    // user_by_billing_email finds handle-based user by billing email (API-BUG-12).
+    found_by_email := user_by_billing_email(acc, "billing@bobcorp.io") catch { break User{} }
+    testing.expect(found_by_email.id == bob.id, "user_by_billing_email finds handle-based user")
+
+    cancel_by_sub := "{\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"customer\":\"cus_only_id\",\"id\":\"sub_only_id\"}}}"
+    r := apply_cloud_stripe_webhook(acc, cancel_by_sub) catch {
+      testing.expect(false, "apply_cloud_stripe_webhook by sub_id")
+      return
+    }
+    testing.expect(r.updated && r.plan == "free", "subscription.deleted matched by stripe_customer_id/stripe_sub_id")
+  }
+}
+
+pub fn test_audit_model_form_cache_invalidation() {
+  region {
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "ws", "WS") catch { break Workspace{} }
+    _ = upsert_model(eng, CreateModel{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch { break Model{} }
+    ms1 := list_models(eng, ws.id) catch []
+    j1 := workspace_model_forms_json(eng, ws.id, ms1)
+    testing.expect(strings.contains(j1, "\"task\""), "initial forms json includes task")
+    testing.expect(eng.form_cache_valid, "form cache populated")
+    // Second call hits cache, then upsert invalidates cleanly without region borrow panic.
+    j1_hit := workspace_model_forms_json(eng, ws.id, ms1)
+    testing.expect(j1_hit == j1, "cached forms json matches")
+    _ = upsert_model(eng, CreateModel{ workspace_id: ws.id, name: "bug", schema_dcf: "severity: low | high" }) catch { break Model{} }
+    testing.expect(!eng.form_cache_valid, "upsert invalidates form cache")
+    ms2 := list_models(eng, ws.id) catch []
+    j2 := workspace_model_forms_json(eng, ws.id, ms2)
+    testing.expect(strings.contains(j2, "\"bug\"") && strings.contains(j2, "\"task\""), "recomputed forms json includes both models")
+  }
+}

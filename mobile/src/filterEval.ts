@@ -315,6 +315,7 @@ export function matchesSavedFilters(
   filters: readonly BaseFilter[],
   opts?: {
     allNodes?: readonly TrackrNode[];
+    nodesById?: Map<number, TrackrNode>;
     currentUsername?: string;
     clock?: FilterClock;
   },
@@ -329,10 +330,12 @@ export function matchesSavedFilters(
       raw = node.title || "";
     } else if (f.field === "updated_at") {
       raw = node.updated_at || "";
-    } else if (f.field === "page" && opts?.allNodes) {
+    } else if (f.field === "page" && (opts?.nodesById || opts?.allNodes)) {
       raw =
         node.parent_id !== null
-          ? opts.allNodes.find((n) => n.id === node.parent_id)?.title ?? ""
+          ? (opts.nodesById
+              ? opts.nodesById.get(node.parent_id)?.title
+              : opts.allNodes?.find((n) => n.id === node.parent_id)?.title) ?? ""
           : "Root";
     } else {
       const v = node.props?.[f.field];

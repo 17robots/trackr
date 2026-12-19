@@ -1,3 +1,4 @@
+import { Linking } from "react-native";
 import { File } from "expo-file-system";
 import type {
   Attachment,
@@ -5,18 +6,25 @@ import type {
   ConnectionInfo,
   MadePage,
   Model,
+  MoveTo,
+  MovedPages,
   NewPageInput,
   PageBlock,
+  PresenceViewer,
   PropValue,
+  PublicAuthProvider,
   SavedServer,
+  SecretInfo,
   ServerMeta,
   ServerUser,
   ServerVault,
+  SyncDeviceInfo,
   TrackrNode,
   TrashRestored,
   TrashStep,
   TrashedBlock,
   UpsertConnectionInput,
+  Workspace,
   WorkspaceBootstrapResponse,
 } from "./types";
 
@@ -74,6 +82,49 @@ export function authHeaders(token?: string, extra?: Record<string, string>): Rec
   return headers;
 }
 
+/**
+ * Strictly validates an external URL before handing it to `Linking.openURL`.
+ * Allows only `https:`, `http:`, and clean single-address `mailto:` links
+ * (no query params, CRLF, or header injection).
+ */
+export function isSafeExternalUrl(raw: string): string | null {
+  const trimmed = (raw || "").trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (/^mailto:/i.test(trimmed)) {
+    const addr = trimmed.slice("mailto:".length);
+    // Reject query strings, fragments, commas/semicolons, whitespace, or suspicious chars
+    if (!addr || /[?#,\s;<>()[\]\\]/.test(addr)) return null;
+    if (!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(addr)) {
+      return null;
+    }
+    return `mailto:${addr}`;
+  }
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+    ? trimmed
+    : trimmed.includes(".") && !trimmed.includes(" ")
+      ? `https://${trimmed}`
+      : "";
+  if (!withScheme) return null;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function openSafeExternalUrl(raw: string): Promise<boolean> {
+  const safe = isSafeExternalUrl(raw);
+  if (!safe) return false;
+  try {
+    await Linking.openURL(safe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function jsonRequest<T>(
   url: string,
   opts: {
@@ -98,6 +149,9 @@ async function jsonRequest<T>(
     });
     const text = await res.text();
     if (!res.ok) throwHttpError(text, res.status);
+    if (res.status === 204 || !text.trim()) {
+      return {} as T;
+    }
     return JSON.parse(text) as T;
   } finally {
     clearTimeout(timer);
@@ -106,15 +160,63 @@ async function jsonRequest<T>(
 
 export function resolveBlobUrl(server: SavedServer, rawUrl: string): string {
   const trimmed = (rawUrl || "").trim();
-  if (!trimmed) return "";
-  if (/^(https?:|data:|file:)/i.test(trimmed)) return trimmed;
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return "";
+  if (/^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+  // Reject file:, javascript:, data:text/html, vbscript:, etc.
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return "";
   if (trimmed.startsWith("/api/v1/blobs/")) {
     return `${vaultApiBase(server)}${trimmed}`;
   }
   if (trimmed.startsWith("/")) {
     return `${server.activeUrl.replace(/\/+$/, "")}${trimmed}`;
   }
-  return trimmed;
+  return "";
+}
+
+/**
+ * Returns a React Native `<Image source={...} />` object that validates the URL scheme
+ * (`http:`, `https:`, or `data:image/*;base64,`) and ONLY attaches the server's Bearer
+ * Authorization header when the resolved image URL shares the exact origin of `server.activeUrl`.
+ */
+export function authenticatedImageSource(
+  server: SavedServer,
+  rawUrl: string,
+): { uri: string; headers?: Record<string, string> } | null {
+  const resolved = resolveBlobUrl(server, rawUrl);
+  if (!resolved) return null;
+  if (/^data:image\//i.test(resolved)) {
+    return { uri: resolved };
+  }
+  try {
+    const parsed = new URL(resolved);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    let sameOrigin = false;
+    try {
+      const serverOrigin = new URL(server.activeUrl).origin;
+      sameOrigin = parsed.origin === serverOrigin;
+    } catch {
+      sameOrigin = false;
+    }
+    if (sameOrigin && server.token && server.token.trim()) {
+      return { uri: parsed.toString(), headers: authHeaders(server.token) };
+    }
+    return { uri: parsed.toString() };
+  } catch {
+    return null;
+  }
 }
 
 export const trackrApi = {
@@ -122,6 +224,19 @@ export const trackrApi = {
   fetchServerMeta(baseUrl: string, token?: string): Promise<ServerMeta> {
     const clean = baseUrl.replace(/\/+$/, "");
     return jsonRequest<ServerMeta>(`${clean}/api/v1/meta?_live=1`, { token, timeoutMs: 8000 });
+  },
+
+  /** Public list of enabled OIDC/SSO providers on the server. */
+  listAuthProviders(baseUrl: string): Promise<{ providers: PublicAuthProvider[] }> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    return jsonRequest<{ providers: PublicAuthProvider[] }>(`${clean}/api/v1/auth/providers`, {
+      timeoutMs: 8000,
+    });
+  },
+
+  oidcStartUrl(baseUrl: string, providerId: string): string {
+    const clean = baseUrl.replace(/\/+$/, "");
+    return `${clean}/api/v1/auth/oidc/${encodeURIComponent(providerId)}/start`;
   },
 
   /** Account login on a multi-vault server (`POST /api/v1/auth/login`). */
@@ -135,6 +250,114 @@ export const trackrApi = {
       method: "POST",
       body: { username: username.trim(), password },
     });
+  },
+
+  /** Self-registration on an open or invite-only server (`POST /api/v1/auth/register`). */
+  registerAccount(
+    baseUrl: string,
+    username: string,
+    password: string,
+    invite?: string,
+  ): Promise<{ token: string; user?: ServerUser; vault_path?: string }> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    const body: Record<string, string> = { username: username.trim(), password };
+    if (invite && invite.trim()) body.invite = invite.trim();
+    return jsonRequest<{ token: string; user?: ServerUser; vault_path?: string }>(
+      `${clean}/api/v1/auth/register`,
+      {
+        method: "POST",
+        body,
+      },
+    );
+  },
+
+  /** Request a password reset email (`POST /api/v1/auth/forgot-password`). */
+  forgotPassword(baseUrl: string, username: string): Promise<{ ok?: boolean }> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    return jsonRequest<{ ok?: boolean }>(`${clean}/api/v1/auth/forgot-password`, {
+      method: "POST",
+      body: { username: username.trim() },
+    });
+  },
+
+  /** Redeem a password reset token (`POST /api/v1/auth/reset-password`). */
+  resetPassword(baseUrl: string, token: string, password: string): Promise<{ ok?: boolean }> {
+    const clean = baseUrl.replace(/\/+$/, "");
+    return jsonRequest<{ ok?: boolean }>(`${clean}/api/v1/auth/reset-password`, {
+      method: "POST",
+      body: { token: token.trim(), password },
+    });
+  },
+
+  /** Change the signed-in user's password (`POST /api/v1/auth/password`). */
+  changePassword(
+    server: SavedServer,
+    current: string,
+    password: string,
+  ): Promise<{ ok?: boolean }> {
+    const clean = server.activeUrl.replace(/\/+$/, "");
+    return jsonRequest<{ ok?: boolean }>(`${clean}/api/v1/auth/password`, {
+      method: "POST",
+      token: server.token,
+      body: { current, password },
+    });
+  },
+
+  /** Update the signed-in user's account/recovery email (`PATCH /api/v1/auth/email`). */
+  updateEmail(server: SavedServer, email: string): Promise<{ ok?: boolean }> {
+    const clean = server.activeUrl.replace(/\/+$/, "");
+    return jsonRequest<{ ok?: boolean }>(`${clean}/api/v1/auth/email`, {
+      method: "PATCH",
+      token: server.token,
+      body: { email: email.trim() },
+    });
+  },
+
+  /** Admin: directly reset a user's password (`POST /api/v1/users/:id/password`). */
+  adminSetUserPassword(
+    server: SavedServer,
+    userId: number,
+    password: string,
+  ): Promise<{ ok?: boolean }> {
+    const clean = server.activeUrl.replace(/\/+$/, "");
+    return jsonRequest<{ ok?: boolean }>(`${clean}/api/v1/users/${userId}/password`, {
+      method: "POST",
+      token: server.token,
+      body: { password },
+    });
+  },
+
+  /** Admin: generate a one-time password reset link for a user (`POST /api/v1/users/:id/reset-link`). */
+  adminCreateResetLink(
+    server: SavedServer,
+    userId: number,
+  ): Promise<{ reset_url?: string; token?: string }> {
+    const clean = server.activeUrl.replace(/\/+$/, "");
+    return jsonRequest<{ reset_url?: string; token?: string }>(
+      `${clean}/api/v1/users/${userId}/reset-link`,
+      {
+        method: "POST",
+        token: server.token,
+      },
+    );
+  },
+
+  /** List synced devices for the current vault (`GET /api/v1/sync/devices`). */
+  listSyncDevices(server: SavedServer): Promise<{ devices: SyncDeviceInfo[] }> {
+    return jsonRequest<{ devices: SyncDeviceInfo[] }>(`${vaultApiBase(server)}/api/v1/sync/devices`, {
+      token: server.token,
+    });
+  },
+
+  /** Revoke a synced device (`DELETE /api/v1/sync/devices/:device`). */
+  revokeSyncDevice(server: SavedServer, deviceId: number): Promise<{ revoked?: boolean; ok?: boolean }> {
+    return jsonRequest<{ revoked?: boolean; ok?: boolean }>(
+      `${vaultApiBase(server)}/api/v1/sync/devices/${deviceId}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
   },
 
   /** First-admin setup on an exposed fresh server (`POST /api/v1/setup`). */
@@ -155,6 +378,34 @@ export const trackrApi = {
   listVaults(baseUrl: string, token?: string): Promise<{ vaults: ServerVault[] }> {
     const clean = baseUrl.replace(/\/+$/, "");
     return jsonRequest<{ vaults: ServerVault[] }>(`${clean}/api/v1/vaults`, { token });
+  },
+
+  /** Workspace CRUD. */
+  createWorkspace(server: SavedServer, name: string, slug?: string): Promise<Workspace> {
+    return jsonRequest<Workspace>(`${vaultApiBase(server)}/api/v1/workspaces`, {
+      method: "POST",
+      token: server.token,
+      body: { name: name.trim(), slug: slug?.trim() ?? "" },
+    });
+  },
+
+  updateWorkspace(
+    server: SavedServer,
+    wsId: number,
+    patch: { name?: string; settings_dcf?: string },
+  ): Promise<Workspace> {
+    return jsonRequest<Workspace>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}`, {
+      method: "PATCH",
+      token: server.token,
+      body: patch,
+    });
+  },
+
+  deleteWorkspace(server: SavedServer, wsId: number): Promise<{ deleted?: boolean }> {
+    return jsonRequest<{ deleted?: boolean }>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}`, {
+      method: "DELETE",
+      token: server.token,
+    });
   },
 
   /** Single-round-trip vault bootstrap (`GET <vaultBase>/api/v1/bootstrap?include_bodies=auto`). */
@@ -195,6 +446,79 @@ export const trackrApi = {
     };
   },
 
+  async insertTemplate(
+    server: SavedServer,
+    wsId: number,
+    pageId: number,
+    templateId: number,
+    atOffset?: number,
+  ): Promise<MadePage> {
+    const res = await jsonRequest<
+      TrackrNode & { made?: { blocks: PageBlock[]; pages: TrackrNode[] } }
+    >(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${pageId}/insert-template`, {
+      method: "POST",
+      token: server.token,
+      body: { template: templateId, at_offset: atOffset ?? -1 },
+    });
+    const { made, ...node } = res;
+    return {
+      node: node as TrackrNode,
+      blocks: made?.blocks ?? [],
+      pages: made?.pages ?? [],
+    };
+  },
+
+  movePages(
+    server: SavedServer,
+    wsId: number,
+    ids: number[],
+    to: MoveTo,
+  ): Promise<MovedPages> {
+    return jsonRequest<MovedPages>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}/move-pages`, {
+      method: "POST",
+      token: server.token,
+      body: { ids, ...to },
+    });
+  },
+
+  promoteBlock(server: SavedServer, wsId: number, blockId: number): Promise<TrackrNode> {
+    return jsonRequest<TrackrNode>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blocks/${blockId}/promote`,
+      {
+        method: "POST",
+        token: server.token,
+      },
+    );
+  },
+
+  sendPresence(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+    clientId: string,
+    name: string,
+  ): Promise<{ viewers: PresenceViewer[] }> {
+    return jsonRequest<{ viewers: PresenceViewer[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/presence`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { node_id: nodeId, client_id: clientId, name },
+        timeoutMs: 8000,
+      },
+    );
+  },
+
+  calendarIcsUrl(
+    server: SavedServer,
+    wsId: number,
+    dateField = "Date",
+    name = "Trackr Calendar",
+  ): string {
+    const qs = `?date_field=${encodeURIComponent(dateField)}&name=${encodeURIComponent(name)}`;
+    return `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/calendar.ics${qs}`;
+  },
+
   updateNode(
     server: SavedServer,
     wsId: number,
@@ -226,6 +550,18 @@ export const trackrApi = {
     });
   },
 
+  trashItems(
+    server: SavedServer,
+    wsId: number,
+    items: { nodeIds?: number[]; blockIds?: number[] },
+  ): Promise<TrashStep> {
+    return jsonRequest<TrashStep>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}/trash`, {
+      method: "POST",
+      token: server.token,
+      body: { node_ids: items.nodeIds ?? [], block_ids: items.blockIds ?? [] },
+    });
+  },
+
   restoreNode(server: SavedServer, wsId: number, nodeId: number): Promise<TrashRestored> {
     return jsonRequest<TrashRestored>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/trash/restore`,
@@ -233,6 +569,17 @@ export const trackrApi = {
         method: "POST",
         token: server.token,
         body: { node_id: nodeId },
+      },
+    );
+  },
+
+  restoreBlock(server: SavedServer, wsId: number, blockId: number): Promise<TrashRestored> {
+    return jsonRequest<TrashRestored>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/trash/restore`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { block_id: blockId },
       },
     );
   },
@@ -251,6 +598,17 @@ export const trackrApi = {
         method: "POST",
         token: server.token,
         body: { node_ids: [nodeId], block_ids: [] },
+      },
+    );
+  },
+
+  purgeBlock(server: SavedServer, wsId: number, blockId: number): Promise<{ deleted: number }> {
+    return jsonRequest<{ deleted: number }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/trash/purge`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { node_ids: [], block_ids: [blockId] },
       },
     );
   },
@@ -303,6 +661,39 @@ export const trackrApi = {
     );
   },
 
+  /** Renders a saved report on the server (PDF/HTML/CSV/etc.) and returns raw bytes. */
+  async renderReport(
+    server: SavedServer,
+    wsId: number,
+    reportId: number,
+    body: { params?: Record<string, string>; filename?: string } = {},
+  ): Promise<{ bytes: Uint8Array; filename: string; mime: string; itemCount: number; note: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(
+        `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/reports/${reportId}/render`,
+        {
+          method: "POST",
+          headers: authHeaders(server.token, { "Content-Type": "application/json" }),
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        },
+      );
+      if (!res.ok) {
+        throwHttpError(await res.text(), res.status);
+      }
+      const buf = await res.arrayBuffer();
+      const filename = res.headers.get("X-Trackr-Filename") || "report.pdf";
+      const mime = res.headers.get("Content-Type") || "application/octet-stream";
+      const itemCount = Number(res.headers.get("X-Trackr-Item-Count") || "0") || 0;
+      const note = res.headers.get("X-Trackr-Note") || "";
+      return { bytes: new Uint8Array(buf), filename, mime, itemCount, note };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
   upsertBlock(
     server: SavedServer,
     wsId: number,
@@ -345,6 +736,35 @@ export const trackrApi = {
     );
   },
 
+  /** Secrets Manager (names only; values never come back from server). */
+  listSecrets(server: SavedServer, wsId: number): Promise<{ secrets: SecretInfo[] }> {
+    return jsonRequest<{ secrets: SecretInfo[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/secrets`,
+      { token: server.token },
+    );
+  },
+
+  setSecret(server: SavedServer, wsId: number, name: string, value: string): Promise<{ ok?: boolean }> {
+    return jsonRequest<{ ok?: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        token: server.token,
+        body: { value },
+      },
+    );
+  },
+
+  deleteSecret(server: SavedServer, wsId: number, name: string): Promise<{ ok?: boolean }> {
+    return jsonRequest<{ ok?: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/secrets/${encodeURIComponent(name)}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
   listConnections(server: SavedServer, wsId: number): Promise<{ connections: ConnectionInfo[] }> {
     return jsonRequest<{ connections: ConnectionInfo[] }>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections`,
@@ -368,8 +788,12 @@ export const trackrApi = {
     );
   },
 
-  deleteConnection(server: SavedServer, wsId: number, name: string): Promise<{ deleted: boolean }> {
-    return jsonRequest<{ deleted: boolean }>(
+  deleteConnection(
+    server: SavedServer,
+    wsId: number,
+    name: string,
+  ): Promise<{ ok?: boolean; deleted?: boolean }> {
+    return jsonRequest<{ ok?: boolean; deleted?: boolean }>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}`,
       {
         method: "DELETE",
@@ -388,9 +812,29 @@ export const trackrApi = {
     );
   },
 
-  connectionOAuthStartUrl(server: SavedServer, wsId: number, name: string): string {
-    const q = server.token ? `?token=${encodeURIComponent(server.token)}` : "";
-    return `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/oauth/start${q}`;
+  /**
+   * Authenticated POST to initiate OAuth2+PKCE without leaking Bearer tokens in URLs.
+   * Returns `{ authorize_url }` to open in the system browser via `openSafeExternalUrl`.
+   */
+  startConnectionOAuth(
+    server: SavedServer,
+    wsId: number,
+    name: string,
+    returnTo = "/",
+  ): Promise<{ authorize_url: string }> {
+    return jsonRequest<{ authorize_url: string }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/oauth/start`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { return_to: returnTo },
+      },
+    );
+  },
+
+  /** Callback URL users register in their OAuth app (Microsoft/Google/GitHub/Slack/etc.). */
+  connectionOAuthCallbackUrl(server: SavedServer): string {
+    return `${vaultApiBase(server)}/api/v1/connections/oauth/callback`;
   },
 
   upsertModel(
@@ -454,6 +898,32 @@ export const trackrApi = {
     );
   },
 
+  listBlobs(
+    server: SavedServer,
+    wsId: number,
+    nodeId?: number | null,
+  ): Promise<{ attachments: Attachment[] }> {
+    const q = nodeId !== undefined && nodeId !== null && nodeId > 0 ? `?node_id=${nodeId}` : "";
+    return jsonRequest<{ attachments: Attachment[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blobs${q}`,
+      { token: server.token },
+    );
+  },
+
+  deleteBlob(
+    server: SavedServer,
+    wsId: number,
+    attachmentId: number,
+  ): Promise<{ deleted?: boolean }> {
+    return jsonRequest<{ deleted?: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blobs/${attachmentId}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
   async uploadBlob(
     server: SavedServer,
     wsId: number,
@@ -468,18 +938,46 @@ export const trackrApi = {
     }
     const localFile = new File(fileUri);
     const bytes = await localFile.bytes();
-    const res = await fetch(
-      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
-      {
-        method: "POST",
-        headers: authHeaders(server.token, {
-          "Content-Type": mimeType || "application/octet-stream",
-        }),
-        body: bytes,
-      },
-    );
-    const text = await res.text();
-    if (!res.ok) throwHttpError(text, res.status);
-    return JSON.parse(text) as { attachment: Attachment };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+      const res = await fetch(
+        `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
+        {
+          method: "POST",
+          headers: authHeaders(server.token, {
+            "Content-Type": mimeType || "application/octet-stream",
+          }),
+          body: bytes,
+          signal: controller.signal,
+        },
+      );
+      const text = await res.text();
+      if (!res.ok) throwHttpError(text, res.status);
+      return JSON.parse(text) as { attachment: Attachment };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  async downloadAuthenticatedBlob(
+    server: SavedServer,
+    rawUrl: string,
+  ): Promise<Uint8Array> {
+    const src = authenticatedImageSource(server, rawUrl);
+    if (!src) throw new Error("Invalid or unsafe file URL");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+      const res = await fetch(src.uri, {
+        method: "GET",
+        headers: src.headers,
+        signal: controller.signal,
+      });
+      if (!res.ok) throwHttpError(await res.text(), res.status);
+      return new Uint8Array(await res.arrayBuffer());
+    } finally {
+      clearTimeout(timer);
+    }
   },
 };

@@ -212,8 +212,6 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   existing := get_connection(eng, workspace_id, clean_name) catch { break Connection{} }
   cid := strings.trim(input.client_id)
   if cid.len == 0 && existing.id > 0 { cid = existing.client_id }
-  csec := strings.trim(input.client_secret)
-  if csec.len == 0 && existing.id > 0 { csec = existing.client_secret }
   auth_url := strings.trim(input.authorize_url)
   if auth_url.len == 0 {
     if existing.id > 0 && existing.authorize_url.len > 0 { auth_url = existing.authorize_url } else { auth_url = defs.authorize_url }
@@ -222,18 +220,31 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   if tok_url.len == 0 {
     if existing.id > 0 && existing.token_url.len > 0 { tok_url = existing.token_url } else { tok_url = defs.token_url }
   }
+  if auth_url.len > 0 && !parse_url_origin(auth_url).valid { fail .InvalidInput }
+  if tok_url.len > 0 && !parse_url_origin(tok_url).valid { fail .InvalidInput }
+
+  // If the OAuth endpoint or client identity changes on an existing connection,
+  // never preserve previously stored secrets/tokens so an attacker cannot
+  // redirect stored credentials to a new token_url.
+  endpoint_changed := existing.id > 0 && (
+    tok_url != existing.token_url ||
+    auth_url != existing.authorize_url ||
+    cid != existing.client_id
+  )
+  csec := strings.trim(input.client_secret)
+  if csec.len == 0 && existing.id > 0 && !endpoint_changed { csec = existing.client_secret }
   scopes := strings.trim(input.scopes)
   if scopes.len == 0 {
     if existing.id > 0 && existing.scopes.len > 0 { scopes = existing.scopes } else { scopes = defs.scopes }
   }
   acc_tok := strings.trim(input.access_token)
-  if acc_tok.len == 0 && existing.id > 0 { acc_tok = existing.access_token }
+  if acc_tok.len == 0 && existing.id > 0 && !endpoint_changed { acc_tok = existing.access_token }
   ref_tok := strings.trim(input.refresh_token)
-  if ref_tok.len == 0 && existing.id > 0 { ref_tok = existing.refresh_token }
+  if ref_tok.len == 0 && existing.id > 0 && !endpoint_changed { ref_tok = existing.refresh_token }
   exp := input.expires_at
-  if exp == 0 && existing.id > 0 { exp = existing.expires_at }
+  if exp == 0 && existing.id > 0 && !endpoint_changed { exp = existing.expires_at }
   acct := strings.trim(input.account_label)
-  if acct.len == 0 && existing.id > 0 { acct = existing.account_label }
+  if acct.len == 0 && existing.id > 0 && !endpoint_changed { acct = existing.account_label }
 
   status := "disconnected"
   if acc_tok.len > 0 { status = "connected" }
@@ -367,12 +378,16 @@ pub fn resolve_connection_token(
     http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
     http.Header{ name: "Accept", value: "application/json" },
   ]
-  reply := http.client_request(conn.token_url, "POST", hdrs[..], form) catch {
-    err := strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
+  reply := safe_http_request(conn.token_url, "POST", hdrs[..], form, false) catch err {
+    err_msg := if err == .PermissionDenied {
+      strings.format("Blocked private or disallowed token URL host {}", host_of(conn.token_url))
+    } else {
+      strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
+    }
     sq.checkout(gate)
-    mark_connection_error(eng, workspace_id, clean, err)
+    mark_connection_error(eng, workspace_id, clean, err_msg)
     sq.checkin(gate)
-    return TokenResolution{ ok: false, error: err }
+    return TokenResolution{ ok: false, error: err_msg }
   }
   if reply.status < 200 || reply.status >= 300 {
     err := strings.format("Token refresh failed ({})", reply.status)
@@ -532,7 +547,7 @@ pub fn process_delta_payload(
   start: usize = 0
   if seen_list.len > 500 { start = seen_list.len - 500 }
   size: usize = 32
-  for i in start..seen_list.len { size += seen_list[i].len * 2 + 8 }
+  for i in start..seen_list.len { size += seen_list[i].len * 6 + 8 }
   w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for i in start..seen_list.len { json.raw(&w, json.write_string(seen_list[i])) }
@@ -570,7 +585,7 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       if spec.url.len == 0 { continue }
       fetch_url := spec.url
       has_cursor := false
-      if st.cursor_url.len > 0 {
+      if st.cursor_url.len > 0 && same_url_origin(spec.url, st.cursor_url) {
         fetch_url = st.cursor_url
         has_cursor = true
       }
@@ -592,9 +607,13 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
         #push(&hdrs, http.Header{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
       }
 
-      resp := http.client_request(fetch_url, "GET", hdrs[..], "") catch {
+      resp := safe_http_request(fetch_url, "GET", hdrs[..], "", false) catch err {
         st.last_poll = now_unix
-        st.last_error = strings.format("Could not reach {}", host_of(fetch_url))
+        st.last_error = if err == .PermissionDenied {
+          strings.format("Blocked private or disallowed poll URL host {}", host_of(fetch_url))
+        } else {
+          strings.format("Could not reach {}", host_of(fetch_url))
+        }
         sq.checkout(gate)
         save_delta_state(eng, st)
         sq.checkin(gate)
@@ -622,7 +641,9 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
         continue
       }
 
-      if parsed.next_cursor.len > 0 { st.cursor_url = parsed.next_cursor }
+      if parsed.next_cursor.len > 0 && same_url_origin(spec.url, parsed.next_cursor) {
+        st.cursor_url = parsed.next_cursor
+      }
       st.seen_ids_json = parsed.next_seen_json
       st.last_poll = now_unix
       st.last_error = ""
