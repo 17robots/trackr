@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -27,6 +28,7 @@ import {
   IconLayers,
   IconLayoutGrid,
   IconLink,
+  IconPlay,
   IconPlus,
   IconRefresh,
   IconRestore,
@@ -74,6 +76,7 @@ export interface CommandPaletteModalProps {
   onOpenGraph?: () => void;
   onOpenActivity?: () => void;
   onOpenVaultHealth?: () => void;
+  onOpenAutomations?: () => void;
   onOpenTrash?: () => void;
   onOpenServerAdmin?: () => void;
   onOpenAppSettings?: () => void;
@@ -137,6 +140,7 @@ export function CommandPaletteModal({
   onOpenGraph,
   onOpenActivity,
   onOpenVaultHealth,
+  onOpenAutomations,
   onOpenTrash,
   onOpenServerAdmin,
   onOpenAppSettings,
@@ -257,6 +261,17 @@ export function CommandPaletteModal({
         keywords: "audit broken links orphans duplicates empty health",
         icon: (c) => <IconShield size={16} color={c} />,
         onPress: wrap(onOpenVaultHealth),
+      });
+    }
+    if (onOpenAutomations) {
+      list.push({
+        kind: "action",
+        key: "act_automations",
+        label: "Workspace Automations",
+        subtitle: "Manage, toggle & run all workspace automations",
+        keywords: "automations workflows triggers schedules secrets",
+        icon: (c) => <IconZap size={16} color={c} />,
+        onPress: wrap(onOpenAutomations),
       });
     }
     if (onOpenTrash) {
@@ -936,6 +951,18 @@ export function VaultHealthModal({
   const [creatingKey, setCreatingKey] = useState<string | null>(null);
 
   const analysis = useMemo(() => {
+    // MOB-PERF-01: Skip full-vault regex scan when modal is closed
+    if (!visible) {
+      return {
+        totalPages: 0,
+        collectionsCount: 0,
+        blocksCount: 0,
+        brokenLinks: [] as BrokenLinkEntry[],
+        orphans: [] as TrackrNode[],
+        emptyPages: [] as TrackrNode[],
+        duplicates: [] as DuplicateGroup[],
+      };
+    }
     const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
     const activeById = new Map<number, TrackrNode>();
     const titleIdx = new Map<string, TrackrNode>();
@@ -1066,7 +1093,7 @@ export function VaultHealthModal({
       emptyPages,
       duplicates,
     };
-  }, [allNodes, allBlocks]);
+  }, [visible, allNodes, allBlocks]);
 
   const q = query.trim().toLowerCase();
 
@@ -1831,6 +1858,196 @@ export function ConflictDiffModal({
 // ---------------------------------------------------------------------------
 // Styles
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 5. WorkspaceAutomationsModal (Workspace-wide Automations overview)
+// ---------------------------------------------------------------------------
+
+export interface WorkspaceAutomationsModalProps {
+  visible: boolean;
+  onClose: () => void;
+  allNodes: TrackrNode[];
+  allBlocks: PageBlock[];
+  runningAutomationKey?: string | null;
+  onRunAutomation: (automationId: number) => void;
+  onToggleAutomation: (block: PageBlock, enabled: boolean) => void;
+  onOpenPageAutomations: (node: TrackrNode) => void;
+}
+
+export function WorkspaceAutomationsModal({
+  visible,
+  onClose,
+  allNodes,
+  allBlocks,
+  runningAutomationKey,
+  onRunAutomation,
+  onToggleAutomation,
+  onOpenPageAutomations,
+}: WorkspaceAutomationsModalProps) {
+  const { theme } = useTheme();
+  const [query, setQuery] = useState("");
+
+  const nodesById = useMemo(() => {
+    const m = new Map<number, TrackrNode>();
+    if (!visible) return m;
+    for (const n of allNodes) m.set(n.id, n);
+    return m;
+  }, [visible, allNodes]);
+
+  const items = useMemo(() => {
+    if (!visible) return [];
+    const q = query.trim().toLowerCase();
+    const out: Array<{ block: PageBlock; auto: Automation; host: TrackrNode | null }> = [];
+    for (const b of allBlocks) {
+      if (b.kind !== "automation") continue;
+      const auto = parseAutomationBlock(b);
+      if (!auto) continue;
+      const host = nodesById.get(b.container_id) ?? null;
+      if (
+        q &&
+        !auto.name.toLowerCase().includes(q) &&
+        !auto.trigger.kind.toLowerCase().includes(q) &&
+        !(host?.title || "").toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      out.push({ block: b, auto, host });
+    }
+    return out;
+  }, [visible, allBlocks, nodesById, query]);
+
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title={`Workspace Automations (${items.length})`}
+      heightFraction={0.82}
+    >
+      <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            height: 36,
+            paddingHorizontal: 10,
+            borderRadius: 8,
+            borderWidth: 1,
+            backgroundColor: theme.bgInput,
+            borderColor: theme.border,
+          }}
+        >
+          <IconSearch size={14} color={theme.textMuted} />
+          <TextInput
+            style={{ flex: 1, fontSize: 13.5, color: theme.text }}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Filter automations..."
+            placeholderTextColor={theme.textDim}
+          />
+        </View>
+      </View>
+      <FlatList
+        data={items}
+        keyExtractor={(it) => String(it.block.id)}
+        contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 24, gap: 8 }}
+        ListEmptyComponent={
+          <View style={styles.emptyBox}>
+            <IconZap size={22} color={theme.textDim} />
+            <Text style={[styles.emptyTitle, { color: theme.textSoft }]}>
+              No automations in this workspace
+            </Text>
+            <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+              Open any page&apos;s Settings → Automations tab to create automations, connections, or secrets.
+            </Text>
+          </View>
+        }
+        renderItem={({ item: { block, auto, host } }) => {
+          const running = runningAutomationKey === `${auto.id}:0`;
+          return (
+            <View
+              style={{
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: theme.border,
+                backgroundColor: theme.bgCard,
+                padding: 12,
+                gap: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={{ fontSize: 14.5, fontWeight: "700", color: theme.text }} numberOfLines={1}>
+                    {auto.name}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: theme.textMuted }} numberOfLines={1}>
+                    {auto.trigger.kind}
+                    {host ? ` · on ${host.title || "Untitled"}` : ""}
+                  </Text>
+                </View>
+                <Switch
+                  value={auto.enabled}
+                  onValueChange={(next) => onToggleAutomation(block, next)}
+                  trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                />
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Pressable
+                  disabled={!auto.enabled || running}
+                  onPress={() => onRunAutomation(auto.id)}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 7,
+                    borderWidth: 1,
+                    borderColor: auto.enabled ? theme.accentBorder : theme.border,
+                    backgroundColor: auto.enabled ? theme.accentBg : theme.bgInput,
+                  }}
+                >
+                  {running ? (
+                    <ActivityIndicator size={11} color={theme.accent} />
+                  ) : (
+                    <IconPlay size={11} color={auto.enabled ? theme.accent : theme.textDim} filled />
+                  )}
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: auto.enabled ? theme.accent : theme.textDim }}>
+                    Run now
+                  </Text>
+                </Pressable>
+                {host && (
+                  <Pressable
+                    onPress={() => {
+                      onClose();
+                      onOpenPageAutomations(host);
+                    }}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 7,
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      backgroundColor: theme.bgInput,
+                    }}
+                  >
+                    <IconEdit size={11} color={theme.textSoft} />
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textSoft }}>
+                      Configure
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          );
+        }}
+      />
+    </BottomSheet>
+  );
+}
 
 const styles = StyleSheet.create({
   flex1: { flex: 1 },

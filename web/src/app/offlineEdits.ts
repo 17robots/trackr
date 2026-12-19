@@ -4,6 +4,7 @@
 // and flushes them cleanly on reconnect.
 
 import {
+  HttpError,
   isAuthError,
   TrackrClient,
   type ModelForm,
@@ -401,6 +402,67 @@ export function applyOfflineOpsToNodes(url: string, wsId: number, nodes: TrackrN
     });
 }
 
+export function isPermanentClientRejectError(err: unknown): boolean {
+  if (isNetworkLikeError(err) || isAuthError(err)) return false;
+  const status =
+    err instanceof HttpError
+      ? err.status
+      : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+        ? (err as { status: number }).status
+        : null;
+  if (status === null) return false;
+  // Never discard queued offline work on 401, 403, 408, 429, or 5xx.
+  return (
+    status === 400 ||
+    status === 404 ||
+    status === 405 ||
+    status === 410 ||
+    status === 413 ||
+    status === 415 ||
+    status === 422
+  );
+}
+
+/** Rewrites an offline attachment placeholder URL inside queued edits while keeping the in-memory cache coherent. */
+export function rewriteOfflineEditUrls(
+  url: string,
+  wsId: number,
+  placeholder: string,
+  realUrl: string,
+): boolean {
+  const u = normUrl(url);
+  if (!u || !placeholder) return false;
+  const edits = loadOfflineEdits();
+  let changed = false;
+  for (const e of edits) {
+    if (e.url === u && e.wsId === wsId && e.body_md && e.body_md.includes(placeholder)) {
+      e.body_md = e.body_md.split(placeholder).join(realUrl);
+      changed = true;
+    }
+  }
+  if (changed) saveOfflineEdits(edits);
+  return changed;
+}
+
+export function clearAllOfflineEdits(): void {
+  saveOfflineEdits([]);
+  saveOfflineOps([]);
+}
+
+export function clearOfflineEditsForOrigin(origin: string): void {
+  const clean = normUrl(origin);
+  if (!clean) return;
+  const matches = (itemUrl: string) => itemUrl === clean || itemUrl.startsWith(`${clean}/`);
+  const edits = loadOfflineEdits();
+  const nextEdits = edits.filter((e) => !matches(e.url));
+  if (nextEdits.length !== edits.length) saveOfflineEdits(nextEdits);
+  const ops = loadOfflineOps();
+  const nextOps = ops.filter((o) => !matches(o.url));
+  if (nextOps.length !== ops.length) saveOfflineOps(nextOps);
+}
+
+const inFlightEditFlushes = new Map<string, Promise<number>>();
+
 export async function flushOfflineEditsFor(
   url: string,
   wsId: number,
@@ -411,111 +473,155 @@ export async function flushOfflineEditsFor(
   tempIdMapOut?: Map<number, number>,
 ): Promise<number> {
   const u = normUrl(url);
-  let flushed = 0;
-  const tempIdMap = tempIdMapOut ?? new Map<number, number>();
+  const flightKey = `${u}::${wsId}`;
+  const existing = inFlightEditFlushes.get(flightKey);
+  if (existing) return existing;
 
-  // 1. Flush queued offline creates first (remapping negative temp IDs to real IDs)
-  const ops = loadOfflineOps();
-  const myCreates = ops.filter((o): o is OfflineCreateOp => o.kind === "create" && o.url === u && o.wsId === wsId);
-  const doneOpIds = new Set<string>();
-  for (const op of myCreates) {
-    const mappedParent =
-      op.parent_id !== null && op.parent_id < 0 ? (tempIdMap.get(op.parent_id) ?? null) : op.parent_id;
-    // Merge any queued edits targeting this tempId directly into the create call
-    const tempEdit = loadOfflineEdits().find((e) => e.url === u && e.wsId === wsId && e.nodeId === op.tempId);
-    try {
-      const created = await client.createNode(wsId, {
-        title: tempEdit?.title ?? op.title,
-        parent_id: mappedParent,
-        view_mode: op.view_mode,
-        body_md: tempEdit?.body_md ?? op.body_md,
-        props: tempEdit?.props ? { ...(op.props ?? {}), ...tempEdit.props } : op.props,
-        models: op.models,
-      });
-      tempIdMap.set(op.tempId, created.id);
-      doneOpIds.add(op.opId);
-      onTempIdReplaced?.(op.tempId, created);
-      onNodeSynced(created);
-      flushed += 1;
-      if (tempEdit) {
-        saveOfflineEdits(loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && e.nodeId === op.tempId)));
+  const run = (async () => {
+    let flushed = 0;
+    const tempIdMap = tempIdMapOut ?? new Map<number, number>();
+
+    // 1. Flush queued offline creates first (remapping negative temp IDs to real IDs)
+    const ops = loadOfflineOps();
+    const myCreates = ops.filter((o): o is OfflineCreateOp => o.kind === "create" && o.url === u && o.wsId === wsId);
+    const doneOpIds = new Set<string>();
+    let paused = false;
+    for (const op of myCreates) {
+      const mappedParent =
+        op.parent_id !== null && op.parent_id < 0 ? (tempIdMap.get(op.parent_id) ?? null) : op.parent_id;
+      // Merge any queued edits targeting this tempId directly into the create call
+      const tempEdit = loadOfflineEdits().find((e) => e.url === u && e.wsId === wsId && e.nodeId === op.tempId);
+      try {
+        const created = await client.createNode(wsId, {
+          title: tempEdit?.title ?? op.title,
+          parent_id: mappedParent,
+          view_mode: op.view_mode,
+          body_md: tempEdit?.body_md ?? op.body_md,
+          props: tempEdit?.props ? { ...(op.props ?? {}), ...tempEdit.props } : op.props,
+          models: op.models,
+        });
+        tempIdMap.set(op.tempId, created.id);
+        doneOpIds.add(op.opId);
+        onTempIdReplaced?.(op.tempId, created);
+        onNodeSynced(created);
+        flushed += 1;
+        if (tempEdit) {
+          const latestEdits = loadOfflineEdits();
+          const nextEdits: OfflineNodeEdit[] = [];
+          for (const e of latestEdits) {
+            if (e.url === u && e.wsId === wsId && e.nodeId === op.tempId) {
+              // Drop only if no newer edit arrived while createNode was in flight; otherwise remap to created.id.
+              if (e.updatedAt !== tempEdit.updatedAt) {
+                nextEdits.push({ ...e, nodeId: created.id });
+              }
+            } else {
+              nextEdits.push(e);
+            }
+          }
+          saveOfflineEdits(nextEdits);
+        }
+      } catch (err) {
+        if (!isPermanentClientRejectError(err)) {
+          paused = true;
+          break;
+        }
+        doneOpIds.add(op.opId);
       }
-    } catch (err) {
-      if (isNetworkLikeError(err)) break;
-      doneOpIds.add(op.opId);
     }
-  }
 
-  // 2. Flush queued node edits (title, icon, body_md, props)
-  const allEdits = loadOfflineEdits();
-  const matchingEdits = allEdits.filter((e) => e.url === u && e.wsId === wsId);
-  const succeededEditIds = new Set<number>();
-  for (const item of matchingEdits) {
-    const targetId = item.nodeId < 0 ? (tempIdMap.get(item.nodeId) ?? 0) : item.nodeId;
-    if (targetId <= 0) continue;
-    const patch: { title?: string; icon?: string; body_md?: string; props?: Record<string, PropValue> } = {};
-    if (item.title !== undefined) patch.title = item.title;
-    if (item.icon !== undefined) patch.icon = item.icon;
-    if (item.body_md !== undefined) patch.body_md = item.body_md;
-    if (item.props && Object.keys(item.props).length > 0) patch.props = item.props;
-    if (Object.keys(patch).length === 0) {
-      succeededEditIds.add(item.nodeId);
-      continue;
-    }
-    try {
-      // Conflict check: if the server version moved ahead while this device was offline
-      // and the body diverged, pause this edit and surface it for user resolution instead
-      // of silently clobbering the server copy.
-      if (onConflict && item.baseUpdatedAt && item.body_md !== undefined && item.nodeId > 0) {
-        const live = await client.getNode(wsId, targetId);
-        if (
-          live &&
-          live.updated_at &&
-          live.updated_at !== item.baseUpdatedAt &&
-          (live.body_md ?? "") !== item.body_md
-        ) {
-          onConflict({ url: u, wsId, nodeId: targetId, serverNode: live, localEdit: item });
+    // 2. Flush queued node edits (title, icon, body_md, props)
+    const succeededEdits = new Map<number, number>();
+    if (!paused) {
+      const allEdits = loadOfflineEdits();
+      const matchingEdits = allEdits.filter((e) => e.url === u && e.wsId === wsId);
+      for (const item of matchingEdits) {
+        const targetId = item.nodeId < 0 ? (tempIdMap.get(item.nodeId) ?? 0) : item.nodeId;
+        if (targetId <= 0) continue;
+        const patch: { title?: string; icon?: string; body_md?: string; props?: Record<string, PropValue> } = {};
+        if (item.title !== undefined) patch.title = item.title;
+        if (item.icon !== undefined) patch.icon = item.icon;
+        if (item.body_md !== undefined) patch.body_md = item.body_md;
+        if (item.props && Object.keys(item.props).length > 0) patch.props = item.props;
+        if (Object.keys(patch).length === 0) {
+          succeededEdits.set(item.nodeId, item.updatedAt);
           continue;
         }
+        try {
+          // Conflict check: if the server version moved ahead while this device was offline
+          // and the body diverged, pause this edit and surface it for user resolution instead
+          // of silently clobbering the server copy.
+          if (onConflict && item.baseUpdatedAt && item.body_md !== undefined && item.nodeId > 0) {
+            const live = await client.getNode(wsId, targetId);
+            if (
+              live &&
+              live.updated_at &&
+              live.updated_at !== item.baseUpdatedAt &&
+              (live.body_md ?? "") !== item.body_md
+            ) {
+              onConflict({ url: u, wsId, nodeId: targetId, serverNode: live, localEdit: item });
+              continue;
+            }
+          }
+          const updated = await client.updateNode(wsId, targetId, patch);
+          onNodeSynced(updated);
+          succeededEdits.set(item.nodeId, item.updatedAt);
+          flushed += 1;
+        } catch (err) {
+          if (!isPermanentClientRejectError(err)) {
+            paused = true;
+            break;
+          }
+          succeededEdits.set(item.nodeId, item.updatedAt);
+        }
       }
-      const updated = await client.updateNode(wsId, targetId, patch);
-      onNodeSynced(updated);
-      succeededEditIds.add(item.nodeId);
-      flushed += 1;
-    } catch (err) {
-      if (isNetworkLikeError(err)) break;
-      succeededEditIds.add(item.nodeId);
     }
-  }
-  if (succeededEditIds.size > 0) {
-    saveOfflineEdits(
-      loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && succeededEditIds.has(e.nodeId))),
-    );
-  }
+    if (succeededEdits.size > 0) {
+      saveOfflineEdits(
+        loadOfflineEdits().filter((e) => {
+          if (e.url !== u || e.wsId !== wsId) return true;
+          const flushedAt = succeededEdits.get(e.nodeId);
+          return flushedAt === undefined || e.updatedAt !== flushedAt;
+        }),
+      );
+    }
 
-  // 3. Flush queued deletes
-  const myDeletes = ops.filter((o): o is OfflineDeleteOp => o.kind === "delete" && o.url === u && o.wsId === wsId);
-  for (const op of myDeletes) {
-    try {
-      await client.trashItems(wsId, { nodeIds: [op.nodeId] });
-      doneOpIds.add(op.opId);
-      flushed += 1;
-    } catch (err) {
-      if (isNetworkLikeError(err)) break;
-      doneOpIds.add(op.opId);
+    // 3. Flush queued deletes
+    if (!paused) {
+      const myDeletes = ops.filter((o): o is OfflineDeleteOp => o.kind === "delete" && o.url === u && o.wsId === wsId);
+      for (const op of myDeletes) {
+        try {
+          await client.trashItems(wsId, { nodeIds: [op.nodeId] });
+          doneOpIds.add(op.opId);
+          flushed += 1;
+        } catch (err) {
+          if (!isPermanentClientRejectError(err)) {
+            break;
+          }
+          doneOpIds.add(op.opId);
+        }
+      }
     }
-  }
-  if (doneOpIds.size > 0) {
-    saveOfflineOps(loadOfflineOps().filter((o) => !doneOpIds.has(o.opId)));
-  }
+    if (doneOpIds.size > 0) {
+      saveOfflineOps(loadOfflineOps().filter((o) => !doneOpIds.has(o.opId)));
+    }
 
-  if (flushed > 0 && isMobileOfflineEnabled(u)) {
-    const meta = getMobileOfflineMeta(u);
-    if (meta) {
-      setMobileOfflineMeta(u, { ...meta, lastSyncedAt: Date.now() });
+    if (flushed > 0 && isMobileOfflineEnabled(u)) {
+      const meta = getMobileOfflineMeta(u);
+      if (meta) {
+        setMobileOfflineMeta(u, { ...meta, lastSyncedAt: Date.now() });
+      }
+    }
+    return flushed;
+  })();
+
+  inFlightEditFlushes.set(flightKey, run);
+  try {
+    return await run;
+  } finally {
+    if (inFlightEditFlushes.get(flightKey) === run) {
+      inFlightEditFlushes.delete(flightKey);
     }
   }
-  return flushed;
 }
 
 /**

@@ -46,11 +46,25 @@ export function extractFirstBodyImage(bodyMd: string, blobBaseUrl?: string): str
   return resolveBlobUrl(blobBaseUrl, raw);
 }
 
-/** Resolves a cover or first-body-image thumbnail for a Gallery card. */
+const cardThumbnailCache = new WeakMap<TrackrNode, Map<string, ResolvedCover | null>>();
+
+/** Resolves a cover or first-body-image thumbnail for a Gallery card (memoized per node). */
 export function resolveCardThumbnail(node: TrackrNode, blobBaseUrl?: string): ResolvedCover | null {
+  const baseKey = blobBaseUrl ?? "";
+  let byBase = cardThumbnailCache.get(node);
+  if (byBase && byBase.has(baseKey)) {
+    return byBase.get(baseKey) ?? null;
+  }
   const propCover = resolveCoverValue(node.props.cover, blobBaseUrl);
-  if (propCover) return propCover;
-  const bodyImg = extractFirstBodyImage(node.body_md, blobBaseUrl);
-  if (bodyImg) return { kind: "image", url: bodyImg, raw: bodyImg };
-  return null;
+  let res: ResolvedCover | null = propCover;
+  if (!res) {
+    const bodyImg = extractFirstBodyImage(node.body_md, blobBaseUrl);
+    if (bodyImg) res = { kind: "image", url: bodyImg, raw: bodyImg };
+  }
+  if (!byBase) {
+    byBase = new Map();
+    cardThumbnailCache.set(node, byBase);
+  }
+  byBase.set(baseKey, res);
+  return res;
 }

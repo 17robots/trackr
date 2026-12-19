@@ -127,6 +127,16 @@ export function Sidebar(props: SidebarProps) {
 
   const isActivePage = createKeySelector(() => props.currentPageId);
   const isRenamingId = createKeySelector(() => props.sidebarRenameId);
+  const isDropTargetId = createKeySelector(() => sidebarDropTarget()?.id ?? null);
+
+  function updateSidebarDropTarget(
+    next: { id: number; pos: "before" | "inside" | "after" } | null,
+  ) {
+    const cur = sidebarDropTarget();
+    if (cur === next) return;
+    if (cur && next && cur.id === next.id && cur.pos === next.pos) return;
+    setSidebarDropTarget(next);
+  }
 
   const iconOf = (n: TrackrNode) => props.nodeIconOf(n, pageIcon(n));
 
@@ -150,7 +160,7 @@ export function Sidebar(props: SidebarProps) {
 
     const isRenaming = () => isRenamingId(page.id);
     const dropPos = () =>
-      sidebarDropTarget()?.id === page.id ? sidebarDropTarget()!.pos : null;
+      isDropTargetId(page.id) ? (sidebarDropTarget()?.pos ?? null) : null;
 
     return (
       <>
@@ -180,7 +190,7 @@ export function Sidebar(props: SidebarProps) {
               if (!nodeDrag.nodeIds.includes(page.id)) {
                 e.preventDefault();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                setSidebarDropTarget({ id: page.id, pos: "inside" });
+                updateSidebarDropTarget({ id: page.id, pos: "inside" });
               }
               return;
             }
@@ -190,16 +200,16 @@ export function Sidebar(props: SidebarProps) {
             const relY = (e.clientY - rect.top) / Math.max(rect.height, 1);
             const pos: "before" | "inside" | "after" =
               relY < 0.28 ? "before" : relY > 0.72 ? "after" : "inside";
-            setSidebarDropTarget({ id: page.id, pos });
+            updateSidebarDropTarget({ id: page.id, pos });
           }}
           onDragLeave={() => {
-            if (sidebarDropTarget()?.id === page.id) setSidebarDropTarget(null);
+            if (sidebarDropTarget()?.id === page.id) updateSidebarDropTarget(null);
           }}
           onDrop={(e) => {
             const draggedIds = readDraggedNodeIds(e);
             if (draggedIds.length > 0 && props.onDropNodesToPage && sidebarDragId() === null) {
               e.preventDefault();
-              setSidebarDropTarget(null);
+              updateSidebarDropTarget(null);
               clearNodeDrag();
               props.onDropNodesToPage(draggedIds, page);
               return;
@@ -208,14 +218,14 @@ export function Sidebar(props: SidebarProps) {
             const src = sidebarDragId();
             const dt = sidebarDropTarget();
             setSidebarDragId(null);
-            setSidebarDropTarget(null);
+            updateSidebarDropTarget(null);
             if (src !== null && dt) {
               props.onPageDrop(src, dt.id, dt.pos);
             }
           }}
           onDragEnd={() => {
             setSidebarDragId(null);
-            setSidebarDropTarget(null);
+            updateSidebarDropTarget(null);
           }}
           onContextMenu={(e) => {
             e.preventDefault();

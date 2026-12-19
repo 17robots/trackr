@@ -6,6 +6,8 @@
 // - Introspects `dcf.Rule` trees to auto-generate typed UI Form Descriptors.
 
 use "core/io"
+use "core/slice"
+use json "heap/encoding/json"
 use "heap/strings"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
@@ -101,13 +103,14 @@ pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
         in.schema_dcf,
         now,
       )
-      return try orm.one_sql<Model>(
-        &eng.db,
-        "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
-        in.workspace_id,
-        sid,
-        in.name,
-      )
+    invalidate_model_form_cache(eng)
+    return try orm.one_sql<Model>(
+      &eng.db,
+      "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
+      in.workspace_id,
+      sid,
+      in.name,
+    )
     }
     next_ver := existing.version + 1
     _ = try orm.exec_sql(
@@ -118,6 +121,7 @@ pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
       now,
       existing.id,
     )
+    invalidate_model_form_cache(eng)
     return try orm.one_sql<Model>(
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE id = {}",
@@ -140,6 +144,7 @@ pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
       in.schema_dcf,
       now,
     )
+    invalidate_model_form_cache(eng)
     return try orm.one_sql<Model>(
       &eng.db,
       "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
@@ -157,6 +162,7 @@ pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
     now,
     existing.id,
   )
+  invalidate_model_form_cache(eng)
   return try orm.one_sql<Model>(
     &eng.db,
     "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE id = {}",
@@ -253,6 +259,7 @@ pub fn delete_model_by_id(eng: *Engine, workspace_id: i64, model_id: i64) !io.Io
   }
   _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
+  invalidate_model_form_cache(eng)
 }
 
 pub fn delete_model_scoped(
@@ -268,6 +275,7 @@ pub fn delete_model_scoped(
   }
   _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
+  invalidate_model_form_cache(eng)
 }
 
 pub fn delete_model(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
@@ -287,6 +295,7 @@ pub fn delete_model(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in reg
     m.id,
     workspace_id,
   )
+  invalidate_model_form_cache(eng)
 }
 
 // --- DCF Value <-> PropInput conversion ---
@@ -645,6 +654,14 @@ pub fn describe_model_form_scoped(
 ) ModelForm!io.IoErr in region {
   clear_last_error(eng)
   m := try resolve_model_for_scope(eng, workspace_id, scope_node_id, name)
+  return try describe_model_form_from_model(eng, workspace_id, &m)
+}
+
+fn describe_model_form_from_model(
+  eng: *Engine,
+  workspace_id: i64,
+  m: *const Model,
+) ModelForm!io.IoErr in region {
   s := try compile_model_schema_scoped(eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
 
   fields: [..]FormField
@@ -704,4 +721,46 @@ pub fn describe_model_form_scoped(
     version: m.version,
     fields: fields[..],
   }
+}
+
+// Returns pre-encoded JSON for `forms_by_model_id` for all models in workspace_id,
+// caching the result in Engine.form_cache_json_buf until any model is upserted/deleted
+// or the active workspace changes (API-PERF-04).
+pub fn workspace_model_forms_json(
+  eng: *Engine,
+  workspace_id: i64,
+  models: []const Model,
+) str in region {
+  if models.len == 0 { return "{}" }
+  if eng.form_cache_valid && eng.form_cache_ws == workspace_id && eng.form_cache_json_len > 0 {
+    return #clone(#cast(str, eng.form_cache_json_buf[..eng.form_cache_json_len]))
+  }
+  form_ids := #alloc([]i64, models.len)
+  forms := #alloc([]ModelForm, models.len)
+  count: usize = 0
+  size: usize = 64
+  for m in models {
+    f := describe_model_form_from_model(eng, workspace_id, &m) catch { continue }
+    form_ids[count] = m.id
+    forms[count] = f
+    size += 64 + model_form_json_size(f)
+    count += 1
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  for i in 0..count {
+    key := strings.format("{}", form_ids[i])
+    json.key(&w, key)
+    write_model_form(&w, forms[i])
+  }
+  json.object_end(&w)
+  encoded := json.finish(&w) catch "{}"
+  if encoded.len <= eng.form_cache_json_buf.len {
+    eng.form_cache_json_len = slice.copy(eng.form_cache_json_buf[..], encoded)
+    eng.form_cache_ws = workspace_id
+    eng.form_cache_valid = true
+  } else {
+    invalidate_model_form_cache(eng)
+  }
+  return encoded
 }

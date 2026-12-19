@@ -12,6 +12,7 @@ import {
 import { renderMathHtml } from "../mathRender";
 import { renderMermaidSvg } from "../mermaidRender";
 import { parseStandaloneMediaLine, type StandaloneMediaLine } from "../mediaEmbeds";
+import { isSafeEmbedPdfUrl, safeMediaUrl } from "../urlSafety";
 import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
 import { MarkdownTableWidget } from "./tableWidget";
 import { resolveTransclusionData } from "./transclusion";
@@ -158,47 +159,52 @@ class MediaBlockWidget extends WidgetType {
     title.appendChild(iconSpan);
     title.appendChild(document.createTextNode(this.media.label));
 
+    const safeSrc = safeMediaUrl(this.media.url, this.media.kind);
     const actions = document.createElement("div");
     actions.className = "row";
     actions.style.gap = "8px";
-    const link = document.createElement("a");
-    link.className = "md-link";
-    link.href = this.media.url;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.textContent = "Open ↗";
+    if (safeSrc) {
+      const link = document.createElement("a");
+      link.className = "md-link";
+      link.href = safeSrc;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = "Open ↗";
+      actions.appendChild(link);
+    }
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "cm-md-copy-btn";
     editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
     editBtn.title = "Edit markdown";
-    actions.appendChild(link);
     actions.appendChild(editBtn);
     head.appendChild(title);
     head.appendChild(actions);
     card.appendChild(head);
 
-    if (this.media.kind === "audio") {
+    if (safeSrc && this.media.kind === "audio") {
       const audio = document.createElement("audio");
       audio.className = "md-audio-player";
       audio.controls = true;
       audio.preload = "metadata";
-      audio.src = this.media.url;
+      audio.src = safeSrc;
       card.appendChild(audio);
-    } else if (this.media.kind === "video") {
+    } else if (safeSrc && this.media.kind === "video") {
       const video = document.createElement("video");
       video.className = "md-video-player";
       video.controls = true;
       video.playsInline = true;
       video.preload = "metadata";
-      video.src = this.media.url;
+      video.src = safeSrc;
       card.appendChild(video);
-    } else {
+    } else if (safeSrc && isSafeEmbedPdfUrl(safeSrc)) {
       const iframe = document.createElement("iframe");
       iframe.className = "md-pdf-embed";
-      iframe.src = this.media.url;
+      iframe.src = safeSrc;
       iframe.title = this.media.label;
       iframe.loading = "lazy";
+      iframe.setAttribute("sandbox", "allow-same-origin");
+      iframe.referrerPolicy = "no-referrer";
       card.appendChild(iframe);
     }
     const root = blockGap(card);

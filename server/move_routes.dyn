@@ -101,6 +101,20 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
           err_msg = err
         }
       }
+      if err_status == 0 && to.page > 0 {
+        err := core.check_reparent_destination_perms(app.engine, ws_id, orm.some<i64>(to.page), [], vault_access, caller_user, vault_is_admin)
+        if err.len > 0 {
+          err_status = 403
+          err_msg = err
+        }
+        if err_status == 0 && to.tile {
+          err = core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, to.page, [], [], false, vault_access, caller_user, vault_is_admin)
+          if err.len > 0 {
+            err_status = 403
+            err_msg = err
+          }
+        }
+      }
       if err_status == 0 {
         moved = core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
           err_status = 422

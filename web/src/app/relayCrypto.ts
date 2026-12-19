@@ -23,6 +23,36 @@ export interface WebVaultKeys {
   keyCheckHex: string;
 }
 
+/** Non-extractable WebCrypto subkeys safe to persist in IndexedDB (no raw master key bytes). */
+export interface StoredWebVaultKeys {
+  deltaKey: CryptoKey;
+  blobKey: CryptoKey;
+  blobHmacKey: CryptoKey;
+  saltHex: string;
+  keyCheckHex: string;
+}
+
+export function toStoredVaultKeys(keys: WebVaultKeys | StoredWebVaultKeys): StoredWebVaultKeys {
+  return {
+    deltaKey: keys.deltaKey,
+    blobKey: keys.blobKey,
+    blobHmacKey: keys.blobHmacKey,
+    saltHex: keys.saltHex,
+    keyCheckHex: keys.keyCheckHex,
+  };
+}
+
+export function fromStoredVaultKeys(stored: StoredWebVaultKeys): WebVaultKeys {
+  return {
+    masterKeyBytes: new Uint8Array(0),
+    deltaKey: stored.deltaKey,
+    blobKey: stored.blobKey,
+    blobHmacKey: stored.blobHmacKey,
+    saltHex: stored.saltHex,
+    keyCheckHex: stored.keyCheckHex,
+  };
+}
+
 export function bytesToHex(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.length; i++) {

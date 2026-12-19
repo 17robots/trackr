@@ -7,7 +7,16 @@
 
 typedef int (*trackr_check_exit_fn)(void *ctx);
 
-@interface TrackrAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+static BOOL is_safe_http_url(NSURL *u) {
+  if (!u) return NO;
+  NSString *scheme = [[u scheme] lowercaseString];
+  if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) {
+    return NO;
+  }
+  return [u host].length > 0;
+}
+
+@interface TrackrAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, assign) trackr_check_exit_fn checkExit;
@@ -37,6 +46,64 @@ typedef int (*trackr_check_exit_fn)(void *ctx);
     [self.window close];
     [NSApp stop:nil];
   }
+}
+
+// Open target="_blank" / window.open links in the default browser, restricted to
+// http:// and https:// schemes (API-BUG-15, API-SEC-19).
+- (WKWebView *)webView:(WKWebView *)webView
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+               forNavigationAction:(WKNavigationAction *)navigationAction
+                    windowFeatures:(WKWindowFeatures *)windowFeatures {
+  (void)webView;
+  (void)configuration;
+  (void)windowFeatures;
+  NSURL *u = navigationAction.request.URL;
+  if (is_safe_http_url(u)) {
+    [[NSWorkspace sharedWorkspace] openURL:u];
+  }
+  return nil;
+}
+
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+  (void)webView;
+  NSURL *u = navigationAction.request.URL;
+  NSString *scheme = [[u scheme] lowercaseString];
+  if (is_safe_http_url(u) || [scheme isEqualToString:@"about"]) {
+    decisionHandler(WKNavigationActionPolicyAllow);
+    return;
+  }
+  decisionHandler(WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptAlertPanelWithMessage:(NSString *)message
+                      initiatedByFrame:(WKFrameInfo *)frame
+                     completionHandler:(void (^)(void))completionHandler {
+  (void)webView;
+  (void)frame;
+  NSAlert *alert = [[NSAlert alloc] init];
+  [alert setMessageText:@"Trackr"];
+  [alert setInformativeText:message ? message : @""];
+  [alert addButtonWithTitle:@"OK"];
+  [alert runModal];
+  completionHandler();
+}
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptConfirmPanelWithMessage:(NSString *)message
+                        initiatedByFrame:(WKFrameInfo *)frame
+                       completionHandler:(void (^)(BOOL result))completionHandler {
+  (void)webView;
+  (void)frame;
+  NSAlert *alert = [[NSAlert alloc] init];
+  [alert setMessageText:@"Trackr"];
+  [alert setInformativeText:message ? message : @""];
+  [alert addButtonWithTitle:@"OK"];
+  [alert addButtonWithTitle:@"Cancel"];
+  NSModalResponse resp = [alert runModal];
+  completionHandler(resp == NSAlertFirstButtonReturn);
 }
 
 @end
@@ -112,6 +179,8 @@ int trackr_macos_run_window(
     delegate.checkCtx = ctx;
     delegate.exitCode = 0;
 
+    [view setUIDelegate:delegate];
+    [view setNavigationDelegate:delegate];
     [window setDelegate:delegate];
     [NSApp setDelegate:delegate];
 
@@ -120,7 +189,9 @@ int trackr_macos_run_window(
       [view loadHTMLString:s baseURL:nil];
     } else if (url && url[0] != '\0') {
       NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
-      [view loadRequest:[NSURLRequest requestWithURL:u]];
+      if (is_safe_http_url(u)) {
+        [view loadRequest:[NSURLRequest requestWithURL:u]];
+      }
     }
 
     if (check_exit) {

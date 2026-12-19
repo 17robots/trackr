@@ -2,12 +2,16 @@ import { Show, createSignal, onSettled } from "solid-js";
 import {
   blockedByMixedContent,
   loadServerTokens,
+  registerRemoteProxy,
   saveServerToken,
   serverCall,
   ServerCallError,
   type ServerMeta,
   type ServerUser,
 } from "../servers";
+import { clearOfflineAttachmentsForOrigin } from "../app/offlineAttachments";
+import { clearOfflineEditsForOrigin } from "../app/offlineEdits";
+import { deleteVaultSnapshotsForOrigin } from "../app/vaultSnapshotCache";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
 
 type SettingsServerState = "loading" | "ready" | "token" | "unreachable" | "blocked";
@@ -99,6 +103,12 @@ export function SettingsServerRow(props: SettingsServerRowProps) {
       await serverCall(props.origin, "POST", "/api/v1/auth/logout", { token }).catch(() => undefined);
     }
     setToken("");
+    clearOfflineEditsForOrigin(props.origin);
+    await Promise.allSettled([
+      registerRemoteProxy(props.origin, ""),
+      deleteVaultSnapshotsForOrigin(props.origin),
+      clearOfflineAttachmentsForOrigin(props.origin),
+    ]);
     props.onLoggedOut?.();
     await load(false);
     setBusy(false);

@@ -1,24 +1,115 @@
+import { Directory, File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
 import type { SavedServer, ServerMeta } from "./types";
 
-const SERVERS_KEY = "trackr.mobile.servers.v1";
-const ACTIVE_SERVER_KEY = "trackr.mobile.activeServer.v1";
-const FAVORITES_KEY = "trackr.mobile.favorites.v1";
-const RECENTS_KEY = "trackr.mobile.recents.v1";
+// Legacy SecureStore keys (migrated transparently into Paths.document metadata + per-server SecureStore tokens)
+const LEGACY_SERVERS_KEY = "trackr.mobile.servers.v1";
+const LEGACY_ACTIVE_SERVER_KEY = "trackr.mobile.activeServer.v1";
+const LEGACY_FAVORITES_KEY = "trackr.mobile.favorites.v1";
+const LEGACY_RECENTS_KEY = "trackr.mobile.recents.v1";
+
+const TOKEN_KEY_PREFIX = "trackr.token.";
+const META_DIR_NAME = "trackr-meta";
+const SERVERS_META_FILE = "servers_v2.json";
+const FAVORITES_META_FILE = "favorites_v2.json";
+const RECENTS_META_FILE = "recents_v2.json";
+const LAST_WS_META_FILE = "last_ws_v1.json";
+
+const SECURE_STORE_OPTS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+};
+
+function tokenKeyFor(serverId: string): string {
+  const safe = serverId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
+  return `${TOKEN_KEY_PREFIX}${safe}`;
+}
+
+function metaDir(): Directory {
+  const dir = new Directory(Paths.document, META_DIR_NAME);
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function metaFile(name: string): File {
+  return new File(metaDir(), name);
+}
+
+async function readJsonFile<T>(name: string, fallback: T): Promise<T> {
+  try {
+    const file = metaFile(name);
+    if (!file.exists) return fallback;
+    const raw = await file.text();
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonFileSync(name: string, value: unknown): void {
+  try {
+    const file = metaFile(name);
+    file.write(JSON.stringify(value));
+  } catch {
+    // non-fatal
+  }
+}
+
+type StoredServerMeta = Omit<SavedServer, "token">;
+
+interface StoredServersPayload {
+  servers: StoredServerMeta[];
+  activeId: string | null;
+}
 
 export async function loadSavedServers(): Promise<{
   servers: SavedServer[];
   activeId: string | null;
 }> {
   try {
-    const raw = await SecureStore.getItemAsync(SERVERS_KEY);
-    const activeId = await SecureStore.getItemAsync(ACTIVE_SERVER_KEY);
-    const servers = raw ? (JSON.parse(raw) as SavedServer[]) : [];
-    const list = Array.isArray(servers) ? servers : [];
-    return {
-      servers: list,
-      activeId: activeId && list.some((s) => s.id === activeId) ? activeId : list[0]?.id ?? null,
-    };
+    const file = metaFile(SERVERS_META_FILE);
+    if (file.exists) {
+      const payload = await readJsonFile<StoredServersPayload>(SERVERS_META_FILE, {
+        servers: [],
+        activeId: null,
+      });
+      const metaList = Array.isArray(payload.servers) ? payload.servers : [];
+      const servers: SavedServer[] = await Promise.all(
+        metaList.map(async (m) => {
+          let token = "";
+          try {
+            token = (await SecureStore.getItemAsync(tokenKeyFor(m.id))) ?? "";
+          } catch {
+            token = "";
+          }
+          return { ...m, token };
+        }),
+      );
+      const activeId =
+        payload.activeId && servers.some((s) => s.id === payload.activeId)
+          ? payload.activeId
+          : servers[0]?.id ?? null;
+      return { servers, activeId };
+    }
+
+    // Transparent one-time migration from legacy SecureStore blob
+    const raw = await SecureStore.getItemAsync(LEGACY_SERVERS_KEY);
+    const legacyActiveId = await SecureStore.getItemAsync(LEGACY_ACTIVE_SERVER_KEY);
+    if (!raw) return { servers: [], activeId: null };
+    const parsed = JSON.parse(raw) as SavedServer[];
+    const list = Array.isArray(parsed) ? parsed : [];
+    const activeId =
+      legacyActiveId && list.some((s) => s.id === legacyActiveId)
+        ? legacyActiveId
+        : list[0]?.id ?? null;
+
+    await saveSavedServers(list, activeId);
+    // Clean up legacy SecureStore entries once migrated
+    await SecureStore.deleteItemAsync(LEGACY_SERVERS_KEY).catch(() => {});
+    await SecureStore.deleteItemAsync(LEGACY_ACTIVE_SERVER_KEY).catch(() => {});
+    return { servers: list, activeId };
   } catch {
     return { servers: [], activeId: null };
   }
@@ -28,19 +119,55 @@ export async function saveSavedServers(
   servers: SavedServer[],
   activeId: string | null,
 ): Promise<void> {
-  await SecureStore.setItemAsync(SERVERS_KEY, JSON.stringify(servers));
-  if (activeId) {
-    await SecureStore.setItemAsync(ACTIVE_SERVER_KEY, activeId);
-  } else {
-    await SecureStore.deleteItemAsync(ACTIVE_SERVER_KEY);
+  // Identify removed servers so we can delete their SecureStore tokens
+  const prev = await readJsonFile<StoredServersPayload>(SERVERS_META_FILE, {
+    servers: [],
+    activeId: null,
+  });
+  const nextIds = new Set(servers.map((s) => s.id));
+  for (const old of prev.servers ?? []) {
+    if (!nextIds.has(old.id)) {
+      await SecureStore.deleteItemAsync(tokenKeyFor(old.id)).catch(() => {});
+    }
   }
+
+  // Write per-server tokens to SecureStore (each well under the 2048-byte limit)
+  for (const srv of servers) {
+    const key = tokenKeyFor(srv.id);
+    if (srv.token && srv.token.trim()) {
+      await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS).catch(() => {});
+    } else {
+      await SecureStore.deleteItemAsync(key).catch(() => {});
+    }
+  }
+
+  // Write non-secret metadata to Paths.document JSON
+  const stripped: StoredServerMeta[] = servers.map(({ token: _tok, ...rest }) => rest);
+  writeJsonFileSync(SERVERS_META_FILE, {
+    servers: stripped,
+    activeId: activeId && nextIds.has(activeId) ? activeId : stripped[0]?.id ?? null,
+  });
+}
+
+export async function deleteServerToken(serverId: string): Promise<void> {
+  await SecureStore.deleteItemAsync(tokenKeyFor(serverId)).catch(() => {});
 }
 
 export async function loadFavoriteIds(scopeKey: string): Promise<number[]> {
   try {
-    const raw = await SecureStore.getItemAsync(FAVORITES_KEY);
-    if (!raw) return [];
-    const map = JSON.parse(raw) as Record<string, number[]>;
+    const file = metaFile(FAVORITES_META_FILE);
+    if (!file.exists) {
+      const legacy = await SecureStore.getItemAsync(LEGACY_FAVORITES_KEY).catch(() => null);
+      if (legacy) {
+        const map = JSON.parse(legacy) as Record<string, number[]>;
+        writeJsonFileSync(FAVORITES_META_FILE, map);
+        await SecureStore.deleteItemAsync(LEGACY_FAVORITES_KEY).catch(() => {});
+        const list = map?.[scopeKey];
+        return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+      }
+      return [];
+    }
+    const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
     const list = map?.[scopeKey];
     return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
   } catch {
@@ -50,10 +177,9 @@ export async function loadFavoriteIds(scopeKey: string): Promise<number[]> {
 
 export async function saveFavoriteIds(scopeKey: string, ids: number[]): Promise<void> {
   try {
-    const raw = await SecureStore.getItemAsync(FAVORITES_KEY);
-    const map: Record<string, number[]> = raw ? (JSON.parse(raw) as Record<string, number[]>) : {};
+    const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
     map[scopeKey] = ids;
-    await SecureStore.setItemAsync(FAVORITES_KEY, JSON.stringify(map));
+    writeJsonFileSync(FAVORITES_META_FILE, map);
   } catch {
     // ignore storage errors
   }
@@ -61,9 +187,19 @@ export async function saveFavoriteIds(scopeKey: string, ids: number[]): Promise<
 
 export async function loadRecentIds(scopeKey: string): Promise<number[]> {
   try {
-    const raw = await SecureStore.getItemAsync(RECENTS_KEY);
-    if (!raw) return [];
-    const map = JSON.parse(raw) as Record<string, number[]>;
+    const file = metaFile(RECENTS_META_FILE);
+    if (!file.exists) {
+      const legacy = await SecureStore.getItemAsync(LEGACY_RECENTS_KEY).catch(() => null);
+      if (legacy) {
+        const map = JSON.parse(legacy) as Record<string, number[]>;
+        writeJsonFileSync(RECENTS_META_FILE, map);
+        await SecureStore.deleteItemAsync(LEGACY_RECENTS_KEY).catch(() => {});
+        const list = map?.[scopeKey];
+        return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+      }
+      return [];
+    }
+    const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
     const list = map?.[scopeKey];
     return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
   } catch {
@@ -73,12 +209,76 @@ export async function loadRecentIds(scopeKey: string): Promise<number[]> {
 
 export async function saveRecentIds(scopeKey: string, ids: number[]): Promise<void> {
   try {
-    const raw = await SecureStore.getItemAsync(RECENTS_KEY);
-    const map: Record<string, number[]> = raw ? (JSON.parse(raw) as Record<string, number[]>) : {};
+    const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
     map[scopeKey] = ids.slice(0, 12);
-    await SecureStore.setItemAsync(RECENTS_KEY, JSON.stringify(map));
+    writeJsonFileSync(RECENTS_META_FILE, map);
   } catch {
     // ignore storage errors
+  }
+}
+
+function lastWsKey(serverId: string, vaultName: string): string {
+  return `${serverId}::${vaultName || "single"}`;
+}
+
+export async function loadLastWorkspaceId(
+  serverId: string,
+  vaultName: string,
+): Promise<number | undefined> {
+  const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
+  const val = map[lastWsKey(serverId, vaultName)];
+  return typeof val === "number" && Number.isFinite(val) && val > 0 ? val : undefined;
+}
+
+export async function saveLastWorkspaceId(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+): Promise<void> {
+  if (!Number.isFinite(wsId) || wsId <= 0) return;
+  const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
+  map[lastWsKey(serverId, vaultName)] = wsId;
+  writeJsonFileSync(LAST_WS_META_FILE, map);
+}
+
+export async function clearServerMetaRecords(serverId: string): Promise<void> {
+  try {
+    const prefix = `${serverId}::`;
+    for (const fileName of [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE]) {
+      const map = await readJsonFile<Record<string, unknown>>(fileName, {});
+      let changed = false;
+      for (const k of Object.keys(map)) {
+        if (k === serverId || k.startsWith(prefix)) {
+          delete map[k];
+          changed = true;
+        }
+      }
+      if (changed) writeJsonFileSync(fileName, map);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function isLocalOrPrivateHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    h === "localhost" ||
+    h === "::1" ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)
+  );
+}
+
+export function isCleartextHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:";
+  } catch {
+    return /^http:\/\//i.test(url.trim());
   }
 }
 
@@ -86,14 +286,14 @@ export function normalizeServerUrl(raw: string): string {
   let u = raw.trim().replace(/\/+$/, "");
   if (!u) return "";
   if (!/^https?:\/\//i.test(u)) {
-    const isLocalOrIp =
-      /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.|\[?::1\]?)/i.test(u) ||
-      /:\d+$/.test(u);
+    const hostPart = u.split("/")[0].replace(/:\d+$/, "");
+    const isLocalOrIp = isLocalOrPrivateHost(hostPart);
     u = isLocalOrIp ? `http://${u}` : `https://${u}`;
   }
   // Strip trailing /v/<vault> if the user pasted a vault URL; preserve origin
   try {
     const parsed = new URL(u);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
     return parsed.origin;
   } catch {
     return u.replace(/\/v\/[^/]+.*$/, "");
@@ -193,20 +393,18 @@ export function parseTrackrQr(raw: string): ParsedQrServer | null {
   return null;
 }
 
-export async function probeServerUrl(
-  url: string,
-  token?: string,
-  timeoutMs = 6000,
+async function fetchMetaProbe(
+  cleanUrl: string,
+  token: string | undefined,
+  timeoutMs: number,
 ): Promise<{ url: string; latencyMs: number; meta: ServerMeta } | null> {
-  const clean = normalizeServerUrl(url);
-  if (!clean) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = Date.now();
   try {
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${clean}/api/v1/meta?_live=1`, {
+    const res = await fetch(`${cleanUrl}/api/v1/meta?_live=1`, {
       method: "GET",
       headers,
       signal: controller.signal,
@@ -214,7 +412,7 @@ export async function probeServerUrl(
     if (!res.ok) return null;
     const meta = (await res.json()) as ServerMeta;
     if (!meta || typeof meta !== "object") return null;
-    return { url: clean, latencyMs: Date.now() - start, meta };
+    return { url: cleanUrl, latencyMs: Date.now() - start, meta };
   } catch {
     return null;
   } finally {
@@ -222,17 +420,51 @@ export async function probeServerUrl(
   }
 }
 
+/**
+ * Unauthenticated reachability probe on `/api/v1/meta?_live=1`.
+ * Never transmits a Bearer token during host discovery.
+ */
+export async function probeServerUrl(
+  url: string,
+  timeoutMs = 6000,
+): Promise<{ url: string; latencyMs: number; meta: ServerMeta } | null> {
+  const clean = normalizeServerUrl(url);
+  if (!clean) return null;
+  return fetchMetaProbe(clean, undefined, timeoutMs);
+}
+
+/**
+ * Picks the fastest reachable URL:
+ * 1. Always probes HTTPS URLs first (unauthenticated) before falling back to cleartext HTTP LAN URLs.
+ * 2. Only sends the optional Bearer token once to the single winning URL to hydrate user/vault metadata.
+ */
 export async function pickReachableServerUrl(
   urls: string[],
   token?: string,
 ): Promise<{ url: string; latencyMs: number; meta: ServerMeta } | null> {
   const unique = Array.from(new Set(urls.map(normalizeServerUrl).filter(Boolean)));
   if (unique.length === 0) return null;
-  const results = await Promise.all(unique.map((u) => probeServerUrl(u, token)));
-  const ok = results.filter(
-    (r): r is { url: string; latencyMs: number; meta: ServerMeta } => r !== null,
-  );
-  if (ok.length === 0) return null;
-  ok.sort((a, b) => a.latencyMs - b.latencyMs);
-  return ok[0];
+
+  const httpsUrls = unique.filter((u) => u.startsWith("https://"));
+  const httpUrls = unique.filter((u) => u.startsWith("http://"));
+
+  const pickFastest = async (candidates: string[]) => {
+    if (candidates.length === 0) return null;
+    const results = await Promise.all(candidates.map((u) => probeServerUrl(u)));
+    const ok = results.filter(
+      (r): r is { url: string; latencyMs: number; meta: ServerMeta } => r !== null,
+    );
+    if (ok.length === 0) return null;
+    ok.sort((a, b) => a.latencyMs - b.latencyMs);
+    return ok[0];
+  };
+
+  const winner = (await pickFastest(httpsUrls)) ?? (await pickFastest(httpUrls));
+  if (!winner) return null;
+
+  if (token && token.trim()) {
+    const authed = await fetchMetaProbe(winner.url, token.trim(), 8000);
+    if (authed) return authed;
+  }
+  return winner;
 }

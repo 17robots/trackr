@@ -8,15 +8,23 @@
 // with `DirectRelayClient` using WebCrypto AES-256-GCM (`relayCrypto.ts`).
 
 import type { Attachment, Model, PageBlock, PropValue, TrackrNode, Workspace } from "../api";
-import { bytesToHex, vaultKeysFromMasterHex, type WebVaultKeys } from "./relayCrypto";
+import {
+  bytesToHex,
+  fromStoredVaultKeys,
+  toStoredVaultKeys,
+  vaultKeysFromMasterHex,
+  type StoredWebVaultKeys,
+  type WebVaultKeys,
+} from "./relayCrypto";
 import { DirectRelayClient } from "./relayDirectClient";
 
 export const DEVICE_SPAN = 1099511627776; // 2^40 — matches core/replica.dyn DeviceSpan
 
 const IDB_NAME = "trackr-relay-local-v1";
-const IDB_VERSION = 2;
+const IDB_VERSION = 3;
 const IDB_STORE = "vaults";
 const IDB_BLOB_STORE = "relay_blobs";
+const IDB_KEY_STORE = "relay_keys";
 const PROFILES_KEY = "trackr.relayProfiles.v1";
 export const MAX_RELAY_BLOB_CACHE_BYTES = 32 * 1024 * 1024; // 32 MB in-memory LRU cap
 
@@ -133,6 +141,7 @@ export interface LocalRelayVaultState {
 }
 
 const memFallback = new Map<string, LocalRelayVaultState>();
+const memKeyFallback = new Map<string, StoredWebVaultKeys>();
 
 // Bounded in-memory LRU cache for binary blobs (capped at 32 MB) so attachments
 // never bloat the monolithic vault state or memFallback.
@@ -221,6 +230,7 @@ export function removeRelayProfile(vaultUid: string): void {
   } catch {
     // ignore
   }
+  void deleteLocalRelayKeys(vaultUid);
 }
 
 let cachedRelayDbPromise: Promise<IDBDatabase | null> | null = null;
@@ -238,6 +248,9 @@ function openRelayIdb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(IDB_BLOB_STORE)) {
           db.createObjectStore(IDB_BLOB_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_KEY_STORE)) {
+          db.createObjectStore(IDB_KEY_STORE);
         }
         // Migrate any v1 inline `state.blobs` out of monolithic vault records into `relay_blobs`.
         const tx = req.transaction;
@@ -286,6 +299,103 @@ function openRelayIdb(): Promise<IDBDatabase | null> {
     }
   });
   return cachedRelayDbPromise;
+}
+
+export async function putLocalRelayKeys(
+  vaultUid: string,
+  keys: WebVaultKeys | StoredWebVaultKeys,
+): Promise<boolean> {
+  const stored = toStoredVaultKeys(keys);
+  memKeyFallback.set(vaultUid, stored);
+  const db = await openRelayIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_KEY_STORE, "readwrite");
+      tx.objectStore(IDB_KEY_STORE).put(stored, vaultUid);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function getLocalRelayKeys(vaultUid: string): Promise<WebVaultKeys | null> {
+  const mem = memKeyFallback.get(vaultUid);
+  if (mem) return fromStoredVaultKeys(mem);
+  const db = await openRelayIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_KEY_STORE, "readonly");
+      const req = tx.objectStore(IDB_KEY_STORE).get(vaultUid);
+      req.onsuccess = () => {
+        const stored = req.result as StoredWebVaultKeys | undefined;
+        if (!stored || !stored.deltaKey || !stored.blobKey || !stored.blobHmacKey) {
+          resolve(null);
+          return;
+        }
+        memKeyFallback.set(vaultUid, stored);
+        resolve(fromStoredVaultKeys(stored));
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteLocalRelayKeys(vaultUid: string): Promise<void> {
+  memKeyFallback.delete(vaultUid);
+  const db = await openRelayIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_KEY_STORE, "readwrite");
+      tx.objectStore(IDB_KEY_STORE).delete(vaultUid);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Loads non-extractable WebCrypto subkeys for a relay vault from IndexedDB,
+ * transparently migrating any legacy `masterKeyHex` still stored in localStorage.
+ */
+export async function resolveLocalRelayKeys(profile: RelayProfile): Promise<WebVaultKeys> {
+  const stored = await getLocalRelayKeys(profile.vaultUid);
+  if (stored && stored.saltHex === profile.saltHex) {
+    return stored;
+  }
+  if (!profile.masterKeyHex) {
+    throw new Error("E2EE keys for this relay vault are missing — please re-enter your passphrase.");
+  }
+  const derived = await vaultKeysFromMasterHex(profile.masterKeyHex, profile.saltHex);
+  const persisted = await putLocalRelayKeys(profile.vaultUid, derived);
+  if (persisted) {
+    // Strip raw masterKeyHex from localStorage after safe non-extractable IDB migration.
+    const existing = loadRelayProfiles();
+    let changed = false;
+    const scrubbed = existing.map((p) => {
+      if (p.vaultUid === profile.vaultUid && p.masterKeyHex) {
+        changed = true;
+        return { ...p, masterKeyHex: "" };
+      }
+      return p;
+    });
+    if (changed) {
+      try {
+        localStorage.setItem(PROFILES_KEY, JSON.stringify(scrubbed));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+  return derived;
 }
 
 export async function putLocalRelayBlob(
@@ -845,7 +955,7 @@ export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const { profile } = state;
   const relay = new DirectRelayClient(profile.relayUrl, profile.token);
-  const keys: WebVaultKeys = await vaultKeysFromMasterHex(profile.masterKeyHex, profile.saltHex);
+  const keys: WebVaultKeys = await resolveLocalRelayKeys(profile);
 
   const attachmentHashes = Object.values(state.attachments)
     .map((a) => a.hash)

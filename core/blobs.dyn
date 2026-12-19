@@ -222,15 +222,44 @@ pub fn save_blob(
 // else the oldest upload of them, so a later upload of identical bytes under
 // another type or name does not change how existing embeds are served.
 pub fn get_blob_meta_by_hash(eng: *const Engine, hash: str, att_id: i64) Attachment!io.IoErr in region {
+  return try get_blob_meta_by_hash_in_workspace(eng, 0, hash, att_id)
+}
+
+// Serving metadata for a blob, optionally scoped to workspace_id (> 0) so a
+// caller in workspace A cannot resolve attachment metadata from workspace B.
+pub fn get_blob_meta_by_hash_in_workspace(
+  eng: *const Engine,
+  workspace_id: i64,
+  hash: str,
+  att_id: i64,
+) Attachment!io.IoErr in region {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
   if att_id > 0 {
-    att := orm.one_sql<Attachment>(
-      &eng.db,
-      "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} AND id = {}",
-      hash,
-      att_id,
-    ) catch { break Attachment{} }
+    att := if workspace_id > 0 {
+      orm.one_sql<Attachment>(
+        &eng.db,
+        "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND hash = {} AND id = {}",
+        workspace_id,
+        hash,
+        att_id,
+      ) catch { break Attachment{} }
+    } else {
+      orm.one_sql<Attachment>(
+        &eng.db,
+        "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} AND id = {}",
+        hash,
+        att_id,
+      ) catch { break Attachment{} }
+    }
     if att.id > 0 { return att }
+  }
+  if workspace_id > 0 {
+    return try orm.one_sql<Attachment>(
+      &eng.db,
+      "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND hash = {} ORDER BY id ASC LIMIT 1",
+      workspace_id,
+      hash,
+    )
   }
   return try orm.one_sql<Attachment>(
     &eng.db,
@@ -290,4 +319,26 @@ pub fn delete_attachment(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in 
   }
   emit_event(eng, workspace_id, "blob_deleted", att.node_id, "local", att.filename) catch {}
   eng.blobs_dirty = true
+}
+
+// Removes blob files on disk that are no longer referenced by any attachment row.
+pub fn gc_unreferenced_blobs(eng: *Engine) i64!io.IoErr in region {
+  bdir := blobs_dir(eng)
+  if bdir.len == 0 || !fs.exists(bdir) { return 0 }
+  entries := fs.list(bdir) catch { return 0 }
+  if entries.len == 0 { return 0 }
+  rows := orm.query_sql<NameRow>(&eng.db, "SELECT DISTINCT hash AS name FROM attachments") catch []
+  live: map[str]bool
+  #reserve(&live, rows.len)
+  defer #clear(&live)
+  for r in rows { live[r.name] = true }
+  removed: i64 = 0
+  for e in entries {
+    if !is_valid_blob_hash(e.name) { continue }
+    if e.name in live { continue }
+    fpath := strings.format("{}/{}", bdir, e.name)
+    _ = fs.remove(fpath) catch { continue }
+    removed += 1
+  }
+  return removed
 }

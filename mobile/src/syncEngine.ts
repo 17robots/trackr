@@ -12,6 +12,8 @@ export type QueuedMutationType = "updateNode" | "createPage" | "trashNode" | "up
 export interface QueuedMutation {
   id: string;
   ts: number;
+  rev: number;
+  status?: "pending" | "conflict";
   type: QueuedMutationType;
   serverId: string;
   vault: string;
@@ -28,6 +30,9 @@ export interface SyncConflict {
   remoteBody: string;
   remoteUpdatedAt: string;
   mutationId?: string;
+  conflictFields?: string[];
+  localPatch?: Record<string, unknown>;
+  remoteNode?: TrackrNode;
 }
 
 export interface EventRecord {
@@ -55,6 +60,10 @@ export interface FlushQueueResult {
 }
 
 function queueDir(): Directory {
+  return new Directory(Paths.cache, QUEUE_DIR_NAME);
+}
+
+function legacyQueueDir(): Directory {
   return new Directory(Paths.document, QUEUE_DIR_NAME);
 }
 
@@ -66,7 +75,18 @@ function queueFile(): File {
   return new File(dir, QUEUE_FILE_NAME);
 }
 
+// In-memory cache + promise-chain mutex for serialized queue mutations (MOB-BUG-02 & MOB-PERF-04)
+let queueMemoryCache: QueuedMutation[] | null = null;
+let queueLockChain: Promise<unknown> = Promise.resolve();
+
+function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = queueLockChain.then(fn, fn);
+  queueLockChain = next.catch(() => {});
+  return next;
+}
+
 function writeQueueSync(items: QueuedMutation[]): void {
+  queueMemoryCache = items;
   try {
     const file = queueFile();
     file.write(JSON.stringify(items));
@@ -84,15 +104,12 @@ function normalizeVault(vault: string | undefined): string {
   return (vault || "").trim();
 }
 
-export async function loadMutationQueue(): Promise<QueuedMutation[]> {
-  try {
-    const file = queueFile();
-    if (!file.exists) return [];
-    const raw = await file.text();
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+function parseRawQueue(raw: string): QueuedMutation[] {
+  if (!raw) return [];
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(
       (item): item is QueuedMutation =>
         Boolean(item) &&
         typeof item === "object" &&
@@ -100,81 +117,155 @@ export async function loadMutationQueue(): Promise<QueuedMutation[]> {
         typeof (item as QueuedMutation).type === "string" &&
         typeof (item as QueuedMutation).serverId === "string" &&
         typeof (item as QueuedMutation).wsId === "number",
-    );
+    )
+    .map((item) => ({
+      ...item,
+      rev: typeof item.rev === "number" && Number.isFinite(item.rev) ? item.rev : 1,
+      status: item.status === "conflict" ? "conflict" : "pending",
+    }));
+}
+
+async function readQueueUnlocked(): Promise<QueuedMutation[]> {
+  if (queueMemoryCache !== null) {
+    return queueMemoryCache.map((m) => ({
+      ...m,
+      payload: { ...m.payload },
+    }));
+  }
+  try {
+    const file = queueFile();
+    if (file.exists) {
+      const raw = await file.text();
+      const items = parseRawQueue(raw);
+      queueMemoryCache = items;
+      return items.map((m) => ({ ...m, payload: { ...m.payload } }));
+    }
+    // Migrate legacy Paths.document queue once and remove legacy directory
+    const legacyDir = legacyQueueDir();
+    const legacyFile = new File(legacyDir, QUEUE_FILE_NAME);
+    if (legacyFile.exists) {
+      const raw = await legacyFile.text();
+      const items = parseRawQueue(raw);
+      writeQueueSync(items);
+      try {
+        legacyFile.delete();
+        legacyDir.delete();
+      } catch {
+        // ignore cleanup error
+      }
+      return items.map((m) => ({ ...m, payload: { ...m.payload } }));
+    }
+    queueMemoryCache = [];
+    return [];
   } catch {
+    queueMemoryCache = [];
     return [];
   }
 }
 
-export async function enqueueMutation(
-  input: Omit<QueuedMutation, "id" | "ts"> & { id?: string; ts?: number },
-): Promise<QueuedMutation> {
-  const queue = await loadMutationQueue();
-  const normalizedVault = normalizeVault(input.vault);
-  const now = input.ts ?? Date.now();
-
-  // Coalesce consecutive updateNode mutations for the same page while preserving baseUpdatedAt
-  if (input.type === "updateNode" && input.nodeId !== undefined) {
-    const existingIdx = queue.findIndex(
-      (m) =>
-        m.type === "updateNode" &&
-        m.serverId === input.serverId &&
-        normalizeVault(m.vault) === normalizedVault &&
-        m.wsId === input.wsId &&
-        m.nodeId === input.nodeId,
-    );
-    if (existingIdx >= 0) {
-      const existing = queue[existingIdx];
-      const existingProps =
-        existing.payload.props && typeof existing.payload.props === "object"
-          ? (existing.payload.props as Record<string, unknown>)
-          : undefined;
-      const incomingProps =
-        input.payload.props && typeof input.payload.props === "object"
-          ? (input.payload.props as Record<string, unknown>)
-          : undefined;
-      const mergedPayload: Record<string, unknown> = {
-        ...existing.payload,
-        ...input.payload,
-      };
-      if (existingProps || incomingProps) {
-        mergedPayload.props = { ...(existingProps ?? {}), ...(incomingProps ?? {}) };
-      }
-      const updated: QueuedMutation = {
-        ...existing,
-        ts: now,
-        baseUpdatedAt: existing.baseUpdatedAt || input.baseUpdatedAt,
-        payload: mergedPayload,
-      };
-      queue[existingIdx] = updated;
-      writeQueueSync(queue);
-      return updated;
-    }
-  }
-
-  const record: QueuedMutation = {
-    id: input.id ?? generateMutationId(),
-    ts: now,
-    type: input.type,
-    serverId: input.serverId,
-    vault: normalizedVault,
-    wsId: input.wsId,
-    nodeId: input.nodeId,
-    baseUpdatedAt: input.baseUpdatedAt,
-    payload: input.payload,
-  };
-  queue.push(record);
-  writeQueueSync(queue);
-  return record;
+export async function loadMutationQueue(): Promise<QueuedMutation[]> {
+  return withQueueLock(async () => readQueueUnlocked());
 }
 
-export async function removeMutation(id: string): Promise<QueuedMutation[]> {
-  const queue = await loadMutationQueue();
-  const next = queue.filter((m) => m.id !== id);
-  if (next.length !== queue.length) {
+export async function enqueueMutation(
+  input: Omit<QueuedMutation, "id" | "ts" | "rev"> & { id?: string; ts?: number },
+): Promise<QueuedMutation> {
+  return withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    const normalizedVault = normalizeVault(input.vault);
+    const now = input.ts ?? Date.now();
+
+    // Coalesce consecutive updateNode mutations for the same page while preserving baseUpdatedAt
+    // and incrementing monotonic rev so in-flight flushes never drop newer edits.
+    if (input.type === "updateNode" && input.nodeId !== undefined) {
+      const existingIdx = queue.findIndex(
+        (m) =>
+          m.type === "updateNode" &&
+          m.serverId === input.serverId &&
+          normalizeVault(m.vault) === normalizedVault &&
+          m.wsId === input.wsId &&
+          m.nodeId === input.nodeId,
+      );
+      if (existingIdx >= 0) {
+        const existing = queue[existingIdx];
+        const existingProps =
+          existing.payload.props && typeof existing.payload.props === "object"
+            ? (existing.payload.props as Record<string, unknown>)
+            : undefined;
+        const incomingProps =
+          input.payload.props && typeof input.payload.props === "object"
+            ? (input.payload.props as Record<string, unknown>)
+            : undefined;
+        const mergedPayload: Record<string, unknown> = {
+          ...existing.payload,
+          ...input.payload,
+        };
+        if (existingProps || incomingProps) {
+          mergedPayload.props = { ...(existingProps ?? {}), ...(incomingProps ?? {}) };
+        }
+        const updated: QueuedMutation = {
+          ...existing,
+          ts: now,
+          rev: (existing.rev ?? 1) + 1,
+          status: "pending",
+          baseUpdatedAt: existing.baseUpdatedAt || input.baseUpdatedAt,
+          payload: mergedPayload,
+        };
+        queue[existingIdx] = updated;
+        writeQueueSync(queue);
+        return updated;
+      }
+    }
+
+    const record: QueuedMutation = {
+      id: input.id ?? generateMutationId(),
+      ts: now,
+      rev: 1,
+      status: "pending",
+      type: input.type,
+      serverId: input.serverId,
+      vault: normalizedVault,
+      wsId: input.wsId,
+      nodeId: input.nodeId,
+      baseUpdatedAt: input.baseUpdatedAt,
+      payload: input.payload,
+    };
+    queue.push(record);
+    writeQueueSync(queue);
+    return record;
+  });
+}
+
+export async function removeMutation(id: string, expectedRev?: number, newBaseUpdatedAt?: string): Promise<QueuedMutation[]> {
+  return withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    const idx = queue.findIndex((m) => m.id === id);
+    if (idx < 0) return queue;
+    const current = queue[idx];
+    if (expectedRev !== undefined && current.rev !== expectedRev) {
+      // A newer edit coalesced into this entry while the previous flush was in flight!
+      // Keep the mutation queued and advance its baseUpdatedAt so it flushes cleanly next tick.
+      if (newBaseUpdatedAt) {
+        queue[idx] = { ...current, baseUpdatedAt: newBaseUpdatedAt };
+        writeQueueSync(queue);
+      }
+      return queue;
+    }
+    const next = queue.filter((m) => m.id !== id);
     writeQueueSync(next);
-  }
-  return next;
+    return next;
+  });
+}
+
+export async function markMutationConflict(id: string, expectedRev?: number): Promise<void> {
+  await withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    const idx = queue.findIndex((m) => m.id === id);
+    if (idx < 0) return;
+    if (expectedRev !== undefined && queue[idx].rev !== expectedRev) return;
+    queue[idx] = { ...queue[idx], status: "conflict" };
+    writeQueueSync(queue);
+  });
 }
 
 export async function clearMutationQueue(filter?: {
@@ -182,27 +273,78 @@ export async function clearMutationQueue(filter?: {
   vault?: string;
   wsId?: number;
 }): Promise<number> {
-  const queue = await loadMutationQueue();
-  if (!filter) {
-    writeQueueSync([]);
-    return queue.length;
-  }
-  const targetVault = filter.vault !== undefined ? normalizeVault(filter.vault) : undefined;
-  const remaining = queue.filter((m) => {
-    if (filter.serverId !== undefined && m.serverId !== filter.serverId) return true;
-    if (targetVault !== undefined && normalizeVault(m.vault) !== targetVault) return true;
-    if (filter.wsId !== undefined && m.wsId !== filter.wsId) return true;
-    return false;
+  return withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    if (!filter) {
+      writeQueueSync([]);
+      try {
+        const legacy = legacyQueueDir();
+        if (legacy.exists) legacy.delete();
+      } catch {
+        // ignore
+      }
+      return queue.length;
+    }
+    const targetVault = filter.vault !== undefined ? normalizeVault(filter.vault) : undefined;
+    const remaining = queue.filter((m) => {
+      if (filter.serverId !== undefined && m.serverId !== filter.serverId) return true;
+      if (targetVault !== undefined && normalizeVault(m.vault) !== targetVault) return true;
+      if (filter.wsId !== undefined && m.wsId !== filter.wsId) return true;
+      return false;
+    });
+    writeQueueSync(remaining);
+    return queue.length - remaining.length;
   });
-  writeQueueSync(remaining);
-  return queue.length - remaining.length;
 }
 
-function isNetworkOrTransientError(err: unknown): boolean {
+export function isNetworkOrTransientError(err: unknown): boolean {
   if (err instanceof TrackrHttpError) {
     return err.status === 408 || err.status === 429 || err.status >= 500;
   }
   return true;
+}
+
+function detectNodePatchConflicts(
+  remoteNode: TrackrNode,
+  patch: {
+    title?: string;
+    body_md?: string;
+    view_mode?: string;
+    parent_id?: number | null;
+    models?: string[];
+    props?: Record<string, PropValue | null>;
+  },
+): string[] {
+  const fields: string[] = [];
+  if (typeof patch.body_md === "string" && patch.body_md !== (remoteNode.body_md ?? "")) {
+    fields.push("body_md");
+  }
+  if (typeof patch.title === "string" && patch.title !== (remoteNode.title ?? "")) {
+    fields.push("title");
+  }
+  if (typeof patch.view_mode === "string" && patch.view_mode !== (remoteNode.view_mode ?? "")) {
+    fields.push("view_mode");
+  }
+  if (patch.parent_id !== undefined && patch.parent_id !== remoteNode.parent_id) {
+    fields.push("parent_id");
+  }
+  if (Array.isArray(patch.models)) {
+    const a = [...patch.models].sort().join("\0");
+    const b = [...(remoteNode.models ?? [])].sort().join("\0");
+    if (a !== b) fields.push("models");
+  }
+  if (patch.props && typeof patch.props === "object") {
+    const rProps = remoteNode.props ?? {};
+    for (const [k, v] of Object.entries(patch.props)) {
+      const rv = rProps[k];
+      const localNorm = v === null || v === undefined ? "" : String(v);
+      const remoteNorm = rv === undefined || rv === null ? "" : String(rv);
+      if (localNorm !== remoteNorm) {
+        fields.push(`prop:${k}`);
+      }
+    }
+  }
+  return fields;
 }
 
 export async function flushMutationQueue(
@@ -218,12 +360,19 @@ export async function flushMutationQueue(
       (m) =>
         m.serverId === server.id &&
         normalizeVault(m.vault) === targetVault &&
-        m.wsId === wsId,
+        m.wsId === wsId &&
+        m.status !== "conflict",
     )
     .sort((a, b) => a.ts - b.ts);
 
   if (matching.length === 0) {
-    return { synced: 0, conflicts: 0, remaining: 0, failed: false };
+    const remainingCount = all.filter(
+      (m) =>
+        m.serverId === server.id &&
+        normalizeVault(m.vault) === targetVault &&
+        m.wsId === wsId,
+    ).length;
+    return { synced: 0, conflicts: 0, remaining: remainingCount, failed: false };
   }
 
   let synced = 0;
@@ -231,11 +380,12 @@ export async function flushMutationQueue(
   let failed = false;
 
   for (const mut of matching) {
+    const snapshotRev = mut.rev;
     try {
       if (mut.type === "updateNode") {
         const nodeId = mut.nodeId ?? Number(mut.payload.nodeId || 0);
         if (!nodeId || !Number.isFinite(nodeId)) {
-          await removeMutation(mut.id);
+          await removeMutation(mut.id, snapshotRev);
           continue;
         }
 
@@ -255,7 +405,7 @@ export async function flushMutationQueue(
             remoteNode = await trackrApi.getNode(server, wsId, nodeId);
           } catch (err) {
             if (err instanceof TrackrHttpError && err.status === 404) {
-              await removeMutation(mut.id);
+              await removeMutation(mut.id, snapshotRev);
               continue;
             }
             throw err;
@@ -266,12 +416,12 @@ export async function flushMutationQueue(
             remoteNode.updated_at &&
             remoteNode.updated_at !== mut.baseUpdatedAt
           ) {
-            const hasBodyPatch = typeof patch.body_md === "string";
-            const remoteBody = remoteNode.body_md ?? "";
-            const localBody = hasBodyPatch ? patch.body_md! : remoteBody;
-
-            if (hasBodyPatch && localBody !== remoteBody) {
+            const conflictFields = detectNodePatchConflicts(remoteNode, patch);
+            if (conflictFields.length > 0) {
               conflicts += 1;
+              const hasBodyPatch = typeof patch.body_md === "string";
+              const remoteBody = remoteNode.body_md ?? "";
+              const localBody = hasBodyPatch ? patch.body_md! : remoteBody;
               const conflict: SyncConflict = {
                 nodeId: remoteNode.id,
                 title: patch.title || remoteNode.title || "Untitled",
@@ -279,24 +429,26 @@ export async function flushMutationQueue(
                 remoteBody,
                 remoteUpdatedAt: remoteNode.updated_at,
                 mutationId: mut.id,
+                conflictFields,
+                localPatch: mut.payload,
+                remoteNode,
               };
-              if (onConflict) {
-                await removeMutation(mut.id);
-                onConflict(conflict, mut);
-              }
+              // Mark as conflict (do NOT delete until the user resolves it!)
+              await markMutationConflict(mut.id, snapshotRev);
+              onConflict?.(conflict, mut);
               continue;
             }
           }
         }
 
         const updated = await trackrApi.updateNode(server, wsId, nodeId, patch);
-        await removeMutation(mut.id);
+        await removeMutation(mut.id, snapshotRev, updated.updated_at);
         synced += 1;
         onNodeSynced?.(updated);
       } else if (mut.type === "createPage") {
         const input = mut.payload as unknown as NewPageInput;
         const made = await trackrApi.createPage(server, wsId, input);
-        await removeMutation(mut.id);
+        await removeMutation(mut.id, snapshotRev);
         synced += 1;
         onNodeSynced?.(made.node);
         for (const extra of made.pages) {
@@ -310,7 +462,7 @@ export async function flushMutationQueue(
             onNodeSynced?.(n);
           }
         }
-        await removeMutation(mut.id);
+        await removeMutation(mut.id, snapshotRev);
         synced += 1;
       } else if (mut.type === "upsertBlock") {
         const blockInput = mut.payload as unknown as {
@@ -324,25 +476,23 @@ export async function flushMutationQueue(
           wsId,
           blockInput,
         );
-        await removeMutation(mut.id);
+        await removeMutation(mut.id, snapshotRev);
         synced += 1;
         if (res.page) {
           onNodeSynced?.(res.page);
         }
       } else {
-        await removeMutation(mut.id);
+        await removeMutation(mut.id, snapshotRev);
       }
     } catch (err) {
       if (err instanceof TrackrHttpError && !isNetworkOrTransientError(err)) {
-        // Unrecoverable 4xx (except 401/403 where token might be refreshed): drop or pause
         if (err.status === 401 || err.status === 403) {
           failed = true;
           break;
         }
-        await removeMutation(mut.id);
+        await removeMutation(mut.id, snapshotRev);
         continue;
       }
-      // Network or 5xx error: stop flushing and keep remaining items queued
       failed = true;
       break;
     }
@@ -388,6 +538,7 @@ async function fetchJsonWithTimeout<T>(
         throw new TrackrHttpError(msg, res.status);
       }
     }
+    if (res.status === 204 || !text.trim()) return {} as T;
     return JSON.parse(text) as T;
   } finally {
     clearTimeout(timer);
@@ -460,6 +611,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   const seqRef = useRef(initialSeq);
+  const scopeEpochRef = useRef(0);
   const onlineRef = useRef(true);
   const appStateRef = useRef<AppStateStatus>(
     (AppState.currentState as AppStateStatus | null | undefined) ?? "active",
@@ -470,7 +622,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
-  // Keep latest callbacks in refs so polling loop never restarts unnecessarily
   const callbacksRef = useRef(options);
   callbacksRef.current = options;
 
@@ -481,14 +632,24 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     }
   }, []);
 
-  // Sync external initialSeq updates (e.g. after workspace switch / bootstrap)
+  // Always reset scopeEpoch and seqRef (even when initialSeq === 0) on server/vault/ws change (MOB-BUG-04)
   useEffect(() => {
-    if (initialSeq > 0) {
+    scopeEpochRef.current += 1;
+    const safeSeq = Number.isFinite(initialSeq) && initialSeq >= 0 ? initialSeq : 0;
+    seqRef.current = safeSeq;
+    setLastSeq(safeSeq);
+    noopStreakRef.current = 0;
+    errorStreakRef.current = 0;
+  }, [server?.id, server?.activeVault, wsId]);
+
+  // Also adopt updated initialSeq within the same scope when bootstrap completes
+  useEffect(() => {
+    if (Number.isFinite(initialSeq) && initialSeq >= 0) {
       seqRef.current = initialSeq;
       setLastSeq(initialSeq);
       noopStreakRef.current = 0;
     }
-  }, [initialSeq, server?.id, server?.activeVault, wsId]);
+  }, [initialSeq]);
 
   const refreshPendingCount = useCallback(async (): Promise<number> => {
     if (!server || !wsId) {
@@ -519,13 +680,14 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     if (!server || !wsId || !mountedRef.current) return false;
     if (inFlightRef.current) return onlineRef.current;
 
+    const tickEpoch = scopeEpochRef.current;
     inFlightRef.current = true;
     if (mountedRef.current) setIsSyncing(true);
     const wasOffline = !onlineRef.current;
 
     try {
       const delta = await fetchEventsDelta(server, wsId, seqRef.current);
-      if (!mountedRef.current) return true;
+      if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
 
       errorStreakRef.current = 0;
       updateOnline(true);
@@ -546,20 +708,30 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       } else if (delta.mode === "full") {
         noopStreakRef.current = 0;
         await callbacksRef.current.onFullRefresh();
+        if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
       } else {
         noopStreakRef.current += 1;
       }
 
       // Flush offline mutation queue on reconnect or whenever pending items exist
       const pending = await refreshPendingCount();
+      if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
       if (pending > 0 || wasOffline) {
         const res = await flushMutationQueue(
           server,
           wsId,
-          callbacksRef.current.onNodeSynced,
-          callbacksRef.current.onConflict,
+          (node) => {
+            if (tickEpoch === scopeEpochRef.current) {
+              callbacksRef.current.onNodeSynced?.(node);
+            }
+          },
+          (conflict, mut) => {
+            if (tickEpoch === scopeEpochRef.current) {
+              callbacksRef.current.onConflict?.(conflict, mut);
+            }
+          },
         );
-        if (mountedRef.current) {
+        if (mountedRef.current && tickEpoch === scopeEpochRef.current) {
           setPendingCount(res.remaining);
         }
         if (res.synced > 0) {
@@ -569,7 +741,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
       return true;
     } catch (err) {
-      if (!mountedRef.current) return false;
+      if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return false;
       errorStreakRef.current += 1;
       if (isNetworkOrTransientError(err)) {
         updateOnline(false);

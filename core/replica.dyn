@@ -48,10 +48,24 @@ const synced_tables: [8]SyncedTable = [
   SyncedTable{ name: "attachments", keys: "id" },
 ]
 
-// Tables a device never gets: secrets stay on home, tokens and device
-// records are home's own, and automation state is home's because only home
-// runs automations.
-const home_only_tables: [9]str = ["secrets", "access_tokens", "sync_devices", "automation_cursor", "automation_schedule", "automation_matches", "automation_rules", "sync_log", "sync_base"]
+// Tables a device never gets: secrets, OAuth connections, relay E2EE keys,
+// share links, tokens and device records stay on home, and automation state
+// stays on home because only home runs automations.
+const home_only_tables: [13]str = [
+  "secrets",
+  "connections",
+  "relay_sync",
+  "automation_delta_state",
+  "page_shares",
+  "access_tokens",
+  "sync_devices",
+  "automation_cursor",
+  "automation_schedule",
+  "automation_matches",
+  "automation_rules",
+  "sync_log",
+  "sync_base",
+]
 
 const trigger_suffixes: [3]str = ["ai", "au", "ad"]
 const copied_with_page: [2]str = ["node_props", "node_models"]
@@ -93,9 +107,18 @@ struct LogRow {
   at: i64,
 }
 
-struct BaseRow {
+struct LogWithBaseRow {
+  seq: i64,
+  tbl: str,
+  pk: str,
+  at: i64,
   is_new: i64,
   body: str,
+}
+
+struct PkJsonRow {
+  pk: str,
+  t: str,
 }
 
 struct ColumnRow {
@@ -537,6 +560,53 @@ pub struct PullPage {
   more: bool,
 }
 
+fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []const str, pks: []const str) map[str]str in region {
+  out: map[str]str
+  #reserve(&out, tbls.len)
+  if tbls.len == 0 { return #take(&out) }
+  for u in 0..synced_tables.len {
+    tname := synced_tables[u].name
+    // Build a JSON array of requested pk arrays for this table.
+    pk_buf := strings.make_builder(128)
+    strings.push(&pk_buf, "[")
+    count: usize = 0
+    for i in 0..tbls.len {
+      if tbls[i] != tname { continue }
+      if count > 0 { strings.push(&pk_buf, ",") }
+      strings.push(&pk_buf, pks[i])
+      count += 1
+    }
+    if count == 0 { continue }
+    strings.push(&pk_buf, "]")
+    ensure_table_schema(db, cache, u)
+    keys := strings.split(synced_tables[u].keys, ",")
+    pk_expr := json_args(tname, keys)
+    row_expr := json_row(tname, cache.cols[u])
+    sql := if keys.len == 1 {
+      strings.format(
+        "SELECT {} AS pk, {} AS t FROM {} WHERE {} IN (SELECT json_extract(value, '$[0]') FROM json_each({{}}))",
+        pk_expr,
+        row_expr,
+        tname,
+        keys[0],
+      )
+    } else {
+      strings.format(
+        "SELECT {} AS pk, {} AS t FROM {} WHERE {} IN (SELECT json_extract(value, '$[0]') FROM json_each({{}}))",
+        pk_expr,
+        row_expr,
+        tname,
+        keys[0],
+      )
+    }
+    fetched := orm.query_sql<PkJsonRow>(db, sql, strings.text(&pk_buf)) catch []
+    for f in fetched {
+      out[strings.format("{}:{}", tname, f.pk)] = f.t
+    }
+  }
+  return #take(&out)
+}
+
 // Home's changes after seq since, at most limit of them, as
 // {"seq":..,"more":..,"changes":[{"tbl":..,"pk":[..],"row":{..}|null}]}.
 pub fn pull_page(eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr in region {
@@ -545,13 +615,22 @@ pub fn pull_page(eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr i
   n := rows.len
   if more { n = #cast(usize, limit) }
   cache := SyncSchemaCache{}
+  tbls := #alloc([]str, n)
+  pks := #alloc([]str, n)
+  for i in 0..n {
+    tbls[i] = rows[i].tbl
+    pks[i] = rows[i].pk
+  }
+  by_pk := batch_load_rows_json(&eng.db, &cache, tbls, pks)
+  defer #clear(&by_pk)
   out := strings.make_builder(4096)
   seq := since
   strings.push(&out, "{\"changes\":[")
   for i in 0..n {
     r := rows[i]
     if i > 0 { strings.push(&out, ",") }
-    row := row_json_cached(&eng.db, &cache, r.tbl, r.pk)
+    k := strings.format("{}:{}", r.tbl, r.pk)
+    row := by_pk[k] catch "null"
     if row.len == 0 { row = "null" }
     strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"row\":{}}}", json.write_string(r.tbl), r.pk, row)
     seq = r.seq
@@ -720,27 +799,146 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
   return conflicted
 }
 
+// Enforces vault/collection/policy permissions on a single replica push change
+// when pushed by a non-owner account (e.g. an editor's offline copy).
+fn check_push_change_perms(
+  eng: *const Engine,
+  change: *const json.Value,
+  role: str,
+  username: str,
+  is_admin: bool,
+) !io.IoErr in region {
+  if is_owner_or_local(role, is_admin) { return }
+  table := json.get<str>(change, "tbl") catch { fail .InvalidInput }
+  theirs := json.object_get(change, "row")
+  has_theirs := json.kind(theirs) == .Object
+  pk := json.object_get(change, "pk")
+
+  if table == "workspaces" {
+    // Non-owners cannot delete workspaces or alter workspace settings (e.g. mirror_dir).
+    if !has_theirs { fail .PermissionDenied }
+    ws_id := json.get<i64>(theirs, "id") catch 0
+    if ws_id > 0 {
+      existing := orm.one_sql<TextRow>(&eng.db, "SELECT settings_dcf AS t FROM workspaces WHERE id = {}", ws_id) catch { fail .PermissionDenied }
+      new_settings := json.get<str>(theirs, "settings_dcf") catch ""
+      if new_settings != existing.t { fail .PermissionDenied }
+    } else {
+      fail .PermissionDenied
+    }
+    return
+  }
+
+  if table == "container_blocks" {
+    bid := json.as<i64>(json.at(pk, 0)) catch 0
+    if !has_theirs {
+      if bid > 0 {
+        ws_row := orm.one_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM container_blocks WHERE id = {}", bid) catch { return }
+        if check_delete_block_perms(eng, ws_row.seq, bid, role, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+      }
+      return
+    }
+    ws_id := json.get<i64>(theirs, "workspace_id") catch 0
+    cont_id := json.get<i64>(theirs, "container_id") catch 0
+    kind := json.get<str>(theirs, "kind") catch ""
+    cfg := json.get<str>(theirs, "config_dcf") catch ""
+    if check_block_permission_change_full(eng, ws_id, bid, cont_id, kind, cfg, role, is_admin).len > 0 {
+      fail .PermissionDenied
+    }
+    return
+  }
+
+  if table == "node_props" {
+    nid := json.as<i64>(json.at(pk, 0)) catch 0
+    key := json.as<str>(json.at(pk, 1)) catch ""
+    if strings.equal_ascii_fold(key, "_perm_policy") { fail .PermissionDenied }
+    if nid <= 0 { return }
+    ws_id: i64 = 0
+    if has_theirs {
+      ws_id = json.get<i64>(theirs, "workspace_id") catch 0
+    }
+    if ws_id <= 0 {
+      ws_row := orm.one_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", nid) catch { return }
+      ws_id = ws_row.seq
+    }
+    if ws_id <= 0 { return }
+    if !has_theirs {
+      dels: [1]str = [key]
+      if check_edit_node_collections(eng, ws_id, nid, [], dels[..], false, role, username, is_admin).len > 0 {
+        fail .PermissionDenied
+      }
+    } else {
+      vt := json.get<str>(theirs, "val_text") catch ""
+      pin: [1]PropInput = [PropInput{ key: key, val_type: .String, val_text: vt, val_dcf: vt }]
+      if check_edit_node_collections(eng, ws_id, nid, pin[..], [], false, role, username, is_admin).len > 0 {
+        fail .PermissionDenied
+      }
+    }
+    return
+  }
+
+  if table == "nodes" {
+    nid := json.as<i64>(json.at(pk, 0)) catch 0
+    if nid <= 0 { return }
+    existing := orm.one_sql<Node>(
+      &eng.db,
+      "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
+      nid,
+    ) catch { break Node{} }
+    if existing.id > 0 {
+      moving_parent := false
+      if has_theirs {
+        p_val := json.object_get(theirs, "parent_id")
+        new_pid := if json.kind(p_val) == .Number { orm.some<i64>(json.as<i64>(p_val) catch 0) } else { orm.none<i64>() }
+        moving_parent = (new_pid.valid != existing.parent_id.valid) || (new_pid.valid && new_pid.value != existing.parent_id.value)
+        if moving_parent && check_reparent_destination_perms(eng, existing.workspace_id, new_pid, [], role, username, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+      }
+      if check_edit_node_collections(eng, existing.workspace_id, nid, [], [], moving_parent, role, username, is_admin).len > 0 {
+        fail .PermissionDenied
+      }
+    } else if has_theirs {
+      ws_id := json.get<i64>(theirs, "workspace_id") catch 0
+      p_val := json.object_get(theirs, "parent_id")
+      new_pid := if json.kind(p_val) == .Number { orm.some<i64>(json.as<i64>(p_val) catch 0) } else { orm.none<i64>() }
+      if ws_id > 0 && check_create_in_collection(eng, ws_id, 0, new_pid, [], role, username, is_admin).len > 0 {
+        fail .PermissionDenied
+      }
+    }
+  }
+}
+
 // Applies a device's push on home:
 // {"changes":[{"tbl","pk","seq","at","row","base","new"}],"events":[..]}.
 // When want_results is true, answers {"results":[{"tbl","pk","seq","row"}],"conflicts":n}.
-fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool) PushOutcome!io.IoErr in region {
+fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, role: str, username: str, is_admin: bool) PushOutcome!io.IoErr in region {
   doc := json.parse_borrowed(body) catch { fail .InvalidInput }
   changes := json.object_get(doc, "changes")
   events := json.object_get(doc, "events")
   label := device_name(eng, device)
   conflicts: i64 = 0
   cache := SyncSchemaCache{}
+  n_changes := json.count(changes)
+  // Enforce collection, row-lock, policy, and automation permissions before mutating.
+  if !is_owner_or_local(role, is_admin) {
+    for i in 0..n_changes {
+      try check_push_change_perms(eng, json.at(changes, i), role, username, is_admin)
+    }
+  }
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(&eng.db, "PRAGMA defer_foreign_keys = ON")
   needs_reshape := false
   touched_blobs := false
-  n_changes := json.count(changes)
+  touched_models := false
   for i in 0..n_changes {
     ch := json.at(changes, i)
     tbl := json.get<str>(ch, "tbl") catch ""
     if tbl == "container_blocks" || tbl == "node_props" { needs_reshape = true }
     if tbl == "attachments" { touched_blobs = true }
+    if tbl == "models" { touched_models = true }
     if try merge_change(eng, &cache, label, ch) { conflicts += 1 }
   }
   for i in 0..json.count(events) {
@@ -774,6 +972,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool) Pus
   try orm.commit(&tx)
   mark_events_dirty(eng)
   if touched_blobs { eng.blobs_dirty = true }
+  if touched_models { invalidate_model_form_cache(eng) }
   // A computer on older code may have sent shapes this vault no longer
   // keeps (unify.dyn); only run shape sweeps when blocks or props changed.
   if needs_reshape {
@@ -798,7 +997,11 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool) Pus
 }
 
 pub fn merge_push(eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr in region {
-  return try merge_push_opts(eng, device, body, true)
+  return try merge_push_opts(eng, device, body, true, "", "", false)
+}
+
+pub fn merge_push_as(eng: *Engine, device: i64, body: str, role: str, username: str, is_admin: bool) PushOutcome!io.IoErr in region {
+  return try merge_push_opts(eng, device, body, true, role, username, is_admin)
 }
 
 // --- Device: what to push, and taking home's rows ---
@@ -829,19 +1032,31 @@ pub fn pending_count(eng: *const Engine) i64 in region {
 // before the first local change, plus events made here since the last push.
 pub fn push_batch(eng: *const Engine, limit: i64) PushBatch!io.IoErr in region {
   me := sync_self(eng)
-  rows := try orm.query_sql<LogRow>(&eng.db, "SELECT seq, tbl, pk, at FROM sync_log ORDER BY seq LIMIT {}", limit)
+  rows := try orm.query_sql<LogWithBaseRow>(
+    &eng.db,
+    "SELECT l.seq, l.tbl, l.pk, l.at, (b.body IS NULL) AS is_new, COALESCE(b.body, '') AS body FROM sync_log l LEFT JOIN sync_base b ON b.tbl = l.tbl AND b.pk = l.pk ORDER BY l.seq LIMIT {}",
+    limit,
+  )
   cache := SyncSchemaCache{}
+  tbls := #alloc([]str, rows.len)
+  pks := #alloc([]str, rows.len)
+  for i in 0..rows.len {
+    tbls[i] = rows[i].tbl
+    pks[i] = rows[i].pk
+  }
+  by_pk := batch_load_rows_json(&eng.db, &cache, tbls, pks)
+  defer #clear(&by_pk)
   out := strings.make_builder(4096)
   strings.push(&out, "{\"changes\":[")
   for i in 0..rows.len {
     r := rows[i]
-    row := row_json_cached(&eng.db, &cache, r.tbl, r.pk)
+    k := strings.format("{}:{}", r.tbl, r.pk)
+    row := by_pk[k] catch "null"
     if row.len == 0 { row = "null" }
-    bases := orm.query_sql<BaseRow>(&eng.db, "SELECT body IS NULL AS is_new, COALESCE(body, '') AS body FROM sync_base WHERE tbl = {} AND pk = {}", r.tbl, r.pk) catch []
     base: str = "null"
     is_new := true
-    if bases.len > 0 && bases[0].is_new == 0 {
-      base = bases[0].body
+    if r.is_new == 0 {
+      base = r.body
       is_new = false
     }
     if i > 0 { strings.push(&out, ",") }
@@ -902,6 +1117,7 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
   _ = try orm.exec_sql(&eng.db, "PRAGMA defer_foreign_keys = ON")
   changed: i64 = 0
   touched_blobs := false
+  touched_models := false
   for i in 0..json.count(items) {
     item := json.at(items, i)
     table := json.get<str>(item, "tbl") catch ""
@@ -925,11 +1141,13 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
           try upsert_row_cached(&eng.db, &cache, table, json.encode(row))
           changed += 1
           if table == "attachments" { touched_blobs = true }
+          if table == "models" { touched_models = true }
         }
       } else if was.len > 0 {
         try delete_row_cached(&eng.db, &cache, table, pk)
         changed += 1
         if table == "attachments" { touched_blobs = true }
+        if table == "models" { touched_models = true }
       }
     }
   }
@@ -946,6 +1164,7 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
   }
   try orm.commit(&tx)
   if touched_blobs { eng.blobs_dirty = true }
+  if touched_models { invalidate_model_form_cache(eng) }
 }
 
 pub fn set_pulled_seq(eng: *Engine, seq: i64) !io.IoErr in region {

@@ -19,18 +19,42 @@ export interface PageBodyDeps {
   pushHistory: (entry: HistoryEntry) => void;
 }
 
+function normBaseUrl(url: string): string {
+  return (url || "").replace(/\/+$/, "");
+}
+
+export function bodySaveKey(baseUrl: string, wsId: number, nodeId: number): string {
+  return `${normBaseUrl(baseUrl)}|${wsId}|${nodeId}`;
+}
+
+function parseBodySaveKey(key: string): { baseUrl: string; wsId: number; nodeId: number } {
+  const parts = key.split("|");
+  if (parts.length >= 3) {
+    const nodeId = Number(parts.pop());
+    const wsId = Number(parts.pop());
+    return { baseUrl: parts.join("|"), wsId, nodeId };
+  }
+  const [wsId, nodeId] = key.split(":").map(Number);
+  return { baseUrl: "", wsId, nodeId };
+}
+
 export function createPageBodyActions(deps: PageBodyDeps) {
   const {
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
   } = deps;
 
-  // Page body saves go through one queue per node: a failed save keeps the typed text and
-  // retries, and a late reply to an older save can't overwrite newer text.
+  const isSameVaultWorkspace = (baseUrl: string, wsId: number) =>
+    normBaseUrl(client().baseUrl) === baseUrl && workspace()?.id === wsId;
+
+  // Page body saves go through one queue per (vault, workspace, node): a failed save keeps
+  // the typed text and retries against the captured TrackrClient, and a late reply can never
+  // overwrite a different vault/workspace or newer text.
   const bodySaves = createBodySaveQueue<TrackrNode>({
     // Only the body was saved: take its fields, so a reply can't undo a rename in flight.
     onSaved: (key, updated) => {
-      const [wsId, id] = key.split(":").map(Number);
-      clearOfflineBodyEdit(client().baseUrl, wsId, id);
+      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      clearOfflineBodyEdit(baseUrl, wsId, nodeId);
+      if (!isSameVaultWorkspace(baseUrl, wsId)) return;
       setNodes((prev) =>
         prev.map((n) =>
           n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
@@ -38,15 +62,22 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       );
     },
     onError: (key, err, attempt) => {
-      const [wsId, id] = key.split(":").map(Number);
+      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
       if (isNetworkLikeError(err)) {
         const latest = bodySaves.latestBody(key);
         if (latest !== undefined) {
-          queueOfflineBodyEdit(client().baseUrl, wsId, id, latest, nodesById().get(id)?.updated_at);
+          queueOfflineBodyEdit(
+            baseUrl,
+            wsId,
+            nodeId,
+            latest,
+            sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+          );
         }
       }
-      if (attempt > 1) return;
-      const title = nodesById().get(id)?.title ?? "page";
+      if (attempt > 1 || !sameTarget) return;
+      const title = nodesById().get(nodeId)?.title ?? "page";
       const msg = err instanceof Error ? err.message : String(err);
       setGlobalError(`Couldn't save "${title}" (${msg}). Your text is kept; retrying…`);
     },
@@ -54,16 +85,19 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (globalError().startsWith("Couldn't save \"")) setGlobalError("");
     },
     shouldRetry: (key) => {
-      const [wsId, id] = key.split(":").map(Number);
-      return workspace()?.id === wsId && nodesById().has(id);
+      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      return isSameVaultWorkspace(baseUrl, wsId) && nodesById().has(nodeId);
     },
   });
 
   function saveBody(wsId: number, nodeId: number, body: string) {
-    setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
-    return bodySaves.save(`${wsId}:${nodeId}`, body, (b) =>
-      client().updateNode(wsId, nodeId, { body_md: b }),
-    );
+    const c = client();
+    const baseUrl = normBaseUrl(c.baseUrl);
+    const key = bodySaveKey(baseUrl, wsId, nodeId);
+    if (isSameVaultWorkspace(baseUrl, wsId)) {
+      setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
+    }
+    return bodySaves.save(key, body, (b) => c.updateNode(wsId, nodeId, { body_md: b }));
   }
 
   // An upload that ends after its page closed or changed: swap the placeholder in that
@@ -71,17 +105,20 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   async function finishUploadInNode(nodeId: number, placeholder: string, replacement: string) {
     const ws = workspace();
     if (!ws) return;
-    let current = bodySaves.latestBody(`${ws.id}:${nodeId}`);
+    const c = client();
+    const baseUrl = normBaseUrl(c.baseUrl);
+    const key = bodySaveKey(baseUrl, ws.id, nodeId);
+    let current = bodySaves.latestBody(key);
     if (current === undefined) {
       try {
-        current = (await client().getNode(ws.id, nodeId)).body_md;
+        current = (await c.getNode(ws.id, nodeId)).body_md;
       } catch {
-        current = nodesById().get(nodeId)?.body_md;
+        current = isSameVaultWorkspace(baseUrl, ws.id) ? nodesById().get(nodeId)?.body_md : undefined;
       }
       // Text typed while the page was being fetched wins over the server copy.
-      current = bodySaves.latestBody(`${ws.id}:${nodeId}`) ?? current;
+      current = bodySaves.latestBody(key) ?? current;
     }
-    if (current === undefined || workspace()?.id !== ws.id) return;
+    if (current === undefined || !isSameVaultWorkspace(baseUrl, ws.id)) return;
     const next = swapUploadPlaceholder(current, placeholder, replacement);
     if (next !== current) await saveBody(ws.id, nodeId, next);
   }
@@ -115,6 +152,8 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   async function restoreText(nodeId: number, from: string, to: string) {
     const ws = workspace();
     if (!ws) return;
+    const c = client();
+    const baseUrl = normBaseUrl(c.baseUrl);
     const now = bodyOf(nodeId);
     if (now === to) return;
     if (now === from) {
@@ -122,8 +161,10 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       return;
     }
     await bodiesSettled([nodeId]);
+    if (!isSameVaultWorkspace(baseUrl, ws.id)) return;
     try {
-      const merged = await client().textBack(ws.id, nodeId, from, to);
+      const merged = await c.textBack(ws.id, nodeId, from, to);
+      if (!isSameVaultWorkspace(baseUrl, ws.id)) return;
       setNodes((prev) => prev.map((n) => (n.id === merged.id ? { ...n, body_md: merged.body_md, updated_at: merged.updated_at } : n)));
     } catch {
       const title = nodesById().get(nodeId)?.title ?? "the page";
@@ -134,7 +175,8 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   /** A page's newest text: unsaved text first, else the copy loaded. */
   function bodyOf(nodeId: number): string | undefined {
     const ws = workspace();
-    return (ws ? bodySaves.latestBody(`${ws.id}:${nodeId}`) : undefined) ?? nodesById().get(nodeId)?.body_md;
+    const baseUrl = normBaseUrl(client().baseUrl);
+    return (ws ? bodySaves.latestBody(bodySaveKey(baseUrl, ws.id, nodeId)) : undefined) ?? nodesById().get(nodeId)?.body_md;
   }
 
   /**
@@ -145,7 +187,8 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   async function bodiesSettled(nodeIds: Iterable<number>, maxMs = 4000): Promise<void> {
     const ws = workspace();
     if (!ws) return;
-    const waits = Array.from(new Set(nodeIds), (id) => bodySaves.settled(`${ws.id}:${id}`));
+    const baseUrl = normBaseUrl(client().baseUrl);
+    const waits = Array.from(new Set(nodeIds), (id) => bodySaves.settled(bodySaveKey(baseUrl, ws.id, id)));
     if (waits.length === 0) return;
     await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, maxMs))]);
   }
@@ -153,7 +196,8 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   /** Whether a page's text has a save queued, in flight or waiting to retry. */
   function isBodyDirty(nodeId: number): boolean {
     const ws = workspace();
-    return !!ws && bodySaves.isDirty(`${ws.id}:${nodeId}`);
+    if (!ws) return false;
+    return bodySaves.isDirty(bodySaveKey(client().baseUrl, ws.id, nodeId));
   }
 
   return {

@@ -6,8 +6,10 @@ use "core/io"
 use "core/parse"
 use "heap/strings"
 use "std/fs"
+use "std/process"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
 
 pub struct SyncReport {
   models_synced: i64,
@@ -478,7 +480,51 @@ pub fn export_workspace_dir(
   workspace_id: i64,
   dir_path: str,
 ) SyncReport!io.IoErr {
+  return try export_workspace_dir_opt(eng, nil, workspace_id, dir_path)
+}
+
+pub fn export_workspace_dir_gated(
+  eng: *const Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+) SyncReport!io.IoErr {
+  return try export_workspace_dir_opt(eng, gate, workspace_id, dir_path)
+}
+
+fn export_workspace_dir_opt(
+  eng: *const Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+) SyncReport!io.IoErr {
   region work {
+    // Snapshot all DB state into `work` before doing any disk I/O so `gate`
+    // is never held across filesystem writes.
+    if gate != nil { sq.checkout(gate) }
+    bp := export_blueprint_dcf(eng, workspace_id) catch err {
+      if gate != nil { sq.checkin(gate) }
+      fail err
+    }
+    origin_str := workspace_origin(eng, workspace_id)
+    models := list_models(eng, workspace_id) catch err {
+      if gate != nil { sq.checkin(gate) }
+      fail err
+    }
+    nodes := query_collection(eng, CollectionQuery{
+      workspace_id: workspace_id,
+      scope: .Global,
+      limit: NoLimit,
+    }) catch err {
+      if gate != nil { sq.checkin(gate) }
+      fail err
+    }
+    all_models := list_workspace_node_models(eng, workspace_id) catch []
+    all_props := list_workspace_props(eng, workspace_id) catch []
+    all_blocks := list_all_blocks(eng, workspace_id) catch []
+    atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
+    if gate != nil { sq.checkin(gate) }
+
     try fs.make_directory_all(dir_path)
     meta_dir := strings.format("{}/.trackr", dir_path)
     models_dir := strings.format("{}/.trackr/models", dir_path)
@@ -488,16 +534,14 @@ pub fn export_workspace_dir(
 
     // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
     region sync_export_scratch(block: 64 * 1024) {
-      bp := try export_blueprint_dcf(eng, workspace_id)
       try fs.write_text(strings.format("{}/workspace.dcf", meta_dir), bp)
 
       sb := strings.make_builder(96)
-      strings.push_format(&sb, "origin = {}\n", dcf_str_lit(workspace_origin(eng, workspace_id)))
+      strings.push_format(&sb, "origin = {}\n", dcf_str_lit(origin_str))
       try fs.write_text(strings.format("{}/sync.dcf", meta_dir), strings.text(&sb))
     }
 
     // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
-    models := try list_models(eng, workspace_id)
     for m in models {
       region sync_model_scratch(block: 64 * 1024) {
         mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
@@ -506,15 +550,7 @@ pub fn export_workspace_dir(
       }
     }
 
-    // 3. Gather all active nodes, props, and embedded collection blocks.
-    nodes := try query_collection(eng, CollectionQuery{
-      workspace_id: workspace_id,
-      scope: .Global,
-      limit: NoLimit,
-    })
-    all_models := list_workspace_node_models(eng, workspace_id) catch []
-    all_props := list_workspace_props(eng, workspace_id) catch []
-    all_blocks := list_all_blocks(eng, workspace_id) catch []
+    // 3. Prepare names and embedded collection folders.
     names := build_export_names(nodes)
     defer #clear(&names.index_of)
 
@@ -687,7 +723,6 @@ pub fn export_workspace_dir(
     try fs.write_text(strings.format("{}/folders.dcf", meta_dir), strings.text(&fb))
 
     // 5. Mirror uploaded attachments into assets/ (skipping unchanged files by byte size).
-    atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
     if atts.len > 0 {
       assets_dir := strings.format("{}/assets", dir_path)
       try fs.make_directory_all(assets_dir)
@@ -1274,8 +1309,10 @@ fn walk_import_dir(
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
       region sync_import_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
+        if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
         if !fs.is_directory(info) { continue }
 
@@ -1405,11 +1442,13 @@ fn walk_import_dir(
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
       if !strings.ends_with(name, ".collection.dcf") { continue }
       stem := name[..name.len - 15]
       region sync_import_col_scratch(block: 64 * 1024) {
         if strings.ascii_lower(stem) in handled_col { continue }
         full := strings.format("{}/{}", dir_path, name)
+        if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
         col_meta := read_collection_dcf_file(full)
@@ -1453,10 +1492,12 @@ fn walk_import_dir(
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
       if !strings.ends_with(name, ".canvas") { continue }
       stem := name[..name.len - 7]
       region sync_import_canvas_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
+        if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
         canvas_raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
@@ -1485,12 +1526,14 @@ fn walk_import_dir(
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
       if !strings.ends_with(name, ".md") { continue }
       if !is_root && name == "_page.md" { continue }
       stem := name[..name.len - 3]
       region sync_import_md_scratch(block: 64 * 1024) {
         if strings.ascii_lower(stem) in handled_md { continue }
         full := strings.format("{}/{}", dir_path, name)
+        if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
         raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
@@ -1511,12 +1554,14 @@ fn walk_import_dir(
 }
 
 fn import_models_from_dir(eng: *Engine, workspace_id: i64, models_dir: str, report: *SyncReport) in region {
-  if !fs.exists(models_dir) { return }
+  if !fs.exists(models_dir) || is_symlink_path(models_dir) { return }
   mentries := fs.list(models_dir) catch []
   for e in mentries {
+    if e.kind == .Symlink { continue }
     if strings.ends_with(e.name, ".schema.dcf") {
       mname := e.name[..e.name.len - 11]
       mpath := strings.format("{}/{}", models_dir, e.name)
+      if is_symlink_path(mpath) { continue }
       src := fs.read_text_bounded(mpath, 1 * (1024 * 1024)) catch { continue }
       _ = upsert_model(eng, CreateModel{
         workspace_id: workspace_id,
@@ -1590,16 +1635,143 @@ fn fnv1a_i64(h_in: u64, v: i64) u64 {
   return mix_u64(h_in, #cast(u64, v) ^ 0xbf58476d1ce4e5b9)
 }
 
+pub fn is_symlink_path(path: str) bool {
+  info := fs.link_metadata(path) catch { return false }
+  return (info.mode & 0o170000) == 0o120000
+}
+
+fn normalize_abs_path(raw: str) str!io.IoErr in region {
+  if raw.len == 0 || raw[0] != '/' { fail .InvalidInput }
+  for b in raw {
+    if b == 0 || b == '\r' || b == '\n' { fail .InvalidInput }
+  }
+  parts: [..]str
+  pos: usize = 0
+  for pos < raw.len {
+    for pos < raw.len && raw[pos] == '/' { pos += 1 }
+    if pos >= raw.len { break }
+    start := pos
+    for pos < raw.len && raw[pos] != '/' { pos += 1 }
+    seg := raw[start..pos]
+    if seg == "." { continue }
+    if seg == ".." { fail .InvalidInput }
+    #push(&parts, seg)
+  }
+  if parts.len == 0 { return "/" }
+  b := strings.make_builder(raw.len + 2)
+  for p in parts[..] {
+    strings.push_byte(&b, '/')
+    strings.push(&b, p)
+  }
+  return strings.text(&b)
+}
+
+fn path_has_symlink_component(abs_path: str) bool in region {
+  if abs_path.len <= 1 || abs_path[0] != '/' { return true }
+  pos: usize = 1
+  for pos <= abs_path.len {
+    if pos == abs_path.len || abs_path[pos] == '/' {
+      prefix := abs_path[..pos]
+      if is_symlink_path(prefix) { return true }
+    }
+    pos += 1
+  }
+  return false
+}
+
+fn path_is_inside(path: str, dir: str) bool {
+  if dir.len == 0 { return false }
+  if path == dir { return true }
+  if path.len > dir.len && strings.starts_with(path, dir) && path[dir.len] == '/' {
+    return true
+  }
+  return false
+}
+
+fn is_forbidden_system_mirror_path(resolved: str) bool {
+  if resolved == "/" { return true }
+  forbidden: [13]str = [
+    "/etc", "/proc", "/sys", "/dev", "/run", "/var/run",
+    "/root", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+  ]
+  for f in forbidden {
+    if path_is_inside(resolved, f) { return true }
+  }
+  return false
+}
+
+fn parent_dir_of(path: str) str {
+  if path.len <= 1 { return "" }
+  i := path.len
+  for i > 0 {
+    i -= 1
+    if path[i] == '/' {
+      if i == 0 { return "/" }
+      return path[..i]
+    }
+  }
+  return ""
+}
+
+// Validates and canonicalizes a workspace mirror_dir setting.
+// - When exposed == true and allowed_root is empty, mirror_dir is disabled.
+// - Rejects relative paths, `..`, symlinks in any path prefix, root `/`, `$HOME`,
+//   system directories, and the vault database/vaults directory itself.
+// - When allowed_root (TRACKR_MIRROR_ROOT) is set, requires the directory to be
+//   strictly contained inside allowed_root.
+pub fn validate_mirror_dir(raw: str, exposed: bool, allowed_root: str, vault_path: str) str!io.IoErr in region {
+  trimmed := strings.trim(raw)
+  if trimmed.len == 0 { return "" }
+  root_clean := strings.trim(allowed_root)
+  if exposed && root_clean.len == 0 { fail .PermissionDenied }
+  if trimmed == "~" || strings.contains(trimmed, "..") { fail .InvalidInput }
+
+  home := strings.trim(process.environment_or("HOME", ""))
+  candidate := trimmed
+  if strings.starts_with(trimmed, "~/") {
+    if exposed || root_clean.len > 0 || home.len == 0 { fail .PermissionDenied }
+    candidate = strings.format("{}{}", home, trimmed[1..])
+  }
+  resolved := try normalize_abs_path(candidate)
+  if resolved == "/" { fail .InvalidInput }
+  if home.len > 0 {
+    norm_home := normalize_abs_path(home) catch home
+    if resolved == norm_home { fail .InvalidInput }
+  }
+  if is_forbidden_system_mirror_path(resolved) { fail .PermissionDenied }
+  if path_has_symlink_component(resolved) { fail .PermissionDenied }
+
+  if vault_path.len > 0 && vault_path != ":memory:" {
+    vp := normalize_abs_path(vault_path) catch ""
+    if vp.len > 0 {
+      if path_is_inside(resolved, vp) || path_is_inside(vp, resolved) { fail .PermissionDenied }
+      vdir := parent_dir_of(vp)
+      if vdir.len > 1 && resolved == vdir { fail .PermissionDenied }
+    }
+  }
+
+  if root_clean.len > 0 {
+    norm_root := try normalize_abs_path(root_clean)
+    if norm_root == "/" || path_has_symlink_component(norm_root) { fail .PermissionDenied }
+    if !path_is_inside(resolved, norm_root) || resolved == norm_root {
+      fail .PermissionDenied
+    }
+  }
+  return resolved
+}
+
 fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
-  if depth > 32 || !fs.exists(dir_path) { return 0 }
+  if depth > 32 || !fs.exists(dir_path) || is_symlink_path(dir_path) { return 0 }
   region {
     entries := fs.list(dir_path) catch { return 0 }
     acc: u64 = 0
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
       region sync_fp_scratch(block: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
+        if is_symlink_path(full) { continue }
         rel := name
         if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
         info := fs.metadata(full) catch { continue }
@@ -1652,6 +1824,45 @@ pub fn sync_watch_step(
   return WatchStepResult{ action: .Noop }
 }
 
+// Like sync_watch_step, but checks out `gate` only for SQLite reads/writes so
+// directory walks and export file I/O never stall HTTP requests.
+pub fn sync_watch_step_gated(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+  last_seq: *i64,
+  last_fp: *u64,
+) WatchStepResult!io.IoErr in region {
+  sq.checkout(gate)
+  cur_seq := latest_event_seq(eng, workspace_id) catch err {
+    sq.checkin(gate)
+    fail err
+  }
+  sq.checkin(gate)
+
+  if cur_seq > last_seq.* {
+    rep := try export_workspace_dir_gated(eng, gate, workspace_id, dir_path)
+    last_seq.* = cur_seq
+    last_fp.* = sync_dir_fingerprint(dir_path)
+    return WatchStepResult{ action: .Exported, report: rep }
+  }
+  cur_fp := sync_dir_fingerprint(dir_path)
+  if cur_fp != last_fp.* {
+    sq.checkout(gate)
+    rep := import_workspace_dir(eng, workspace_id, dir_path) catch err {
+      sq.checkin(gate)
+      fail err
+    }
+    next_seq := latest_event_seq(eng, workspace_id) catch cur_seq
+    sq.checkin(gate)
+    last_seq.* = next_seq
+    last_fp.* = sync_dir_fingerprint(dir_path)
+    return WatchStepResult{ action: .Imported, report: rep }
+  }
+  return WatchStepResult{ action: .Noop }
+}
+
 // Initializes a live folder mirror for a workspace:
 // - If the folder already has synced content (e.g., cloned from Git on a second PC),
 //   imports it first so existing edits aren't overwritten, then exports to align both sides.
@@ -1669,5 +1880,30 @@ pub fn sync_mirror_init(
   }
   _ = try export_workspace_dir(eng, workspace_id, dir_path)
   last_seq.* = latest_event_seq(eng, workspace_id) catch 0
+  last_fp.* = sync_dir_fingerprint(dir_path)
+}
+
+pub fn sync_mirror_init_gated(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+  last_seq: *i64,
+  last_fp: *u64,
+) !io.IoErr in region {
+  try fs.make_directory_all(dir_path)
+  if sync_dir_fingerprint(dir_path) != 0 {
+    sq.checkout(gate)
+    _ = import_workspace_dir(eng, workspace_id, dir_path) catch err {
+      sq.checkin(gate)
+      fail err
+    }
+    sq.checkin(gate)
+  }
+  _ = try export_workspace_dir_gated(eng, gate, workspace_id, dir_path)
+  sq.checkout(gate)
+  seq := latest_event_seq(eng, workspace_id) catch 0
+  sq.checkin(gate)
+  last_seq.* = seq
   last_fp.* = sync_dir_fingerprint(dir_path)
 }

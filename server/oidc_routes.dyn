@@ -24,12 +24,14 @@ use "std/time"
 use core "../core"
 use sq "vendor/sqlite"
 
-const MaxOAuthStates: usize = 64
+const MaxOAuthStates: usize = 256
 const OAuthStateTtlSec: i64 = 600
+const OAuthStateCookie: str = "trackr_oauth_state"
 
 struct PendingOAuthState {
   used: bool,
   state: str,
+  nonce: str,
   provider: str,
   verifier: str,
   mode: str,
@@ -44,6 +46,8 @@ struct StoredOAuthState {
   used: bool,
   state_buf: [128]u8,
   state_len: usize,
+  nonce_buf: [128]u8,
+  nonce_len: usize,
   provider_buf: [64]u8,
   provider_len: usize,
   verifier_buf: [128]u8,
@@ -140,20 +144,82 @@ fn url_encode_component(raw: str) str in region {
   return strings.text(&b)
 }
 
-fn request_public_origin(req: *const http.Request) str in region {
-  head := req.raw[..req.header_length]
-  proto := strings.trim(http.header(head, "X-Forwarded-Proto") catch "")
-  if proto.len == 0 { proto = "http" }
-  host := strings.trim(http.header(head, "X-Forwarded-Host") catch "")
-  if host.len == 0 {
-    host = strings.trim(http.header(head, "Host") catch "127.0.0.1:8080")
+fn trust_proxy_headers() bool {
+  region {
+    v := strings.trim(process.environment_or("TRACKR_TRUST_PROXY", ""))
+    return v == "1" || strings.equal_ascii_fold(v, "true") || strings.equal_ascii_fold(v, "yes")
   }
-  // If behind Tailscale HTTPS or reverse proxy, preserve proto.
+}
+
+fn valid_http_host_header(host: str) bool {
+  if host.len == 0 || host.len > 255 { return false }
+  for b in host {
+    ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+      b == '.' || b == '-' || b == ':' || b == '[' || b == ']'
+    if !ok { return false }
+  }
+  return true
+}
+
+fn cookie_is_secure(req: *const http.Request) bool {
+  region {
+    pub_url := strings.trim(process.environment_or("TRACKR_PUBLIC_URL", ""))
+    if pub_url.len >= 8 && strings.equal_ascii_fold(pub_url[..8], "https://") { return true }
+    sc := strings.trim(process.environment_or("TRACKR_SECURE_COOKIES", ""))
+    if sc == "1" || strings.equal_ascii_fold(sc, "true") { return true }
+  }
+  if req != nil {
+    head := req.raw[..req.header_length]
+    xfp := strings.trim(http.header(head, "X-Forwarded-Proto") catch "")
+    if strings.equal_ascii_fold(xfp, "https") { return true }
+  }
+  return false
+}
+
+// Canonical public origin (API-SEC-09):
+// 1. Honors TRACKR_PUBLIC_URL when configured.
+// 2. Only honors X-Forwarded-Proto / X-Forwarded-Host when TRACKR_TRUST_PROXY=1.
+// 3. Strictly validates host characters to prevent Host/CRLF/HTML injection.
+fn request_public_origin(req: *const http.Request) str in region {
+  configured := strings.trim(process.environment_or("TRACKR_PUBLIC_URL", ""))
+  for configured.len > 0 && configured[configured.len - 1] == '/' {
+    configured = configured[..configured.len - 1]
+  }
+  if configured.len > 0 && core.parse_url_origin(configured).valid {
+    return configured
+  }
+  head := req.raw[..req.header_length]
+  proto := "http"
+  host := ""
+  if trust_proxy_headers() {
+    xfp := strings.trim(http.header(head, "X-Forwarded-Proto") catch "")
+    if strings.equal_ascii_fold(xfp, "https") {
+      proto = "https"
+    } else if strings.equal_ascii_fold(xfp, "http") {
+      proto = "http"
+    }
+    xfh := strings.trim(http.header(head, "X-Forwarded-Host") catch "")
+    if xfh.len > 0 {
+      comma := strings.find_byte(xfh, ',') catch xfh.len
+      cand := strings.trim(xfh[..comma])
+      if valid_http_host_header(cand) { host = cand }
+    }
+  }
+  if host.len == 0 {
+    raw_host := strings.trim(http.header(head, "Host") catch "")
+    if valid_http_host_header(raw_host) {
+      host = raw_host
+    } else {
+      host = "127.0.0.1:8080"
+    }
+  }
   return strings.format("{}://{}", proto, host)
 }
 
+// Stores an OAuth state without evicting live unexpired entries (API-SEC-24).
 fn store_oauth_state(
   state: str,
+  nonce: str,
   provider: str,
   verifier: str,
   mode: str,
@@ -161,22 +227,22 @@ fn store_oauth_state(
   return_to: str,
   redirect_uri: str,
   user_id: i64,
-) {
+) bool {
   ensure_oauth_store()
   sync.lock(&oauth_lock)
   defer sync.unlock(&oauth_lock)
   now := time.realtime_now().seconds
-  slot_idx := oauth_store.cursor % MaxOAuthStates
-  // Prefer an unused or expired slot before evicting.
+  slot_idx := MaxOAuthStates
   for i in 0..MaxOAuthStates {
     if !oauth_store.states[i].used || oauth_store.states[i].expires_at < now {
       slot_idx = i
       break
     }
   }
-  oauth_store.cursor = (slot_idx + 1) % MaxOAuthStates
+  if slot_idx >= MaxOAuthStates { return false }
   oauth_store.states[slot_idx].used = true
   oauth_store.states[slot_idx].state_len = copy_fixed(oauth_store.states[slot_idx].state_buf[..], state)
+  oauth_store.states[slot_idx].nonce_len = copy_fixed(oauth_store.states[slot_idx].nonce_buf[..], nonce)
   oauth_store.states[slot_idx].provider_len = copy_fixed(oauth_store.states[slot_idx].provider_buf[..], provider)
   oauth_store.states[slot_idx].verifier_len = copy_fixed(oauth_store.states[slot_idx].verifier_buf[..], verifier)
   oauth_store.states[slot_idx].mode_len = copy_fixed(oauth_store.states[slot_idx].mode_buf[..], mode)
@@ -185,6 +251,7 @@ fn store_oauth_state(
   oauth_store.states[slot_idx].redirect_uri_len = copy_fixed(oauth_store.states[slot_idx].redirect_uri_buf[..], redirect_uri)
   oauth_store.states[slot_idx].user_id = user_id
   oauth_store.states[slot_idx].expires_at = now + OAuthStateTtlSec
+  return true
 }
 
 fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
@@ -203,7 +270,7 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
       }
       st_state := #cast(str, oauth_store.states[i].state_buf[..oauth_store.states[i].state_len])
       st_provider := #cast(str, oauth_store.states[i].provider_buf[..oauth_store.states[i].provider_len])
-      if st_state == state && st_provider == provider {
+      if core.constant_time_equal(st_state, state) && st_provider == provider {
         matched = oauth_store.states[i]
         oauth_store.states[i].used = false
         found = true
@@ -215,6 +282,7 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
   return PendingOAuthState{
     used: true,
     state: #clone(#cast(str, matched.state_buf[..matched.state_len])),
+    nonce: #clone(#cast(str, matched.nonce_buf[..matched.nonce_len])),
     provider: #clone(#cast(str, matched.provider_buf[..matched.provider_len])),
     verifier: #clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
     mode: #clone(#cast(str, matched.mode_buf[..matched.mode_len])),
@@ -285,7 +353,7 @@ fn resolve_oidc_endpoints(p: core.AuthProvider) core.AuthProvider in region {
   if out.issuer.len == 0 { return out }
   iss := strip_trailing_slashes(out.issuer)
   disc_url := strings.format("{}/.well-known/openid-configuration", iss)
-  reply := http.client_request(disc_url, "GET", [], "") catch { return out }
+  reply := core.safe_http_request(disc_url, "GET", [], "", false) catch { return out }
   if reply.status != 200 { return out }
   doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
   if out.authorize_url.len == 0 {
@@ -300,11 +368,36 @@ fn resolve_oidc_endpoints(p: core.AuthProvider) core.AuthProvider in region {
   return out
 }
 
-fn safe_return_to(raw: str) str {
+fn is_safe_relative_return_to(raw: str) bool {
+  s := strings.trim(raw)
+  if s.len == 0 || s[0] != '/' { return false }
+  if s.len >= 2 && (s[1] == '/' || s[1] == '\\') { return false }
+  for b in s {
+    if b < 0x20 || b == 0x7F || b == '\\' { return false }
+  }
+  return true
+}
+
+// Restricts OAuth return_to to safe relative paths OR explicitly allowed/same
+// origins — never arbitrary external URLs (API-SEC-02).
+fn safe_return_to(raw: str, req: *const http.Request) str in region {
   s := strings.trim(raw)
   if s.len == 0 { return "/" }
-  if s[0] == '/' && (s.len == 1 || s[1] != '/') { return s }
-  if strings.starts_with(s, "http://") || strings.starts_with(s, "https://") { return s }
+  if is_safe_relative_return_to(s) { return s }
+  orig := core.parse_url_origin(s)
+  if orig.valid {
+    origin_str := strings.format("{}://{}", orig.scheme, orig.authority)
+    host := ""
+    if req != nil {
+      host = strings.trim(http.header(req.raw[..req.header_length], "Host") catch "")
+    }
+    if origin_allowed(origin_str, host) { return s }
+    pub_orig := core.parse_url_origin(request_public_origin(req))
+    if pub_orig.valid && orig.scheme == pub_orig.scheme && orig.port == pub_orig.port &&
+       strings.equal_ascii_fold(orig.host, pub_orig.host) {
+      return s
+    }
+  }
   return "/"
 }
 
@@ -314,7 +407,7 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
   ret_buf := #alloc([]u8, 512)
   mode := strings.trim(http.query_or(req, "mode", mode_buf, "login") catch "login")
   invite := strings.trim(http.query_or(req, "invite", inv_buf, "") catch "")
-  return_to := safe_return_to(http.query_or(req, "return_to", ret_buf, "/") catch "/")
+  return_to := safe_return_to(http.query_or(req, "return_to", ret_buf, "/") catch "/", req)
   if mode != "login" && mode != "register" && mode != "link" {
     mode = "login"
   }
@@ -350,10 +443,22 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
   }
 
   state_raw: [16]u8
+  nonce_raw: [16]u8
   ver_raw: [32]u8
-  random.fill(state_raw[..]) catch {}
-  random.fill(ver_raw[..]) catch {}
+  random.fill(state_raw[..]) catch {
+    try redirect_auth_error(res, return_to, "Could not initialize secure sign-in state.")
+    return
+  }
+  random.fill(nonce_raw[..]) catch {
+    try redirect_auth_error(res, return_to, "Could not initialize secure sign-in state.")
+    return
+  }
+  random.fill(ver_raw[..]) catch {
+    try redirect_auth_error(res, return_to, "Could not initialize secure sign-in state.")
+    return
+  }
   state := hex.encode_str(state_raw[..])
+  nonce := hex.encode_str(nonce_raw[..])
   verifier := base64url_encode(ver_raw[..])
   digest: [32]u8
   _ = sha256.sum(digest[..], verifier)
@@ -361,21 +466,36 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
 
   origin := request_public_origin(req)
   redirect_uri := strings.format("{}/api/v1/auth/oauth/{}/callback", origin, prov.id)
-  store_oauth_state(state, prov.id, verifier, mode, invite, return_to, redirect_uri, user_id)
+  if !store_oauth_state(state, nonce, prov.id, verifier, mode, invite, return_to, redirect_uri, user_id) {
+    try redirect_auth_error(res, return_to, "Too many active sign-in attempts. Please wait a moment and try again.")
+    return
+  }
 
   sep := "?"
   if strings.contains(prov.authorize_url, "?") { sep = "&" }
   auth_loc := strings.format(
-    "{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
+    "{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
     prov.authorize_url,
     sep,
     url_encode_component(prov.client_id),
     url_encode_component(redirect_uri),
     url_encode_component(prov.scopes),
     url_encode_component(state),
+    url_encode_component(nonce),
     url_encode_component(challenge),
   )
-  try send_oauth_redirect(res, auth_loc, "")
+  // Bind OAuth state to an HttpOnly SameSite=Lax (+ Secure) cookie to defeat login/link CSRF (API-SEC-10).
+  scbuf: [http.CookieLength]u8
+  state_cookie: str = http.set_cookie(scbuf[..], http.Cookie{
+    name: OAuthStateCookie,
+    value: state,
+    path: "/",
+    max_age: OAuthStateTtlSec,
+    http_only: true,
+    secure: cookie_is_secure(req),
+    same_site: .Lax,
+  }) catch { break "" }
+  try send_oauth_redirect(res, auth_loc, state_cookie)
 }
 
 struct OAuthClaims {
@@ -383,9 +503,29 @@ struct OAuthClaims {
   email: str,
   preferred_username: str,
   display_name: str,
+  valid_id_token: bool,
 }
 
-fn parse_jwt_payload_claims(id_token: str) OAuthClaims in region {
+fn jwt_aud_matches(aud: *const json.Value, client_id: str) bool {
+  if client_id.len == 0 { return true }
+  if json.is_string(aud) {
+    return strings.trim(aud.text) == client_id
+  }
+  if json.is_array(aud) {
+    for i in 0..json.count(aud) {
+      el := json.at(aud, i)
+      if json.is_string(el) && strings.trim(el.text) == client_id { return true }
+    }
+  }
+  return false
+}
+
+fn parse_and_validate_id_token_claims(
+  id_token: str,
+  expected_issuer: str,
+  expected_client_id: str,
+  expected_nonce: str,
+) OAuthClaims in region {
   dot1 := strings.find_byte(id_token, '.') catch id_token.len
   if dot1 >= id_token.len { return OAuthClaims{} }
   rest := id_token[dot1 + 1..]
@@ -394,11 +534,33 @@ fn parse_jwt_payload_claims(id_token: str) OAuthClaims in region {
   decoded := base64url_decode(rest[..dot2]) catch []
   if decoded.len == 0 { return OAuthClaims{} }
   doc := json.parse_borrowed_bytes(decoded) catch &json.Nil
+  if !json.is_object(doc) { return OAuthClaims{} }
+
+  // Validate standard OIDC claims: exp, iss, aud, nonce (API-SEC-10).
+  now_s := time.realtime_now().seconds
+  exp := json.get<i64>(doc, "exp") catch 0
+  if exp > 0 && exp + 60 < now_s { return OAuthClaims{} }
+  if expected_issuer.len > 0 {
+    iss := strip_trailing_slashes(strings.trim(json.get<str>(doc, "iss") catch ""))
+    want_iss := strip_trailing_slashes(strings.trim(expected_issuer))
+    if iss.len == 0 || !strings.equal_ascii_fold(iss, want_iss) { return OAuthClaims{} }
+  }
+  if expected_client_id.len > 0 {
+    aud := json.object_get(doc, "aud")
+    if !jwt_aud_matches(aud, expected_client_id) { return OAuthClaims{} }
+  }
+  if expected_nonce.len > 0 {
+    tok_nonce := strings.trim(json.get<str>(doc, "nonce") catch "")
+    if tok_nonce.len > 0 && !core.constant_time_equal(tok_nonce, expected_nonce) {
+      return OAuthClaims{}
+    }
+  }
   return OAuthClaims{
     subject: strings.trim(json.get<str>(doc, "sub") catch ""),
     email: strings.trim(json.get<str>(doc, "email") catch ""),
     preferred_username: strings.trim(json.get<str>(doc, "preferred_username") catch ""),
     display_name: strings.trim(json.get<str>(doc, "name") catch ""),
+    valid_id_token: true,
   }
 }
 
@@ -407,7 +569,7 @@ fn fetch_userinfo_body(url: str, access_token: str) []const u8 in region {
     http.Header{ name: "Authorization", value: strings.format("Bearer {}", access_token) },
     http.Header{ name: "Accept", value: "application/json" },
   ]
-  ui_reply := http.client_request(url, "GET", ui_hdrs[..], "") catch { return "" }
+  ui_reply := core.safe_http_request(url, "GET", ui_hdrs[..], "", false) catch { return "" }
   if ui_reply.status < 200 || ui_reply.status >= 300 { return "" }
   return ui_reply.body
 }
@@ -438,7 +600,7 @@ fn exchange_oauth_claims(prov: core.AuthProvider, code: str, pending: PendingOAu
     http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
     http.Header{ name: "Accept", value: "application/json" },
   ]
-  tok_reply := http.client_request(prov.token_url, "POST", tok_hdrs[..], form) catch {
+  tok_reply := core.safe_http_request(prov.token_url, "POST", tok_hdrs[..], form, false) catch {
     return OAuthExchangeResult{ err_msg: "Could not reach sign-in provider token endpoint." }
   }
   if tok_reply.status < 200 || tok_reply.status >= 300 {
@@ -449,22 +611,28 @@ fn exchange_oauth_claims(prov: core.AuthProvider, code: str, pending: PendingOAu
   id_token := strings.trim(json.get<str>(tok_doc, "id_token") catch "")
 
   claims := OAuthClaims{}
+  if id_token.len > 0 {
+    jwt_claims := parse_and_validate_id_token_claims(id_token, prov.issuer, prov.client_id, pending.nonce)
+    if !jwt_claims.valid_id_token {
+      return OAuthExchangeResult{ err_msg: "Sign-in provider returned an invalid or expired ID token." }
+    }
+    claims = jwt_claims
+  }
   if prov.userinfo_url.len > 0 && access_token.len > 0 {
     ui_body := fetch_userinfo_body(prov.userinfo_url, access_token)
     if ui_body.len > 0 {
       ui_doc := json.parse_borrowed_bytes(ui_body) catch &json.Nil
-      claims.subject = strings.trim(json.get<str>(ui_doc, "sub") catch "")
-      claims.email = strings.trim(json.get<str>(ui_doc, "email") catch "")
-      claims.preferred_username = strings.trim(json.get<str>(ui_doc, "preferred_username") catch "")
-      claims.display_name = strings.trim(json.get<str>(ui_doc, "name") catch "")
+      ui_sub := strings.trim(json.get<str>(ui_doc, "sub") catch "")
+      if ui_sub.len > 0 {
+        if claims.subject.len > 0 && claims.subject != ui_sub {
+          return OAuthExchangeResult{ err_msg: "Sign-in provider userinfo subject did not match ID token." }
+        }
+        claims.subject = ui_sub
+      }
+      if claims.email.len == 0 { claims.email = strings.trim(json.get<str>(ui_doc, "email") catch "") }
+      if claims.preferred_username.len == 0 { claims.preferred_username = strings.trim(json.get<str>(ui_doc, "preferred_username") catch "") }
+      if claims.display_name.len == 0 { claims.display_name = strings.trim(json.get<str>(ui_doc, "name") catch "") }
     }
-  }
-  if claims.subject.len == 0 && id_token.len > 0 {
-    jwt_claims := parse_jwt_payload_claims(id_token)
-    if claims.subject.len == 0 { claims.subject = jwt_claims.subject }
-    if claims.email.len == 0 { claims.email = jwt_claims.email }
-    if claims.preferred_username.len == 0 { claims.preferred_username = jwt_claims.preferred_username }
-    if claims.display_name.len == 0 { claims.display_name = jwt_claims.display_name }
   }
   if claims.subject.len == 0 {
     return OAuthExchangeResult{ err_msg: "Sign-in provider did not return a user identifier." }
@@ -473,6 +641,7 @@ fn exchange_oauth_claims(prov: core.AuthProvider, code: str, pending: PendingOAu
 }
 
 fn complete_oauth_login(
+  res: *http.Response,
   req: *const http.Request,
   prov: core.AuthProvider,
   provider_id: str,
@@ -480,41 +649,75 @@ fn complete_oauth_login(
   claims: OAuthClaims,
 ) OAuthLoginResult in region {
   out := OAuthLoginResult{}
-  client_ip := request_client_ip(req)
-  sq.checkout(&accounts_gate)
-  defer sq.checkin(&accounts_gate)
+  client_ip := request_client_ip_from(res, req)
+  need_personal_vault := false
+  created_username := ""
+  created_user_id: i64 = 0
+  {
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
 
-  user := core.find_user_by_identity(accounts_holder.acc, prov.id, claims.subject) catch { break core.User{} }
-  if user.id == 0 {
-    allow_open := allow_signup_flag || core.open_signup_enabled(accounts_holder.acc)
-    has_inv := pending.invite.len > 0
-    inv := core.Invite{}
-    if has_inv {
-      inv = core.find_active_invite(accounts_holder.acc, pending.invite) catch { break core.Invite{} }
+    user := core.find_user_by_identity(accounts_holder.acc, prov.id, claims.subject) catch { break core.User{} }
+    if user.id == 0 {
+      allow_open := allow_signup_flag || core.open_signup_enabled(accounts_holder.acc)
+      has_inv := pending.invite.len > 0
+      inv := core.Invite{}
+      if has_inv {
+        inv = core.find_active_invite(accounts_holder.acc, pending.invite) catch { break core.Invite{} }
+      }
+      if !allow_open && inv.code.len == 0 {
+        out.err_msg = "No account on this server is linked to that login yet. Sign in with your password to link it, or use an invite link."
+        return out
+      }
+      // Parity with password signup (API-BUG-11): open signup grants can_create_vaults,
+      // invite signup honors inv.can_create_vaults, org invites attach atomically within seats,
+      // and new users without a vault assignment get a personal vault.
+      can_create := true
+      if inv.code.len > 0 { can_create = inv.can_create_vaults != 0 }
+      pref := claims.preferred_username
+      if pref.len == 0 { pref = claims.display_name }
+      user = core.create_external_user(accounts_holder.acc, pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
+        out.err_msg = "Could not create account from external sign-in."
+        return out
+      }
+      assigned_vault := false
+      if user.id > 0 && inv.code.len > 0 {
+        _ = core.consume_invite(accounts_holder.acc, inv.code) catch { break core.Invite{} }
+        if inv.vault.len > 0 && inv.role.len > 0 {
+          core.set_member(accounts_holder.acc, inv.vault, user.id, inv.role) catch {}
+          assigned_vault = true
+        }
+        org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
+        if org_slug.len > 0 {
+          org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
+          if org.id > 0 {
+            core.add_org_member_within_seats(accounts_holder.acc, org.id, user.id, "member") catch {}
+            org_vs := core.list_org_vaults(accounts_holder.acc, org.id)
+            if !assigned_vault && org_vs.len > 0 { assigned_vault = true }
+          }
+        }
+      }
+      if user.id > 0 && !assigned_vault {
+        need_personal_vault = true
+        created_username = #clone(user.username)
+        created_user_id = user.id
+      }
     }
-    if !allow_open && inv.code.len == 0 {
-      out.err_msg = "No account on this server is linked to that login yet. Sign in with your password to link it, or use an invite link."
-      return out
-    }
-    can_create := inv.can_create_vaults != 0
-    pref := claims.preferred_username
-    if pref.len == 0 { pref = claims.display_name }
-    user = core.create_external_user(accounts_holder.acc, pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
-      out.err_msg = "Could not create account from external sign-in."
-      return out
-    }
-    if user.id > 0 && inv.code.len > 0 {
-      _ = core.consume_invite(accounts_holder.acc, inv.code) catch { break core.Invite{} }
-      if inv.vault.len > 0 && inv.role.len > 0 {
-        core.set_member(accounts_holder.acc, inv.vault, user.id, inv.role) catch {}
+    if user.id > 0 {
+      out.user_id = user.id
+      out.token = core.start_session(accounts_holder.acc, user.id) catch ""
+      if out.token.len > 0 {
+        core.record_audit(accounts_holder.acc, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", client_ip)
       }
     }
   }
-  if user.id > 0 {
-    out.user_id = user.id
-    out.token = core.start_session(accounts_holder.acc, user.id) catch ""
-    if out.token.len > 0 {
-      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", client_ip)
+  if need_personal_vault && created_user_id > 0 {
+    slot_idx := create_personal_vault_for_user(created_username)
+    if slot_idx != NoVault {
+      slot_name := #clone(vault_host.slots[slot_idx].name)
+      sq.checkout(&accounts_gate)
+      core.set_member(accounts_holder.acc, slot_name, created_user_id, "owner") catch {}
+      sq.checkin(&accounts_gate)
     }
   }
   return out
@@ -527,6 +730,13 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
   oauth_err := strings.trim(http.query_or(req, "error", err_buf, "") catch "")
   code := strings.trim(http.query_or(req, "code", code_buf, "") catch "")
   state := strings.trim(http.query_or(req, "state", state_buf, "") catch "")
+
+  // Verify CSRF state cookie in constant time before consuming server state (API-SEC-10).
+  cookie_state := http.cookie(req, OAuthStateCookie) catch ""
+  if cookie_state.len == 0 || state.len == 0 || !core.constant_time_equal(cookie_state, state) {
+    try redirect_auth_error(res, "/", "Sign-in session check failed. Please start sign-in again.")
+    return
+  }
 
   pending := take_oauth_state(state, provider_id)
   if !pending.used {
@@ -558,7 +768,13 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
   claims := exch.claims
 
   // Mode 1: Link external identity to an already signed-in user.
+  // Verify the current browser session matches pending.user_id to block link-CSRF (API-SEC-10).
   if pending.mode == "link" && pending.user_id > 0 {
+    cur_u := request_user(req)
+    if cur_u.id == 0 || cur_u.id != pending.user_id {
+      try redirect_auth_error(res, pending.return_to, "Sign-in session mismatch while linking account. Please try again.")
+      return
+    }
     link_ok := true
     {
       sq.checkout(&accounts_gate)
@@ -578,7 +794,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
   }
 
   // Mode 2: Sign in existing linked user, OR register via invite / open signup.
-  login := complete_oauth_login(req, prov, provider_id, pending, claims)
+  login := complete_oauth_login(res, req, prov, provider_id, pending, claims)
   if login.err_msg.len > 0 || login.user_id == 0 || login.token.len == 0 {
     err_msg := login.err_msg
     if err_msg.len == 0 { err_msg = "Could not complete external sign-in." }
@@ -586,7 +802,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
     return
   }
 
-  // Same-origin redirect sets the HttpOnly session cookie; cross-origin uses token fragment handoff.
+  // Same-origin redirect sets the HttpOnly session cookie; explicitly allowed origins receive fragment handoff.
   if pending.return_to.len > 0 && pending.return_to[0] == '/' {
     cbuf: [http.CookieLength]u8
     cookie_val: str = http.set_cookie(cbuf[..], http.Cookie{
@@ -595,6 +811,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
       path: "/",
       max_age: 365 * 86400,
       http_only: true,
+      secure: cookie_is_secure(req),
       same_site: .Lax,
     }) catch { break "" }
     try send_oauth_redirect(res, pending.return_to, cookie_val)

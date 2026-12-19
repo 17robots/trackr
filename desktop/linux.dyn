@@ -37,6 +37,7 @@ extern fn file_chooser_set_current_name "gtk_file_chooser_set_current_name"(choo
 extern fn file_chooser_get_uri "gtk_file_chooser_get_uri"(chooser: rawptr) rawptr
 extern fn native_dialog_run "gtk_native_dialog_run"(dialog: rawptr) c.int
 extern fn show_uri_on_window "gtk_show_uri_on_window"(parent: rawptr, uri: cstr, timestamp: u32, err: rawptr) c.int
+extern fn posix_chmod "g_chmod"(path: cstr, mode: c.int) c.int
 struct GdkRGBA {
   red: f64,
   green: f64,
@@ -106,7 +107,11 @@ fn on_web_view_create(view: rawptr, action: rawptr, user_data: rawptr) rawptr {
     if req != nil {
       uri := uri_request_get_uri(req)
       if uri != nil {
-        _ = show_uri_on_window(user_data, uri, 0, nil)
+        // Only open http:// and https:// links externally (API-SEC-19).
+        uri_str := c.str_from_cstr(uri, 8192) catch ""
+        if is_safe_http_url(uri_str) {
+          _ = show_uri_on_window(user_data, uri, 0, nil)
+        }
       }
     }
   }
@@ -132,7 +137,21 @@ fn platform_cookie_path() str in region {
     base = strings.format("{}/.local/share/trackr", trimmed_slashes(home))
   }
   fs.make_directory_all(base) catch { return "" }
-  return strings.format("{}/cookies.sqlite", base)
+  // Restrict cookie directory and database to owner-only permissions (API-SEC-30).
+  base_c := c.cstr_from_str(base) catch nil
+  if base_c != nil { _ = posix_chmod(base_c, 0o700) }
+  cookie_file := strings.format("{}/cookies.sqlite", base)
+  if !fs.exists(cookie_file) {
+    f := fs.create_private(cookie_file) catch { break fs.File{} }
+    if fs.is_open(&f) {
+      fs.set_permissions(&f, 0o600) catch {}
+      fs.close(&f)
+    }
+  } else {
+    cf_c := c.cstr_from_str(cookie_file) catch nil
+    if cf_c != nil { _ = posix_chmod(cf_c, 0o600) }
+  }
+  return cookie_file
 }
 
 fn platform_self_exe(argv0: str) str in region {

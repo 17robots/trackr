@@ -254,7 +254,23 @@ pub fn set_enforce_plans(acc: *Accounts, enabled: bool) !io.IoErr in region {
   )
 }
 
-fn find_user_for_billing(acc: *Accounts, username: str, email: str) i64 in region {
+fn find_user_for_billing(acc: *Accounts, username: str, email: str, cust_id: str, sub_id: str) i64 in region {
+  if sub_id.len > 0 {
+    by_sub := orm.query_sql<IdRow>(
+      &acc.db,
+      "SELECT user_id AS id FROM account_plans WHERE stripe_sub_id = {} LIMIT 1",
+      sub_id,
+    ) catch []
+    if by_sub.len > 0 { return by_sub[0].id }
+  }
+  if cust_id.len > 0 {
+    by_cust := orm.query_sql<IdRow>(
+      &acc.db,
+      "SELECT user_id AS id FROM account_plans WHERE stripe_customer_id = {} LIMIT 1",
+      cust_id,
+    ) catch []
+    if by_cust.len > 0 { return by_cust[0].id }
+  }
   if username.len > 0 {
     u := user_by_name(acc, strings.ascii_lower(username)) catch { break User{} }
     if u.id > 0 { return u.id }
@@ -316,7 +332,7 @@ pub fn apply_cloud_stripe_webhook(
   }
 
   res := StripeWebhookResult{ event_type: ev_type, email: email }
-  uid := find_user_for_billing(acc, uname, email)
+  uid := find_user_for_billing(acc, uname, email, cust_id, sub_id)
   if uid <= 0 { return res }
 
   seats: i64 = 1

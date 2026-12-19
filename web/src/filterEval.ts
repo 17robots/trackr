@@ -373,8 +373,10 @@ function factText(f: FilterFacts, field: string): string {
   if (field === "title") return f.title;
   if (field === "created_at") return f.created_at ?? "";
   if (field === "updated_at") return f.updated_at;
-  const v = f.props[field];
-  if (v !== undefined && v !== null) return String(v);
+  if (Object.prototype.hasOwnProperty.call(f.props, field)) {
+    const v = f.props[field];
+    if (v !== undefined && v !== null) return String(v);
+  }
   if (field === "id" && f.id !== undefined) return String(f.id);
   return "";
 }
@@ -383,8 +385,14 @@ function factText(f: FilterFacts, field: string): string {
 export function factsMatch(f: FilterFacts, rows: readonly FilterRowLike[], clock: FilterClock): boolean {
   for (const row of rows) {
     if (row.disabled || !row.field.trim() || !row.op.trim()) continue;
-    const has = row.field in f.props || row.field === "title" || row.field === "created_at" || row.field === "updated_at";
-    if (!rowHolds(factText(f, row.field), row, clock, f.times?.[row.field] ?? f.updated_at, has)) return false;
+    const has =
+      Object.prototype.hasOwnProperty.call(f.props, row.field) ||
+      row.field === "title" ||
+      row.field === "created_at" ||
+      row.field === "updated_at";
+    const fieldTime =
+      f.times && Object.prototype.hasOwnProperty.call(f.times, row.field) ? f.times[row.field] : f.updated_at;
+    if (!rowHolds(factText(f, row.field), row, clock, fieldTime, has)) return false;
   }
   return true;
 }

@@ -12,7 +12,11 @@ use json "heap/encoding/json"
 use "heap/strings"
 use "std/fs"
 use "std/net/http"
+use "std/net/http/evented"
+use "std/net/socket"
 use "std/process"
+use "std/sync"
+use "std/time"
 use core "../core"
 use sq "vendor/sqlite"
 
@@ -41,16 +45,195 @@ fn body_str(body: *const json.Value, key: str) str {
   return strings.trim(json.get<str>(body, key) catch "")
 }
 
-fn request_client_ip(req: *const http.Request) str {
-  hdr := req.raw[..req.header_length]
-  cf := strings.trim(http.header(hdr, "CF-Connecting-IP") catch "")
-  if cf.len > 0 { return cf }
-  xff := strings.trim(http.header(hdr, "X-Forwarded-For") catch "")
-  if xff.len > 0 {
-    comma := strings.find_byte(xff, ',') catch xff.len
-    return strings.trim(xff[..comma])
+fn format_socket_ip(ip: socket.Ip) str in region {
+  if ip.length == 4 {
+    return strings.format("{}.{}.{}.{}", ip.bytes[0], ip.bytes[1], ip.bytes[2], ip.bytes[3])
+  }
+  if ip.length == 16 {
+    return strings.format(
+      "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+      (#cast(u16, ip.bytes[0]) << 8) | #cast(u16, ip.bytes[1]),
+      (#cast(u16, ip.bytes[2]) << 8) | #cast(u16, ip.bytes[3]),
+      (#cast(u16, ip.bytes[4]) << 8) | #cast(u16, ip.bytes[5]),
+      (#cast(u16, ip.bytes[6]) << 8) | #cast(u16, ip.bytes[7]),
+      (#cast(u16, ip.bytes[8]) << 8) | #cast(u16, ip.bytes[9]),
+      (#cast(u16, ip.bytes[10]) << 8) | #cast(u16, ip.bytes[11]),
+      (#cast(u16, ip.bytes[12]) << 8) | #cast(u16, ip.bytes[13]),
+      (#cast(u16, ip.bytes[14]) << 8) | #cast(u16, ip.bytes[15]),
+    )
   }
   return ""
+}
+
+fn sanitize_ip_header(raw: str) str {
+  t := strings.trim(raw)
+  if t.len == 0 || t.len > 64 { return "" }
+  for b in t {
+    ok := (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '.' || b == ':'
+    if !ok { return "" }
+  }
+  return t
+}
+
+// Resolves client IP safely: honors proxy headers ONLY when TRACKR_TRUST_PROXY=1,
+// otherwise reads the TCP socket peer address directly (API-SEC-23).
+fn request_client_ip_from(res: *http.Response, req: *const http.Request) str in region {
+  if trust_proxy_headers() {
+    hdr := req.raw[..req.header_length]
+    cf := sanitize_ip_header(http.header(hdr, "CF-Connecting-IP") catch "")
+    if cf.len > 0 { return cf }
+    xff := strings.trim(http.header(hdr, "X-Forwarded-For") catch "")
+    if xff.len > 0 {
+      comma := strings.find_byte(xff, ',') catch xff.len
+      first := sanitize_ip_header(xff[..comma])
+      if first.len > 0 { return first }
+    }
+  }
+  if res != nil {
+    return format_socket_ip(evented.client_ip(res))
+  }
+  return ""
+}
+
+fn request_client_ip(req: *const http.Request) str in region {
+  return request_client_ip_from(nil, req)
+}
+
+// HTML-escapes text for safe interpolation into transactional email HTML (API-SEC-09).
+fn html_escape_str(s: str) str in region {
+  b := strings.make_builder(s.len + 16)
+  for c in s {
+    if c == '&' {
+      strings.push(&b, "&amp;")
+    } else if c == '<' {
+      strings.push(&b, "&lt;")
+    } else if c == '>' {
+      strings.push(&b, "&gt;")
+    } else if c == '"' {
+      strings.push(&b, "&quot;")
+    } else if c == '\'' {
+      strings.push(&b, "&#39;")
+    } else {
+      strings.push_byte(&b, c)
+    }
+  }
+  return strings.text(&b)
+}
+
+// --- Non-blocking TTL Rate Limiter (API-SEC-14, API-SEC-17, API-SEC-27, API-SEC-28) ---
+// 1024-slot open-addressed table keyed by 64-bit FNV-1a hash of (purpose, key).
+// Never sleeps on HTTP worker threads; returns Retry-After seconds when over limit.
+
+const RateLimitSlots: usize = 1024
+
+struct RateLimitBucket {
+  hash: u64,
+  window_start: i64,
+  hits: i64,
+}
+
+rate_limit_lock: sync.Mutex = sync.mutex()
+rate_limit_buckets: [1024]RateLimitBucket
+
+fn rl_hash(purpose: str, key: str) u64 {
+  h: u64 = 2166136261
+  for b in purpose {
+    h ^= #cast(u64, b)
+    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+  }
+  h ^= 0xFF
+  h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+  for b in key {
+    c := b
+    if c >= 'A' && c <= 'Z' { c += 32 }
+    h ^= #cast(u64, c)
+    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+  }
+  if h == 0 { return 1 }
+  return h
+}
+
+// Records a hit (when record == true) or checks current rate limit state.
+// Returns 0 when allowed, or Retry-After seconds (> 0) when rate limited.
+fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record: bool) i64 {
+  if key.len == 0 || max_hits <= 0 || window_sec <= 0 { return 0 }
+  h := rl_hash(purpose, key)
+  now := time.realtime_now().seconds
+  sync.lock(&rate_limit_lock)
+  defer sync.unlock(&rate_limit_lock)
+
+  start := #cast(usize, h % #cast(u64, RateLimitSlots))
+  chosen: usize = start
+  found := false
+  expired_slot: usize = RateLimitSlots
+  for probe in 0..16 {
+    idx := (start + probe) % RateLimitSlots
+    b := &rate_limit_buckets[idx]
+    if b.hash == h {
+      chosen = idx
+      found = true
+      break
+    }
+    if b.hash == 0 {
+      if expired_slot == RateLimitSlots { expired_slot = idx }
+      break
+    }
+    if now - b.window_start >= window_sec && expired_slot == RateLimitSlots {
+      expired_slot = idx
+    }
+  }
+  if !found {
+    if !record { return 0 }
+    idx := if expired_slot < RateLimitSlots { expired_slot } else { start }
+    rate_limit_buckets[idx] = RateLimitBucket{ hash: h, window_start: now, hits: 1 }
+    return 0
+  }
+  b := &rate_limit_buckets[chosen]
+  if now - b.window_start >= window_sec {
+    if record {
+      b.window_start = now
+      b.hits = 1
+    }
+    return 0
+  }
+  if b.hits >= max_hits {
+    rem := window_sec - (now - b.window_start)
+    if rem < 1 { rem = 1 }
+    return rem
+  }
+  if record {
+    b.hits += 1
+  }
+  return 0
+}
+
+fn rate_limit_reset(purpose: str, key: str) {
+  if key.len == 0 { return }
+  h := rl_hash(purpose, key)
+  sync.lock(&rate_limit_lock)
+  defer sync.unlock(&rate_limit_lock)
+  start := #cast(usize, h % #cast(u64, RateLimitSlots))
+  for probe in 0..16 {
+    idx := (start + probe) % RateLimitSlots
+    if rate_limit_buckets[idx].hash == h {
+      rate_limit_buckets[idx] = RateLimitBucket{}
+      return
+    }
+    if rate_limit_buckets[idx].hash == 0 { return }
+  }
+}
+
+fn send_rate_limited(res: *http.Response, retry_after: i64) !io.IoErr in region {
+  ra := strings.format("{}", retry_after)
+  headers: [7]http.Header
+  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+  headers[1] = http.Header{ name: "Retry-After", value: ra }
+  n := add_cors_headers(headers[..], 2)
+  try http.respond_str(res, "{\"error\":\"too many attempts; please try again shortly\"}", http.ResponseOptions{
+    status: 429,
+    content_type: "application/json",
+    headers: headers[..n],
+  })
 }
 
 fn email_delivery_enabled() bool in region {
@@ -64,7 +247,7 @@ fn send_resend_email(to_email: str, subject: str, html_body: str) bool in region
   from_addr := strings.trim(process.environment_or("TRACKR_EMAIL_FROM", ""))
   if from_addr.len == 0 { from_addr = "Trackr <noreply@trackr.app>" }
 
-  w := json.writer(#alloc([]u8, to.len + subject.len + html_body.len * 2 + 512))
+  w := json.writer(#alloc([]u8, (to.len + subject.len + html_body.len + from_addr.len) * 6 + 512))
   json.object_begin(&w)
   json.field(&w, "from", from_addr)
   json.key(&w, "to")
@@ -262,21 +445,28 @@ fn handle_billing_checkout(
 
   origin := request_public_origin(req)
   success_url := body_str(body, "success_url")
-  if success_url.len == 0 { success_url = strings.format("{}/?billing=success", origin) }
+  if success_url.len == 0 || !core.same_url_origin(origin, success_url) {
+    success_url = strings.format("{}/?billing=success", origin)
+  }
   cancel_url := body_str(body, "cancel_url")
-  if cancel_url.len == 0 { cancel_url = strings.format("{}/?billing=cancel", origin) }
+  if cancel_url.len == 0 || !core.same_url_origin(origin, cancel_url) {
+    cancel_url = strings.format("{}/?billing=cancel", origin)
+  }
 
   sq.checkout(&accounts_gate)
   cur_plan := core.get_account_plan(accounts_holder.acc, user.id)
   sq.checkin(&accounts_gate)
 
   form := strings.format(
-    "mode=subscription&line_items[0][price]={}&line_items[0][quantity]={}&success_url={}&cancel_url={}&client_reference_id={}&metadata[username]={}&metadata[plan]={}&metadata[seats]={}",
+    "mode=subscription&line_items[0][price]={}&line_items[0][quantity]={}&success_url={}&cancel_url={}&client_reference_id={}&metadata[username]={}&metadata[plan]={}&metadata[seats]={}&subscription_data[metadata][username]={}&subscription_data[metadata][plan]={}&subscription_data[metadata][seats]={}",
     url_encode_form(price_id),
     seats,
     url_encode_form(success_url),
     url_encode_form(cancel_url),
     url_encode_form(user.username),
+    url_encode_form(user.username),
+    url_encode_form(plan_id),
+    seats,
     url_encode_form(user.username),
     url_encode_form(plan_id),
     seats,
@@ -306,7 +496,7 @@ fn handle_billing_checkout(
     try send_json(res, 502, "{\"error\":\"Stripe rejected the checkout session\"}")
     return
   }
-  w := json.writer(#alloc([]u8, checkout_url.len + 128))
+  w := json.writer(#alloc([]u8, checkout_url.len * 6 + 128))
   json.object_begin(&w)
   json.field(&w, "url", checkout_url)
   json.object_end(&w)
@@ -331,8 +521,9 @@ fn handle_billing_portal(
     return
   }
   body := body_json(req)
+  origin := request_public_origin(req)
   ret_url := body_str(body, "return_url")
-  if ret_url.len == 0 { ret_url = request_public_origin(req) }
+  if ret_url.len == 0 || !core.same_url_origin(origin, ret_url) { ret_url = origin }
 
   form := strings.format(
     "customer={}&return_url={}",
@@ -358,7 +549,7 @@ fn handle_billing_portal(
     try send_json(res, 502, "{\"error\":\"Stripe rejected the billing portal request\"}")
     return
   }
-  w := json.writer(#alloc([]u8, portal_url.len + 128))
+  w := json.writer(#alloc([]u8, portal_url.len * 6 + 128))
   json.object_begin(&w)
   json.field(&w, "url", portal_url)
   json.object_end(&w)
@@ -368,6 +559,14 @@ fn handle_billing_portal(
 // --- Password Reset ---
 
 fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  client_ip := request_client_ip_from(res, req)
+  if client_ip.len > 0 {
+    ra := rate_limit_hit("forgot_ip", client_ip, 900, 10, true)
+    if ra > 0 {
+      try send_rate_limited(res, ra)
+      return
+    }
+  }
   body := body_json(req)
   ident := strings.ascii_lower(body_str(body, "username"))
   if ident.len == 0 { ident = strings.ascii_lower(body_str(body, "email")) }
@@ -375,10 +574,18 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
     try send_json(res, 400, "{\"error\":\"enter a username or email\"}")
     return
   }
-  emailed := false
+  ra_id := rate_limit_hit("forgot_ident", ident, 900, 5, true)
+  if ra_id > 0 {
+    try send_rate_limited(res, ra_id)
+    return
+  }
   if email_delivery_enabled() {
     sq.checkout(&accounts_gate)
     found := core.user_by_name(accounts_holder.acc, ident) catch { break core.User{} }
+    // Fallback lookup by account_plans.billing_email (API-BUG-12).
+    if found.id == 0 && strings.contains(ident, "@") {
+      found = core.user_by_billing_email(accounts_holder.acc, ident) catch { break core.User{} }
+    }
     to_email: str = ""
     token: str = ""
     if found.id > 0 && found.disabled == 0 {
@@ -392,21 +599,19 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
     sq.checkin(&accounts_gate)
     if token.len > 0 && to_email.len > 0 {
       link := strings.format("{}/?reset={}", request_public_origin(req), token)
+      safe_user := html_escape_str(found.username)
+      safe_link := html_escape_str(link)
       html := strings.format(
         "<p>Hi {},</p><p>Click the link below to reset your Trackr password (valid for 1 hour):</p><p><a href=\"{}\">{}</a></p>",
-        found.username,
-        link,
-        link,
+        safe_user,
+        safe_link,
+        safe_link,
       )
-      emailed = send_resend_email(to_email, "Reset your Trackr password", html)
+      _ = send_resend_email(to_email, "Reset your Trackr password", html)
     }
   }
-  w := json.writer(#alloc([]u8, 128))
-  json.object_begin(&w)
-  json.field(&w, "ok", true)
-  json.field(&w, "emailed", emailed)
-  json.object_end(&w)
-  try send_json(res, 200, json.finish(&w) catch EncodeFailed)
+  // Always return a generic response so callers cannot enumerate accounts/emails (API-SEC-28).
+  try send_json(res, 200, "{\"ok\":true}")
 }
 
 fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoErr in region {
@@ -421,7 +626,7 @@ fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoEr
     try send_json(res, 500, "{\"error\":\"could not hash password\"}")
     return
   }
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   sq.checkout(&accounts_gate)
   u := core.consume_password_reset_with_hash(accounts_holder.acc, token, pw_hash) catch {
     sq.checkin(&accounts_gate)
@@ -443,7 +648,7 @@ fn handle_admin_user_reset_link(
     try send_json(res, 403, "{\"error\":\"only admins create password reset links\"}")
     return
   }
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   sq.checkout(&accounts_gate)
   target := core.user_by_id(accounts_holder.acc, target_uid) catch {
     sq.checkin(&accounts_gate)
@@ -458,7 +663,7 @@ fn handle_admin_user_reset_link(
   core.record_audit(accounts_holder.acc, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", client_ip)
   sq.checkin(&accounts_gate)
   link := strings.format("{}/?reset={}", request_public_origin(req), token)
-  w := json.writer(#alloc([]u8, link.len + 160))
+  w := json.writer(#alloc([]u8, link.len * 6 + 160))
   json.object_begin(&w)
   json.field(&w, "reset_url", link)
   json.field(&w, "expires_in", 3600)
@@ -546,11 +751,11 @@ fn handle_orgs(
       name := body_str(body, "name")
       slug := body_str(body, "slug")
       seats := json.get<i64>(body, "seats") catch 5
-      client_ip := request_client_ip(req)
+      client_ip := request_client_ip_from(res, req)
       sq.checkout(&accounts_gate)
       if user.is_admin == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) {
         pl := core.get_account_plan(accounts_holder.acc, user.id)
-        if pl.seats > seats { seats = pl.seats }
+        if pl.seats > 0 && seats > pl.seats { seats = pl.seats }
       }
       org := core.create_org(accounts_holder.acc, user.id, name, slug, seats) catch {
         sq.checkin(&accounts_gate)
@@ -580,7 +785,7 @@ fn handle_orgs(
   sub: str = ""
   if slash < tail.len { sub = tail[slash..] }
 
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   body := &json.Nil
   if req.method == "POST" || req.method == "PATCH" {
     body = body_json(req)
@@ -649,6 +854,12 @@ fn handle_orgs(
       return
     }
     if req.method == "DELETE" {
+      // Only the org owner or a server admin can delete an organization (API-SEC-15).
+      if user.is_admin == 0 && my_role != "owner" {
+        sq.checkin(&accounts_gate)
+        try send_json(res, 403, "{\"error\":\"only the team owner or server admin can delete this team\"}")
+        return
+      }
       core.delete_org(accounts_holder.acc, org.id) catch {
         sq.checkin(&accounts_gate)
         try send_json(res, 500, "{\"error\":\"could not delete team\"}")
@@ -689,14 +900,14 @@ fn handle_orgs(
     if invite_email.len > 0 && email_delivery_enabled() {
       html := strings.format(
         "<p><strong>{}</strong> invited you to join team <strong>{}</strong> on Trackr.</p><p><a href=\"{}\">Accept team invite</a></p><p>Invite code: <code>{}</code></p>",
-        user.username,
-        org.name,
-        invite_url,
-        inv.code,
+        html_escape_str(user.username),
+        html_escape_str(org.name),
+        html_escape_str(invite_url),
+        html_escape_str(inv.code),
       )
       emailed = send_resend_email(invite_email, strings.format("Join {} on Trackr", org.name), html)
     }
-    w := json.writer(#alloc([]u8, 512 + invite_url.len * 2))
+    w := json.writer(#alloc([]u8, 512 + (inv.code.len + org.slug.len + invite_url.len) * 6))
     json.object_begin(&w)
     json.field(&w, "code", inv.code)
     json.field(&w, "org_slug", org.slug)
@@ -718,18 +929,28 @@ fn handle_orgs(
       return
     }
     existing := core.org_member_role(accounts_holder.acc, org.id, target.id)
-    if existing.len == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) && org.seats > 0 {
-      cur_cnt := core.org_member_count(accounts_holder.acc, org.id)
-      if cur_cnt >= org.seats {
+    // Only org owners or server admins may grant/revoke the owner role (API-SEC-15).
+    if user.is_admin == 0 && my_role != "owner" && (role == "owner" || existing == "owner") {
+      sq.checkin(&accounts_gate)
+      try send_json(res, 403, "{\"error\":\"only a team owner or server admin can change owner roles\"}")
+      return
+    }
+    if enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc) {
+      core.add_org_member_within_seats(accounts_holder.acc, org.id, target.id, role) catch err {
         sq.checkin(&accounts_gate)
-        try send_json(res, 402, "{\"error\":\"team seat limit reached — upgrade seats to add more members\"}")
+        if err == .PermissionDenied {
+          try send_json(res, 402, "{\"error\":\"team seat limit reached — upgrade seats to add more members\"}")
+        } else {
+          try send_json(res, 400, "{\"error\":\"invalid role (use owner, admin, or member)\"}")
+        }
         return
       }
-    }
-    core.set_org_member(accounts_holder.acc, org.id, target.id, role) catch {
-      sq.checkin(&accounts_gate)
-      try send_json(res, 400, "{\"error\":\"invalid role (use owner, admin, or member)\"}")
-      return
+    } else {
+      core.set_org_member(accounts_holder.acc, org.id, target.id, role) catch {
+        sq.checkin(&accounts_gate)
+        try send_json(res, 400, "{\"error\":\"invalid role (use owner, admin, or member)\"}")
+        return
+      }
     }
     core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_set", org.slug, strings.format("{} -> {}", target.username, role), client_ip)
     sq.checkin(&accounts_gate)
@@ -741,6 +962,12 @@ fn handle_orgs(
     if uid <= 0 {
       sq.checkin(&accounts_gate)
       try send_json(res, 400, "{\"error\":\"invalid user id\"}")
+      return
+    }
+    target_role := core.org_member_role(accounts_holder.acc, org.id, uid)
+    if user.is_admin == 0 && my_role != "owner" && target_role == "owner" {
+      sq.checkin(&accounts_gate)
+      try send_json(res, 403, "{\"error\":\"only a team owner or server admin can remove a team owner\"}")
       return
     }
     _ = core.remove_org_member(accounts_holder.acc, org.id, uid) catch {}
@@ -763,9 +990,13 @@ fn handle_orgs(
       try send_json(res, 403, "{\"error\":\"only a vault owner can attach a vault to a team\"}")
       return
     }
-    core.attach_vault_to_org(accounts_holder.acc, org.id, vname) catch {
+    core.attach_vault_to_org(accounts_holder.acc, org.id, vname) catch err {
       sq.checkin(&accounts_gate)
-      try send_json(res, 400, "{\"error\":\"could not attach vault to team\"}")
+      if err == .AlreadyExists {
+        try send_json(res, 409, "{\"error\":\"vault is already attached to another team\"}")
+      } else {
+        try send_json(res, 400, "{\"error\":\"could not attach vault to team\"}")
+      }
       return
     }
     core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_attached", org.slug, vname, client_ip)
@@ -801,7 +1032,15 @@ fn query_param_simple(query: str, name: str) str {
   return ""
 }
 
-fn csv_escape_field(s: str) str in region {
+// Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) and quotes CSV cells (API-SEC-23).
+fn csv_escape_field(raw: str) str in region {
+  s := raw
+  if s.len > 0 {
+    c0 := s[0]
+    if c0 == '=' || c0 == '+' || c0 == '-' || c0 == '@' || c0 == '\t' || c0 == '\r' {
+      s = strings.format("'{}", s)
+    }
+  }
   needs := strings.contains(s, ",") || strings.contains(s, "\"") || strings.contains(s, "\n") || strings.contains(s, "\r")
   if !needs { return s }
   out := #alloc([]u8, s.len * 2 + 2)
@@ -871,7 +1110,11 @@ fn handle_audit(
     return
   }
 
-  w := json.writer(#alloc([]u8, 512 + entries.len * 256))
+  audit_size: usize = 512
+  for e in entries {
+    audit_size += 160 + (e.actor_name.len + e.action.len + e.target.len + e.detail.len + e.ip.len + e.created_at.len) * 6
+  }
+  w := json.writer(#alloc([]u8, audit_size))
   json.object_begin(&w)
   json.key(&w, "entries")
   json.array_begin(&w)

@@ -21,6 +21,7 @@ import Svg, {
   Rect,
   Text as SvgText,
 } from "react-native-svg";
+import { openSafeExternalUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
   IconCanvas,
@@ -1680,7 +1681,7 @@ export function CanvasEditor({
               ) : null}
               {selectedNode.type === "link" && selectedNode.url ? (
                 <Pressable
-                  onPress={() => void Linking.openURL(selectedNode.url!).catch(() => {})}
+                  onPress={() => void openSafeExternalUrl(selectedNode.url!)}
                   style={[styles.inspBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
                 >
                   <IconExternalLink size={12} color={theme.accent} />

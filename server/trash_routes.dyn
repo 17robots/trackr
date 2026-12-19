@@ -293,17 +293,41 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
     bids := ids_field(doc, "block_ids")
     actor := request_actor(req)
     deleted: i64 = 0
-    ok := true
+    err_status: u16 = 0
+    err_msg: str = ""
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      deleted = core.purge_trash(app.engine, ws_id, nids, bids, actor) catch {
-        ok = false
-        break 0
+      caller_user := current_vault_username()
+      perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
+      for nid in nids {
+        err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, nid, [], [], false, vault_access, caller_user, vault_is_admin)
+        if err.len > 0 {
+          err_status = 403
+          err_msg = err
+          break
+        }
+      }
+      if err_status == 0 {
+        for bid in bids {
+          err := core.check_delete_block_perms(app.engine, ws_id, bid, vault_access, vault_is_admin)
+          if err.len > 0 {
+            err_status = 403
+            err_msg = err
+            break
+          }
+        }
+      }
+      if err_status == 0 {
+        deleted = core.purge_trash(app.engine, ws_id, nids, bids, actor) catch {
+          err_status = 500
+          err_msg = "failed to delete from Trash"
+          break 0
+        }
       }
     }
-    if !ok {
-      try send_json(res, 500, encode_error("failed to delete from Trash"))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 200, strings.format("{{\"deleted\":{}}}", deleted))
@@ -336,23 +360,52 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
+      caller_user := current_vault_username()
       if stamp.len > 0 {
-        back = core.restore_trash(app.engine, ws_id, stamp, 0, actor) catch {
-          err_status = 500
-          err_msg = "failed to restore from Trash"
-          break core.Restored{}
+        if !is_vault_owner_caller() {
+          // Non-owners cannot bulk-restore a stamp that contains protected blocks or locked rows.
+          tblocks := core.list_trashed_blocks(app.engine, ws_id) catch []
+          for tb in tblocks {
+            if tb.trashed == stamp {
+              err := core.check_delete_block_perms(app.engine, ws_id, tb.id, vault_access, vault_is_admin)
+              if err.len > 0 {
+                err_status = 403
+                err_msg = err
+                break
+              }
+            }
+          }
+        }
+        if err_status == 0 {
+          back = core.restore_trash(app.engine, ws_id, stamp, 0, actor) catch {
+            err_status = 500
+            err_msg = "failed to restore from Trash"
+            break core.Restored{}
+          }
         }
       } else if block_id > 0 {
-        back = core.restore_block(app.engine, ws_id, block_id, actor) catch {
-          err_status = 500
-          err_msg = "failed to restore from Trash"
-          break core.Restored{}
+        err := core.check_delete_block_perms(app.engine, ws_id, block_id, vault_access, vault_is_admin)
+        if err.len > 0 {
+          err_status = 403
+          err_msg = err
+        } else {
+          back = core.restore_block(app.engine, ws_id, block_id, actor) catch {
+            err_status = 500
+            err_msg = "failed to restore from Trash"
+            break core.Restored{}
+          }
         }
       } else {
-        back = core.restore_page(app.engine, ws_id, node_id, actor) catch {
-          err_status = 404
-          err_msg = "node not found"
-          break core.Restored{}
+        err := core.check_edit_node_collections(app.engine, ws_id, node_id, [], [], false, vault_access, caller_user, vault_is_admin)
+        if err.len > 0 {
+          err_status = 403
+          err_msg = err
+        } else {
+          back = core.restore_page(app.engine, ws_id, node_id, actor) catch {
+            err_status = 404
+            err_msg = "node not found"
+            break core.Restored{}
+          }
         }
       }
       if err_status == 0 {
@@ -379,6 +432,7 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
 }
 
 fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   region {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
@@ -438,6 +492,14 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
         break core.Node{}
       }
       if err_status == 0 {
+        caller_user := current_vault_username()
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = perm_err
+        }
+      }
+      if err_status == 0 {
         back := core.place_block_back(before, after, node.body_md, block_id)
         if back != node.body_md {
           node = core.patch_node( app.engine, core.PatchNode{
@@ -493,6 +555,14 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
         err_status = 404
         err_msg = "node not found"
         break core.Node{}
+      }
+      if err_status == 0 {
+        caller_user := current_vault_username()
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = perm_err
+        }
       }
       if err_status == 0 {
         merged := core.merge_text(from, node.body_md, to)

@@ -18,6 +18,7 @@
 // other DIR/NAME.trackr; each runs its own sync worker.
 
 use "core/io"
+use "core/sync/atomic"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/console"
@@ -51,6 +52,9 @@ struct VaultSlot {
   // Lives as long as the server: the engine and worker threads.
   mem: region,
   removed: bool,
+  // Active request/worker references acquired under vault_host.lock so archive/remove
+  // drains in-flight users before closing SQLite and clearing slot.mem (API-BUG-01).
+  in_flight: i64,
   last_used_at: i64,
   mirrors: [8]MirrorSlot,
   app: ServerApp,
@@ -59,7 +63,7 @@ struct VaultSlot {
 
 struct VaultHost {
   dir: str,
-  // Fast, allocation-free mutex guarding slots[], count, slot.removed, and slot.title_buf.
+  // Fast, allocation-free mutex guarding slots[], count, slot.removed, slot.in_flight, and slot.title_buf.
   lock: sync.Mutex,
   // Serializes vault open/create/copy/link operations (disk I/O + SQLite open) without blocking vault_host.lock.
   open_gate: sq.Gate,
@@ -69,6 +73,49 @@ struct VaultHost {
 }
 
 vault_host: VaultHost
+
+fn acquire_vault_idx(name: str) usize {
+  sync.lock(&vault_host.lock)
+  defer sync.unlock(&vault_host.lock)
+  for i in 0..vault_host.count {
+    if !vault_host.slots[i].removed && vault_host.slots[i].name == name {
+      vault_host.slots[i].in_flight += 1
+      return i
+    }
+  }
+  return NoVault
+}
+
+fn acquire_vault_idx_by_idx(idx: usize) bool {
+  sync.lock(&vault_host.lock)
+  defer sync.unlock(&vault_host.lock)
+  if idx >= vault_host.count || vault_host.slots[idx].removed { return false }
+  vault_host.slots[idx].in_flight += 1
+  return true
+}
+
+fn release_vault_idx(idx: usize) {
+  if idx == NoVault { return }
+  sync.lock(&vault_host.lock)
+  if idx < vault_host.count && vault_host.slots[idx].in_flight > 0 {
+    vault_host.slots[idx].in_flight -= 1
+  }
+  sync.unlock(&vault_host.lock)
+}
+
+fn mark_and_drain_vault_slot(slot: *VaultSlot, caller_holds: i64) {
+  sync.lock(&vault_host.lock)
+  slot.removed = true
+  slot.title_len = 0
+  sync.unlock(&vault_host.lock)
+  for _ in 0..500 {
+    sync.lock(&vault_host.lock)
+    busy := slot.in_flight > caller_holds
+    sync.unlock(&vault_host.lock)
+    if !busy { break }
+    time.sleep(10 * time.Millisecond)
+  }
+}
 
 fn set_vault_slot_title_locked(slot: *VaultSlot, title: str) {
   slot.title_len = slice.copy(slot.title_buf[..], title)
@@ -202,18 +249,14 @@ struct VaultSnapshot {
   sync_access: str,
 }
 
-fn snapshot_vault_slot(slot: *VaultSlot, active: bool, user: core.User) VaultSnapshot in region {
+fn snapshot_vault_slot(slot: *VaultSlot, role: str, shared: bool) VaultSnapshot in region {
   snap := VaultSnapshot{
     name: #clone(slot.name),
     title: vault_slot_title(slot),
     full_path: #clone(slot.full_path),
     external: slot.external,
-  }
-  if active {
-    sq.checkout(&accounts_gate)
-    snap.role = core.vault_role(accounts_holder.acc, snap.name, user.id)
-    snap.shared = core.member_count(accounts_holder.acc, snap.name) > 1
-    sq.checkin(&accounts_gate)
+    role: role,
+    shared: shared,
   }
   if core.is_device(slot.app.engine) {
     snap.is_copy = true
@@ -243,17 +286,26 @@ fn snapshot_vault_slot(slot: *VaultSlot, active: bool, user: core.User) VaultSna
 }
 
 // The server and the vaults this request's account may open: all of them
-// while the server has no accounts.
+// while the server has no accounts. Batches role & member-count queries under
+// a single accounts_gate checkout (API-PERF-01).
 fn encode_vaults(req: *const http.Request, meta: bool) str in region {
   active := accounts_active()
   reg_mode := registration_mode()
+  user := request_user(req)
   sso_only := false
+  roles_map: map[str]str
+  counts_map: map[str]i64
+  defer #clear(&roles_map)
+  defer #clear(&counts_map)
   if active {
     sq.checkout(&accounts_gate)
     sso_only = sso_only_effective()
+    if user.id != 0 {
+      roles_map = core.batch_user_vault_roles(accounts_holder.acc, user.id)
+      counts_map = core.batch_vault_member_counts(accounts_holder.acc)
+    }
     sq.checkin(&accounts_gate)
   }
-  user := request_user(req)
   idxs: [MaxVaults]usize
   slot_n := snapshot_vault_indices(&idxs)
   snaps: [..]VaultSnapshot
@@ -261,12 +313,24 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
   size: usize = 1024 + 6 * user.username.len
   for i in 0..slot_n {
     idx := idxs[i]
-    if vault_host.slots[idx].removed { continue }
-    if active && (user.id == 0 || !can_see_vault(user, vault_host.slots[idx].name)) { continue }
+    if !acquire_vault_idx_by_idx(idx) { continue }
+    defer release_vault_idx(idx)
+    if active {
+      if user.id == 0 { continue }
+      r := roles_map[vault_host.slots[idx].name] catch ""
+      if user.is_admin == 0 && r.len == 0 { continue }
+    }
     // A page on another origin sees vaults only with a token, even on an
     // open local server: other websites can't list this computer's vaults.
     if foreign_origin && user.id == 0 { continue }
-    snap := snapshot_vault_slot(vault_host.slots[idx], active, user)
+    role_str := ""
+    shared := false
+    if active {
+      role_str = roles_map[vault_host.slots[idx].name] catch ""
+      cnt := counts_map[vault_host.slots[idx].name] catch 0
+      shared = cnt > 1
+    }
+    snap := snapshot_vault_slot(vault_host.slots[idx], role_str, shared)
     size += 2048 + 6 * (snap.name.len * 2 + snap.title.len + snap.full_path.len + snap.copy_of.len + snap.sync_error.len)
     #push(&snaps, snap)
   }
@@ -431,11 +495,12 @@ fn sync_vault_title_for_app(app: *ServerApp, ws_slug: str, new_title: str) {
 // while keeping its URL slug /v/NAME/, file path, memberships, and offline
 // copy links intact.
 fn handle_rename_vault(res: *http.Response, req: *const http.Request, vault_name: str) !io.IoErr in region {
-  idx := find_vault(vault_name)
+  idx := acquire_vault_idx(vault_name)
   if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  defer release_vault_idx(idx)
   try handle_rename_vault_slot(res, req, vault_host.slots[idx])
 }
 
@@ -536,11 +601,12 @@ fn handle_rename_vault_slot(res: *http.Response, req: *const http.Request, slot:
 // DIR/.removed/ (never permanently deleted). Refuses if it is the last vault,
 // an offline copy, or an external linked file.
 fn handle_archive_vault(res: *http.Response, req: *const http.Request, vault_name: str) !io.IoErr in region {
-  idx := find_vault(vault_name)
+  idx := acquire_vault_idx(vault_name)
   if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  defer release_vault_idx(idx)
   try handle_archive_vault_slot(res, req, vault_host.slots[idx])
 }
 
@@ -590,12 +656,7 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
   }
   slot_name := #clone(slot.name)
   slot_file := #clone(slot.file)
-  {
-    sync.lock(&vault_host.lock)
-    defer sync.unlock(&vault_host.lock)
-    slot.removed = true
-    slot.title_len = 0
-  }
+  mark_and_drain_vault_slot(slot, 1)
   {
     sq.checkout(&slot.app.db_gate)
     defer sq.checkin(&slot.app.db_gate)
@@ -621,13 +682,15 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
 }
 
 // GET /api/v1/vaults/NAME/download: returns a consistent WAL-safe SQLite
-// snapshot of the vault as a downloadable .trackr file.
+// snapshot of the vault as a downloadable .trackr file. Restricted to vault
+// owners and server admins (API-SEC-05) and streamed in chunks (API-PERF-09).
 fn handle_download_vault(res: *http.Response, req: *const http.Request, vault_name: str) !io.IoErr in region {
-  idx := find_vault(vault_name)
+  idx := acquire_vault_idx(vault_name)
   if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
   }
+  defer release_vault_idx(idx)
   try handle_download_vault_slot(res, req, vault_host.slots[idx])
 }
 
@@ -639,8 +702,15 @@ fn handle_download_vault_slot(res: *http.Response, req: *const http.Request, slo
       try send_json(res, 401, "{\"error\":\"sign in first\",\"login\":\"account\"}")
       return
     }
-    if !can_see_vault(user, slot.name) {
-      try send_json(res, 403, "{\"error\":\"you do not have access to this vault\"}")
+    allowed := user.is_admin != 0
+    if !allowed {
+      sq.checkout(&accounts_gate)
+      role := core.vault_role(accounts_holder.acc, slot.name, user.id)
+      sq.checkin(&accounts_gate)
+      allowed = role == "owner"
+    }
+    if !allowed {
+      try send_json(res, 403, "{\"error\":\"only a vault owner or admin can download this vault\"}")
       return
     }
   } else if exposed || foreign_origin {
@@ -665,25 +735,20 @@ fn handle_download_vault_slot(res: *http.Response, req: *const http.Request, slo
       try send_json(res, 500, "{\"error\":\"could not create vault snapshot\"}")
       return
     }
-    data := fs.read_all(temp, 256 * (1024 * 1024)) catch {
-      try send_json(res, 500, "{\"error\":\"could not read vault snapshot\"}")
-      return
-    }
     disp := strings.format("attachment; filename=\"{}.trackr\"", slot.name)
-    if cors_origin.len > 0 {
-      headers: [4]http.Header = [
-        http.Header{ name: "Content-Disposition", value: disp },
-        http.Header{ name: "Cache-Control", value: "no-store" },
-        http.Header{ name: "Access-Control-Allow-Origin", value: cors_origin },
-        http.Header{ name: "Vary", value: "Origin" },
-      ]
-      try http.respond(res, data, http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
-    } else {
-      headers: [2]http.Header = [
-        http.Header{ name: "Content-Disposition", value: disp },
-        http.Header{ name: "Cache-Control", value: "no-store" },
-      ]
-      try http.respond(res, data, http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
+    headers: [6]http.Header
+    headers[0] = http.Header{ name: "Content-Disposition", value: disp }
+    headers[1] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
+    headers[2] = http.Header{ name: "Cache-Control", value: "no-store" }
+    n := add_cors_headers(headers[..], 3)
+    stream_file_response(res, temp, http.ResponseOptions{
+      status: 200,
+      content_type: "application/octet-stream",
+      headers: headers[..n],
+    }) catch {
+      if !res.finished {
+        try send_json(res, 500, "{\"error\":\"could not stream vault snapshot\"}")
+      }
     }
   }
 }
@@ -755,6 +820,10 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
   title := strings.trim(json.get<str>(body, "title") catch "")
   if !core.valid_vault_url(url) {
     try send_json(res, 400, "{\"error\":\"give the vault's address, like https://host/v/name\"}")
+    return
+  }
+  core.validate_copy_vault_url(url, !exposed) catch {
+    try send_json(res, 403, "{\"error\":\"disallowed or private copy source URL\"}")
     return
   }
   if token.len == 0 {
@@ -859,11 +928,21 @@ fn finish_make_copy(res: *http.Response, slot: *VaultSlot, creator: core.User, u
 // DELETE /api/v1/copies/NAME {force?}: one last sync; with changes still
 // unsent it refuses unless force. Then the copy's files move into
 // DIR/.removed/ (never deleted) and its worker stops.
-fn remove_copy(res: *http.Response, req: *const http.Request, name: str) !io.IoErr in region {
-  idx := find_vault(name)
+fn remove_copy(res: *http.Response, req: *const http.Request, name: str, caller: core.User) !io.IoErr in region {
+  idx := acquire_vault_idx(name)
   if idx == NoVault {
     try send_json(res, 404, "{\"error\":\"no such vault\"}")
     return
+  }
+  defer release_vault_idx(idx)
+  if accounts_active() && caller.is_admin == 0 {
+    sq.checkout(&accounts_gate)
+    role := core.vault_role(accounts_holder.acc, vault_host.slots[idx].name, caller.id)
+    sq.checkin(&accounts_gate)
+    if role != "owner" {
+      try send_json(res, 403, "{\"error\":\"only a vault owner or admin can remove an offline copy\"}")
+      return
+    }
   }
   try remove_copy_slot(res, req, vault_host.slots[idx])
 }
@@ -903,12 +982,7 @@ fn remove_copy_slot(res: *http.Response, req: *const http.Request, slot: *VaultS
   }
   slot_name := #clone(slot.name)
   slot_file := #clone(slot.file)
-  {
-    sync.lock(&vault_host.lock)
-    defer sync.unlock(&vault_host.lock)
-    slot.removed = true
-    slot.title_len = 0
-  }
+  mark_and_drain_vault_slot(slot, 1)
   {
     sq.checkout(&slot.app.db_gate)
     defer sq.checkin(&slot.app.db_gate)
@@ -950,7 +1024,7 @@ fn handle_copies(res: *http.Response, req: *const http.Request) !io.IoErr in reg
     return
   }
   if path.len > 15 && req.method == "DELETE" {
-    try remove_copy(res, req, path[15..])
+    try remove_copy(res, req, path[15..], user)
     return
   }
   try send_json(res, 405, "{\"error\":\"method not allowed\"}")
@@ -992,6 +1066,7 @@ fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *Vau
     if !ok { return }
   }
   slot.last_used_at = time.realtime_now().seconds
+  vault_name_len = slice.copy(vault_name_buf[..], slot.name)
   // The vault's own routes see the path without /v/NAME.
   region {
     inner := req.*
@@ -1012,15 +1087,18 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     rest := path[3..]
     end: usize = 0
     for end < rest.len && rest[end] != '/' { end += 1 }
-    idx := find_vault(rest[..end])
+    idx := acquire_vault_idx(rest[..end])
     if idx == NoVault {
       // /v/Personal/ is the vault personal: pages go to its address.
       region {
-        same := find_vault(vaultname.canonical(rest[..end]))
-        reads := req.method == "GET" || req.method == "HEAD"
-        if same != NoVault && reads && !strings.starts_with(rest[end..], "/api/") {
-          try send_redirect(res, strings.format("/v/{}{}", vault_host.slots[same].name, rest[end..]))
-          return
+        same := acquire_vault_idx(vaultname.canonical(rest[..end]))
+        if same != NoVault {
+          defer release_vault_idx(same)
+          reads := req.method == "GET" || req.method == "HEAD"
+          if reads && !strings.starts_with(rest[end..], "/api/") {
+            try send_redirect(res, strings.format("/v/{}{}", vault_host.slots[same].name, rest[end..]))
+            return
+          }
         }
       }
       defer cors_origin = ""
@@ -1028,6 +1106,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
       try send_json(res, 404, "{\"error\":\"no such vault\"}")
       return
     }
+    defer release_vault_idx(idx)
     try dispatch_vault_slot(res, req, vault_host.slots[idx], rest[end..])
     return
   }
@@ -1073,6 +1152,10 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
           return
         }
       }
+    }
+    if path == "/api/v1/connections/oauth/callback" && req.method == "GET" {
+      try handle_root_connection_oauth_callback(res, req)
+      return
     }
     if path == "/api/v1/copies" || strings.starts_with(path, "/api/v1/copies/") {
       try handle_copies(res, req)
@@ -1150,7 +1233,8 @@ fn handle_offbox_backup_all(res: *http.Response, user: core.User) !io.IoErr in r
   uploaded: i64 = 0
   failed: i64 = 0
   for i in 0..count {
-    if vault_host.slots[i].removed { continue }
+    if !acquire_vault_idx_by_idx(i) { continue }
+    defer release_vault_idx(i)
     if offbox_backup_slot(vault_host.slots[i], &s3_cfg, day_str) {
       uploaded += 1
     } else {
@@ -1194,10 +1278,21 @@ fn background_tick_slot(slot: *VaultSlot, tick_reg: *region, ticks: i64, match_e
   }
 }
 
-// One shared background worker for all vaults: runs automations, folder
-// mirrors, schedules, relay sync, and every 5 minutes shrinks idle SQLite
-// page caches (replacing N per-vault worker threads).
-fn vaults_background_worker(host: *VaultHost) {
+struct BgWorkerArg {
+  host: *VaultHost,
+  shard: usize,
+  shards: usize,
+}
+
+bg_worker_args: [4]BgWorkerArg
+
+// Bounded worker pool for vault background tasks (automations, folder mirrors,
+// schedules, relay sync, SQLite page-cache shrink) so one slow vault webhook or
+// relay sync never stalls every other vault on the server (API-PERF-02).
+fn vaults_background_worker(arg: *BgWorkerArg) {
+  host := arg.host
+  shard := arg.shard
+  shards := arg.shards
   ticks: i64 = 0
   tick_reg := region(block: 64 * 1024, label: "vault_bg_tick")
   match_every: i64 = 0
@@ -1209,8 +1304,13 @@ fn vaults_background_worker(host: *VaultHost) {
     sync.lock(&host.lock)
     count := host.count
     sync.unlock(&host.lock)
-    for i in 0..count {
-      background_tick_slot(host.slots[i], &tick_reg, ticks, match_every, now)
+    i := shard
+    for i < count {
+      if acquire_vault_idx_by_idx(i) {
+        background_tick_slot(host.slots[i], &tick_reg, ticks, match_every, now)
+        release_vault_idx(i)
+      }
+      i += shards
     }
     ticks += 1
     time.sleep(time.Second)
@@ -1236,9 +1336,9 @@ fn startup_vault_slot(slot: *VaultSlot) !io.IoErr in region {
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   spawner := server_spawner()
   config := server_config(&spawner)
-  workers_buf: [2]evented.Worker
-  worker_count: usize = 2
-  if desktop_mode { worker_count = 1 }
+  workers_buf: [4]evented.Worker
+  worker_count: usize = 4
+  if desktop_mode { worker_count = 2 }
   workers := workers_buf[..worker_count]
   region {
     setup_origins(allow_origins)
@@ -1300,7 +1400,11 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     for i in 0..vault_host.count {
       try startup_vault_slot(vault_host.slots[i])
     }
-    _ = try thread.spawn<VaultHost>(vaults_background_worker, &vault_host, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
+    bg_workers: usize = if desktop_mode { 1 } else { 4 }
+    for s in 0..bg_workers {
+      bg_worker_args[s] = BgWorkerArg{ host: &vault_host, shard: s, shards: bg_workers }
+      _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, &bg_worker_args[s], thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
+    }
     try start_parent_watch(&vault_host.slots[0].app)
     users := core.user_count(accounts_holder.acc)
     if users == 0 && exposed {

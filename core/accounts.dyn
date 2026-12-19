@@ -148,6 +148,11 @@ pub fn open_accounts(path: str) *Accounts!io.IoErr in region {
     }
   }
   _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_stripe_cust ON account_plans(stripe_customer_id)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_stripe_sub ON account_plans(stripe_sub_id)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_billing_email ON account_plans(billing_email)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at)") catch 0
   acc := #alloc(Accounts)
   acc.* = Accounts{ db: db }
   return acc
@@ -258,6 +263,28 @@ pub fn user_password_hash(acc: *Accounts, username: str) str!io.IoErr in region 
   return rows[0].pw_hash
 }
 
+// Runs a full Argon2id verification against a dummy hash with the same
+// parameters as real passwords so missing-user login timing matches wrong-password timing (API-SEC-28).
+const DummyArgon2Hash: str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+pub fn dummy_verify_password(pw: str) {
+  check_pw := pw
+  if check_pw.len > MaxPasswordLength { check_pw = check_pw[..MaxPasswordLength] }
+  _ = verify_password(DummyArgon2Hash, check_pw)
+}
+
+pub fn user_by_billing_email(acc: *Accounts, email_in: str) User!io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(email_in))
+  if email.len == 0 { fail .NotFound }
+  rows := try orm.query_sql<User>(
+    &acc.db,
+    "SELECT u.id, u.username, u.is_admin, u.can_create_vaults, u.mcp_allowed, u.disabled, u.created_at FROM users u JOIN account_plans p ON p.user_id = u.id WHERE LOWER(p.billing_email) = {} LIMIT 1",
+    email,
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
 pub fn verify_user_password(encoded: str, pw: str) bool {
   if encoded.len == 0 || pw.len > MaxPasswordLength { return false }
   return verify_password(encoded, pw)
@@ -276,9 +303,12 @@ pub fn check_password(acc: *Accounts, username: str, pw: str) User!io.IoErr in r
 
 pub fn set_password_hash(acc: *Accounts, user_id: i64, pw_hash: str) !io.IoErr in region {
   if pw_hash.len == 0 { fail .InvalidInput }
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(&acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", pw_hash, user_id)
   // A new password signs out every session.
   _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
+  try orm.commit(&tx)
 }
 
 pub fn set_password(acc: *Accounts, user_id: i64, pw: str) !io.IoErr in region {
@@ -295,6 +325,8 @@ fn admin_count(acc: *Accounts) i64 in region {
 // Changes an account's permissions. The last active admin can't lose admin
 // or be disabled (InvalidInput), so the server always has one.
 pub fn set_user_flags(acc: *Accounts, user_id: i64, is_admin: bool, can_create: bool, mcp: bool, disabled: bool) !io.IoErr in region {
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
   user := try user_by_id(acc, user_id)
   losing_admin := user.is_admin != 0 && user.disabled == 0 && (!is_admin || disabled)
   if losing_admin && admin_count(acc) <= 1 { fail .InvalidInput }
@@ -310,6 +342,7 @@ pub fn set_user_flags(acc: *Accounts, user_id: i64, is_admin: bool, can_create: 
   if disabled {
     _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", user_id)
   }
+  try orm.commit(&tx)
 }
 
 pub fn delete_user(acc: *Accounts, user_id: i64) !io.IoErr in region {
@@ -467,6 +500,65 @@ pub fn owner_count(acc: *Accounts, vault: str) i64 in region {
   rows := orm.query_sql<AccountCountRow>(&acc.db, "SELECT COUNT(*) AS n FROM vault_members WHERE vault = {} AND role = 'owner'", vault) catch []
   if rows.len == 0 { return 0 }
   return rows[0].n
+}
+
+// Counts distinct users who hold effective owner access on `vault` either
+// directly in vault_members or via org admin/owner inheritance (API-BUG-16).
+pub fn effective_owner_count(acc: *Accounts, vault: str) i64 in region {
+  rows := orm.query_sql<AccountCountRow>(
+    &acc.db,
+    "SELECT COUNT(*) AS n FROM (SELECT user_id FROM vault_members WHERE vault = {} AND role = 'owner' UNION SELECT om.user_id FROM org_vaults ov JOIN org_members om ON om.org_id = ov.org_id WHERE ov.vault = {} AND om.role IN ('owner', 'admin'))",
+    vault,
+    vault,
+  ) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].n
+}
+
+struct VaultRoleEntry {
+  vault: str,
+  role: str,
+}
+
+struct VaultCountEntry {
+  vault: str,
+  n: i64,
+}
+
+// Batch-loads effective vault roles (direct + org-inherited) for user_id in 2 queries (API-PERF-01).
+pub fn batch_user_vault_roles(acc: *Accounts, user_id: i64) map[str]str in region {
+  roles: map[str]str
+  org_rows := orm.query_sql<VaultRoleEntry>(
+    &acc.db,
+    "SELECT ov.vault AS vault, om.role AS role FROM org_vaults ov JOIN org_members om ON om.org_id = ov.org_id WHERE om.user_id = {}",
+    user_id,
+  ) catch []
+  for r in org_rows {
+    eff := if r.role == "owner" || r.role == "admin" { "owner" } else { "editor" }
+    roles[r.vault] = eff
+  }
+  direct_rows := orm.query_sql<VaultRoleEntry>(
+    &acc.db,
+    "SELECT vault, role FROM vault_members WHERE user_id = {}",
+    user_id,
+  ) catch []
+  for r in direct_rows {
+    roles[r.vault] = r.role
+  }
+  return #take(&roles)
+}
+
+// Batch-loads direct member counts per vault in 1 query (API-PERF-01).
+pub fn batch_vault_member_counts(acc: *Accounts) map[str]i64 in region {
+  counts: map[str]i64
+  rows := orm.query_sql<VaultCountEntry>(
+    &acc.db,
+    "SELECT vault, COUNT(*) AS n FROM vault_members GROUP BY vault",
+  ) catch []
+  for r in rows {
+    counts[r.vault] = r.n
+  }
+  return #take(&counts)
 }
 
 // The vaults user is a member of (directly or via an organization).

@@ -1,5 +1,5 @@
-// Exact body_md row and embed parser for Trackr Mobile.
-// Ported directly from web/src/docEmbeds.ts.
+// Exact body_md row and embed parser & editor for Trackr Mobile.
+// Ported directly from web/src/docEmbeds.ts (v0.21.1–v0.21.5 pure-text multi-column/multi-row parity).
 
 import { isVisiblePageBlock, parseFlatDcf, type PageBlock } from "./types";
 
@@ -35,6 +35,20 @@ function rowHasBlock(row: BlockRow): boolean {
   return row.some((c) => c.items.some((x) => typeof x === "number"));
 }
 
+/**
+ * A row stays a row when it holds at least one block, or when it is a
+ * multi-column or stacked pure-text layout (v0.21.1–v0.21.4).
+ * A single column holding a single text cell (12:text) dissolves back into plain Markdown text.
+ */
+export function isLiveRow(row: BlockRow): boolean {
+  if (rowHasBlock(row)) return true;
+  return row.length > 1 || (row.length === 1 && row[0].items.length > 1);
+}
+
+export function isPureTextRow(row: BlockRow): boolean {
+  return !rowHasBlock(row) && isLiveRow(row);
+}
+
 function rowTexts(row: BlockRow): RowText[] {
   return row.flatMap((c) => c.items.filter(isTextItem));
 }
@@ -44,6 +58,10 @@ export function evenWidths(count: number): number[] {
   if (count === 2) return [6, 6];
   if (count === 3) return [4, 4, 4];
   return [3, 3, 3, 3];
+}
+
+export function formatEmbedMarker(blockId: number): string {
+  return `:::trackr-embed ${blockId}:::`;
 }
 
 interface RowHeader {
@@ -94,6 +112,35 @@ function unescapeCellLine(text: string): string {
   const e = escapable(text);
   if (!e || e.slashes === 0) return text;
   return e.lead + text.slice(e.lead.length + 1);
+}
+
+function escapeCell(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      const e = escapable(line);
+      if (!e) return line;
+      return `${e.lead}\\${line.slice(e.lead.length)}`;
+    })
+    .join("\n");
+}
+
+export function formatBlockRow(row: BlockRow): string {
+  const only = row.length === 1 && row[0].items.length === 1 ? row[0].items[0] : null;
+  if (typeof only === "number" && row[0].w === 12) return formatEmbedMarker(only);
+  const head = `${ROW_OPEN} ${row
+    .map((c) => `${c.w}:${c.items.map((x) => (typeof x === "number" ? String(x) : TEXT_TOKEN)).join(",")}`)
+    .join(" ")}`;
+  const texts = rowTexts(row);
+  if (texts.every((t) => t.text.trim() === "")) return `${head}:::`;
+  const out = [head];
+  texts.forEach((t, i) => {
+    if (i > 0) out.push(TEXT_SEPARATOR);
+    out.push("");
+    if (t.text.trim() !== "") out.push(escapeCell(t.text), "");
+  });
+  out.push(ROW_CLOSE);
+  return out.join("\n");
 }
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -231,7 +278,7 @@ export function sanitizeRow(raw: BlockRow, valid: (id: number) => boolean, seen:
     }
     if (items.length > 0) cols.push({ w: c.w, items });
   }
-  if (!rowHasBlock(cols)) return null;
+  if (!isLiveRow(cols)) return null;
   if (cols.length > MAX_COLUMNS) {
     const extra = cols.splice(MAX_COLUMNS);
     cols[MAX_COLUMNS - 1] = {
@@ -282,6 +329,39 @@ export function readBody(bodyMd: string, valid?: (id: number) => boolean): BodyP
   return out;
 }
 
+export function writeBody(parts: readonly BodyPart[]): string {
+  return parts.map((p) => (p.kind === "line" ? p.text : formatBlockRow(p.row))).join("\n");
+}
+
+export interface BodyRow {
+  line: number;
+  end: number;
+  lead: number;
+  row: { w: number; ids: number[] }[];
+  texts: Map<number, string>;
+}
+
+export function bodyRows(bodyMd: string, valid?: (id: number) => boolean): BodyRow[] {
+  const out: BodyRow[] = [];
+  let k = 0;
+  for (const p of readBody(bodyMd, valid)) {
+    if (p.kind !== "row") continue;
+    const texts = new Map<number, string>();
+    const row = p.row.map((c) => ({
+      w: c.w,
+      ids: c.items.map((x) => {
+        if (typeof x === "number") return x;
+        k += 1;
+        texts.set(-k, x.text);
+        return -k;
+      }),
+    }));
+    const lead = rowBlockIds(p.row)[0] ?? row[0].ids[0];
+    out.push({ line: p.start, end: p.end, lead, row, texts });
+  }
+  return out;
+}
+
 export function stripAllEmbedMarkers(bodyMd: string): string {
   const out: string[] = [];
   for (const p of parseBody(bodyMd)) {
@@ -298,9 +378,296 @@ export function stripAllEmbedMarkers(bodyMd: string): string {
     .trim();
 }
 
+// ---- Multi-column / multi-row pure-text & block editing helpers (v0.21.1–v0.21.4) ----
+
+type BodyEntry = string | BlockRow | RowText | null;
+
+interface Loaded {
+  entries: BodyEntry[];
+  starts: number[];
+}
+
+interface BlockSpot {
+  entry: number;
+  col: number;
+  stack: number;
+}
+
+const isRowEntry = (x: BodyEntry): x is BlockRow => Array.isArray(x);
+
+function loadEntries(bodyMd: string): Loaded {
+  const entries: BodyEntry[] = [];
+  const starts: number[] = [];
+  for (const p of parseBody(bodyMd)) {
+    if (p.kind === "line") {
+      entries.push(p.text);
+      starts.push(p.line);
+      continue;
+    }
+    const cols = p.row
+      .filter((c) => c.items.length > 0)
+      .map((c) => ({
+        w: c.w,
+        items: c.items.map((x) => (typeof x === "number" ? x : { text: x.text })),
+      }));
+    if (isLiveRow(cols)) {
+      entries.push(cols);
+      starts.push(p.start);
+      continue;
+    }
+    const text = dissolvedText(p.row);
+    if (text !== "") {
+      entries.push({ text });
+      starts.push(p.start);
+    }
+  }
+  return { entries, starts };
+}
+
+function findSpot(entries: BodyEntry[], item: RowItem): BlockSpot | null {
+  for (let e = 0; e < entries.length; e += 1) {
+    const row = entries[e];
+    if (!isRowEntry(row)) continue;
+    for (let c = 0; c < row.length; c += 1) {
+      const s = row[c].items.findIndex((x) => x === item);
+      if (s >= 0) return { entry: e, col: c, stack: s };
+    }
+  }
+  return null;
+}
+
+function resolveItem(entries: BodyEntry[], id: number): RowItem | null {
+  if (id > 0) return findSpot(entries, id) ? id : null;
+  let k = 0;
+  for (const row of entries) {
+    if (!isRowEntry(row)) continue;
+    for (const c of row) {
+      for (const x of c.items) {
+        if (!isTextItem(x)) continue;
+        k += 1;
+        if (-k === id) return x;
+      }
+    }
+  }
+  return null;
+}
+
+function itemIdOf(entries: BodyEntry[], item: RowItem): number | null {
+  if (typeof item === "number") return findSpot(entries, item) ? item : null;
+  let k = 0;
+  for (const row of entries) {
+    if (!isRowEntry(row)) continue;
+    for (const c of row) {
+      for (const x of c.items) {
+        if (!isTextItem(x)) continue;
+        k += 1;
+        if (x === item) return -k;
+      }
+    }
+  }
+  return null;
+}
+
+function findLead(entries: BodyEntry[], lead: number): number {
+  if (lead > 0) return entries.findIndex((row) => isRowEntry(row) && rowBlockIds(row)[0] === lead);
+  const item = resolveItem(entries, lead);
+  if (item === null) return -1;
+  const spot = findSpot(entries, item);
+  if (!spot) return -1;
+  const row = entries[spot.entry] as BlockRow;
+  return !rowHasBlock(row) && row[0]?.items[0] === item ? spot.entry : -1;
+}
+
+function evenRow(row: BlockRow): void {
+  const ws = evenWidths(row.length);
+  row.forEach((c, i) => {
+    c.w = ws[i];
+  });
+}
+
+function takeItem(entries: BodyEntry[], item: RowItem): boolean {
+  const spot = findSpot(entries, item);
+  if (!spot) return false;
+  const row = entries[spot.entry] as BlockRow;
+  row[spot.col].items.splice(spot.stack, 1);
+  if (row[spot.col].items.length === 0) {
+    row.splice(spot.col, 1);
+    if (row.length === 0) entries[spot.entry] = null;
+    else evenRow(row);
+  }
+  return true;
+}
+
+function entryAtLine(starts: readonly number[], line: number): number {
+  let e = 0;
+  while (e < starts.length && starts[e] < line) e += 1;
+  return e;
+}
+
+function serializeEntries(entries: BodyEntry[], fresh: Set<BlockRow>, original: string): string {
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (isRowEntry(e) && !isLiveRow(e)) {
+      const text = dissolvedText(e);
+      entries[i] = text === "" ? null : { text };
+    } else if (e !== null && typeof e === "object" && !isRowEntry(e) && e.text.trim() === "") {
+      entries[i] = null;
+    }
+  }
+  const out: string[] = [];
+  const nextLive = (i: number): BodyEntry | undefined => {
+    for (let k = i + 1; k < entries.length; k += 1) if (entries[k] !== null) return entries[k];
+    return undefined;
+  };
+  const blank = (x: BodyEntry | undefined) => typeof x === "string" && x.trim() === "";
+  const putApart = (text: string, i: number) => {
+    if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
+    out.push(...text.split("\n"));
+    const next = nextLive(i);
+    if (next !== undefined && !blank(next)) out.push("");
+  };
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (e === null) {
+      const next = nextLive(i);
+      if (out.length > 0 && out[out.length - 1].trim() === "" && (next === undefined || blank(next))) out.pop();
+      continue;
+    }
+    if (typeof e === "string") {
+      if (e.trim() === "" && out.length === 0 && entries.slice(0, i).some((x) => x === null)) continue;
+      out.push(e);
+      continue;
+    }
+    if (!isRowEntry(e)) {
+      putApart(e.text, i);
+      continue;
+    }
+    if (fresh.has(e)) {
+      putApart(formatBlockRow(e), i);
+      continue;
+    }
+    out.push(...formatBlockRow(e).split("\n"));
+  }
+  let text = out.join("\n");
+  if (!original.startsWith("\n")) {
+    text = text.replace(/^\n+/, "");
+  }
+  return text;
+}
+
+export interface MoveResult {
+  body: string;
+  item: number | null;
+}
+
+export function setTextCell(bodyMd: string, id: number, text: string): string {
+  if (id >= 0) return bodyMd;
+  const loaded = loadEntries(bodyMd);
+  const item = resolveItem(loaded.entries, id);
+  if (item === null || !isTextItem(item) || item.text === text) return bodyMd;
+  item.text = text;
+  return serializeEntries(loaded.entries, new Set(), bodyMd);
+}
+
+export function insertTextRow(
+  bodyMd: string,
+  cols: number,
+  rowsPerCol = 1,
+  atLine?: number,
+): MoveResult {
+  const colCount = Math.max(1, Math.min(MAX_COLUMNS, Math.floor(cols)));
+  const stackCount = Math.max(1, Math.min(8, Math.floor(rowsPerCol)));
+  if (colCount === 1 && stackCount === 1) return { body: bodyMd, item: null };
+  const ws = evenWidths(colCount);
+  const row: BlockRow = ws.map((w) => ({
+    w,
+    items: Array.from({ length: stackCount }, () => ({ text: "" })),
+  }));
+  const firstCell = row[0].items[0];
+  const loaded = loadEntries(bodyMd);
+  const fresh = new Set<BlockRow>([row]);
+  const where =
+    atLine !== undefined && Number.isFinite(atLine)
+      ? entryAtLine(loaded.starts, Math.max(0, Math.floor(atLine)))
+      : loaded.entries.length;
+  loaded.entries.splice(where, 0, row);
+  const body = serializeEntries(loaded.entries, fresh, bodyMd);
+  return { body, item: itemIdOf(loaded.entries, firstCell) };
+}
+
+export function addTextCell(bodyMd: string, id: number): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const item = resolveItem(loaded.entries, id);
+  const spot = item === null ? null : findSpot(loaded.entries, item);
+  if (!spot) return { body: bodyMd, item: null };
+  const cell: RowText = { text: "" };
+  const row = loaded.entries[spot.entry] as BlockRow;
+  if (row.length < MAX_COLUMNS) {
+    row.splice(spot.col + 1, 0, { w: 0, items: [cell] });
+    evenRow(row);
+  } else {
+    row[spot.col].items.splice(spot.stack + 1, 0, cell);
+  }
+  const body = serializeEntries(loaded.entries, new Set(), bodyMd);
+  return { body, item: itemIdOf(loaded.entries, cell) };
+}
+
+export function addTextCellBelow(bodyMd: string, id: number): MoveResult {
+  const loaded = loadEntries(bodyMd);
+  const item = resolveItem(loaded.entries, id);
+  const spot = item === null ? null : findSpot(loaded.entries, item);
+  if (!spot) return { body: bodyMd, item: null };
+  const cell: RowText = { text: "" };
+  const row = loaded.entries[spot.entry] as BlockRow;
+  row[spot.col].items.splice(spot.stack + 1, 0, cell);
+  const body = serializeEntries(loaded.entries, new Set(), bodyMd);
+  return { body, item: itemIdOf(loaded.entries, cell) };
+}
+
+export function resizeRowColumns(
+  bodyMd: string,
+  lead: number,
+  left: number,
+  leftW: number,
+  rightW: number,
+): string {
+  const loaded = loadEntries(bodyMd);
+  const at = findLead(loaded.entries, lead);
+  if (at < 0) return bodyMd;
+  const row = loaded.entries[at] as BlockRow;
+  if (!row[left] || !row[left + 1] || leftW < 1 || rightW < 1) return bodyMd;
+  row[left].w = leftW;
+  row[left + 1].w = rightW;
+  if (row.reduce((acc, c) => acc + c.w, 0) !== 12) evenRow(row);
+  return serializeEntries(loaded.entries, new Set(), bodyMd);
+}
+
+export function equalizeRow(bodyMd: string, lead: number): string {
+  const loaded = loadEntries(bodyMd);
+  const at = findLead(loaded.entries, lead);
+  if (at < 0) return bodyMd;
+  evenRow(loaded.entries[at] as BlockRow);
+  return serializeEntries(loaded.entries, new Set(), bodyMd);
+}
+
+export function removeTextCell(bodyMd: string, id: number): string {
+  const loaded = loadEntries(bodyMd);
+  const item = resolveItem(loaded.entries, id);
+  if (item === null || !takeItem(loaded.entries, item)) return bodyMd;
+  return serializeEntries(loaded.entries, new Set(), bodyMd);
+}
+
 export type PageFlowSegment =
   | { kind: "prose"; text: string; startLine: number }
-  | { kind: "row"; row: BlockRow; start: number; end: number };
+  | {
+      kind: "row";
+      row: BlockRow;
+      start: number;
+      end: number;
+      lead: number;
+      /** Text cell negative IDs (-1, -2, ...) corresponding to each text item in row reading order. */
+      cellIds: Map<RowText, number>;
+    };
 
 function gridSortBlocks(blocks: PageBlock[]): PageBlock[] {
   return [...blocks].sort((a, b) => {
@@ -317,8 +684,8 @@ function gridSortBlocks(blocks: PageBlock[]): PageBlock[] {
 }
 
 /**
- * Builds the exact reading-order flow of prose paragraphs and block rows for a page,
- * preserving multi-column rows and text cells, then appending any unembedded
+ * Builds the exact reading-order flow of prose paragraphs and block/text rows for a page,
+ * preserving multi-column & multi-row pure-text layouts, then appending any unembedded
  * page-owned visible blocks in desktop grid (y, x, id) order.
  */
 export function buildPageRenderFlow(
@@ -339,6 +706,7 @@ export function buildPageRenderFlow(
   const parts = readBody(bodyMd || "", (id) => blocksById.has(id));
   const segments: PageFlowSegment[] = [];
   const referencedIds = new Set<number>();
+  let textSeq = 0;
 
   let proseLines: string[] = [];
   let proseStart = 0;
@@ -358,8 +726,21 @@ export function buildPageRenderFlow(
       continue;
     }
     flushProse();
-    for (const id of rowBlockIds(p.row)) referencedIds.add(id);
-    segments.push({ kind: "row", row: p.row, start: p.start, end: p.end });
+    const cellIds = new Map<RowText, number>();
+    let firstTextId = 0;
+    for (const c of p.row) {
+      for (const x of c.items) {
+        if (isTextItem(x)) {
+          textSeq += 1;
+          cellIds.set(x, -textSeq);
+          if (firstTextId === 0) firstTextId = -textSeq;
+        }
+      }
+    }
+    const blkIds = rowBlockIds(p.row);
+    for (const id of blkIds) referencedIds.add(id);
+    const lead = blkIds[0] ?? firstTextId;
+    segments.push({ kind: "row", row: p.row, start: p.start, end: p.end, lead, cellIds });
   }
   flushProse();
 
@@ -370,25 +751,20 @@ export function buildPageRenderFlow(
       row: [{ w: 12, items: [b.id] }],
       start: -1,
       end: -1,
+      lead: b.id,
+      cellIds: new Map(),
     });
   }
 
   return { segments, ownedBlocks, blocksById };
 }
 
-/**
- * Whether a block is compact enough to sit side-by-side in a 2-column flex row on mobile.
- */
 export function isCompactMobileBlock(b: PageBlock | undefined): boolean {
   if (!b) return false;
   const k = (b.kind || "").toLowerCase();
   return k === "button" || k === "metric";
 }
 
-/**
- * Whether every column in a multi-column row holds only compact mobile blocks
- * (buttons or metric KPI cards), allowing a clean 2-column flex layout.
- */
 export function isCompactMultiColRow(row: BlockRow, blocksById: Map<number, PageBlock>): boolean {
   if (row.length < 2) return false;
   for (const col of row) {

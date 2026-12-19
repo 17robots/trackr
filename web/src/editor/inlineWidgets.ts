@@ -11,6 +11,7 @@ import {
   type CalloutTone,
 } from "../markdownHelpers";
 import { renderMathHtml } from "../mathRender";
+import { safeMediaUrl, safeUrl } from "../urlSafety";
 
 /* ============================================================================
  * CodeMirror 6 Widgets for Obsidian-style Live Preview
@@ -238,13 +239,31 @@ export class ExternalLinkWidget extends WidgetType {
     return other.label === this.label && other.href === this.href;
   }
   toDOM(view: EditorView) {
+    const safeHref = safeUrl(this.href, false);
+    if (!safeHref) {
+      const span = document.createElement("span");
+      span.className = "cm-md-link cm-md-link-unsafe";
+      span.textContent = this.label;
+      span.title = "Blocked unsafe link · Alt-click to edit";
+      span.addEventListener("mousedown", (e) => {
+        if (e.altKey) {
+          e.preventDefault();
+          const pos = view.posAtDOM(span);
+          view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 1) } });
+          view.focus();
+          return;
+        }
+        e.stopPropagation();
+      });
+      return span;
+    }
     const a = document.createElement("a");
     a.className = "cm-md-link";
-    a.href = this.href;
+    a.href = safeHref;
     a.target = "_blank";
     a.rel = "noreferrer";
     a.textContent = this.label;
-    a.title = `${this.href} · Alt-click to edit`;
+    a.title = `${safeHref} · Alt-click to edit`;
     a.addEventListener("mousedown", (e) => {
       if (e.altKey) {
         e.preventDefault();
@@ -284,9 +303,16 @@ export class ImageWidget extends WidgetType {
   toDOM(view: EditorView) {
     const wrap = document.createElement("span");
     wrap.className = "cm-md-image-wrap";
+    const safeSrc = safeMediaUrl(this.src, "image");
+    if (!safeSrc) {
+      const span = document.createElement("span");
+      span.textContent = this.alt || "Blocked image";
+      wrap.appendChild(span);
+      return wrap;
+    }
     const img = document.createElement("img");
     img.className = "cm-md-image";
-    img.src = this.src;
+    img.src = safeSrc;
     img.alt = this.alt || "Image";
     img.loading = "lazy";
     img.title = `${this.alt || "Image"} · Click to zoom · Alt-click to edit markdown`;
@@ -307,7 +333,7 @@ export class ImageWidget extends WidgetType {
       }
       e.preventDefault();
       e.stopPropagation();
-      this.onOpenLightbox(this.src, this.alt);
+      this.onOpenLightbox(safeSrc, this.alt);
     });
     wrap.appendChild(img);
     return wrap;
@@ -388,19 +414,28 @@ export function appendSafeInlineDom(
       });
       parent.appendChild(btn);
     } else if (tok.kind === "link" || tok.kind === "autolink") {
-      const href =
+      const rawHref =
         tok.kind === "link"
           ? resolveBlobUrl(opts.getBlobBaseUrl(), tok.href)
           : tok.href;
-      const a = document.createElement("a");
-      a.className = "md-link";
-      a.href = href;
-      a.target = "_blank";
-      a.rel = "noreferrer";
-      a.textContent = tok.kind === "link" ? tok.label : tok.href.replace(/^https?:\/\//i, "");
-      a.addEventListener("mousedown", (e) => e.stopPropagation());
-      a.addEventListener("click", (e) => e.stopPropagation());
-      parent.appendChild(a);
+      const href = safeUrl(rawHref, false);
+      const label = tok.kind === "link" ? tok.label : tok.href.replace(/^https?:\/\//i, "");
+      if (!href) {
+        const span = document.createElement("span");
+        span.className = "md-link-unsafe";
+        span.textContent = label;
+        parent.appendChild(span);
+      } else {
+        const a = document.createElement("a");
+        a.className = "md-link";
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noreferrer";
+        a.textContent = label;
+        a.addEventListener("mousedown", (e) => e.stopPropagation());
+        a.addEventListener("click", (e) => e.stopPropagation());
+        parent.appendChild(a);
+      }
     } else if (tok.kind === "tag") {
       const span = document.createElement("span");
       span.className = "md-tag-pill";

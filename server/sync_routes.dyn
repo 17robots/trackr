@@ -93,6 +93,14 @@ fn send_with_cookie(res: *http.Response, body: str, cookie: http.Cookie) !io.IoE
 
 fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
+    client_ip := request_client_ip_from(res, req)
+    if client_ip.len > 0 {
+      ra := rate_limit_hit("tok_login_ip", client_ip, 300, 20, false)
+      if ra > 0 {
+        try send_rate_limited(res, ra)
+        return
+      }
+    }
     body := json.parse_borrowed_bytes(req.body) catch &json.Nil
     token := strings.trim(json.get<str>(body, "token") catch "")
     owner: str = ""
@@ -102,7 +110,7 @@ fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) 
       owner = core.token_owner(app.engine, token)
     }
     if !strings.starts_with(owner, "token:") {
-      time.sleep(300 * time.Millisecond)
+      if client_ip.len > 0 { _ = rate_limit_hit("tok_login_ip", client_ip, 300, 20, true) }
       try send_json(res, 401, encode_error("that token is not valid here"))
       return
     }
@@ -112,15 +120,23 @@ fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) 
       path: "/",
       max_age: 365 * 86400,
       http_only: true,
+      secure: cookie_is_secure(req),
       same_site: .Strict,
     })
   }
 }
 
 fn handle_logout(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  _ = req
   _ = app
-  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: AuthCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Strict })
+  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{
+    name: AuthCookie,
+    value: "",
+    path: "/",
+    max_age: -1,
+    http_only: true,
+    secure: cookie_is_secure(req),
+    same_site: .Strict,
+  })
 }
 
 // --- Status and devices ---
@@ -219,6 +235,7 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_revoke_device(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
   region {
     id := parse_id_param(req, "device") catch {
       try send_json(res, 400, encode_error("invalid device"))
@@ -262,6 +279,10 @@ fn snapshot_path(app: *ServerApp) str in region {
   return strings.format("{}.sync-snapshot", dir)
 }
 
+fn snapshot_path_for(app: *ServerApp, device: i64) str in region {
+  return strings.format("{}.{}", snapshot_path(app), device)
+}
+
 fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
     if core.is_device(app.engine) {
@@ -285,31 +306,15 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
       try send_json(res, 400, encode_error("name the device with letters, digits, '-', '_' or '.'"))
       return
     }
-    path := snapshot_path(app)
     seq: i64 = 0
     file_size: u64 = 0
     joined: core.JoinedDevice
     err_msg: str = ""
     snap_failed := false
     snap_err := io.IoErr.InvalidInput
-    {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      seq = core.last_seq(app.engine)
-      core.write_snapshot(app.engine, path) catch err {
-        snap_failed = true
-        snap_err = err
-      }
-    }
-    if snap_failed {
-      try send_json(res, 500, encode_error(strings.format("could not copy the vault: {}", snap_err)))
-      return
-    }
-    info := fs.metadata(path) catch {
-      try send_json(res, 500, encode_error("could not read the vault copy"))
-      return
-    }
-    file_size = info.size
+    path := ""
+    // Allocate the unique device id first so each concurrent join writes to its
+    // own per-device snapshot file instead of clobbering a shared path (API-BUG-06).
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
@@ -317,11 +322,30 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
         err_msg = "could not add the device"
         break core.JoinedDevice{}
       }
+      if err_msg.len == 0 {
+        path = snapshot_path_for(app, joined.device)
+        seq = core.last_seq(app.engine)
+        core.write_snapshot(app.engine, path) catch err {
+          snap_failed = true
+          snap_err = err
+        }
+      }
     }
     if err_msg.len > 0 {
       try send_json(res, 500, encode_error(err_msg))
       return
     }
+    if snap_failed {
+      _ = fs.remove(path) catch {}
+      try send_json(res, 500, encode_error(strings.format("could not copy the vault: {}", snap_err)))
+      return
+    }
+    info := fs.metadata(path) catch {
+      _ = fs.remove(path) catch {}
+      try send_json(res, 500, encode_error("could not read the vault copy"))
+      return
+    }
+    file_size = info.size
     try send_json(res, 200, strings.format(
       "{{\"device\":{},\"token\":{},\"seq\":{},\"size\":{},\"access\":{}}}",
       joined.device,
@@ -335,10 +359,16 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
 
 fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
-    if (try sync_device(res, req, app)) == 0 { return }
+    device := try sync_device(res, req, app)
+    if device == 0 { return }
     obuf := #alloc([]u8, 32)
     offset := parse.value<usize>(http.query_or(req, "offset", obuf, "0") catch "0") catch 0
-    spath := snapshot_path(app)
+    spath := snapshot_path_for(app, device)
+    is_per_device := true
+    if !fs.exists(spath) {
+      spath = snapshot_path(app)
+      is_per_device = false
+    }
     info := fs.metadata(spath) catch {
       try send_json(res, 404, encode_error("no vault copy is waiting; join again"))
       return
@@ -369,6 +399,10 @@ fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *Ser
     }
     headers: [1]http.Header = [http.Header{ name: "Cache-Control", value: "no-store" }]
     try http.respond(res, buf[..got], http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
+    // Clean up per-device snapshot file once the final chunk has been delivered (API-BUG-06).
+    if is_per_device && offset + got >= file_len {
+      _ = fs.remove(spath) catch {}
+    }
   }
 }
 
@@ -384,14 +418,15 @@ fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerA
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       core.touch_device(app.engine, device)
-      out = core.merge_push(app.engine, device, body_str) catch err {
+      out = core.merge_push_as(app.engine, device, body_str, vault_access, current_vault_username(), vault_is_admin) catch err {
         merge_failed = true
         merge_err = err
         break core.PushOutcome{}
       }
     }
     if merge_failed {
-      try send_json(res, 400, encode_error(strings.format("could not merge the changes: {}", merge_err)))
+      status: u16 = if merge_err == .PermissionDenied { 403 } else { 400 }
+      try send_json(res, status, encode_error(strings.format("could not merge the changes: {}", merge_err)))
       return
     }
     try send_json(res, 200, out.json)

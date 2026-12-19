@@ -12,17 +12,24 @@ import {
   formatReportValue,
   interpolateTemplateExprs,
 } from "./evaluate";
-import type { ReportDocSpec, ReportMetaPair } from "./spec";
+import { sanitizeReportSpec, type ReportDocSpec, type ReportMetaPair } from "./spec";
+
+export const REPORT_BROWSER_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http: blob:;";
+export const REPORT_STRICT_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:;";
 
 /** The print-ready HTML document; PDF output prints this same page. */
 export function renderStudioHtml(
   out: ReportDef,
-  spec: ReportDocSpec,
+  rawSpec: ReportDocSpec,
   page: TrackrNode,
   ctx: EvaluatedStudioContext,
   baseSlug: string,
+  options?: { strictCsp?: boolean },
 ): RenderedReportDoc {
   const { env } = ctx;
+  const spec = sanitizeReportSpec(rawSpec);
   const st = spec.style;
   const pageSizeCss = `${st.pageSize === "a4" ? "A4" : st.pageSize === "legal" ? "legal" : "letter"} ${st.orientation}`;
   const marginCss = st.margins === "compact" ? "11mm" : st.margins === "wide" ? "24mm" : "17mm";
@@ -32,7 +39,8 @@ export function renderStudioHtml(
       : st.fontFamily === "mono"
         ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
         : '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif';
-  const accent = /^#[0-9a-fA-F]{3,8}$/.test(st.accentColor || "") ? st.accentColor : "#1d4ed8";
+  const accent = st.accentColor;
+  const cspContent = options?.strictCsp ? REPORT_STRICT_CSP : REPORT_BROWSER_CSP;
 
   const blocksHtml: string[] = [];
   for (const blk of spec.blocks) {
@@ -221,6 +229,7 @@ export function renderStudioHtml(
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="${cspContent}" />
 <title>${escapeHtml(out.name || page.title)}</title>
 <style>
   @page { size: ${pageSizeCss}; margin: ${marginCss}; ${pageNumbersCss} }

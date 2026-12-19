@@ -15,6 +15,9 @@ import { stripAllEmbedMarkers } from "./docEmbeds";
 import { escapeHtml } from "./escapeHtml";
 import { highlightCodeLine, parseMarkdownBlocks, tokenizeInline } from "./markdownHelpers";
 import { renderMathHtml } from "./mathRender";
+import { safeUrl } from "./urlSafety";
+
+export { safeUrl };
 
 /* ---------------- Files ---------------- */
 
@@ -63,6 +66,7 @@ export function printHtml(html: string): boolean {
   iframe.style.width = "0";
   iframe.style.height = "0";
   iframe.style.border = "0";
+  iframe.setAttribute("sandbox", "allow-modals allow-same-origin");
   iframe.setAttribute("aria-hidden", "true");
   document.body.appendChild(iframe);
   const win = iframe.contentWindow;
@@ -89,7 +93,12 @@ export function printHtml(html: string): boolean {
 /* ---------------- Writers ---------------- */
 
 export function csvCell(val: string): string {
-  return /[",\r\n]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
+  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) while keeping plain negative numbers.
+  let safe = val;
+  if (/^[=+\-@\t\r]/.test(safe) && !/^-\d+(?:\.\d+)?$/.test(safe)) {
+    safe = `'${safe}`;
+  }
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 export function toCsv(rows: string[][]): string {
@@ -138,23 +147,6 @@ export function nodeToMarkdown(node: TrackrNode): string {
   fm.push("---");
   const body = stripAllEmbedMarkers(node.body_md || "");
   return body ? `${fm.join("\n")}\n\n${body}\n` : `${fm.join("\n")}\n`;
-}
-
-/**
- * A URL that is safe to put in exported HTML: http(s), mailto (links only),
- * data:image (images only), or a relative/#anchor URL. Anything else
- * (javascript:, vbscript:, data:text/html...) gives null.
- */
-export function safeUrl(raw: string, image: boolean): string | null {
-  const url = raw.trim();
-  // Browsers ignore control characters and whitespace while reading a scheme ("java\tscript:").
-  const probe = url.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase();
-  const scheme = probe.match(/^([a-z][a-z0-9+.-]*):/)?.[1];
-  if (!scheme) return url;
-  if (scheme === "http" || scheme === "https") return url;
-  if (!image && scheme === "mailto") return url;
-  if (image && /^data:image\/(png|jpe?g|gif|webp|avif|bmp);/.test(probe)) return url;
-  return null;
 }
 
 function renderInlineHtml(text: string): string {
@@ -290,6 +282,7 @@ export function pageToHtml(node: TrackrNode): string {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http: blob:;" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(node.title)}</title>
 <style>

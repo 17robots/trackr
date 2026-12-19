@@ -14,8 +14,23 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderReportInput, reportFilename, type ReportRenderInput, type ReportRenderOutput } from "../src/reportRender";
+import { REPORT_STRICT_CSP } from "../src/reportStudio/renderHtml";
 
 const PrintTimeoutMs = 45_000;
+
+const CSP_META_RE = /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i;
+
+/** Ensures server-side headless PDF rendering blocks scripts and external/file fetches. */
+export function enforceStrictPdfCsp(html: string): string {
+  const strictMeta = `<meta http-equiv="Content-Security-Policy" content="${REPORT_STRICT_CSP}" />`;
+  if (CSP_META_RE.test(html)) {
+    return html.replace(CSP_META_RE, strictMeta);
+  }
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head([^>]*)>/i, `<head$1>\n${strictMeta}`);
+  }
+  return `${strictMeta}\n${html}`;
+}
 
 function isProgram(path: string): boolean {
   try {
@@ -70,13 +85,16 @@ function printToPdf(chrome: string, html: string): { pdf: Buffer | null; problem
   try {
     const page = join(dir, "report.html");
     const out = join(dir, "report.pdf");
-    writeFileSync(page, html);
+    writeFileSync(page, enforceStrictPdfCsp(html));
     const run = spawnSync(
       chrome,
       [
         "--headless=new",
         ...(process.env.CI ? ["--no-sandbox"] : []),
         "--disable-gpu",
+        "--disable-javascript",
+        "--block-new-web-contents",
+        "--disable-background-networking",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-extensions",

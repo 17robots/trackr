@@ -21,8 +21,47 @@ export interface VaultSnapshot {
   approxBytes?: number;
 }
 
-export function snapshotKeyFor(url: string, workspaceId?: number): string {
-  return `${url}::${workspaceId ?? "default"}`;
+let activeSnapshotUserScope = "";
+
+export function setSnapshotUserScope(username: string): void {
+  activeSnapshotUserScope = username.trim().toLowerCase();
+}
+
+export function snapshotKeyFor(url: string, workspaceId?: number, userScope = activeSnapshotUserScope): string {
+  const scopePart = userScope ? `u:${userScope}::` : "";
+  return `${url}::${scopePart}${workspaceId ?? "default"}`;
+}
+
+/** Fast O(N) approximate UTF-16 byte estimate without running JSON.stringify on the main thread. */
+export function estimateSnapshotBytes(snap: Pick<VaultSnapshot, "nodes" | "blocks" | "models" | "formsByModelId" | "workspace" | "serverWorkspaces">): number {
+  let chars = 256;
+  if (snap.workspace) {
+    chars += (snap.workspace.name?.length ?? 0) + (snap.workspace.settings_dcf?.length ?? 0) + 64;
+  }
+  for (const w of snap.serverWorkspaces ?? []) {
+    chars += (w.name?.length ?? 0) + (w.settings_dcf?.length ?? 0) + 48;
+  }
+  for (const n of snap.nodes ?? []) {
+    chars += 128 + (n.title?.length ?? 0) + (n.body_md?.length ?? 0);
+    if (n.props) {
+      for (const [k, v] of Object.entries(n.props)) {
+        chars += k.length + (typeof v === "string" ? v.length : 12) + 8;
+      }
+    }
+    if (n.models) {
+      for (const m of n.models) chars += m.length + 4;
+    }
+  }
+  for (const b of snap.blocks ?? []) {
+    chars += 96 + (b.config_dcf?.length ?? 0) + (b.kind?.length ?? 0);
+  }
+  for (const m of snap.models ?? []) {
+    chars += 96 + (m.name?.length ?? 0) + (m.schema_dcf?.length ?? 0);
+  }
+  for (const f of Object.values(snap.formsByModelId ?? {})) {
+    chars += 64 + (f?.fields?.length ?? 0) * 64;
+  }
+  return chars * 2;
 }
 
 interface VaultSnapshotPointer {
@@ -72,10 +111,14 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   return cachedDbPromise;
 }
 
-export async function readVaultSnapshot(url: string, workspaceId?: number): Promise<VaultSnapshot | null> {
+export async function readVaultSnapshot(
+  url: string,
+  workspaceId?: number,
+  userScope = activeSnapshotUserScope,
+): Promise<VaultSnapshot | null> {
   const db = await openCacheDb();
   if (!db) return null;
-  const key = snapshotKeyFor(url, workspaceId);
+  const key = snapshotKeyFor(url, workspaceId, userScope);
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readonly");
@@ -105,24 +148,23 @@ export async function readVaultSnapshot(url: string, workspaceId?: number): Prom
   });
 }
 
-export async function writeVaultSnapshot(snap: Omit<VaultSnapshot, "key" | "savedAt" | "approxBytes">): Promise<void> {
+export async function writeVaultSnapshot(
+  snap: Omit<VaultSnapshot, "key" | "savedAt" | "approxBytes">,
+  userScope = activeSnapshotUserScope,
+): Promise<void> {
   const db = await openCacheDb();
   if (!db) return;
   const savedAt = Date.now();
-  const specificKey = snapshotKeyFor(snap.url, snap.workspaceId);
+  const specificKey = snapshotKeyFor(snap.url, snap.workspaceId, userScope);
   const specific: VaultSnapshot = {
     ...snap,
     key: specificKey,
     savedAt,
+    approxBytes: estimateSnapshotBytes(snap),
   };
-  try {
-    specific.approxBytes = JSON.stringify(specific).length * 2;
-  } catch {
-    specific.approxBytes = 0;
-  }
   // Store a tiny pointer for the default lookup instead of duplicating the full vault payload.
   const fallbackPointer: VaultSnapshotPointer = {
-    key: snapshotKeyFor(snap.url, undefined),
+    key: snapshotKeyFor(snap.url, undefined, userScope),
     pointerKey: specificKey,
     savedAt,
   };
@@ -165,11 +207,7 @@ export async function listVaultSnapshots(): Promise<VaultSnapshotSummary[]> {
           if (isPointer(rec)) continue;
           let approxBytes = typeof rec.approxBytes === "number" ? rec.approxBytes : -1;
           if (approxBytes < 0) {
-            try {
-              approxBytes = JSON.stringify(rec).length * 2;
-            } catch {
-              approxBytes = 0;
-            }
+            approxBytes = estimateSnapshotBytes(rec);
           }
           out.push({
             key: rec.key,
@@ -217,6 +255,33 @@ export async function deleteVaultSnapshotsForUrl(url: string): Promise<void> {
   });
 }
 
+/** Removes all cached snapshots and pointers whose URL belongs to `origin`. */
+export async function deleteVaultSnapshotsForOrigin(origin: string): Promise<void> {
+  const db = await openCacheDb();
+  if (!db) return;
+  const norm = origin.trim().replace(/\/+$/, "");
+  if (!norm) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = (req.result as string[] | undefined) ?? [];
+        for (const k of keys) {
+          if (k.startsWith(`${norm}::`) || k.startsWith(`${norm}/`)) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 /** Clears every cached vault snapshot from IndexedDB. */
 export async function clearAllVaultSnapshots(): Promise<void> {
   const db = await openCacheDb();
@@ -231,4 +296,48 @@ export async function clearAllVaultSnapshots(): Promise<void> {
       resolve();
     }
   });
+}
+
+/** Purges the Service Worker DATA_CACHE (both via SW message and direct CacheStorage deletion). */
+export async function purgeServiceWorkerDataCache(): Promise<void> {
+  if (typeof caches !== "undefined") {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.filter((k) => k.startsWith("trackr-data-")).map((k) => caches.delete(k).catch(() => false)),
+      );
+    } catch {
+      // ignore CacheStorage errors
+    }
+  }
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    try {
+      const sw = navigator.serviceWorker.controller ?? (await navigator.serviceWorker.getRegistration())?.active;
+      if (sw) {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 400);
+          if (typeof MessageChannel !== "undefined") {
+            const mc = new MessageChannel();
+            mc.port1.onmessage = () => {
+              window.clearTimeout(timer);
+              resolve();
+            };
+            sw.postMessage({ type: "CLEAR_DATA_CACHE" }, [mc.port2]);
+          } else {
+            sw.postMessage({ type: "CLEAR_DATA_CACHE" });
+            window.clearTimeout(timer);
+            resolve();
+          }
+        });
+      }
+    } catch {
+      // ignore SW messaging errors
+    }
+  }
+}
+
+/** Purges both IndexedDB vault snapshots and the Service Worker DATA_CACHE (used on sign-out and 401). */
+export async function purgeAuthCaches(): Promise<void> {
+  activeSnapshotUserScope = "";
+  await Promise.all([clearAllVaultSnapshots(), purgeServiceWorkerDataCache()]);
 }

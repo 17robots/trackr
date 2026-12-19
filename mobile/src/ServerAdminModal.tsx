@@ -15,7 +15,7 @@ import {
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { authHeaders, TrackrHttpError, vaultApiBase } from "./api";
+import { authHeaders, TrackrHttpError, trackrApi, vaultApiBase } from "./api";
 import {
   IconAlertCircle,
   IconCheck,
@@ -46,6 +46,7 @@ import {
   type ServerMeta,
   type ServerUser,
   type ServerVault,
+  type SyncDeviceInfo,
 } from "./types";
 
 export type ServerAdminTab = "account" | "vaults" | "users" | "backups" | "info";
@@ -182,6 +183,12 @@ export function ServerAdminModal({
   const [apiKeys, setApiKeys] = useState<ServerApiKey[]>([]);
   const [newKeyName, setNewKeyName] = useState("");
   const [createdKey, setCreatedKey] = useState<{ name: string; key: string } | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [nextPassword, setNextPassword] = useState("");
+  const [accountEmail, setAccountEmail] = useState("");
+  const [syncDevices, setSyncDevices] = useState<SyncDeviceInfo[]>([]);
+  const [resetUserId, setResetUserId] = useState<number | null>(null);
+  const [resetUserPassword, setResetUserPassword] = useState("");
 
   // Vaults & Members state
   const [vaults, setVaults] = useState<ServerVault[]>([]);
@@ -312,8 +319,12 @@ export function ServerAdminModal({
         server.mode === "single" ||
         (meta !== null && meta.mode !== "vaults" && !meta.accounts);
 
-      // 2. Always load backups
+      // 2. Always load backups & synced devices
       void loadBackups();
+      void trackrApi
+        .listSyncDevices(server)
+        .then((res) => setSyncDevices(Array.isArray(res.devices) ? res.devices : []))
+        .catch(() => setSyncDevices([]));
 
       if (isSingleVaultServer) {
         setAccountsSupported(false);
@@ -330,9 +341,15 @@ export function ServerAdminModal({
       let currentUser: ServerUser | null = null;
       let hasAccounts = false;
       try {
-        const meRes = await serverCall<{ user?: ServerUser }>("GET", "/api/v1/auth/me");
+        const meRes = await serverCall<{
+          user?: ServerUser;
+          account_plan?: { billing_email?: string };
+        }>("GET", "/api/v1/auth/me");
         currentUser = meRes.user ?? null;
         hasAccounts = Boolean(currentUser);
+        if (meRes.account_plan?.billing_email) {
+          setAccountEmail(meRes.account_plan.billing_email);
+        }
       } catch (err) {
         if (err instanceof TrackrHttpError && (err.status === 404 || err.status === 401 || err.status === 403)) {
           hasAccounts = false;
@@ -424,6 +441,72 @@ export function ServerAdminModal({
   }, []);
 
   // --- Account handlers ---
+
+  const handleChangeOwnPassword = () => {
+    if (!server || !currentPassword || nextPassword.length < 8) {
+      setError("Enter your current password and a new password (8+ chars).");
+      return;
+    }
+    void runAction("change_pw", async () => {
+      await trackrApi.changePassword(server, currentPassword, nextPassword);
+      setCurrentPassword("");
+      setNextPassword("");
+      setNotice("Password updated.");
+    });
+  };
+
+  const handleUpdateEmail = () => {
+    if (!server) return;
+    void runAction("update_email", async () => {
+      await trackrApi.updateEmail(server, accountEmail);
+      setNotice("Account recovery email updated.");
+    });
+  };
+
+  const handleRevokeSyncDevice = (d: SyncDeviceInfo) => {
+    if (!server) return;
+    Alert.alert("Revoke Synced Device?", `Device "${d.name || `#${d.device}`}" will stop syncing.`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Revoke",
+        style: "destructive",
+        onPress: () => {
+          void runAction(`dev_${d.device}`, async () => {
+            await trackrApi.revokeSyncDevice(server, d.device);
+            const res = await trackrApi.listSyncDevices(server).catch(() => ({ devices: [] }));
+            setSyncDevices(res.devices ?? []);
+            setNotice(`Revoked device "${d.name || `#${d.device}`}".`);
+          });
+        },
+      },
+    ]);
+  };
+
+  const handleAdminResetPassword = (u: ServerUser) => {
+    if (!server || resetUserPassword.length < 8) {
+      setError("New password must be at least 8 characters.");
+      return;
+    }
+    void runAction(`reset_pw_${u.id}`, async () => {
+      await trackrApi.adminSetUserPassword(server, u.id, resetUserPassword);
+      setResetUserId(null);
+      setResetUserPassword("");
+      setNotice(`Updated password for "${u.username}".`);
+    });
+  };
+
+  const handleAdminCopyResetLink = (u: ServerUser) => {
+    if (!server) return;
+    void runAction(`reset_link_${u.id}`, async () => {
+      const res = await trackrApi.adminCreateResetLink(server, u.id);
+      const val = res.reset_url || res.token || "";
+      if (val) {
+        await copyText(val, `reset link for ${u.username}`);
+      } else {
+        setNotice(`Generated password reset for ${u.username}.`);
+      }
+    });
+  };
 
   const handleRevokeSession = (s: ServerSession) => {
     const title = s.current ? "Sign out current session?" : "Revoke session?";
@@ -934,6 +1017,137 @@ export function ServerAdminModal({
                   </View>
                 </View>
               ) : null}
+
+              {/* Change Password & Recovery Email */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.cardTitleRow}>
+                  <IconLock size={15} color={theme.accent} />
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>
+                    Password &amp; Recovery Email
+                  </Text>
+                </View>
+
+                <View style={styles.inlineForm}>
+                  <TextInput
+                    value={accountEmail}
+                    onChangeText={setAccountEmail}
+                    placeholder="Recovery email (e.g. you@example.com)"
+                    placeholderTextColor={theme.textDim}
+                    autoCapitalize="none"
+                    keyboardType="email-address"
+                    style={[
+                      styles.input,
+                      styles.flex1,
+                      {
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={handleUpdateEmail}
+                    disabled={busyAction === "update_email"}
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                  >
+                    {busyAction === "update_email" ? (
+                      <ActivityIndicator size="small" color={theme.accentText} />
+                    ) : (
+                      <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>Save</Text>
+                    )}
+                  </Pressable>
+                </View>
+
+                <TextInput
+                  value={currentPassword}
+                  onChangeText={setCurrentPassword}
+                  placeholder="Current password"
+                  placeholderTextColor={theme.textDim}
+                  secureTextEntry
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: theme.bgInput,
+                      borderColor: theme.border,
+                      color: theme.text,
+                    },
+                  ]}
+                />
+                <View style={styles.inlineForm}>
+                  <TextInput
+                    value={nextPassword}
+                    onChangeText={setNextPassword}
+                    placeholder="New password (8+ chars)"
+                    placeholderTextColor={theme.textDim}
+                    secureTextEntry
+                    style={[
+                      styles.input,
+                      styles.flex1,
+                      {
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.border,
+                        color: theme.text,
+                      },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={handleChangeOwnPassword}
+                    disabled={!currentPassword || nextPassword.length < 8 || busyAction === "change_pw"}
+                    style={[
+                      styles.primaryBtn,
+                      {
+                        backgroundColor: theme.accent,
+                        opacity: !currentPassword || nextPassword.length < 8 ? 0.5 : 1,
+                      },
+                    ]}
+                  >
+                    {busyAction === "change_pw" ? (
+                      <ActivityIndicator size="small" color={theme.accentText} />
+                    ) : (
+                      <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>Update</Text>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Synced Devices */}
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.cardTitleRow}>
+                  <IconServer size={15} color={theme.accent} />
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>
+                    Synced Devices ({syncDevices.length})
+                  </Text>
+                </View>
+                {syncDevices.length === 0 ? (
+                  <Text style={[styles.bodyMuted, { color: theme.textMuted }]}>
+                    No synced replica devices registered for this vault.
+                  </Text>
+                ) : (
+                  syncDevices.map((d) => (
+                    <View key={d.device} style={[styles.listRow, { borderTopColor: theme.rowSep }]}>
+                      <View style={styles.flex1}>
+                        <Text style={[styles.itemTitle, { color: theme.text }]} numberOfLines={1}>
+                          {d.name || `Device #${d.device}`}
+                        </Text>
+                        <Text style={[styles.subText, { color: theme.textMuted }]}>
+                          {d.last_seen ? `Last seen ${formatRelativeDate(d.last_seen)}` : `ID #${d.device}`}
+                          {d.revoked ? " · Revoked" : ""}
+                        </Text>
+                      </View>
+                      {!d.revoked && (
+                        <Pressable
+                          onPress={() => handleRevokeSyncDevice(d)}
+                          disabled={busyAction === `dev_${d.device}`}
+                          style={[styles.smallOutlineBtn, { borderColor: theme.borderStrong }]}
+                        >
+                          <IconTrash size={13} color={theme.err} />
+                          <Text style={[styles.smallBtnText, { color: theme.err }]}>Revoke</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  ))
+                )}
+              </View>
 
               {/* Active Sessions */}
               <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
@@ -1818,7 +2032,61 @@ export function ServerAdminModal({
                           </Pressable>
                         );
                       })}
+                      <Pressable
+                        onPress={() => {
+                          setResetUserId(resetUserId === u.id ? null : u.id);
+                          setResetUserPassword("");
+                        }}
+                        style={[styles.flagPill, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                      >
+                        <Text style={[styles.flagPillText, { color: theme.textSoft }]}>
+                          Set password
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleAdminCopyResetLink(u)}
+                        disabled={busyAction === `reset_link_${u.id}`}
+                        style={[styles.flagPill, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                      >
+                        <Text style={[styles.flagPillText, { color: theme.accent }]}>
+                          Reset link
+                        </Text>
+                      </Pressable>
                     </View>
+
+                    {resetUserId === u.id ? (
+                      <View style={[styles.inlineForm, { marginTop: 8 }]}>
+                        <TextInput
+                          value={resetUserPassword}
+                          onChangeText={setResetUserPassword}
+                          placeholder="New password (8+ chars)"
+                          placeholderTextColor={theme.textDim}
+                          secureTextEntry
+                          style={[
+                            styles.input,
+                            styles.flex1,
+                            {
+                              backgroundColor: theme.bgInput,
+                              borderColor: theme.border,
+                              color: theme.text,
+                            },
+                          ]}
+                        />
+                        <Pressable
+                          onPress={() => handleAdminResetPassword(u)}
+                          disabled={resetUserPassword.length < 8 || busyAction === `reset_pw_${u.id}`}
+                          style={[
+                            styles.primaryBtn,
+                            {
+                              backgroundColor: theme.accent,
+                              opacity: resetUserPassword.length < 8 ? 0.5 : 1,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>Set</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
                   </View>
                 ))}
               </View>

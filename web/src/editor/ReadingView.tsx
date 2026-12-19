@@ -13,6 +13,7 @@ import {
 import { renderMathHtml } from "../mathRender";
 import { renderMermaidSvg } from "../mermaidRender";
 import { classifyRichMediaUrl } from "../mediaEmbeds";
+import { isSafeEmbedPdfUrl, safeMediaUrl, safeUrl } from "../urlSafety";
 import { resolveTransclusionData } from "./transclusion";
 import { IconMusic } from "../Icons";
 
@@ -87,9 +88,11 @@ function InlineRich(props: {
           );
         }
         if (tok.kind === "image") {
-          const src = resolveBlobUrl(props.blobBaseUrl, tok.src);
+          const resolved = resolveBlobUrl(props.blobBaseUrl, tok.src);
           const mediaKind = classifyRichMediaUrl(tok.src, tok.alt);
           if (mediaKind === "audio") {
+            const src = safeMediaUrl(resolved, "audio");
+            if (!src) return <span>{tok.alt || "Audio"}</span>;
             return (
               <div class="md-media-card" onClick={(e) => e.stopPropagation()}>
                 <div class="md-media-head">
@@ -101,6 +104,8 @@ function InlineRich(props: {
             );
           }
           if (mediaKind === "video") {
+            const src = safeMediaUrl(resolved, "video");
+            if (!src) return <span>{tok.alt || "Video"}</span>;
             return (
               <div class="md-media-card" onClick={(e) => e.stopPropagation()}>
                 <video class="md-video-player" controls playsinline preload="metadata" src={src} />
@@ -108,16 +113,30 @@ function InlineRich(props: {
             );
           }
           if (mediaKind === "pdf") {
+            const src = safeMediaUrl(resolved, "pdf");
+            if (!src) return <span>{tok.alt || "PDF Document"}</span>;
+            const embedSafe = isSafeEmbedPdfUrl(src);
             return (
               <div class="md-media-card md-pdf-card" onClick={(e) => e.stopPropagation()}>
                 <div class="md-media-head">
                   <span>▤ {tok.alt || "PDF Document"}</span>
                   <a class="md-link" href={src} target="_blank" rel="noreferrer">Open PDF ↗</a>
                 </div>
-                <iframe class="md-pdf-embed" src={src} title={tok.alt || "PDF Document"} loading="lazy" />
+                <Show when={embedSafe}>
+                  <iframe
+                    class="md-pdf-embed"
+                    src={src}
+                    title={tok.alt || "PDF Document"}
+                    loading="lazy"
+                    sandbox="allow-same-origin"
+                    referrerpolicy="no-referrer"
+                  />
+                </Show>
               </div>
             );
           }
+          const src = safeMediaUrl(resolved, "image");
+          if (!src) return <span>{tok.alt || "Image"}</span>;
           return (
             <img
               class="md-preview-img"
@@ -163,12 +182,16 @@ function InlineRich(props: {
           );
         }
         if (tok.kind === "link" || tok.kind === "autolink") {
-          const href =
+          const rawHref =
             tok.kind === "link" ? resolveBlobUrl(props.blobBaseUrl, tok.href) : tok.href;
+          const href = safeUrl(rawHref, false);
           const label =
             tok.kind === "link"
               ? tok.label
               : tok.href.replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/+$/, "");
+          if (!href) {
+            return <span class="md-link-unsafe">{label}</span>;
+          }
           return (
             <a
               class="md-link"

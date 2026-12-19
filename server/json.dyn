@@ -214,6 +214,92 @@ pub fn encode_nodes(eng: *const core.Engine, nodes: []const core.Node) str in re
   return encode_nodes_opts(eng, nodes, -1)
 }
 
+pub fn encode_bootstrap_preloaded_with_forms_json(
+  version: str,
+  workspaces: []const core.Workspace,
+  ws_id: i64,
+  models: []const core.Model,
+  forms_json: str,
+  nodes: []const core.Node,
+  all_models: []const core.NodeModelRow,
+  all_props: []const core.NodeProp,
+  blocks: []const core.ContainerBlock,
+  event_seq: i64,
+  max_body_bytes: i64,
+  body_omitted: []const bool,
+) str in region {
+  all_included := true
+  safe_forms := if forms_json.len > 0 { forms_json } else { "{}" }
+  size: usize = 16 * MemberSize + jsize(version) + safe_forms.len + 32
+  for ws in workspaces {
+    size += workspace_size(ws)
+  }
+  for m in models {
+    size += core.model_json_size(m)
+  }
+  for i in 0..nodes.len {
+    n := nodes[i]
+    inc := node_body_included(i, n, max_body_bytes, body_omitted)
+    if !inc { all_included = false }
+    size += core.node_json_size_opts(n, inc)
+  }
+  for m in all_models {
+    size += jsize(m.name)
+  }
+  for p in all_props {
+    size += core.prop_json_size(p)
+  }
+  for b in blocks {
+    size += core.block_json_size(b)
+  }
+
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "name", "trackr")
+  json.field(&w, "version", version)
+  json.field(&w, "protocol", "v1")
+  json.field(&w, "auth", "local")
+  json.field(&w, "workspace_id", ws_id)
+  json.field(&w, "event_seq", event_seq)
+  json.field(&w, "bodies_included", all_included)
+
+  json.key(&w, "workspaces")
+  json.array_begin(&w)
+  for ws in workspaces {
+    write_workspace(&w, ws)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "models")
+  json.array_begin(&w)
+  for m in models {
+    core.write_model(&w, m)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "forms_by_model_id")
+  json.raw(&w, safe_forms)
+
+  json.key(&w, "nodes")
+  json.array_begin(&w)
+  for i in 0..nodes.len {
+    n := nodes[i]
+    inc := node_body_included(i, n, max_body_bytes, body_omitted)
+    core.write_node_preloaded_opts(&w, n, all_models, all_props, inc)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "blocks")
+  json.array_begin(&w)
+  for b in blocks {
+    core.write_block(&w, b)
+  }
+  json.array_end(&w)
+
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
 pub fn encode_bootstrap_preloaded_with_omitted(
   version: str,
   workspaces: []const core.Workspace,

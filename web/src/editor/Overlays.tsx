@@ -3,6 +3,7 @@ import { Portal } from "@solidjs/web";
 import type { EditorView } from "@codemirror/view";
 import { getNodeTitleMap, isInternalPropKey, type TrackrNode } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
+import { safeMediaUrl } from "../urlSafety";
 import { redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
 import { toggleLinePrefix, toggleWrapSelection, wrapAsLink } from "./commands";
 import { IconPaperclip, IconSquare } from "../Icons";
@@ -581,7 +582,9 @@ export function ImageLightbox(props: {
 }) {
   return (
     <Show when={props.lightbox}>
-      {(lb) => (
+      {(lb) => {
+        const safeSrc = () => safeMediaUrl(lb().src, "image");
+        return (
         <div
           class="image-lightbox-backdrop"
           tabindex={-1}
@@ -594,14 +597,18 @@ export function ImageLightbox(props: {
             <div class="image-lightbox-head">
               <span class="image-lightbox-title">{lb().alt || "Image preview"}</span>
               <div class="row-actions" style="gap: 8px">
-                <a
-                  class="ghost-btn small"
-                  href={lb().src}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  ↗ Open
-                </a>
+                <Show when={safeSrc()}>
+                  {(href) => (
+                    <a
+                      class="ghost-btn small"
+                      href={href()}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      ↗ Open
+                    </a>
+                  )}
+                </Show>
                 <button
                   type="button"
                   class="ghost-btn small"
@@ -613,11 +620,14 @@ export function ImageLightbox(props: {
               </div>
             </div>
             <div class="image-lightbox-body">
-              <img src={lb().src} alt={lb().alt || "Image"} />
+              <Show when={safeSrc()} fallback={<span>Blocked unsafe image URL</span>}>
+                {(src) => <img src={src()} alt={lb().alt || "Image"} />}
+              </Show>
             </div>
           </div>
         </div>
-      )}
+        );
+      }}
     </Show>
   );
 }

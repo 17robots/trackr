@@ -14,6 +14,7 @@ import {
 import { BottomSheet } from "./BottomSheet";
 import {
   IconCalendar,
+  IconCanvas,
   IconChart,
   IconCheck,
   IconCheckSquare,
@@ -70,7 +71,7 @@ import {
   type TrackrNode,
 } from "./types";
 
-export type StudioBlockKind = "collection" | "button" | "page" | "metric" | "query";
+export type StudioBlockKind = "collection" | "button" | "page" | "metric" | "query" | "canvas";
 
 type CollectionScopeChoice = "local" | "subtree" | "global" | "custom";
 type ButtonActionChoice = "create" | "automation" | "open" | "daily" | "report";
@@ -118,6 +119,12 @@ const BLOCK_KIND_TABS: Array<{
     label: "Saved Query",
     subtitle: "Live filtered search feed embedded on the page",
     Icon: IconSearch,
+  },
+  {
+    kind: "canvas",
+    label: "Canvas Diagram",
+    subtitle: "Create a new infinite canvas diagram sub-page",
+    Icon: IconCanvas,
   },
 ];
 
@@ -374,6 +381,7 @@ export interface AddBlockSheetProps {
   currentPageId?: number;
   onClose: () => void;
   onCreateBlock: (kind: string, configDcf: string) => Promise<void> | void;
+  onCreateCanvasDiagram?: (title?: string) => Promise<void> | void;
 }
 
 export function AddBlockSheet({
@@ -387,10 +395,12 @@ export function AddBlockSheet({
   currentPageId,
   onClose,
   onCreateBlock,
+  onCreateCanvasDiagram,
 }: AddBlockSheetProps) {
   const { theme } = useTheme();
   const [kind, setKind] = useState<StudioBlockKind>(initialKind);
   const [saving, setSaving] = useState(false);
+  const [canvasTitle, setCanvasTitle] = useState("");
 
   // Collection state
   const [colTitle, setColTitle] = useState("");
@@ -468,12 +478,27 @@ export function AddBlockSheet({
     setQueryLimit("8");
     setQueryModel("");
     setQuerySort("updated_desc");
+    setCanvasTitle("");
   }, [visible, initialKind, resolvedAutomations]);
 
   const activeKindMeta = BLOCK_KIND_TABS.find((k) => k.kind === kind) ?? BLOCK_KIND_TABS[0];
 
   const handleCreate = async () => {
     if (saving) return;
+    if (kind === "canvas") {
+      if (!onCreateCanvasDiagram) return;
+      setSaving(true);
+      try {
+        await onCreateCanvasDiagram(canvasTitle.trim() || "Canvas Diagram");
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        onClose();
+      } catch (e) {
+        Alert.alert("Could not create canvas", e instanceof Error ? e.message : String(e));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     let cfg: Record<string, string> = {};
 
     if (kind === "collection") {
@@ -602,7 +627,8 @@ export function AddBlockSheet({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.kindStripContent}
         >
-          {BLOCK_KIND_TABS.map(({ kind: k, label, Icon }) => {
+          {BLOCK_KIND_TABS.filter((t) => t.kind !== "canvas" || Boolean(onCreateCanvasDiagram)).map(
+            ({ kind: k, label, Icon }) => {
             const active = kind === k;
             return (
               <Pressable
@@ -642,6 +668,30 @@ export function AddBlockSheet({
         contentContainerStyle={styles.bodyContent}
         keyboardShouldPersistTaps="handled"
       >
+        {/* ---- CANVAS DIAGRAM ---- */}
+        {kind === "canvas" && (
+          <View style={styles.sectionStack}>
+            <View style={styles.fieldGroup}>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                Canvas Diagram Title
+              </Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                ]}
+                value={canvasTitle}
+                onChangeText={setCanvasTitle}
+                placeholder="e.g. System Architecture"
+                placeholderTextColor={theme.textDim}
+              />
+              <Text style={[styles.helperText, { color: theme.textMuted }]}>
+                Creates a new Canvas diagram sub-page linked inside this page.
+              </Text>
+            </View>
+          </View>
+        )}
+
         {/* ---- COLLECTION ---- */}
         {kind === "collection" && (
           <View style={styles.sectionStack}>

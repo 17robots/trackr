@@ -10,6 +10,7 @@ import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { MobileSheetPortal } from "./MobileSheetPortal";
 import { IconPaperclip } from "./Icons";
+import { safeMediaUrl } from "./urlSafety";
 import {
   computeBacklinks,
   formatFileSize,
@@ -72,11 +73,14 @@ import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
 import { canEdit } from "./app/access";
 import {
+  checklistStatsOf,
   clearCompletedChecklistLines,
   replaceEmbedMarkerWithText,
   sortChecklistLinesUncheckedFirst,
   swapUploadPlaceholder,
 } from "./markdownHelpers";
+
+export { checklistStatsOf };
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
 import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
@@ -91,20 +95,6 @@ const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
 
 /** Where the cursor goes in a text cell's editor: ready to type (Vim: Insert mode), or a spot in its text. */
 type CellCursor = "insert" | { line: number; col: number };
-
-
-export function checklistStatsOf(md: string): { done: number; total: number } {
-  let done = 0;
-  let total = 0;
-  for (const line of md.split(/\r?\n/)) {
-    const m = line.match(/^\s*[-*]\s+\[([ xX])\]\s*/);
-    if (m) {
-      total += 1;
-      if (m[1].toLowerCase() === "x") done += 1;
-    }
-  }
-  return { done, total };
-}
 
 // The block creators the text's menus use.
 type BodyBlockHandlers = Partial<Pick<
@@ -1608,7 +1598,9 @@ export function createPageBody(props: PageBodyProps) {
         </Show>
 
         <Show when={attLightbox()}>
-          {(lb) => (
+          {(lb) => {
+            const safeSrc = () => safeMediaUrl(lb().src, "image");
+            return (
             <div
               class="image-lightbox-backdrop"
               tabindex={-1}
@@ -1621,9 +1613,13 @@ export function createPageBody(props: PageBodyProps) {
                 <div class="image-lightbox-head">
                   <span class="image-lightbox-title">{lb().alt || "Image preview"}</span>
                   <div class="row-actions" style="gap: 8px">
-                    <a class="ghost-btn small" href={lb().src} target="_blank" rel="noreferrer">
-                      ↗ Open
-                    </a>
+                    <Show when={safeSrc()}>
+                      {(href) => (
+                        <a class="ghost-btn small" href={href()} target="_blank" rel="noreferrer">
+                          ↗ Open
+                        </a>
+                      )}
+                    </Show>
                     <button
                       type="button"
                       class="ghost-btn small"
@@ -1635,11 +1631,14 @@ export function createPageBody(props: PageBodyProps) {
                   </div>
                 </div>
                 <div class="image-lightbox-body">
-                  <img src={lb().src} alt={lb().alt || "Image"} />
+                  <Show when={safeSrc()} fallback={<span>Blocked unsafe image URL</span>}>
+                    {(src) => <img src={src()} alt={lb().alt || "Image"} />}
+                  </Show>
                 </div>
               </div>
             </div>
-          )}
+            );
+          }}
         </Show>
 
         <Show when={surface}>{(sf) => sf().Menu()}</Show>

@@ -368,11 +368,16 @@ export function isForeignUrl(url: string): boolean {
   return !!origin && origin !== window.location.origin;
 }
 
+/** Saved bearer/session token for any origin (including same-origin), or "". */
+export function savedTokenFor(url: string): string {
+  const origin = serverOrigin(url);
+  return origin ? (loadServerTokens()[origin] ?? "") : "";
+}
+
 /** Bearer token for a foreign-origin server URL, or "" when same-origin / unknown. */
 export function foreignBearerFor(url: string): string {
   if (!isForeignUrl(url)) return "";
-  const origin = serverOrigin(url);
-  return origin ? (loadServerTokens()[origin] ?? "") : "";
+  return savedTokenFor(url);
 }
 
 /** Registers a remote server's bearer token with the local loopback server so remote <img> blobs load without leaking tokens into URLs. */

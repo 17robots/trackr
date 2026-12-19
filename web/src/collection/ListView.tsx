@@ -1,6 +1,14 @@
-import { For, Show, type Element as SolidElement } from "solid-js";
+import { createMemo, For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
+import { shallowArrayEqual } from "../reactive";
+import {
+  flattenGroupedTableItems,
+  VIRTUAL_TABLE_MIN_ROWS,
+  virtualSliceWindow,
+  type GroupedTableItem,
+} from "./collectionHelpers";
+import { createElementScrollWindow } from "./tableVirtualization";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
 
@@ -43,8 +51,71 @@ export interface ListViewProps {
 }
 
 export function ListView(props: ListViewProps) {
+  const groupedItems = createMemo((): GroupedTableItem[] => {
+    const groups = props.groups;
+    if (!groups || groups.length === 0) return [];
+    return flattenGroupedTableItems(groups, props.collapsedGroups ?? {});
+  });
+
+  const isGrouped = () => Boolean(props.groups && props.groups.length > 0);
+  const listScroll = createElementScrollWindow({
+    enabled: () =>
+      isGrouped()
+        ? groupedItems().length >= VIRTUAL_TABLE_MIN_ROWS
+        : props.visibleNodes.length >= VIRTUAL_TABLE_MIN_ROWS,
+  });
+
+  const virtualFlatWindow = createMemo(
+    () => {
+      const rows = props.visibleNodes;
+      if (rows.length < VIRTUAL_TABLE_MIN_ROWS) {
+        return { items: rows, topPad: 0, bottomPad: 0 };
+      }
+      return virtualSliceWindow(
+        rows,
+        listScroll.viewportHeight(),
+        listScroll.scrollTop(),
+        -1,
+        VIRTUAL_TABLE_MIN_ROWS,
+        40,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
+
+  const virtualGroupedWindow = createMemo(
+    () => {
+      const items = groupedItems();
+      if (items.length < VIRTUAL_TABLE_MIN_ROWS) {
+        return { items, topPad: 0, bottomPad: 0 };
+      }
+      return virtualSliceWindow(
+        items,
+        listScroll.viewportHeight(),
+        listScroll.scrollTop(),
+        -1,
+        VIRTUAL_TABLE_MIN_ROWS,
+        40,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
+
   function renderRow(n: TrackrNode) {
     const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
+    const rowActions = createMemo(() =>
+      props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
+    );
     let touchStartX = 0;
     let touchStartY = 0;
     let swipeLeftDx = 0;
@@ -93,6 +164,10 @@ export function ListView(props: ListViewProps) {
               }),
             );
           }
+          swipeLeftDx = 0;
+        }}
+        onTouchCancel={(e) => {
+          e.currentTarget.style.transform = "";
           swipeLeftDx = 0;
         }}
         onDragStart={(e) => {
@@ -170,9 +245,9 @@ export function ListView(props: ListViewProps) {
               </span>
             )}
           </For>
-          <Show when={props.onRunRowAction && (props.rowActionsForNode?.(n).length ?? 0) > 0}>
+          <Show when={rowActions().length > 0}>
             <div class="row-actions-strip" onClick={(e) => e.stopPropagation()}>
-              <For each={props.rowActionsForNode?.(n) ?? []}>
+              <For each={rowActions()}>
                 {(a) => (
                   <button
                     type="button"
@@ -198,7 +273,7 @@ export function ListView(props: ListViewProps) {
   }
 
   return (
-    <div class="list-view">
+    <div class="list-view" ref={(el) => listScroll.setEl(el)}>
       <Show
         when={props.visibleNodes.length > 0}
         fallback={
@@ -210,32 +285,73 @@ export function ListView(props: ListViewProps) {
         }
       >
         <Show
-          when={props.groups && props.groups.length > 0}
-          fallback={<For each={props.visibleNodes}>{(n) => renderRow(n)}</For>}
+          when={isGrouped()}
+          fallback={
+            <>
+              <Show when={virtualFlatWindow().topPad > 0}>
+                <div aria-hidden="true" style={`height: ${virtualFlatWindow().topPad}px`} />
+              </Show>
+              <For each={virtualFlatWindow().items}>{(n) => renderRow(n)}</For>
+              <Show when={virtualFlatWindow().bottomPad > 0}>
+                <div aria-hidden="true" style={`height: ${virtualFlatWindow().bottomPad}px`} />
+              </Show>
+            </>
+          }
         >
-          <For each={props.groups!}>
-            {([groupLabel, groupNodes]) => {
-              const isCollapsed = () => Boolean(props.collapsedGroups?.[groupLabel]);
-              return (
-                <div class="list-group-section">
+          <Show
+            when={groupedItems().length >= VIRTUAL_TABLE_MIN_ROWS}
+            fallback={
+              <For each={props.groups!}>
+                {([groupLabel, groupNodes]) => {
+                  const isCollapsed = () => Boolean(props.collapsedGroups?.[groupLabel]);
+                  return (
+                    <div class="list-group-section">
+                      <button
+                        type="button"
+                        class="list-group-header"
+                        onClick={() => props.onToggleGroup?.(groupLabel)}
+                      >
+                        <span class="group-fold-caret">{isCollapsed() ? "▸" : "▾"}</span>
+                        <span class="group-header-label">{groupLabel}</span>
+                        <span class="group-header-count">{groupNodes.length}</span>
+                      </button>
+                      <Show when={!isCollapsed()}>
+                        <div class="list-group-rows">
+                          <For each={groupNodes}>{(n) => renderRow(n)}</For>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            }
+          >
+            <Show when={virtualGroupedWindow().topPad > 0}>
+              <div aria-hidden="true" style={`height: ${virtualGroupedWindow().topPad}px`} />
+            </Show>
+            <For each={virtualGroupedWindow().items}>
+              {(item) =>
+                item.kind === "group" ? (
                   <button
                     type="button"
                     class="list-group-header"
-                    onClick={() => props.onToggleGroup?.(groupLabel)}
+                    onClick={() => props.onToggleGroup?.(item.groupLabel)}
                   >
-                    <span class="group-fold-caret">{isCollapsed() ? "▸" : "▾"}</span>
-                    <span class="group-header-label">{groupLabel}</span>
-                    <span class="group-header-count">{groupNodes.length}</span>
+                    <span class="group-fold-caret">
+                      {props.collapsedGroups?.[item.groupLabel] ? "▸" : "▾"}
+                    </span>
+                    <span class="group-header-label">{item.groupLabel}</span>
+                    <span class="group-header-count">{item.count}</span>
                   </button>
-                  <Show when={!isCollapsed()}>
-                    <div class="list-group-rows">
-                      <For each={groupNodes}>{(n) => renderRow(n)}</For>
-                    </div>
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
+                ) : (
+                  renderRow(item.node)
+                )
+              }
+            </For>
+            <Show when={virtualGroupedWindow().bottomPad > 0}>
+              <div aria-hidden="true" style={`height: ${virtualGroupedWindow().bottomPad}px`} />
+            </Show>
+          </Show>
         </Show>
       </Show>
 

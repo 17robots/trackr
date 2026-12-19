@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Animated,
-  Dimensions,
   KeyboardAvoidingView,
   Modal,
   PanResponder,
@@ -9,14 +8,13 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
-
-const SCREEN_H = Dimensions.get("window").height;
 
 export interface BottomSheetProps {
   visible: boolean;
@@ -47,14 +45,21 @@ export function BottomSheet({
 }: BottomSheetProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
+  const { height: screenH } = useWindowDimensions();
   const [rendered, setRendered] = useState(visible);
-  const progress = useRef(new Animated.Value(0)).current;
+  const renderedRef = useRef(visible);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const dragY = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     if (visible) {
+      renderedRef.current = true;
       setRendered(true);
       dragY.setValue(0);
+      progress.stopAnimation();
       Animated.spring(progress, {
         toValue: 1,
         useNativeDriver: true,
@@ -62,27 +67,31 @@ export function BottomSheet({
         stiffness: 290,
         mass: 0.78,
       }).start();
-    } else if (rendered) {
+    } else if (renderedRef.current) {
+      progress.stopAnimation();
       Animated.timing(progress, {
         toValue: 0,
         duration: 180,
         useNativeDriver: true,
       }).start(({ finished }) => {
-        if (finished) setRendered(false);
+        if (finished) {
+          renderedRef.current = false;
+          setRendered(false);
+        }
       });
     }
-  }, [visible, rendered, progress, dragY]);
+  }, [visible, progress, dragY]);
 
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_evt, g) => g.dy > 4 && Math.abs(g.dy) > Math.abs(g.dx),
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) => g.dy > 6 && Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
       onPanResponderMove: (_evt, g) => {
         if (g.dy > 0) dragY.setValue(g.dy);
       },
       onPanResponderRelease: (_evt, g) => {
         if (g.dy > 75 || g.vy > 0.65) {
-          onClose();
+          onCloseRef.current();
         } else {
           Animated.spring(dragY, {
             toValue: 0,
@@ -92,6 +101,14 @@ export function BottomSheet({
           }).start();
         }
       },
+      onPanResponderTerminate: () => {
+        Animated.spring(dragY, {
+          toValue: 0,
+          useNativeDriver: true,
+          damping: 24,
+          stiffness: 280,
+        }).start();
+      },
     }),
   ).current;
 
@@ -99,7 +116,7 @@ export function BottomSheet({
 
   const slideTranslate = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [Math.round(SCREEN_H * 0.5), 0],
+    outputRange: [Math.round(screenH * 0.5), 0],
   });
 
   const backdropOpacity = progress.interpolate({
@@ -108,8 +125,8 @@ export function BottomSheet({
   });
 
   const hasHeader = Boolean(title || headerLeft || headerRight);
-  const maxH = Math.round(SCREEN_H * maxHeightFraction);
-  const fixedH = heightFraction ? Math.round(SCREEN_H * heightFraction) : undefined;
+  const maxH = Math.round(screenH * maxHeightFraction);
+  const fixedH = heightFraction ? Math.round(screenH * heightFraction) : undefined;
 
   const sheetBody = (
     <Animated.View
@@ -186,7 +203,7 @@ export function BottomSheet({
         {avoidKeyboard ? (
           <KeyboardAvoidingView
             style={styles.kav}
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
             pointerEvents="box-none"
           >
             {sheetBody}

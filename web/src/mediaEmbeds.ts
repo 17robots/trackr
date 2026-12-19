@@ -1,6 +1,7 @@
 // Rich media embed detection (audio, video, PDF) for Reading View & Live Preview.
 
 import { resolveBlobUrl } from "./api";
+import { safeMediaUrl } from "./urlSafety";
 
 export type RichMediaKind = "audio" | "video" | "pdf";
 
@@ -9,6 +10,8 @@ const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/i;
 const PDF_EXT_RE = /\.pdf(?:[?#].*)?$/i;
 
 export function classifyRichMediaUrl(url: string, label?: string): RichMediaKind | null {
+  // Never classify an unsafe URL scheme as audio/video/pdf (even if label ends in .pdf).
+  if (!safeMediaUrl(url, "audio")) return null;
   const target = `${url} ${label ?? ""}`;
   if (AUDIO_EXT_RE.test(url) || (label && AUDIO_EXT_RE.test(label))) return "audio";
   if (VIDEO_EXT_RE.test(url) || (label && VIDEO_EXT_RE.test(label))) return "video";
@@ -34,15 +37,18 @@ export function parseStandaloneMediaLine(
   if (!m) return null;
   const label = m[1].trim();
   const rawUrl = m[2].trim();
-  if (!rawUrl || !(rawUrl.startsWith("/") || /^https?:\/\//i.test(rawUrl))) return null;
+  if (!rawUrl || !safeMediaUrl(rawUrl, "audio")) return null;
+  if (!(rawUrl.startsWith("/") || /^https?:\/\//i.test(rawUrl))) return null;
   const kind = classifyRichMediaUrl(rawUrl, label);
   if (!kind) return null;
   const resolved = resolveBlobUrl(blobBaseUrl, rawUrl);
+  const safeResolved = safeMediaUrl(resolved, kind);
+  if (!safeResolved) return null;
   const fallbackName = rawUrl.split("/").pop()?.split(/[?#]/)[0] || kind.toUpperCase();
   return {
     kind,
     label: label || fallbackName,
-    url: resolved,
+    url: safeResolved,
     rawUrl,
   };
 }

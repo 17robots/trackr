@@ -58,44 +58,20 @@ fn rate_key_hash(s: str) u64 {
   return h
 }
 
-// Returns true if allowed, false if rate-limited (HTTP 429).
-fn relay_check_rate_limit(app: *RelayApp, key: str) bool {
-  kh := rate_key_hash(key)
-  now := time.realtime_now().seconds
-  sync.lock(&app.lock)
-  defer sync.unlock(&app.lock)
-  slot: usize = 0
-  found := false
-  oldest_idx: usize = 0
-  oldest_ts := now + 1
-  for i in 0..app.rate_buckets.len {
-    b := &app.rate_buckets[i]
-    if b.key_hash == kh {
-      slot = i
-      found = true
-      break
-    }
-    if b.key_hash == 0 {
-      slot = i
-      found = false
-      oldest_ts = -1
-      break
-    }
-    if b.window_start < oldest_ts {
-      oldest_ts = b.window_start
-      oldest_idx = i
+// Checks both per-IP and per-email rate limits in a large non-evictable TTL
+// table so attackers cannot evict entries with dummy emails (API-SEC-17).
+fn relay_check_auth_rate(res: *http.Response, req: *const http.Request, purpose: str, email: str) bool in region {
+  ip := request_client_ip_from(res, req)
+  if ip.len > 0 {
+    if rate_limit_hit(strings.format("relay_{}_ip", purpose), ip, AuthRateWindowSecs, AuthRateMaxAttempts * 2, true) > 0 {
+      return false
     }
   }
-  if !found && oldest_ts >= 0 { slot = oldest_idx }
-  b := &app.rate_buckets[slot]
-  if b.key_hash != kh || now - b.window_start >= AuthRateWindowSecs {
-    b.key_hash = kh
-    b.window_start = now
-    b.count = 1
-    return true
+  if email.len > 0 {
+    if rate_limit_hit(strings.format("relay_{}_email", purpose), email, AuthRateWindowSecs, AuthRateMaxAttempts, true) > 0 {
+      return false
+    }
   }
-  if b.count >= AuthRateMaxAttempts { return false }
-  b.count += 1
   return true
 }
 
@@ -209,7 +185,7 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     email := strings.trim(json.get<str>(doc, "email") catch "")
     pw := json.get<str>(doc, "password") catch ""
-    if !relay_check_rate_limit(app, strings.format("reg:{}", email)) {
+    if !relay_check_auth_rate(res, req, "reg", email) {
       try relay_send_json(res, 429, "{\"error\":\"too many signup attempts; try again in a minute\"}")
       return
     }
@@ -270,7 +246,7 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     email := strings.trim(json.get<str>(doc, "email") catch "")
     pw := json.get<str>(doc, "password") catch ""
-    if !relay_check_rate_limit(app, strings.format("login:{}", email)) {
+    if !relay_check_auth_rate(res, req, "login", email) {
       try relay_send_json(res, 429, "{\"error\":\"too many login attempts; wait 60 seconds\"}")
       return
     }
@@ -412,7 +388,7 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
       try relay_send_json(res, err_status, err_body)
       return
     }
-    w := json.writer(#alloc([]u8, 1024 + v.name_enc.len * 2))
+    w := json.writer(#alloc([]u8, 1024 + v.name_enc.len * 6 + v.uid.len * 6))
     json.object_begin(&w)
     json.field(&w, "device_id", 1)
     json.key(&w, "vault")
@@ -432,7 +408,7 @@ fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: 
       vaults = core.relay_list_vaults(app.store, acc.id) catch []
     }
     cap: usize = 256
-    for i in 0..vaults.len { cap += 384 + vaults[i].name_enc.len * 2 }
+    for i in 0..vaults.len { cap += 384 + (vaults[i].name_enc.len + vaults[i].uid.len) * 6 }
     w := json.writer(#alloc([]u8, cap))
     json.object_begin(&w)
     json.key(&w, "vaults")
@@ -726,13 +702,69 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
     acc := relay_require_account(res, req, app) catch { return }
     uid := http.param(req, "uid") catch ""
     blob_id := http.param(req, "blob_id") catch ""
+    sz := #cast(i64, req.body.len)
+
     if core.relay_s3_enabled(&app.s3) {
-      // Record quota & metadata in SQLite, store encrypted bytes in S3/R2!
+      // Validate uid format, vault ownership, blob_id format, and quota BEFORE
+      // touching S3/R2 (API-SEC-06), and skip local disk writes in S3 mode (API-BUG-05).
+      already_present := false
+      pre_status: u16 = 0
+      pre_body: str = ""
+      {
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
+        already_present = core.relay_check_put_blob(app.store, acc.id, uid, blob_id, sz) catch err {
+          if err == .PermissionDenied {
+            pre_status = 402
+            pre_body = "{\"error\":\"storage quota exceeded\"}"
+          } else if err == .NotFound {
+            pre_status = 404
+            pre_body = "{\"error\":\"vault not found\"}"
+          } else {
+            pre_status = 400
+            pre_body = "{\"error\":\"invalid blob upload\"}"
+          }
+          break false
+        }
+      }
+      if pre_status != 0 {
+        try relay_send_json(res, pre_status, pre_body)
+        return
+      }
+      if already_present {
+        try relay_send_json(res, 200, "{\"ok\":true}")
+        return
+      }
       core.s3_put_blob(&app.s3, uid, blob_id, req.body) catch {
         try relay_send_json(res, 502, "{\"error\":\"S3/R2 encrypted blob upload failed\"}")
         return
       }
+      rec_status: u16 = 0
+      rec_body: str = ""
+      {
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
+        core.relay_record_blob_meta(app.store, acc.id, uid, blob_id, sz) catch err {
+          if err == .PermissionDenied {
+            rec_status = 402
+            rec_body = "{\"error\":\"storage quota exceeded\"}"
+          } else if err == .NotFound {
+            rec_status = 404
+            rec_body = "{\"error\":\"vault not found\"}"
+          } else {
+            rec_status = 400
+            rec_body = "{\"error\":\"invalid blob upload\"}"
+          }
+        }
+      }
+      if rec_status != 0 {
+        try relay_send_json(res, rec_status, rec_body)
+        return
+      }
+      try relay_send_json(res, 200, "{\"ok\":true}")
+      return
     }
+
     err_status: u16 = 0
     err_body: str = ""
     {
@@ -764,6 +796,10 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
     acc := relay_require_account(res, req, app) catch { return }
     uid := http.param(req, "uid") catch ""
     blob_id := http.param(req, "blob_id") catch ""
+    if !core.relay_valid_uid(uid) || !core.is_valid_blob_hash(blob_id) {
+      try relay_send_json(res, 400, "{\"error\":\"invalid uid or blob_id\"}")
+      return
+    }
     if core.relay_s3_enabled(&app.s3) {
       // Verify ownership first via vault head check.
       head_ok := true

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { parseFlatDcf, type PageBlock } from "../api";
 import {
@@ -62,6 +62,12 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     setColTailHint(null);
   }
 
+  let cleanupColResize: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupColResize?.();
+    cleanupColResize = null;
+  });
+
   function startColResize(
     ev: PointerEvent,
     rowEl: HTMLElement | null,
@@ -71,6 +77,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
   ) {
     if (!props.editMode || ev.button !== 0 || !rowEl || !left.ids[0] || !right.ids[0]) return;
     ev.preventDefault();
+    cleanupColResize?.();
     const startX = ev.clientX;
     const rowWidth = Math.max(200, rowEl.getBoundingClientRect().width);
     const unitPx = rowWidth / 12;
@@ -86,9 +93,15 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       setWidthOverrides({ [leftKey]: nextLeft, [rightKey]: pairSum - nextLeft });
     };
 
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      cleanupColResize = null;
+    };
+
+    const onUp = () => {
+      detach();
       const ov = widthOverrides();
       setWidthOverrides({});
       const finalLeft = ov[leftKey];
@@ -102,8 +115,10 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       }
     };
 
+    cleanupColResize = detach;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function widthForCol(col: RowColumnSpec): number {
@@ -153,6 +168,8 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
             e.stopPropagation();
           }}
           onPointerDown={(e) => beginBlockPointerDrag(blockId, e)}
+          onDragStart={(e) => beginBlockDrag(blockId, e)}
+          onDragEnd={() => clearDragState()}
         >
           ⋮⋮
         </span>
@@ -322,12 +339,12 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                   <For each={colBlockIds()}>
                     {(blockId) => {
                       const isText = blockId < 0;
-                      const initialBlk = isText ? undefined : blocksByIdMap().get(blockId);
+                      const hasBlock = () => (isText ? Boolean(ops.renderText) : blocksByIdMap().has(blockId));
                       const hintZone = () => (dropHint()?.targetId === blockId ? dropHint()!.zone : null);
                       const isFocused = () => isBlockFocused(blockId) && props.paneActive !== false;
 
                       return (
-                        <Show when={initialBlk || (isText && ops.renderText)}>
+                        <Show when={hasBlock()}>
                           <div
                             data-block-id={blockId}
                             class={`notion-block${isText ? " row-text-cell" : ""}${isBlockDragging(blockId) ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
@@ -403,7 +420,9 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                             }}
                           >
                             {renderGutterGrip(blockId)}
-                            {isText ? ops.renderText!(blockId) : renderBlockInner(blockId, initialBlk!)}
+                            {isText
+                              ? ops.renderText!(blockId)
+                              : renderBlockInner(blockId, untrack(() => blocksByIdMap().get(blockId)!))}
                           </div>
                         </Show>
                       );

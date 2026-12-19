@@ -25,7 +25,7 @@ import type {
   Workspace,
 } from "../api/types";
 import { DirectRelayClient } from "./relayDirectClient";
-import { bytesToHex, sealEnvelopeB64, vaultKeysFromMasterHex } from "./relayCrypto";
+import { bytesToHex, sealEnvelopeB64 } from "./relayCrypto";
 import {
   allocDeviceId,
   apiValueToPropRow,
@@ -39,9 +39,11 @@ import {
   listWorkspacesFromState,
   loadRelayProfiles,
   putLocalRelayBlob,
+  putLocalRelayKeys,
   readLocalRelayState,
   recordPendingChange,
   removeRelayProfile,
+  resolveLocalRelayKeys,
   saveRelayProfile,
   sha256Hex,
   syncLocalRelayState,
@@ -780,7 +782,7 @@ export class RelayLocalClient extends TrackrClient {
   override async compactRelaySnapshot(): Promise<{ through_seq: number; pruned: number }> {
     const state = await this.getState();
     await syncLocalRelayState(state);
-    const keys = await vaultKeysFromMasterHex(state.profile.masterKeyHex, state.profile.saltHex);
+    const keys = await resolveLocalRelayKeys(state.profile);
     const snapJson = exportFullStateBatchJson(state);
     const envelope_b64 = await sealEnvelopeB64(keys, state.profile.vaultUid, state.profile.deviceId, snapJson);
     const res = await fetch(
@@ -841,6 +843,7 @@ export async function connectDirectRelayFromBrowser(input: {
       input.passphrase,
       devName,
     );
+    const persistedInIdb = await putLocalRelayKeys(created.uid, created.keys);
     const profile = {
       vaultUid: created.uid,
       name: input.vault_name?.trim() || "Personal",
@@ -849,7 +852,7 @@ export async function connectDirectRelayFromBrowser(input: {
       deviceId: created.deviceId,
       saltHex: created.keys.saltHex,
       keyCheckHex: created.keys.keyCheckHex,
-      masterKeyHex: bytesToHex(created.keys.masterKeyBytes),
+      masterKeyHex: persistedInIdb ? "" : bytesToHex(created.keys.masterKeyBytes),
     };
     saveRelayProfile(profile);
     const state = createEmptyLocalRelayState(profile);
@@ -862,6 +865,7 @@ export async function connectDirectRelayFromBrowser(input: {
     throw new Error("Choose or enter a Vault UID to join");
   }
   const joined = await relay.joinEncryptedVault(input.vault_uid.trim(), input.passphrase, devName);
+  const persistedInIdb = await putLocalRelayKeys(joined.uid, joined.keys);
   const profile = {
     vaultUid: joined.uid,
     name: joined.name || joined.uid.slice(0, 10),
@@ -870,7 +874,7 @@ export async function connectDirectRelayFromBrowser(input: {
     deviceId: joined.deviceId,
     saltHex: joined.keys.saltHex,
     keyCheckHex: joined.keys.keyCheckHex,
-    masterKeyHex: bytesToHex(joined.keys.masterKeyBytes),
+    masterKeyHex: persistedInIdb ? "" : bytesToHex(joined.keys.masterKeyBytes),
   };
   saveRelayProfile(profile);
   const state = createEmptyLocalRelayState(profile);

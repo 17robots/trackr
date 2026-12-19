@@ -4,7 +4,7 @@ import {
   type PageBlock,
   type PropValue,
 } from "./api";
-import { defaultReportSpec, type ReportDocSpec } from "./reportStudio/spec";
+import { defaultReportSpec, sanitizeReportSpec, type ReportDocSpec } from "./reportStudio/spec";
 import { parseCsvMatrix } from "./vaultTransfer";
 
 /* ============================================================================
@@ -52,6 +52,8 @@ export function reportIdOfButton(cfg: Record<string, string>): number {
   return Number(cfg.report_id || 0);
 }
 
+const FORBIDDEN_PROP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** A report block, or null for anything else. */
 export function parseReportBlock(block: PageBlock): ReportDef | null {
   if (!isReportBlock(block)) return null;
@@ -66,7 +68,7 @@ export function parseReportBlock(block: PageBlock): ReportDef | null {
       containerId: block.container_id,
       name: p.name || cfg.title || "Untitled report",
       kind: p.kind,
-      docSpec: p.docSpec?.version === 2 ? p.docSpec : defaultReportSpec(),
+      docSpec: p.docSpec?.version === 2 ? sanitizeReportSpec(p.docSpec) : defaultReportSpec(),
     };
   } catch {
     return null;
@@ -108,6 +110,7 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
       const props: Record<string, PropValue> = {};
       for (const [k, v] of Object.entries(rec)) {
         if (
+          FORBIDDEN_PROP_KEYS.has(k) ||
           k === "title" ||
           k === "name" ||
           k === "body_md" ||
@@ -153,7 +156,7 @@ export function parseBulkImportText(raw: string): ImportedEntry[] {
       if (c === useTitleIdx || c === bodyIdx) continue;
       const key = headers[c];
       const val = (cells[c] ?? "").trim();
-      if (!key || val === "") continue;
+      if (!key || FORBIDDEN_PROP_KEYS.has(key) || val === "") continue;
       if (val === "true") props[key] = true;
       else if (val === "false") props[key] = false;
       else if (/^-?\d+(\.\d+)?$/.test(val)) props[key] = Number(val);

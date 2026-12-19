@@ -1,12 +1,14 @@
+import * as Clipboard from "expo-clipboard";
+import { File, Paths } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Linking,
   Modal,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -14,7 +16,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { trackrApi } from "./api";
+import { openSafeExternalUrl, trackrApi } from "./api";
 import { AutomationEditorModal } from "./AutomationEditorModal";
 import { MOBILE_AUTOMATION_RECIPES, type MobileAutomationRecipe } from "./automationRecipes";
 import { BottomSheet } from "./BottomSheet";
@@ -41,6 +43,7 @@ import { ModelEditorModal } from "./ModelEditorModal";
 import { ReportStudioModal } from "./ReportStudioModal";
 import { useTheme } from "./theme";
 import {
+  automationHasReportStep,
   defaultPagePolicy,
   encodeFlatDcf,
   encodePagePolicy,
@@ -57,6 +60,7 @@ import {
   resolvePagePolicy,
   type Automation,
   type AutomationRun,
+  type AutomationRunFile,
   type ConnectionAuthKind,
   type ConnectionInfo,
   type ConnectionProvider,
@@ -67,6 +71,7 @@ import {
   type PageView,
   type PropValue,
   type SavedServer,
+  type SecretInfo,
   type TrackrNode,
 } from "./types";
 
@@ -107,7 +112,7 @@ export interface PageSettingsModalProps {
   onUpdateBlock: (block: PageBlock) => Promise<void> | void;
   onCreateBlock: (containerId: number, kind: string, configDcf: string) => Promise<void>;
   onTrashBlock: (block: PageBlock) => void;
-  onRunAutomation: (automationId: number) => void;
+  onRunAutomation: (automationId: number, opts?: { filename?: string }) => void;
   onBulkImport: (
     entries: Array<{ title: string; body_md: string; props: Record<string, PropValue> }>,
     opts: { parentId: number; targetModel?: string; targetCollectionTag?: string },
@@ -240,10 +245,20 @@ export function PageSettingsModal({
   const [bulkStatus, setBulkStatus] = useState("");
 
   // Automations tab
-  const [autoSubTab, setAutoSubTab] = useState<"list" | "recipes" | "connections">("list");
+  const [autoSubTab, setAutoSubTab] = useState<"list" | "recipes" | "connections" | "secrets">("list");
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [installingRecipeId, setInstallingRecipeId] = useState<string | null>(null);
+  const [reportRunPrompt, setReportRunPrompt] = useState<Automation | null>(null);
+  const [reportRunFilename, setReportRunFilename] = useState("");
+  const [downloadingFileUrl, setDownloadingFileUrl] = useState<string | null>(null);
+
+  // Secrets state
+  const [secrets, setSecrets] = useState<SecretInfo[]>([]);
+  const [loadingSecrets, setLoadingSecrets] = useState(false);
+  const [secretName, setSecretName] = useState("");
+  const [secretVal, setSecretVal] = useState("");
+  const [savingSecret, setSavingSecret] = useState(false);
 
   // Managed Connections state
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
@@ -391,12 +406,66 @@ export function PageSettingsModal({
     }
   };
 
+  const loadSecrets = async () => {
+    if (!workspaceId) return;
+    setLoadingSecrets(true);
+    try {
+      const res = await trackrApi.listSecrets(server, workspaceId);
+      setSecrets(res.secrets ?? []);
+    } catch {
+      // ignore if older server
+    } finally {
+      setLoadingSecrets(false);
+    }
+  };
+
   useEffect(() => {
     if (visible && section === "automations") {
       void loadRuns();
       void loadConnections();
+      void loadSecrets();
     }
   }, [visible, section]);
+
+  const handleSaveSecret = async () => {
+    const clean = secretName.trim();
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clean)) {
+      Alert.alert("Invalid secret name", "Use letters, digits, _ - and . only.");
+      return;
+    }
+    if (!secretVal.trim()) {
+      Alert.alert("Value required", "Enter a secret value.");
+      return;
+    }
+    setSavingSecret(true);
+    try {
+      await trackrApi.setSecret(server, workspaceId, clean, secretVal);
+      setSecretName("");
+      setSecretVal("");
+      await loadSecrets();
+      onNotify?.(`Saved secret "${clean}"`);
+    } catch (err) {
+      Alert.alert("Secret failed", err instanceof Error ? err.message : "Could not save secret.");
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
+  const handleShareRunFile = async (file: AutomationRunFile) => {
+    if (downloadingFileUrl) return;
+    setDownloadingFileUrl(file.url);
+    try {
+      const bytes = await trackrApi.downloadAuthenticatedBlob(server, file.url);
+      const safeName = (file.filename || "report.pdf").replace(/[^A-Za-z0-9._-]/g, "_");
+      const out = new File(Paths.cache, `run_${Date.now()}_${safeName}`);
+      out.write(bytes);
+      await Share.share({ url: out.uri, title: file.filename });
+    } catch (err) {
+      Alert.alert("Download failed", err instanceof Error ? err.message : "Could not download file.");
+    } finally {
+      setDownloadingFileUrl(null);
+    }
+  };
 
   const applyConnPreset = (prov: ConnectionProvider) => {
     setConnProvider(prov);
@@ -1107,13 +1176,18 @@ export function PageSettingsModal({
           {/* ================= 4. AUTOMATIONS ================= */}
           {section === "automations" && (
             <View style={styles.stack}>
-              {/* Sub-tab bar: Automations | Recipes | Connections */}
-              <View style={[styles.rowGap, { marginBottom: 4 }]}>
+              {/* Sub-tab bar: Automations | Recipes | Connections | Secrets */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={[styles.rowGap, { marginBottom: 4 }]}
+              >
                 {(
                   [
                     { id: "list", label: `Automations (${pageAutomations.length})` },
                     { id: "recipes", label: `Recipes (${MOBILE_AUTOMATION_RECIPES.length})` },
                     { id: "connections", label: `Connections (${connections.length})` },
+                    { id: "secrets", label: `Secrets (${secrets.length})` },
                   ] as const
                 ).map((t) => {
                   const active = autoSubTab === t.id;
@@ -1143,7 +1217,7 @@ export function PageSettingsModal({
                     </Pressable>
                   );
                 })}
-              </View>
+              </ScrollView>
 
               {autoSubTab === "recipes" ? (
                 <View style={styles.stack}>
@@ -1210,6 +1284,115 @@ export function PageSettingsModal({
                       </View>
                     );
                   })}
+                </View>
+              ) : autoSubTab === "secrets" ? (
+                <View style={styles.stack}>
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    Encrypted workspace secrets referenced in automations as {"{{secret.NAME}}"}.
+                  </Text>
+                  <View
+                    style={[
+                      styles.card,
+                      { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 8 },
+                    ]}
+                  >
+                    <Text style={[styles.cardTitle, { color: theme.text }]}>Add or update secret</Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                      ]}
+                      value={secretName}
+                      onChangeText={setSecretName}
+                      placeholder="Secret name (e.g. slack_url)"
+                      placeholderTextColor={theme.textDim}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    <TextInput
+                      style={[
+                        styles.input,
+                        { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                      ]}
+                      value={secretVal}
+                      onChangeText={setSecretVal}
+                      placeholder="Secret value"
+                      placeholderTextColor={theme.textDim}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    <Pressable
+                      disabled={savingSecret}
+                      style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
+                      onPress={() => void handleSaveSecret()}
+                    >
+                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                        {savingSecret ? "Saving…" : "Save secret"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {loadingSecrets ? (
+                    <ActivityIndicator size="small" color={theme.accent} />
+                  ) : secrets.length === 0 ? (
+                    <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                      <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                        No workspace secrets stored yet.
+                      </Text>
+                    </View>
+                  ) : (
+                    secrets.map((sec) => (
+                      <View
+                        key={sec.name}
+                        style={[
+                          styles.card,
+                          { backgroundColor: theme.bgCard, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.rowBetween}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                              {sec.name}
+                            </Text>
+                            <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                              {`{{secret.${sec.name}}}`}
+                              {sec.updated_at ? ` · Updated ${formatRelativeDate(sec.updated_at)}` : ""}
+                            </Text>
+                          </View>
+                          <View style={styles.rowGap}>
+                            <Pressable
+                              style={[styles.outlineBtn, { borderColor: theme.border }]}
+                              onPress={async () => {
+                                await Clipboard.setStringAsync(`{{secret.${sec.name}}}`);
+                                onNotify?.(`Copied {{secret.${sec.name}}}`);
+                              }}
+                            >
+                              <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>Copy ref</Text>
+                            </Pressable>
+                            <Pressable
+                              style={[styles.outlineBtn, { borderColor: theme.border }]}
+                              onPress={() => {
+                                Alert.alert("Delete secret", `Remove secret "${sec.name}"?`, [
+                                  { text: "Cancel", style: "cancel" },
+                                  {
+                                    text: "Delete",
+                                    style: "destructive",
+                                    onPress: async () => {
+                                      await trackrApi.deleteSecret(server, workspaceId, sec.name);
+                                      await loadSecrets();
+                                    },
+                                  },
+                                ]);
+                              }}
+                            >
+                              <IconTrash size={12} color={theme.err} />
+                            </Pressable>
+                          </View>
+                        </View>
+                      </View>
+                    ))
+                  )}
                 </View>
               ) : autoSubTab === "connections" ? (
                 <View style={styles.stack}>
@@ -1278,7 +1461,7 @@ export function PageSettingsModal({
                         placeholderTextColor={theme.textDim}
                       />
                       <View style={styles.rowGap}>
-                        {(["oauth2", "bearer"] as ConnectionAuthKind[]).map((ak) => (
+                        {(["oauth2", "bearer", "api_key"] as ConnectionAuthKind[]).map((ak) => (
                           <Pressable
                             key={ak}
                             style={[
@@ -1296,13 +1479,61 @@ export function PageSettingsModal({
                                 { color: connAuthKind === ak ? theme.accent : theme.textSoft },
                               ]}
                             >
-                              {ak === "oauth2" ? "OAuth2 (auto-refresh)" : "Bearer / PAT"}
+                              {ak === "oauth2" ? "OAuth2" : ak === "bearer" ? "Bearer / PAT" : "API Key"}
                             </Text>
                           </Pressable>
                         ))}
                       </View>
                       {connAuthKind === "oauth2" ? (
                         <>
+                          <View
+                            style={[
+                              styles.emptyCard,
+                              { borderColor: theme.border, padding: 8, gap: 4 },
+                            ]}
+                          >
+                            <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                              OAuth Callback URL (register in your provider app):
+                            </Text>
+                            <Pressable
+                              onPress={async () => {
+                                const cb = trackrApi.connectionOAuthCallbackUrl(server);
+                                await Clipboard.setStringAsync(cb);
+                                onNotify?.("Copied OAuth callback URL");
+                              }}
+                            >
+                              <Text
+                                style={[styles.hintTxt, { color: theme.accent, fontWeight: "600" }]}
+                                numberOfLines={2}
+                              >
+                                {trackrApi.connectionOAuthCallbackUrl(server)} (tap to copy)
+                              </Text>
+                            </Pressable>
+                          </View>
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                            ]}
+                            value={connAuthorizeUrl}
+                            onChangeText={setConnAuthorizeUrl}
+                            placeholder="Authorize URL"
+                            placeholderTextColor={theme.textDim}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                          />
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                            ]}
+                            value={connTokenUrl}
+                            onChangeText={setConnTokenUrl}
+                            placeholder="Token URL"
+                            placeholderTextColor={theme.textDim}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                          />
                           <TextInput
                             style={[
                               styles.input,
@@ -1346,7 +1577,11 @@ export function PageSettingsModal({
                           ]}
                           value={connAccessToken}
                           onChangeText={setConnAccessToken}
-                          placeholder="Personal Access Token / Bearer token"
+                          placeholder={
+                            connAuthKind === "api_key"
+                              ? "API Key"
+                              : "Personal Access Token / Bearer token"
+                          }
                           placeholderTextColor={theme.textDim}
                           secureTextEntry
                           autoCapitalize="none"
@@ -1395,21 +1630,47 @@ export function PageSettingsModal({
                             style={[
                               styles.badge,
                               {
-                                backgroundColor: c.has_token ? theme.okBg : theme.bgInput,
-                                borderColor: c.has_token ? theme.ok : theme.border,
+                                backgroundColor:
+                                  c.status === "error"
+                                    ? theme.errBg
+                                    : c.has_token
+                                      ? theme.okBg
+                                      : theme.bgInput,
+                                borderColor:
+                                  c.status === "error"
+                                    ? theme.err
+                                    : c.has_token
+                                      ? theme.ok
+                                      : theme.border,
                               },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.badgeTxt,
-                                { color: c.has_token ? theme.ok : theme.textMuted },
+                                {
+                                  color:
+                                    c.status === "error"
+                                      ? theme.err
+                                      : c.has_token
+                                        ? theme.ok
+                                        : theme.textMuted,
+                                },
                               ]}
                             >
-                              {c.has_token ? "Connected" : "Needs sign-in"}
+                              {c.status === "error"
+                                ? "Error"
+                                : c.has_token
+                                  ? "Connected"
+                                  : "Needs sign-in"}
                             </Text>
                           </View>
                         </View>
+                        {c.last_error ? (
+                          <Text style={[styles.hintTxt, { color: theme.err }]} numberOfLines={3}>
+                            {c.last_error}
+                          </Text>
+                        ) : null}
                         <View style={styles.rowGap}>
                           {c.auth_kind === "oauth2" ? (
                             <Pressable
@@ -1417,13 +1678,20 @@ export function PageSettingsModal({
                                 styles.outlineBtn,
                                 { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
                               ]}
-                              onPress={() => {
-                                const url = trackrApi.connectionOAuthStartUrl(
-                                  server,
-                                  workspaceId,
-                                  c.name,
-                                );
-                                void Linking.openURL(url);
+                              onPress={async () => {
+                                try {
+                                  const res = await trackrApi.startConnectionOAuth(
+                                    server,
+                                    workspaceId,
+                                    c.name,
+                                  );
+                                  await openSafeExternalUrl(res.authorize_url);
+                                } catch (err) {
+                                  Alert.alert(
+                                    "Sign-in failed",
+                                    err instanceof Error ? err.message : "Could not start OAuth.",
+                                  );
+                                }
                               }}
                             >
                               <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
@@ -1431,6 +1699,24 @@ export function PageSettingsModal({
                               </Text>
                             </Pressable>
                           ) : null}
+                          <Pressable
+                            style={[styles.outlineBtn, { borderColor: theme.border }]}
+                            onPress={() => {
+                              setConnName(c.name);
+                              setConnProvider(c.provider as ConnectionProvider);
+                              setConnAuthKind(c.auth_kind as ConnectionAuthKind);
+                              setConnClientId(c.client_id || "");
+                              setConnClientSecret("");
+                              setConnAuthorizeUrl(c.authorize_url || "");
+                              setConnTokenUrl(c.token_url || "");
+                              setConnScopes(c.scopes || "");
+                              setConnAccessToken("");
+                              setConnFormOpen(true);
+                            }}
+                          >
+                            <IconEdit size={12} color={theme.textSoft} />
+                            <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
+                          </Pressable>
                           {c.has_refresh_token ? (
                             <Pressable
                               style={[styles.outlineBtn, { borderColor: theme.border }]}
@@ -1540,7 +1826,12 @@ export function PageSettingsModal({
                           ]}
                           onPress={() => {
                             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            onRunAutomation(auto.id);
+                            if (automationHasReportStep(auto)) {
+                              setReportRunFilename("");
+                              setReportRunPrompt(auto);
+                            } else {
+                              onRunAutomation(auto.id);
+                            }
                           }}
                         >
                           {isRunning ? (
@@ -1587,36 +1878,67 @@ export function PageSettingsModal({
                 ) : filteredRuns.length === 0 ? (
                   <Text style={[styles.hintTxt, { color: theme.textMuted }]}>No recent runs.</Text>
                 ) : (
-                  filteredRuns.slice(0, 10).map((run) => (
-                    <View key={run.id} style={[styles.listRow, { borderTopColor: theme.rowSep }]}>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={[styles.rowLabel, { color: theme.text }]} numberOfLines={1}>
-                          {run.automation_name}
-                        </Text>
-                        <Text style={[styles.hintTxt, { color: theme.textMuted }]} numberOfLines={2}>
-                          {run.summary || run.status} · {formatRelativeDate(run.started_at)}
-                        </Text>
-                      </View>
-                      <View
-                        style={[
-                          styles.badge,
-                          {
-                            backgroundColor: run.status === "ok" ? theme.okBg : theme.errBg,
-                            borderColor: run.status === "ok" ? theme.ok : theme.err,
-                          },
-                        ]}
-                      >
-                        <Text
+                  filteredRuns.slice(0, 10).map((run) => {
+                    const runFiles = (run.steps ?? [])
+                      .map((s) => s.file)
+                      .filter((f): f is AutomationRunFile => Boolean(f && f.url));
+                    return (
+                    <View key={run.id} style={[styles.listRow, { borderTopColor: theme.rowSep, flexDirection: "column", alignItems: "stretch", gap: 6 }]}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={[styles.rowLabel, { color: theme.text }]} numberOfLines={1}>
+                            {run.automation_name}
+                          </Text>
+                          <Text style={[styles.hintTxt, { color: theme.textMuted }]} numberOfLines={2}>
+                            {run.summary || run.status} · {formatRelativeDate(run.started_at)}
+                          </Text>
+                        </View>
+                        <View
                           style={[
-                            styles.badgeTxt,
-                            { color: run.status === "ok" ? theme.ok : theme.err },
+                            styles.badge,
+                            {
+                              backgroundColor: run.status === "ok" ? theme.okBg : theme.errBg,
+                              borderColor: run.status === "ok" ? theme.ok : theme.err,
+                            },
                           ]}
                         >
-                          {run.status}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.badgeTxt,
+                              { color: run.status === "ok" ? theme.ok : theme.err },
+                            ]}
+                          >
+                            {run.status}
+                          </Text>
+                        </View>
                       </View>
+                      {runFiles.length > 0 && (
+                        <View style={styles.rowGap}>
+                          {runFiles.map((rf, idx) => (
+                            <Pressable
+                              key={`${run.id}-f-${idx}`}
+                              disabled={downloadingFileUrl === rf.url}
+                              style={[
+                                styles.outlineBtn,
+                                { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                              ]}
+                              onPress={() => void handleShareRunFile(rf)}
+                            >
+                              {downloadingFileUrl === rf.url ? (
+                                <ActivityIndicator size={11} color={theme.accent} />
+                              ) : (
+                                <IconFileText size={12} color={theme.accent} />
+                              )}
+                              <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                                {rf.filename || "Download report"}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
                     </View>
-                  ))
+                    );
+                  })
                 )}
               </View>
                 </>
@@ -2164,6 +2486,8 @@ export function PageSettingsModal({
           page={page}
           allNodes={allNodes}
           allBlocks={allBlocks}
+          server={server}
+          workspaceId={workspaceId}
           onClose={() => setReportStudioOpen(false)}
           onSave={async (configDcf, existingBlock) => {
             if (existingBlock) {
@@ -2179,6 +2503,52 @@ export function PageSettingsModal({
             onTrashBlock(blk);
           }}
         />
+
+        {/* Optional Custom Report Filename Prompt when running report automations */}
+        <BottomSheet
+          visible={reportRunPrompt !== null}
+          onClose={() => setReportRunPrompt(null)}
+          title={reportRunPrompt ? `Run "${reportRunPrompt.name}"` : "Run automation"}
+        >
+          <View style={styles.sheetForm}>
+            <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+              This automation generates a report. Optionally set a custom filename (or leave blank for the default).
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+              ]}
+              value={reportRunFilename}
+              onChangeText={setReportRunFilename}
+              placeholder="e.g. Monthly-Summary.pdf"
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+            />
+            <View style={styles.rowGap}>
+              <Pressable
+                style={[styles.outlineBtn, { borderColor: theme.border }]}
+                onPress={() => setReportRunPrompt(null)}
+              >
+                <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.primaryBtn, { backgroundColor: theme.accent, flex: 1, justifyContent: "center" }]}
+                onPress={() => {
+                  const auto = reportRunPrompt;
+                  const fn = reportRunFilename.trim();
+                  setReportRunPrompt(null);
+                  if (auto) {
+                    onRunAutomation(auto.id, fn ? { filename: fn } : undefined);
+                  }
+                }}
+              >
+                <IconPlay size={13} color={theme.accentText} filled />
+                <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>Run now</Text>
+              </Pressable>
+            </View>
+          </View>
+        </BottomSheet>
       </SafeAreaView>
     </Modal>
   );

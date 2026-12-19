@@ -73,6 +73,8 @@ export function inferCsvPropValue(raw: string): PropValue {
   return trimmed;
 }
 
+const FORBIDDEN_IMPORT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 export function parseCsvForCollection(text: string): ParsedCsvImport {
   const matrix = parseCsvMatrix(text);
   if (matrix.length === 0) return { headers: [], rows: [] };
@@ -94,7 +96,7 @@ export function parseCsvForCollection(text: string): ParsedCsvImport {
     if (!title) continue;
     const props: Record<string, PropValue> = {};
     for (let c = 0; c < columns.length; c += 1) {
-      if (c === titleIdx || !columns[c]) continue;
+      if (c === titleIdx || !columns[c] || FORBIDDEN_IMPORT_KEYS.has(columns[c])) continue;
       const val = (line[c] ?? "").trim();
       if (!val) continue;
       props[columns[c]] = inferCsvPropValue(val);
@@ -261,9 +263,9 @@ export function parseMarkdownWithFrontmatter(
         } else if (key === "props" && entry.map) {
           for (const sub of entry.map) {
             const v = yamlPropValue(sub);
-            if (v !== null && !sub.key.startsWith("_")) props[sub.key] = v;
+            if (v !== null && !sub.key.startsWith("_") && !FORBIDDEN_IMPORT_KEYS.has(sub.key)) props[sub.key] = v;
           }
-        } else if (!key.startsWith("_")) {
+        } else if (!key.startsWith("_") && !FORBIDDEN_IMPORT_KEYS.has(key)) {
           const v = yamlPropValue(entry);
           if (v === null) continue;
           // Notes from elsewhere may spell it "Title"; Trackr's lowercase key wins.

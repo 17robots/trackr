@@ -546,23 +546,22 @@ pub fn relay_revoke_device(
 }
 
 fn relay_check_device_active(st: *RelayStore, uid: str, device_id: i64) !io.IoErr in region {
-  if device_id <= 0 { return }
+  // Require a registered, non-revoked device row (API-SEC-16).
+  if device_id <= 0 { fail .PermissionDenied }
   rows := orm.query_sql<RelayIntRow>(
     &st.db,
     "SELECT revoked AS v FROM relay_devices WHERE vault_uid = {} AND device_id = {} LIMIT 1",
     uid,
     device_id,
   ) catch []
-  if rows.len > 0 && rows[0].v != 0 { fail .PermissionDenied }
-  if rows.len > 0 {
-    _ = orm.exec_sql(
-      &st.db,
-      "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
-      now_iso(),
-      uid,
-      device_id,
-    ) catch 0
-  }
+  if rows.len == 0 || rows[0].v != 0 { fail .PermissionDenied }
+  _ = orm.exec_sql(
+    &st.db,
+    "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
+    now_iso(),
+    uid,
+    device_id,
+  ) catch 0
 }
 
 fn relay_recalc_vault_bytes(st: *RelayStore, uid: str) in region {
@@ -730,14 +729,25 @@ pub fn relay_pull_deltas(
   return RelayDeltaPage{ head: head, deltas: deltas }
 }
 
-pub fn relay_put_blob(
+pub fn relay_valid_uid(uid: str) bool {
+  if uid.len < 4 || uid.len > 128 { return false }
+  for b in uid {
+    ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+    if !ok { return false }
+  }
+  return true
+}
+
+// Validates uid format, vault ownership, blob_id format, and storage quota
+// BEFORE uploading to S3/R2 (API-SEC-06). Returns true if the blob already exists.
+pub fn relay_check_put_blob(
   st: *RelayStore,
   account_id: i64,
   uid: str,
   blob_id: str,
-  ciphertext: []const u8,
-) !io.IoErr in region {
-  if !is_valid_blob_hash(blob_id) || ciphertext.len == 0 { fail .InvalidInput }
+  size_bytes: i64,
+) bool!io.IoErr in region {
+  if !relay_valid_uid(uid) || !is_valid_blob_hash(blob_id) || size_bytes <= 0 { fail .InvalidInput }
   _ = try relay_get_owned_vault(st, account_id, uid)
   existing := orm.query_sql<RelayIntRow>(
     &st.db,
@@ -745,9 +755,49 @@ pub fn relay_put_blob(
     uid,
     blob_id,
   ) catch []
-  if existing.len > 0 { return }
+  if existing.len > 0 { return true }
+  try check_account_quota(st, account_id, size_bytes)
+  return false
+}
+
+// Records blob metadata & quota accounting in SQLite without writing blob bytes
+// to local disk (used after a successful S3/R2 upload — API-BUG-05).
+pub fn relay_record_blob_meta(
+  st: *RelayStore,
+  account_id: i64,
+  uid: str,
+  blob_id: str,
+  size_bytes: i64,
+) !io.IoErr in region {
+  if try relay_check_put_blob(st, account_id, uid, blob_id, size_bytes) { return }
+  tx := try orm.begin(&st.db)
+  defer orm.rollback_if_open(&tx)
+  _ = try orm.exec_sql(
+    &st.db,
+    "INSERT OR IGNORE INTO relay_blobs (vault_uid, blob_id, size_bytes, created_at) VALUES ({}, {}, {}, {})",
+    uid,
+    blob_id,
+    size_bytes,
+    now_iso(),
+  )
+  _ = try orm.exec_sql(
+    &st.db,
+    "UPDATE relay_vaults SET bytes_used = bytes_used + {} WHERE uid = {}",
+    size_bytes,
+    uid,
+  )
+  try orm.commit(&tx)
+}
+
+pub fn relay_put_blob(
+  st: *RelayStore,
+  account_id: i64,
+  uid: str,
+  blob_id: str,
+  ciphertext: []const u8,
+) !io.IoErr in region {
   sz := #cast(i64, ciphertext.len)
-  try check_account_quota(st, account_id, sz)
+  if try relay_check_put_blob(st, account_id, uid, blob_id, sz) { return }
   vdir := strings.format("{}/{}", st.blobs_dir, uid)
   try fs.make_directory_all(vdir)
   fpath := strings.format("{}/{}", vdir, blob_id)

@@ -2,7 +2,7 @@
 // hash and back/forward, the last-open page for the next load, and the
 // shareable intake form route (#form=<automationId>).
 
-import { createEffect, createSignal, onSettled, type Accessor } from "solid-js";
+import { createEffect, createSignal, flush, onSettled, type Accessor } from "solid-js";
 import type { TrackrNode, Workspace } from "../api";
 import type { Automation } from "../automations/model";
 import { buildNodeHash, parseNodeIdFromHash } from "../workspacePrefs";
@@ -212,6 +212,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
     suppressHashPush = true;
     try {
       openNode(targetNode);
+      flush();
     } finally {
       suppressHashPush = false;
     }

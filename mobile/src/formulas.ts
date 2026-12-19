@@ -5,12 +5,31 @@ import { matchesSavedFilters, parseDateExpr, systemClock } from "./filterEval";
 import {
   parseCheckboxValue,
   todayIso,
+  type BaseFilter,
   type BaseFilterOp,
+  type FormField,
+  type ModelForm,
   type PropValue,
   type TrackrNode,
 } from "./types";
 
 export type FormulaVal = number | string | boolean | null;
+
+export type RollupAgg = "count" | "sum" | "avg" | "min" | "max" | "percent_done";
+
+export interface RollupSpec {
+  relation: string;
+  agg: RollupAgg;
+  prop?: string;
+}
+
+export interface ComputedResult {
+  display: string;
+  numeric?: number;
+  percent?: number;
+  kind: "formula" | "rollup";
+  error?: string;
+}
 
 export type ColumnSummaryAgg =
   | "none"
@@ -38,8 +57,132 @@ export interface ViewHighlightRule {
 
 export interface FormulaContext {
   allNodes?: readonly TrackrNode[];
+  nodesById?: Map<number, TrackrNode>;
+  formsByModel?: Record<string, ModelForm>;
   currentUsername?: string;
   currencySymbol?: string;
+}
+
+const MAX_EXPR_DEPTH = 64;
+const MAX_REGEX_PATTERN_LEN = 200;
+const MAX_REGEX_INPUT_LEN = 4096;
+
+/**
+ * ReDoS guard (MOB-SEC-07): rejects overly long patterns, backreferences, and
+ * nested quantifiers (e.g. `(a+)+`, `(a*)*`, `(\w+)+`, `(a|aa)+`) before compiling RegExp.
+ */
+export function isSafeRegexPattern(pat: string): boolean {
+  if (!pat || pat.length > MAX_REGEX_PATTERN_LEN) return false;
+  // Reject backreferences like \1..\9
+  if (/\\[1-9]/.test(pat)) return false;
+  // Detect nested quantifiers inside a quantified group, e.g. (...+...)+ or (...*...){2,}
+  let depth = 0;
+  let inClass = false;
+  let escaped = false;
+  const groupHasQuantifier: boolean[] = [];
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      if (depth > 16) return false;
+      groupHasQuantifier.push(false);
+      continue;
+    }
+    if (ch === ")") {
+      const innerQuant = groupHasQuantifier.pop() ?? false;
+      depth = Math.max(0, depth - 1);
+      const next = pat[i + 1];
+      const quantified = next === "+" || next === "*" || next === "{";
+      if (quantified && innerQuant) return false;
+      if (quantified && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      continue;
+    }
+    if (ch === "+" || ch === "*" || ch === "{") {
+      if (groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      // Also reject adjacent unbounded quantifiers like `**`, `++`, `*+`, `+*`
+      const next = pat[i + 1];
+      if ((ch === "+" || ch === "*") && (next === "+" || next === "*")) return false;
+    }
+  }
+  return true;
+}
+
+function extractBalancedAnnotation(doc: string, tag: string): string | null {
+  if (!doc) return null;
+  const idx = doc.indexOf(`${tag}(`);
+  if (idx < 0) return null;
+  let start = idx + tag.length + 1;
+  let depth = 1;
+  let inQuote: string | null = null;
+  for (let i = start; i < doc.length; i++) {
+    const ch = doc[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < doc.length) {
+        i++;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inQuote = ch;
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return doc.slice(start, i).trim();
+    }
+  }
+  return null;
+}
+
+export function formulaExprOf(field: Pick<FormField, "doc">): string | null {
+  return extractBalancedAnnotation(field.doc || "", "@formula");
+}
+
+const VALID_ROLLUP_AGGS: RollupAgg[] = ["count", "sum", "avg", "min", "max", "percent_done"];
+
+export function rollupSpecOf(field: Pick<FormField, "doc">): RollupSpec | null {
+  const raw = extractBalancedAnnotation(field.doc || "", "@rollup");
+  if (raw === null) return null;
+  let relation = "";
+  let agg: RollupAgg = "count";
+  let prop: string | undefined;
+  for (const part of raw.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim().toLowerCase();
+    const v = part.slice(eq + 1).trim();
+    if (k === "relation") relation = v;
+    else if (k === "agg" && VALID_ROLLUP_AGGS.includes(v as RollupAgg)) agg = v as RollupAgg;
+    else if (k === "prop") prop = v;
+  }
+  return { relation, agg, prop };
+}
+
+export function isComputedField(field: Pick<FormField, "doc">): boolean {
+  return formulaExprOf(field) !== null || rollupSpecOf(field) !== null;
 }
 
 export const HIGHLIGHT_COLOR_META: Record<
@@ -516,6 +659,8 @@ const FUNCTIONS = new Set([
   "in",
   "has_tag",
   "has_model",
+  "rollup",
+  "children_rollup",
   "if",
   "coalesce",
   "if_blank",
@@ -542,8 +687,20 @@ const FUNCTIONS = new Set([
 
 class ExprParser {
   private pos = 0;
+  private depth = 0;
 
   constructor(private tokens: Token[]) {}
+
+  private enterDepth(): void {
+    this.depth++;
+    if (this.depth > MAX_EXPR_DEPTH) {
+      throw new Error("Expression exceeds maximum nesting depth");
+    }
+  }
+
+  private leaveDepth(): void {
+    this.depth--;
+  }
 
   private peek(): Token {
     return this.tokens[this.pos] ?? { kind: "eof", value: "" };
@@ -608,11 +765,21 @@ class ExprParser {
   private parseUnary(): ExprNode {
     if (this.isOp("-")) {
       this.next();
-      return { t: "neg", e: this.parseUnary() };
+      this.enterDepth();
+      try {
+        return { t: "neg", e: this.parseUnary() };
+      } finally {
+        this.leaveDepth();
+      }
     }
     if (this.isOp("!")) {
       this.next();
-      return { t: "not", e: this.parseUnary() };
+      this.enterDepth();
+      try {
+        return { t: "not", e: this.parseUnary() };
+      } finally {
+        this.leaveDepth();
+      }
     }
     return this.parsePrimary();
   }
@@ -629,27 +796,37 @@ class ExprParser {
     }
     if (t.kind === "lparen") {
       this.next();
-      const e = this.parseOr();
-      if (this.peek().kind === "rparen") this.next();
-      return e;
+      this.enterDepth();
+      try {
+        const e = this.parseOr();
+        if (this.peek().kind === "rparen") this.next();
+        return e;
+      } finally {
+        this.leaveDepth();
+      }
     }
     if (t.kind === "id") {
       this.next();
       if (this.peek().kind === "lparen") {
         this.next();
-        const args: ExprNode[] = [];
-        if (this.peek().kind !== "rparen") {
-          args.push(this.parseOr());
-          while (this.peek().kind === "comma") {
-            this.next();
+        this.enterDepth();
+        try {
+          const args: ExprNode[] = [];
+          if (this.peek().kind !== "rparen") {
             args.push(this.parseOr());
+            while (this.peek().kind === "comma") {
+              this.next();
+              args.push(this.parseOr());
+            }
           }
+          if (this.peek().kind === "rparen") this.next();
+          if (!FUNCTIONS.has(t.value.toLowerCase())) {
+            throw new Error(`Unknown function "${t.value}"`);
+          }
+          return { t: "call", name: t.value.toLowerCase(), args };
+        } finally {
+          this.leaveDepth();
         }
-        if (this.peek().kind === "rparen") this.next();
-        if (!FUNCTIONS.has(t.value.toLowerCase())) {
-          throw new Error(`Unknown function "${t.value}"`);
-        }
-        return { t: "call", name: t.value.toLowerCase(), args };
       }
       if (t.value === "true") return { t: "lit", v: true };
       if (t.value === "false") return { t: "lit", v: false };
@@ -674,6 +851,159 @@ function compileExprOrThrow(src: string): ExprNode {
   return tree;
 }
 
+interface NodeTreeIndex {
+  byId: Map<number, TrackrNode>;
+  byParent: Map<number, TrackrNode[]>;
+  reverseRelByKey: Map<string, Map<number, TrackrNode[]>>;
+}
+
+const nodeTreeIndexCache = new WeakMap<readonly TrackrNode[], NodeTreeIndex>();
+
+export function getNodeTreeIndex(allNodes: readonly TrackrNode[]): NodeTreeIndex {
+  const hit = nodeTreeIndexCache.get(allNodes);
+  if (hit) return hit;
+  const byId = new Map<number, TrackrNode>();
+  const byParent = new Map<number, TrackrNode[]>();
+  for (const n of allNodes) {
+    byId.set(n.id, n);
+    if (n.parent_id !== null) {
+      let kids = byParent.get(n.parent_id);
+      if (!kids) {
+        kids = [];
+        byParent.set(n.parent_id, kids);
+      }
+      kids.push(n);
+    }
+  }
+  const idx: NodeTreeIndex = { byId, byParent, reverseRelByKey: new Map() };
+  nodeTreeIndexCache.set(allNodes, idx);
+  return idx;
+}
+
+function parseIdListProp(raw: unknown): number[] {
+  if (raw === undefined || raw === null || raw === "" || typeof raw === "boolean") return [];
+  if (typeof raw === "number") return Number.isFinite(raw) ? [raw] : [];
+  return String(raw)
+    .split(/[,\s]+/)
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+}
+
+function getReverseRelationMap(allNodes: readonly TrackrNode[], relKey: string): Map<number, TrackrNode[]> {
+  const idx = getNodeTreeIndex(allNodes);
+  let rev = idx.reverseRelByKey.get(relKey);
+  if (rev) return rev;
+  rev = new Map<number, TrackrNode[]>();
+  for (const n of allNodes) {
+    const raw = n.props?.[relKey];
+    if (raw === undefined || raw === null || raw === "") continue;
+    for (const targetId of parseIdListProp(raw)) {
+      if (targetId === n.id) continue;
+      let list = rev.get(targetId);
+      if (!list) {
+        list = [];
+        rev.set(targetId, list);
+      }
+      list.push(n);
+    }
+  }
+  idx.reverseRelByKey.set(relKey, rev);
+  return rev;
+}
+
+function findRelatedNodes(node: TrackrNode, relKey: string, allNodes: readonly TrackrNode[]): TrackrNode[] {
+  const seen = new Set<number>();
+  const out: TrackrNode[] = [];
+  const { byId } = getNodeTreeIndex(allNodes);
+
+  for (const targetId of parseIdListProp(node.props?.[relKey])) {
+    if (targetId === node.id || seen.has(targetId)) continue;
+    const hit = byId.get(targetId);
+    if (hit) {
+      seen.add(hit.id);
+      out.push(hit);
+    }
+  }
+
+  const rev = getReverseRelationMap(allNodes, relKey).get(node.id);
+  if (rev) {
+    for (const n of rev) {
+      if (n.id === node.id || seen.has(n.id)) continue;
+      seen.add(n.id);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+const ROLLUP_DONE_VALUES = new Set([
+  "done",
+  "complete",
+  "completed",
+  "shipped",
+  "resolved",
+  "closed",
+  "approved",
+  "published",
+  "true",
+]);
+
+function isDonePropValue(v: unknown): boolean {
+  if (v === true) return true;
+  if (v === undefined || v === null || v === false) return false;
+  return ROLLUP_DONE_VALUES.has(String(v).trim().toLowerCase());
+}
+
+function aggregateNodes(items: TrackrNode[], propKey: string, aggRaw: string): FormulaVal {
+  const agg = aggRaw || "count";
+  if (agg === "count") return items.length;
+  if (agg === "count_values") {
+    const key = propKey || "title";
+    let c = 0;
+    for (const item of items) {
+      const v = key === "title" ? item.title : item.props?.[key];
+      if (v !== undefined && v !== null && String(v).trim() !== "") c++;
+    }
+    return c;
+  }
+  if (agg === "count_done" || agg === "count_checked") {
+    const key = propKey || "status";
+    let done = 0;
+    for (const item of items) {
+      if (isDonePropValue(item.props?.[key])) done++;
+    }
+    return done;
+  }
+  if (agg === "percent_done" || agg === "percent_checked") {
+    if (items.length === 0) return 0;
+    const key = propKey || "status";
+    let done = 0;
+    for (const item of items) {
+      if (isDonePropValue(item.props?.[key])) done++;
+    }
+    return Math.round((done / items.length) * 100);
+  }
+  if (agg === "join" || agg === "values") {
+    const key = propKey || "title";
+    return items
+      .map((item) => (key === "title" ? item.title : String(item.props?.[key] ?? "").trim()))
+      .filter(Boolean)
+      .join(", ");
+  }
+  const nums = items
+    .map((item) => {
+      const raw = item.props?.[propKey];
+      return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : toFormulaNumber(raw);
+    })
+    .filter((x) => Number.isFinite(x));
+  if (nums.length === 0) return 0;
+  if (agg === "sum") return nums.reduce((a, b) => a + b, 0);
+  if (agg === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
+  if (agg === "min") return Math.min(...nums);
+  if (agg === "max") return Math.max(...nums);
+  return items.length;
+}
+
 export function readNodeField(node: TrackrNode, name: string, ctx?: FormulaContext): FormulaVal {
   const low = name.toLowerCase();
   if (low === "title") return node.title;
@@ -683,8 +1013,14 @@ export function readNodeField(node: TrackrNode, name: string, ctx?: FormulaConte
   if (low === "updated_at") return node.updated_at;
   if (low === "models") return node.models.join(", ");
   if (low === "page") {
-    if (node.parent_id === null || !ctx?.allNodes) return "Root";
-    return ctx.allNodes.find((n) => n.id === node.parent_id)?.title ?? "Workspace";
+    if (node.parent_id === null) return "Root";
+    if (ctx?.nodesById) return ctx.nodesById.get(node.parent_id)?.title ?? "Workspace";
+    if (!ctx?.allNodes) return "Root";
+    return getNodeTreeIndex(ctx.allNodes).byId.get(node.parent_id)?.title ?? "Workspace";
+  }
+  if (ctx?.formsByModel) {
+    const computed = computedFieldValue(node, name, ctx.allNodes ?? [], ctx.formsByModel);
+    if (computed !== undefined) return computed;
   }
   const props = node.props ?? {};
   if (Object.prototype.hasOwnProperty.call(props, name)) {
@@ -701,24 +1037,27 @@ export function readNodeField(node: TrackrNode, name: string, ctx?: FormulaConte
   return null;
 }
 
-function evalNode(e: ExprNode, node: TrackrNode, ctx?: FormulaContext): FormulaVal {
+function evalNode(e: ExprNode, node: TrackrNode, ctx?: FormulaContext, depth = 0): FormulaVal {
+  if (depth > MAX_EXPR_DEPTH) {
+    throw new Error("Expression evaluation depth limit exceeded");
+  }
   switch (e.t) {
     case "lit":
       return e.v;
     case "var":
       return readNodeField(node, e.name, ctx);
     case "not":
-      return !isTruthy(evalNode(e.e, node, ctx));
+      return !isTruthy(evalNode(e.e, node, ctx, depth + 1));
     case "neg": {
-      const v = evalNode(e.e, node, ctx);
+      const v = evalNode(e.e, node, ctx, depth + 1);
       const n = toFormulaNumber(v);
       return isBlank(v) || !Number.isFinite(n) ? null : -n;
     }
     case "bin": {
-      const l = evalNode(e.l, node, ctx);
-      if (e.op === "||") return isTruthy(l) ? l : evalNode(e.r, node, ctx);
-      if (e.op === "&&") return isTruthy(l) ? evalNode(e.r, node, ctx) : l;
-      const r = evalNode(e.r, node, ctx);
+      const l = evalNode(e.l, node, ctx, depth + 1);
+      if (e.op === "||") return isTruthy(l) ? l : evalNode(e.r, node, ctx, depth + 1);
+      if (e.op === "&&") return isTruthy(l) ? evalNode(e.r, node, ctx, depth + 1) : l;
+      const r = evalNode(e.r, node, ctx, depth + 1);
       if (e.op === "==") return valuesEqual(l, r);
       if (e.op === "!=") return !valuesEqual(l, r);
       if (e.op === "+") return addValues(l, r);
@@ -729,11 +1068,11 @@ function evalNode(e: ExprNode, node: TrackrNode, ctx?: FormulaContext): FormulaV
     }
     case "call": {
       if (e.name === "if") {
-        const cond = e.args[0] ? evalNode(e.args[0], node, ctx) : null;
+        const cond = e.args[0] ? evalNode(e.args[0], node, ctx, depth + 1) : null;
         const branch = isTruthy(cond) ? e.args[1] : e.args[2];
-        return branch ? evalNode(branch, node, ctx) : null;
+        return branch ? evalNode(branch, node, ctx, depth + 1) : null;
       }
-      const args = e.args.map((a) => evalNode(a, node, ctx));
+      const args = e.args.map((a) => evalNode(a, node, ctx, depth + 1));
       return callFunction(e.name, args, node, ctx);
     }
   }
@@ -824,8 +1163,10 @@ function callFunction(
   if (fn === "matches" || fn === "regex") {
     const pat = String(args[1] ?? "");
     if (!pat) return true;
+    if (!isSafeRegexPattern(pat)) return false;
+    const input = String(a0 ?? "").slice(0, MAX_REGEX_INPUT_LEN);
     try {
-      return new RegExp(pat, "i").test(String(a0 ?? ""));
+      return new RegExp(pat, "i").test(input);
     } catch {
       return false;
     }
@@ -857,6 +1198,24 @@ function callFunction(
     const m = String(a0 ?? "").trim().toLowerCase();
     if (!m) return false;
     return node.models.some((x) => x.toLowerCase() === m);
+  }
+  if (fn === "rollup") {
+    if (!ctx?.allNodes) return 0;
+    const relKey = String(a0 ?? "").trim();
+    if (!relKey) return 0;
+    const linked = findRelatedNodes(node, relKey, ctx.allNodes);
+    const hasThird = args.length >= 3 && !isBlank(args[2]);
+    const propKey = hasThird ? String(args[1] ?? "").trim() : "";
+    const agg = (hasThird ? String(args[2] ?? "") : String(args[1] ?? "count")).trim().toLowerCase();
+    return aggregateNodes(linked, propKey, agg);
+  }
+  if (fn === "children_rollup") {
+    if (!ctx?.allNodes) return 0;
+    const children = getNodeTreeIndex(ctx.allNodes).byParent.get(node.id) ?? [];
+    const hasSecond = args.length >= 2 && !isBlank(args[1]);
+    const propKey = hasSecond ? String(args[0] ?? "").trim() : "";
+    const agg = (hasSecond ? String(args[1] ?? "") : String(args[0] ?? "count")).trim().toLowerCase();
+    return aggregateNodes(children, propKey, agg);
   }
   if (fn === "round") {
     const n = toFormulaNumber(a0);
@@ -997,12 +1356,228 @@ export function computeColumnSummary(
   return "";
 }
 
+export function evaluateRollup(
+  node: TrackrNode,
+  spec: RollupSpec,
+  allNodes: readonly TrackrNode[],
+): ComputedResult {
+  const relKey = spec.relation.trim();
+  if (!relKey) return { display: "0", numeric: 0, kind: "rollup" };
+
+  const linked = findRelatedNodes(node, relKey, allNodes);
+
+  if (spec.agg === "count") {
+    return {
+      display: String(linked.length),
+      numeric: linked.length,
+      kind: "rollup",
+    };
+  }
+
+  if (spec.agg === "percent_done") {
+    const propKey = (spec.prop || "status").trim();
+    let doneCount = 0;
+    for (const item of linked) {
+      if (isDonePropValue(item.props?.[propKey])) doneCount++;
+    }
+    const pct = linked.length === 0 ? 0 : Math.round((doneCount / linked.length) * 100);
+    return {
+      display: `${pct}%`,
+      numeric: pct,
+      percent: pct,
+      kind: "rollup",
+    };
+  }
+
+  const propKey = (spec.prop || "").trim();
+  const nums = linked
+    .map((item) => {
+      const raw = item.props?.[propKey];
+      return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : toFormulaNumber(raw);
+    })
+    .filter((x) => Number.isFinite(x));
+
+  if (nums.length === 0) {
+    return { display: "0", numeric: 0, kind: "rollup" };
+  }
+
+  let val = 0;
+  if (spec.agg === "sum") val = nums.reduce((a, b) => a + b, 0);
+  else if (spec.agg === "avg") val = nums.reduce((a, b) => a + b, 0) / nums.length;
+  else if (spec.agg === "min") val = Math.min(...nums);
+  else if (spec.agg === "max") val = Math.max(...nums);
+
+  return {
+    display: formatFormulaNumber(val),
+    numeric: val,
+    kind: "rollup",
+  };
+}
+
+export function evaluateComputedField(
+  node: TrackrNode,
+  field: Pick<FormField, "doc">,
+  allNodes: readonly TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
+  currentUsername?: string,
+): ComputedResult | null {
+  const fExpr = formulaExprOf(field);
+  if (fExpr !== null) {
+    const trimmed = fExpr.trim();
+    if (!trimmed) return { display: "", kind: "formula" };
+    try {
+      const result = evalNode(compileExprOrThrow(trimmed), node, {
+        allNodes,
+        currentUsername,
+      });
+      if (result === null || result === undefined) return { display: "", kind: "formula" };
+      if (typeof result === "number") {
+        return { display: formatFormulaNumber(result), numeric: result, kind: "formula" };
+      }
+      if (typeof result === "boolean") {
+        return { display: result ? "true" : "false", numeric: result ? 1 : 0, kind: "formula" };
+      }
+      const asNum = toFormulaNumber(result);
+      return {
+        display: result,
+        numeric: Number.isFinite(asNum) ? asNum : undefined,
+        kind: "formula",
+      };
+    } catch (e) {
+      return {
+        display: "ERR",
+        kind: "formula",
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }
+  const rSpec = rollupSpecOf(field);
+  if (rSpec !== null) {
+    return evaluateRollup(node, rSpec, allNodes);
+  }
+  return null;
+}
+
+export function computedFieldValue(
+  node: TrackrNode,
+  name: string,
+  allNodes: readonly TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+): FormulaVal | undefined {
+  for (const m of node.models) {
+    const field = formsByModel[m]?.fields.find((f) => f.name === name);
+    if (!field || !isComputedField(field)) continue;
+    const res = evaluateComputedField(node, field, allNodes, formsByModel);
+    if (!res || res.error || res.display === "") return null;
+    return res.numeric !== undefined && res.percent === undefined && res.display === formatFormulaNumber(res.numeric)
+      ? res.numeric
+      : res.display;
+  }
+  return undefined;
+}
+
+export interface FilterScriptContext {
+  allNodes?: readonly TrackrNode[];
+  nodesById?: Map<number, TrackrNode>;
+  formsByModel?: Record<string, ModelForm>;
+  currentUsername?: string;
+}
+
+export type CompiledFilterScript =
+  | { ok: true; empty?: boolean; test: (node: TrackrNode, ctx?: FilterScriptContext) => boolean }
+  | { ok: false; error: string };
+
+function stripScriptComments(raw: string): string {
+  let out = "";
+  let inQuote: string | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inQuote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < raw.length) out += raw[++i];
+      else if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inQuote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "/") {
+      while (i < raw.length && raw[i] !== "\n") i++;
+      if (i < raw.length) out += "\n";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function compileFilterScript(rawScript: string): CompiledFilterScript {
+  const cleaned = stripScriptComments(rawScript || "").trim();
+  if (!cleaned) {
+    return { ok: true, empty: true, test: () => true };
+  }
+  let tree: ExprNode;
+  try {
+    tree = compileExprOrThrow(cleaned);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  return {
+    ok: true,
+    test: (node, ctx) => {
+      try {
+        return isTruthy(
+          evalNode(tree, node, {
+            allNodes: ctx?.allNodes,
+            nodesById: ctx?.nodesById,
+            formsByModel: ctx?.formsByModel,
+            currentUsername: ctx?.currentUsername,
+          }),
+        );
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+function formatFilterFieldRef(field: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(field) ? field : `prop(${JSON.stringify(field)})`;
+}
+
+export function filtersToScript(filters: readonly BaseFilter[]): string {
+  const parts: string[] = [];
+  for (const f of filters) {
+    if (f.disabled) continue;
+    const ref = formatFilterFieldRef(f.field);
+    const qVal = JSON.stringify(f.value ?? "");
+    const numVal = Number(f.value);
+    const isNum = (f.value ?? "").trim() !== "" && Number.isFinite(numVal);
+    const isTodayLit = (f.value ?? "").trim().toLowerCase() === "today";
+    const isUserLit = /^\{\{\s*user\s*\}\}$/i.test((f.value ?? "").trim());
+    const cmpRhs = isNum ? numVal : isTodayLit ? "today()" : isUserLit ? "me()" : qVal;
+    if (f.op === "is_empty") parts.push(`empty(${ref})`);
+    else if (f.op === "is_not_empty") parts.push(`filled(${ref})`);
+    else if (f.op === "is_today") parts.push(`is_today(${ref})`);
+    else if (f.op === "is_overdue") parts.push(`is_overdue(${ref})`);
+    else if (f.op === "this_week") parts.push(`this_week(${ref})`);
+    else if (f.op === "is") parts.push(`${ref} == ${cmpRhs}`);
+    else if (f.op === "is_not") parts.push(`${ref} != ${cmpRhs}`);
+    else if (f.op === "contains") parts.push(`contains(${ref}, ${qVal})`);
+    else if (f.op === "gt" || f.op === "after") parts.push(`${ref} > ${cmpRhs}`);
+    else if (f.op === "lt" || f.op === "before") parts.push(`${ref} < ${cmpRhs}`);
+  }
+  return parts.join(" && ");
+}
+
 /* ---------------- Conditional Highlight Rules ---------------- */
 
 export function evaluateHighlightRules(
   node: TrackrNode,
   rules: ViewHighlightRule[] | undefined,
-  ctx: { allNodes?: TrackrNode[]; currentUsername?: string } = {},
+  ctx: { allNodes?: readonly TrackrNode[]; nodesById?: Map<number, TrackrNode>; currentUsername?: string } = {},
 ): ViewHighlightColor | null {
   if (!rules || rules.length === 0) return null;
   for (const rule of rules) {
@@ -1019,6 +1594,7 @@ export function evaluateHighlightRules(
       ],
       {
         allNodes: ctx.allNodes,
+        nodesById: ctx.nodesById,
         currentUsername: ctx.currentUsername,
       },
     );

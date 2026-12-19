@@ -83,13 +83,19 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
     } catch (err) {
       e.inflight = false;
       e.failures += 1;
+      const hadNewer = e.pending !== null;
       // Keep the failed text unless the user typed something newer meanwhile.
-      if (!e.pending) e.pending = job;
+      if (!hadNewer) e.pending = job;
       else job.resolve(null);
       opts.onError(key, err, e.failures);
       if (opts.shouldRetry && !opts.shouldRetry(key)) {
         e.pending?.resolve(null);
         forget(key);
+        return;
+      }
+      if (hadNewer) {
+        // Newer text arrived while the failed request was in flight: send it immediately instead of sleeping.
+        void pump(key);
         return;
       }
       const delay = delays[Math.min(e.failures - 1, delays.length - 1)];

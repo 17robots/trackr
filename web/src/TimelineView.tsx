@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
   notionColorForValue,
@@ -335,6 +335,12 @@ export function TimelineView(props: TimelineViewProps) {
     setAnchorDate(addDays(anchorDate(), delta * step));
   }
 
+  let cleanupBarDrag: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupBarDrag?.();
+    cleanupBarDrag = null;
+  });
+
   function startBarDrag(
     ev: PointerEvent,
     item: { node: TrackrNode; start: Date; end: Date },
@@ -344,6 +350,7 @@ export function TimelineView(props: TimelineViewProps) {
     if (mode === "resize-end" && !canEditEnd()) return;
     ev.preventDefault();
     ev.stopPropagation();
+    cleanupBarDrag?.();
 
     const startX = ev.clientX;
     const stepPx = colPx();
@@ -363,9 +370,20 @@ export function TimelineView(props: TimelineViewProps) {
       }
     };
 
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      cleanupBarDrag = null;
+    };
+
+    const onCancel = () => {
+      detach();
+      setDragPreview(null);
+    };
+
+    const onUp = () => {
+      detach();
       const final = dragPreview();
       setDragPreview(null);
       if (!final) return;
@@ -406,8 +424,10 @@ export function TimelineView(props: TimelineViewProps) {
       }
     };
 
+    cleanupBarDrag = detach;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   const numericAxisField = createMemo(() => {

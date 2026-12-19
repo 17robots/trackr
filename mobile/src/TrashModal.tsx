@@ -1,44 +1,104 @@
 import * as Haptics from "expo-haptics";
-import React from "react";
-import { Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
-import { IconFileText, IconRestore, IconTrash } from "./Icons";
+import { IconDatabase, IconFileText, IconRestore, IconTrash } from "./Icons";
 import { useTheme } from "./theme";
-import { formatRelativeDate, type TrackrNode } from "./types";
+import {
+  formatRelativeDate,
+  parseFlatDcf,
+  type SavedServer,
+  type TrackrNode,
+  type TrashedBlock,
+} from "./types";
 
 export interface TrashModalProps {
   visible: boolean;
   trashedNodes: TrackrNode[];
+  server?: SavedServer | null;
+  wsId?: number | null;
   onClose: () => void;
   onRestore: (node: TrackrNode) => void;
   onPurge: (node: TrackrNode) => void;
+  onRestoreBlock?: (block: TrashedBlock) => Promise<void>;
+  onPurgeBlock?: (block: TrashedBlock) => Promise<void>;
   onEmptyTrash: () => void;
 }
 
 export function TrashModal({
   visible,
   trashedNodes,
+  server,
+  wsId,
   onClose,
   onRestore,
   onPurge,
+  onRestoreBlock,
+  onPurgeBlock,
   onEmptyTrash,
 }: TrashModalProps) {
   const { theme } = useTheme();
+  const [tab, setTab] = useState<"pages" | "blocks">("pages");
+  const [trashedBlocks, setTrashedBlocks] = useState<TrashedBlock[]>([]);
+  const [loadingBlocks, setLoadingBlocks] = useState(false);
+
+  const loadBlocks = async () => {
+    if (!server || !wsId) return;
+    setLoadingBlocks(true);
+    try {
+      const res = await trackrApi.listTrashBlocks(server, wsId);
+      setTrashedBlocks(Array.isArray(res.blocks) ? res.blocks : []);
+    } catch {
+      setTrashedBlocks([]);
+    } finally {
+      setLoadingBlocks(false);
+    }
+  };
+
+  useEffect(() => {
+    if (visible && server && wsId) {
+      void loadBlocks();
+    }
+  }, [visible, server?.id, wsId]);
+
+  const totalCount = trashedNodes.length + trashedBlocks.length;
+
+  const blockTitleOf = (b: TrashedBlock): string => {
+    const cfg = parseFlatDcf(b.config_dcf);
+    if (b.kind === "automation" && cfg.automation_json) {
+      try {
+        const p = JSON.parse(cfg.automation_json) as { name?: string };
+        if (p.name) return p.name;
+      } catch {
+        // ignore
+      }
+    }
+    if (b.kind === "report" && cfg.report_json) {
+      try {
+        const p = JSON.parse(cfg.report_json) as { name?: string };
+        if (p.name) return p.name;
+      } catch {
+        // ignore
+      }
+    }
+    return cfg.title || `${b.kind} #${b.id}`;
+  };
 
   return (
     <BottomSheet
       visible={visible}
       onClose={onClose}
-      title={`Trash (${trashedNodes.length})`}
-      heightFraction={0.72}
+      title={`Trash (${totalCount})`}
+      heightFraction={0.76}
       headerRight={
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          {trashedNodes.length > 0 && (
+          {totalCount > 0 && (
             <Pressable
               onPress={() => {
                 Alert.alert(
                   "Empty Trash",
-                  "Permanently delete every page in Trash? This cannot be undone.",
+                  "Permanently delete every page and block in Trash? This cannot be undone.",
                   [
                     { text: "Cancel", style: "cancel" },
                     {
@@ -46,6 +106,7 @@ export function TrashModal({
                       style: "destructive",
                       onPress: () => {
                         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                        setTrashedBlocks([]);
                         onEmptyTrash();
                       },
                     },
@@ -62,64 +123,190 @@ export function TrashModal({
         </View>
       }
     >
-      <FlatList
-        data={trashedNodes}
-        keyExtractor={(item) => String(item.id)}
-        contentContainerStyle={{ paddingBottom: 16 }}
-        ListEmptyComponent={
-          <View style={styles.emptyWrap}>
-            <IconTrash size={26} color={theme.textDim} />
-            <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>Trash is empty.</Text>
-          </View>
-        }
-        renderItem={({ item }) => (
-          <View style={[styles.row, { borderBottomColor: theme.rowSep }]}>
-            <IconFileText size={15} color={theme.textMuted} />
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
-                {item.title || "Untitled"}
-              </Text>
-              <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                {formatRelativeDate(item.updated_at)}
-              </Text>
+      {/* Pages vs Blocks tabs */}
+      <View style={[styles.tabRow, { borderBottomColor: theme.border }]}>
+        <Pressable
+          style={[
+            styles.tabBtn,
+            tab === "pages" && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+          ]}
+          onPress={() => setTab("pages")}
+        >
+          <Text style={{ fontSize: 12.5, fontWeight: "600", color: tab === "pages" ? theme.accent : theme.textSoft }}>
+            Pages ({trashedNodes.length})
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[
+            styles.tabBtn,
+            tab === "blocks" && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+          ]}
+          onPress={() => setTab("blocks")}
+        >
+          <Text style={{ fontSize: 12.5, fontWeight: "600", color: tab === "blocks" ? theme.accent : theme.textSoft }}>
+            Blocks ({trashedBlocks.length})
+          </Text>
+        </Pressable>
+      </View>
+
+      {tab === "pages" ? (
+        <FlatList
+          data={trashedNodes}
+          keyExtractor={(item) => String(item.id)}
+          contentContainerStyle={{ paddingBottom: 16 }}
+          ListEmptyComponent={
+            <View style={styles.emptyWrap}>
+              <IconTrash size={26} color={theme.textDim} />
+              <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>No trashed pages.</Text>
             </View>
-            <Pressable
-              style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onRestore(item);
-              }}
-            >
-              <IconRestore size={14} color={theme.ok} />
-              <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => {
-                Alert.alert(
-                  "Delete Permanently",
-                  `Permanently delete "${item.title || "Untitled"}"?`,
-                  [
-                    { text: "Cancel", style: "cancel" },
-                    {
-                      text: "Delete",
-                      style: "destructive",
-                      onPress: () => onPurge(item),
-                    },
-                  ],
-                );
-              }}
-            >
-              <IconTrash size={14} color={theme.err} />
-            </Pressable>
-          </View>
-        )}
-      />
+          }
+          renderItem={({ item }) => (
+            <View style={[styles.row, { borderBottomColor: theme.rowSep }]}>
+              <IconFileText size={15} color={theme.textMuted} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+                  {item.title || "Untitled"}
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                  {formatRelativeDate(item.updated_at)}
+                </Text>
+              </View>
+              <Pressable
+                style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onRestore(item);
+                }}
+              >
+                <IconRestore size={14} color={theme.ok} />
+                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => {
+                  Alert.alert(
+                    "Delete Permanently",
+                    `Permanently delete "${item.title || "Untitled"}"?`,
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Delete",
+                        style: "destructive",
+                        onPress: () => onPurge(item),
+                      },
+                    ],
+                  );
+                }}
+              >
+                <IconTrash size={14} color={theme.err} />
+              </Pressable>
+            </View>
+          )}
+        />
+      ) : loadingBlocks ? (
+        <View style={styles.emptyWrap}>
+          <ActivityIndicator size="small" color={theme.accent} />
+        </View>
+      ) : (
+        <FlatList
+          data={trashedBlocks}
+          keyExtractor={(item) => `blk-${item.id}`}
+          contentContainerStyle={{ paddingBottom: 16 }}
+          ListEmptyComponent={
+            <View style={styles.emptyWrap}>
+              <IconDatabase size={26} color={theme.textDim} />
+              <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>No trashed blocks.</Text>
+            </View>
+          }
+          renderItem={({ item }) => (
+            <View style={[styles.row, { borderBottomColor: theme.rowSep }]}>
+              <IconDatabase size={15} color={theme.textMuted} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+                  {blockTitleOf(item)}
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                  {item.kind} · on {item.host_title || `Page #${item.container_id}`}
+                  {item.trashed_at ? ` · ${formatRelativeDate(item.trashed_at)}` : ""}
+                </Text>
+              </View>
+              <Pressable
+                style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  void (async () => {
+                    try {
+                      if (onRestoreBlock) {
+                        await onRestoreBlock(item);
+                      } else if (server && wsId) {
+                        await trackrApi.restoreBlock(server, wsId, item.id);
+                      }
+                      setTrashedBlocks((prev) => prev.filter((b) => b.id !== item.id));
+                    } catch (err) {
+                      Alert.alert("Restore failed", err instanceof Error ? err.message : String(err));
+                    }
+                  })();
+                }}
+              >
+                <IconRestore size={14} color={theme.ok} />
+                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => {
+                  Alert.alert(
+                    "Delete Block Permanently",
+                    `Permanently delete "${blockTitleOf(item)}"?`,
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Delete",
+                        style: "destructive",
+                        onPress: () => {
+                          void (async () => {
+                            try {
+                              if (onPurgeBlock) {
+                                await onPurgeBlock(item);
+                              } else if (server && wsId) {
+                                await trackrApi.purgeBlock(server, wsId, item.id);
+                              }
+                              setTrashedBlocks((prev) => prev.filter((b) => b.id !== item.id));
+                            } catch (err) {
+                              Alert.alert("Delete failed", err instanceof Error ? err.message : String(err));
+                            }
+                          })();
+                        },
+                      },
+                    ],
+                  );
+                }}
+              >
+                <IconTrash size={14} color={theme.err} />
+              </Pressable>
+            </View>
+          )}
+        />
+      )}
     </BottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
+  tabRow: {
+    flexDirection: "row",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "transparent",
+    alignItems: "center",
+  },
   emptyWrap: { padding: 48, alignItems: "center", gap: 10 },
   emptyTxt: { fontSize: 14 },
   row: {

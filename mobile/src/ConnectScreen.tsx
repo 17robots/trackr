@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -12,9 +13,10 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { trackrApi } from "./api";
+import { openSafeExternalUrl, trackrApi } from "./api";
 import {
   extractVaultFromUrl,
+  isCleartextHttpUrl,
   normalizeServerUrl,
   parseTrackrQr,
   pickReachableServerUrl,
@@ -23,6 +25,7 @@ import {
 import {
   IconCheck,
   IconDatabase,
+  IconExternalLink,
   IconLock,
   IconQrCode,
   IconRefresh,
@@ -31,7 +34,7 @@ import {
   IconX,
 } from "./Icons";
 import { MOBILE_THEME_LIST, useTheme } from "./theme";
-import type { SavedServer, ServerMeta, ServerVault } from "./types";
+import type { PublicAuthProvider, SavedServer, ServerMeta, ServerVault } from "./types";
 
 interface ConnectScreenProps {
   servers: SavedServer[];
@@ -46,6 +49,7 @@ interface ConnectScreenProps {
 
 type ConnectStage = "url" | "auth" | "vault";
 type AuthKind = "account" | "token" | "setup";
+type AccountSubMode = "signin" | "register" | "forgot" | "reset";
 
 export function ConnectScreen({
   servers,
@@ -63,7 +67,8 @@ export function ConnectScreen({
   const [scannedLock, setScannedLock] = useState(false);
 
   const [stage, setStage] = useState<ConnectStage>("url");
-  const [primaryUrl, setPrimaryUrl] = useState("https://arch-desktop.tail341698.ts.net");
+  // MOB-SEC-06: No hardcoded personal Tailscale URL in initial state
+  const [primaryUrl, setPrimaryUrl] = useState("");
   const [fallbackUrl, setFallbackUrl] = useState("");
   const [label, setLabel] = useState("");
 
@@ -71,12 +76,17 @@ export function ConnectScreen({
   const [resolvedUrl, setResolvedUrl] = useState("");
   const [candidateUrls, setCandidateUrls] = useState<string[]>([]);
   const [probedMeta, setProbedMeta] = useState<ServerMeta | null>(null);
+  const [authProviders, setAuthProviders] = useState<PublicAuthProvider[]>([]);
+  const [showSsoPasswordFallback, setShowSsoPasswordFallback] = useState(false);
   const [authKind, setAuthKind] = useState<AuthKind>("account");
+  const [accountMode, setAccountMode] = useState<AccountSubMode>("signin");
   const [preferredVault, setPreferredVault] = useState("");
 
   // Auth form fields
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  const [resetToken, setResetToken] = useState("");
   const [setupCode, setSetupCode] = useState("");
   const [accessToken, setAccessToken] = useState("");
   const [authToken, setAuthToken] = useState("");
@@ -142,9 +152,21 @@ export function ConnectScreen({
       setResolvedUrl(url);
       setCandidateUrls(urls);
       setProbedMeta(meta);
+      setShowSsoPasswordFallback(false);
+      setAccountMode("signin");
       if (hintName && !label.trim()) setLabel(hintName);
       setPreferredVault(hintVault);
       setInfoMsg(`Reachable in ${latencyMs}ms`);
+
+      // Discover enabled OIDC/SSO providers
+      let providers: PublicAuthProvider[] = Array.isArray(meta.auth_providers)
+        ? meta.auth_providers
+        : [];
+      if (providers.length === 0 && meta.accounts) {
+        const pRes = await trackrApi.listAuthProviders(url).catch(() => ({ providers: [] }));
+        if (Array.isArray(pRes.providers)) providers = pRes.providers;
+      }
+      setAuthProviders(providers);
 
       // Multi-vault server
       if (meta.mode === "vaults") {
@@ -199,7 +221,7 @@ export function ConnectScreen({
   const handleProbeManual = async () => {
     const cleanPrimary = normalizeServerUrl(primaryUrl);
     if (!cleanPrimary) {
-      setErrorMsg("Enter a Trackr server URL (Tailscale HTTPS or LAN IP).");
+      setErrorMsg("Enter a Trackr server URL (HTTPS domain, Tailscale, or LAN IP).");
       return;
     }
     const urls = [cleanPrimary];
@@ -209,10 +231,11 @@ export function ConnectScreen({
     await inspectAndAdvance(urls, accessToken.trim(), hintVault);
   };
 
-  const handleSignIn = async () => {
+  const executeAuthSubmit = async () => {
     if (!resolvedUrl || !probedMeta) return;
     setBusy(true);
     setErrorMsg("");
+    setInfoMsg("");
     try {
       let token = "";
       let userName = "";
@@ -253,6 +276,37 @@ export function ConnectScreen({
         const res = await trackrApi.setupFirstAdmin(resolvedUrl, setupCode, username, password);
         token = res.token;
         userName = res.user.username;
+      } else if (accountMode === "forgot") {
+        if (!username.trim()) {
+          setErrorMsg("Enter your username to request a password reset.");
+          return;
+        }
+        await trackrApi.forgotPassword(resolvedUrl, username);
+        setInfoMsg("If an account with an email matches, a password reset link has been sent.");
+        return;
+      } else if (accountMode === "reset") {
+        if (!resetToken.trim() || password.length < 8) {
+          setErrorMsg("Enter your reset token and a new password (8+ chars).");
+          return;
+        }
+        await trackrApi.resetPassword(resolvedUrl, resetToken, password);
+        setResetToken("");
+        setPassword("");
+        setAccountMode("signin");
+        setInfoMsg("Password updated! Sign in with your new password.");
+        return;
+      } else if (accountMode === "register") {
+        if (!username.trim() || password.length < 8) {
+          setErrorMsg("Enter a username and a password (8+ chars).");
+          return;
+        }
+        if (probedMeta.registration !== "open" && !inviteCode.trim()) {
+          setErrorMsg("An invite code is required to register on this server.");
+          return;
+        }
+        const res = await trackrApi.registerAccount(resolvedUrl, username, password, inviteCode);
+        token = res.token;
+        userName = res.user?.username ?? username.trim();
       } else {
         if (!username.trim() || !password) {
           setErrorMsg("Enter your username and password.");
@@ -286,10 +340,31 @@ export function ConnectScreen({
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setStage("vault");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Sign-in failed");
+      setErrorMsg(err instanceof Error ? err.message : "Authentication failed");
     } finally {
       setBusy(false);
     }
+  };
+
+  // MOB-SEC-05: Prompt confirmation before sending credentials over cleartext HTTP
+  const handleSignIn = async () => {
+    if (!resolvedUrl || !probedMeta) return;
+    if (isCleartextHttpUrl(resolvedUrl) && accountMode !== "forgot") {
+      Alert.alert(
+        "Unencrypted HTTP Connection",
+        `You are about to send credentials to ${resolvedUrl} over unencrypted HTTP. Only continue if this is a trusted private LAN or VPN.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Continue over HTTP",
+            style: "destructive",
+            onPress: () => void executeAuthSubmit(),
+          },
+        ],
+      );
+      return;
+    }
+    await executeAuthSubmit();
   };
 
   const openScanner = async () => {
@@ -305,6 +380,7 @@ export function ConnectScreen({
     setScanning(true);
   };
 
+  // MOB-SEC-05: Require explicit user confirmation on scanned QR payloads before connecting
   const handleBarcodeScanned = async ({ data }: { data: string }) => {
     if (scannedLock || busy) return;
     const parsed = parseTrackrQr(data);
@@ -312,10 +388,41 @@ export function ConnectScreen({
     setScannedLock(true);
     setScanning(false);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setPrimaryUrl(parsed.urls[0]);
-    if (parsed.urls[1]) setFallbackUrl(parsed.urls[1]);
-    if (parsed.token) setAccessToken(parsed.token);
-    await inspectAndAdvance(parsed.urls, parsed.token ?? "", parsed.vault ?? "", parsed.name ?? "");
+
+    const summaryLines = [
+      `Server: ${parsed.urls.join(", ")}`,
+      parsed.vault ? `Vault: /v/${parsed.vault}` : null,
+      parsed.token ? "Includes an embedded access token." : null,
+      parsed.urls.some(isCleartextHttpUrl)
+        ? "Warning: Includes an unencrypted http:// URL."
+        : null,
+    ].filter(Boolean);
+
+    Alert.alert(
+      "Connect to Scanned Server?",
+      summaryLines.join("\n"),
+      [
+        {
+          text: "Cancel",
+          style: "cancel",
+          onPress: () => setScannedLock(false),
+        },
+        {
+          text: "Connect",
+          onPress: () => {
+            setPrimaryUrl(parsed.urls[0]);
+            if (parsed.urls[1]) setFallbackUrl(parsed.urls[1]);
+            if (parsed.token) setAccessToken(parsed.token);
+            void inspectAndAdvance(
+              parsed.urls,
+              parsed.token ?? "",
+              parsed.vault ?? "",
+              parsed.name ?? "",
+            );
+          },
+        },
+      ],
+    );
   };
 
   const handlePingServer = async (srv: SavedServer) => {
@@ -333,6 +440,15 @@ export function ConnectScreen({
       setProbingId(null);
     }
   };
+
+  const canRegister =
+    probedMeta?.registration === "open" || probedMeta?.registration === "invite";
+  const passwordHiddenBySso =
+    authKind === "account" &&
+    accountMode === "signin" &&
+    Boolean(probedMeta?.sso_only) &&
+    authProviders.length > 0 &&
+    !showSsoPasswordFallback;
 
   if (scanning) {
     return (
@@ -356,7 +472,7 @@ export function ConnectScreen({
   return (
     <KeyboardAvoidingView
       style={[styles.wrap, { backgroundColor: theme.bg }]}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <View style={[styles.topHead, { borderBottomColor: theme.border }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -443,7 +559,13 @@ export function ConnectScreen({
             {stage === "url"
               ? "ADD TRACKR SERVER"
               : stage === "auth"
-                ? "SIGN IN"
+                ? accountMode === "register"
+                  ? "CREATE ACCOUNT"
+                  : accountMode === "forgot"
+                    ? "FORGOT PASSWORD"
+                    : accountMode === "reset"
+                      ? "RESET PASSWORD"
+                      : "SIGN IN"
                 : "CHOOSE VAULT"}
           </Text>
 
@@ -461,7 +583,7 @@ export function ConnectScreen({
             {stage === "url" && (
               <>
                 <Text style={[styles.helperTxt, { color: theme.textSoft }]}>
-                  Connect to your self-hosted Trackr server over Tailscale HTTPS or local Wi-Fi.
+                  Connect to your self-hosted Trackr server over HTTPS, Tailscale, or local Wi-Fi.
                 </Text>
 
                 <View style={{ gap: 6 }}>
@@ -475,7 +597,7 @@ export function ConnectScreen({
                         color: theme.text,
                       },
                     ]}
-                    placeholder="https://arch-desktop.tail341698.ts.net"
+                    placeholder="https://trackr.example.com"
                     placeholderTextColor={theme.textDim}
                     value={primaryUrl}
                     onChangeText={setPrimaryUrl}
@@ -565,6 +687,22 @@ export function ConnectScreen({
                   </Pressable>
                 </View>
 
+                {isCleartextHttpUrl(resolvedUrl) && (
+                  <View
+                    style={{
+                      padding: 9,
+                      borderRadius: 8,
+                      backgroundColor: theme.warnBg,
+                      borderWidth: 1,
+                      borderColor: theme.warn,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: theme.warn, lineHeight: 17 }}>
+                      Unencrypted HTTP connection — use HTTPS or Tailscale outside a private LAN.
+                    </Text>
+                  </View>
+                )}
+
                 {/* Mode switcher: Account vs Token */}
                 {authKind !== "setup" && (
                   <View
@@ -586,7 +724,7 @@ export function ConnectScreen({
                           { color: authKind === "account" ? theme.text : theme.textMuted },
                         ]}
                       >
-                        Username &amp; Password
+                        Account
                       </Text>
                     </Pressable>
                     <Pressable
@@ -602,11 +740,110 @@ export function ConnectScreen({
                           { color: authKind === "token" ? theme.text : theme.textMuted },
                         ]}
                       >
-                        Bearer Token
+                        Bearer / API Token
                       </Text>
                     </Pressable>
                   </View>
                 )}
+
+                {/* Sign In vs Create Account tabs when registration is enabled */}
+                {authKind === "account" &&
+                  canRegister &&
+                  (accountMode === "signin" || accountMode === "register") && (
+                    <View
+                      style={[
+                        styles.segmented,
+                        { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                      ]}
+                    >
+                      <Pressable
+                        style={[
+                          styles.segBtn,
+                          accountMode === "signin" && { backgroundColor: theme.bgCard },
+                        ]}
+                        onPress={() => {
+                          setErrorMsg("");
+                          setAccountMode("signin");
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.segTxt,
+                            { color: accountMode === "signin" ? theme.text : theme.textMuted },
+                          ]}
+                        >
+                          Sign In
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={[
+                          styles.segBtn,
+                          accountMode === "register" && { backgroundColor: theme.bgCard },
+                        ]}
+                        onPress={() => {
+                          setErrorMsg("");
+                          setAccountMode("register");
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.segTxt,
+                            { color: accountMode === "register" ? theme.text : theme.textMuted },
+                          ]}
+                        >
+                          Create Account
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+
+                {/* OIDC / SSO Providers */}
+                {authKind === "account" &&
+                  accountMode === "signin" &&
+                  authProviders.length > 0 && (
+                    <View style={{ gap: 8 }}>
+                      {authProviders.map((prov) => (
+                        <Pressable
+                          key={prov.id}
+                          style={[
+                            styles.outlineBtn,
+                            { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                          ]}
+                          onPress={() => {
+                            const url = trackrApi.oidcStartUrl(resolvedUrl, prov.id);
+                            void openSafeExternalUrl(url).then((ok) => {
+                              if (ok) {
+                                setInfoMsg(
+                                  "Sign in with SSO in your browser, then copy an API key from Server Accounts or scan the mobile QR code to connect.",
+                                );
+                              } else {
+                                setErrorMsg("Unable to open SSO login URL.");
+                              }
+                            });
+                          }}
+                        >
+                          <IconExternalLink size={14} color={theme.accent} />
+                          <Text style={[styles.outlineTxt, { color: theme.accent }]}>
+                            Continue with {prov.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                      {probedMeta?.sso_only && !showSsoPasswordFallback && (
+                        <Pressable onPress={() => setShowSsoPasswordFallback(true)}>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              color: theme.textMuted,
+                              textAlign: "center",
+                              paddingVertical: 4,
+                            }}
+                          >
+                            Admin or local password sign-in
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  )}
 
                 {authKind === "setup" && (
                   <TextInput
@@ -645,56 +882,163 @@ export function ConnectScreen({
                     autoCorrect={false}
                     secureTextEntry
                   />
-                ) : (
+                ) : !passwordHiddenBySso ? (
                   <>
-                    <TextInput
-                      style={[
-                        styles.input,
-                        {
-                          backgroundColor: theme.bgInput,
-                          borderColor: theme.border,
-                          color: theme.text,
-                        },
-                      ]}
-                      placeholder="Username"
-                      placeholderTextColor={theme.textDim}
-                      value={username}
-                      onChangeText={setUsername}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                    <TextInput
-                      style={[
-                        styles.input,
-                        {
-                          backgroundColor: theme.bgInput,
-                          borderColor: theme.border,
-                          color: theme.text,
-                        },
-                      ]}
-                      placeholder="Password"
-                      placeholderTextColor={theme.textDim}
-                      value={password}
-                      onChangeText={setPassword}
-                      secureTextEntry
-                      onSubmitEditing={() => void handleSignIn()}
-                    />
+                    {accountMode === "register" && (
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder={
+                          probedMeta?.registration === "open"
+                            ? "Invite code (optional)"
+                            : "Invite code (required)"
+                        }
+                        placeholderTextColor={theme.textDim}
+                        value={inviteCode}
+                        onChangeText={setInviteCode}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                    )}
+
+                    {accountMode === "reset" ? (
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="Password reset token"
+                        placeholderTextColor={theme.textDim}
+                        value={resetToken}
+                        onChangeText={setResetToken}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                    ) : (
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="Username"
+                        placeholderTextColor={theme.textDim}
+                        value={username}
+                        onChangeText={setUsername}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                    )}
+
+                    {accountMode !== "forgot" && (
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder={
+                          accountMode === "reset"
+                            ? "New password (8+ chars)"
+                            : accountMode === "register"
+                              ? "Password (8+ chars)"
+                              : "Password"
+                        }
+                        placeholderTextColor={theme.textDim}
+                        value={password}
+                        onChangeText={setPassword}
+                        secureTextEntry
+                        onSubmitEditing={() => void handleSignIn()}
+                      />
+                    )}
                   </>
+                ) : null}
+
+                {!passwordHiddenBySso && (
+                  <Pressable
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => void handleSignIn()}
+                    disabled={busy}
+                  >
+                    {busy ? (
+                      <ActivityIndicator size="small" color={theme.accentText} />
+                    ) : (
+                      <Text style={[styles.primaryTxt, { color: theme.accentText }]}>
+                        {authKind === "setup"
+                          ? "Create Admin & Connect"
+                          : authKind === "token"
+                            ? "Connect with Token"
+                            : accountMode === "register"
+                              ? "Create Account"
+                              : accountMode === "forgot"
+                                ? "Send Reset Email"
+                                : accountMode === "reset"
+                                  ? "Update Password"
+                                  : "Sign In"}
+                      </Text>
+                    )}
+                  </Pressable>
                 )}
 
-                <Pressable
-                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                  onPress={() => void handleSignIn()}
-                  disabled={busy}
-                >
-                  {busy ? (
-                    <ActivityIndicator size="small" color={theme.accentText} />
-                  ) : (
-                    <Text style={[styles.primaryTxt, { color: theme.accentText }]}>
-                      {authKind === "setup" ? "Create Admin & Connect" : "Sign In"}
-                    </Text>
-                  )}
-                </Pressable>
+                {/* Forgot / Reset Password links */}
+                {authKind === "account" && (
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", paddingTop: 2 }}>
+                    {accountMode === "signin" ? (
+                      <>
+                        <Pressable
+                          onPress={() => {
+                            setErrorMsg("");
+                            setInfoMsg("");
+                            setAccountMode("forgot");
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                            Forgot password?
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            setErrorMsg("");
+                            setInfoMsg("");
+                            setAccountMode("reset");
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                            Have a reset token?
+                          </Text>
+                        </Pressable>
+                      </>
+                    ) : accountMode === "forgot" || accountMode === "reset" ? (
+                      <Pressable
+                        onPress={() => {
+                          setErrorMsg("");
+                          setInfoMsg("");
+                          setAccountMode("signin");
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: theme.accent }}>
+                          Back to Sign In
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                )}
               </>
             )}
 

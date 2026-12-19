@@ -533,15 +533,16 @@ export function getNodeTitleMap(
   allNodes: readonly TrackrNode[] | undefined,
 ): Map<string, TrackrNode> {
   if (!allNodes || allNodes.length === 0) return new Map();
-  let cached = nodeTitleMapCache.get(allNodes);
+  const key = structuralKeyOf(allNodes);
+  let cached = nodeTitleMapCache.get(key);
   if (!cached) {
     cached = new Map<string, TrackrNode>();
-    for (const n of allNodes) {
+    for (const n of key) {
       if (isTemplateNode(n)) continue;
-      const key = n.title.trim().toLowerCase();
-      if (key && !cached.has(key)) cached.set(key, n);
+      const titleKey = n.title.trim().toLowerCase();
+      if (titleKey && !cached.has(titleKey)) cached.set(titleKey, n);
     }
-    nodeTitleMapCache.set(allNodes, cached);
+    nodeTitleMapCache.set(key, cached);
   }
   return cached;
 }
@@ -549,6 +550,11 @@ export function getNodeTitleMap(
 export type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
 const wikilinkBacklinkIndexCache = new WeakMap<readonly TrackrNode[], WikilinkBacklinkIndex>();
 const nodeBodyLinksCache = new WeakMap<TrackrNode, string[]>();
+type RelationBacklinkIndex = Map<number, { node: TrackrNode; detail: string }[]>;
+const relationBacklinkIndexCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<Record<string, ModelForm>, RelationBacklinkIndex>
+>();
 
 function bodyWikilinksFor(n: TrackrNode): string[] {
   const cached = nodeBodyLinksCache.get(n);
@@ -570,19 +576,17 @@ function bodyWikilinksFor(n: TrackrNode): string[] {
   return out;
 }
 
-export function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
-  let index = wikilinkBacklinkIndexCache.get(allNodes);
-  if (index) return index;
-  index = new Map();
+function buildWikilinkBacklinkIndex(nodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
+  const index: WikilinkBacklinkIndex = new Map();
   const push = (targetLow: string, node: TrackrNode, propKey: string | null) => {
-    let list = index!.get(targetLow);
+    let list = index.get(targetLow);
     if (!list) {
       list = [];
-      index!.set(targetLow, list);
+      index.set(targetLow, list);
     }
     list.push({ node, propKey });
   };
-  for (const n of allNodes) {
+  for (const n of nodes) {
     for (const low of bodyWikilinksFor(n)) {
       push(low, n, null);
     }
@@ -601,7 +605,76 @@ export function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): Wikil
       }
     }
   }
+  return index;
+}
+
+export function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
+  const link = structuralLinkMap.get(allNodes);
+  if (link && link.bodyDiff.size === 0) {
+    return getWikilinkBacklinkIndex(link.structural);
+  }
+  let index = wikilinkBacklinkIndexCache.get(allNodes);
+  if (index) return index;
+  index = buildWikilinkBacklinkIndex(allNodes);
   wikilinkBacklinkIndexCache.set(allNodes, index);
+  return index;
+}
+
+function parseRelationTargetIds(rawVal: PropValue | undefined): number[] {
+  if (rawVal === undefined || rawVal === null || rawVal === "" || rawVal === false) return [];
+  if (typeof rawVal === "number") {
+    return Number.isFinite(rawVal) && rawVal > 0 ? [rawVal] : [];
+  }
+  const parts = String(rawVal).split(/[\s,]+/);
+  const ids: number[] = [];
+  for (const p of parts) {
+    if (!p) continue;
+    const n = Number(p);
+    if (Number.isFinite(n) && n > 0 && !ids.includes(n)) ids.push(n);
+  }
+  return ids;
+}
+
+function getRelationBacklinkIndex(
+  allNodes: readonly TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+): RelationBacklinkIndex {
+  const key = structuralKeyOf(allNodes);
+  let byForm = relationBacklinkIndexCache.get(key);
+  if (!byForm) {
+    byForm = new WeakMap();
+    relationBacklinkIndexCache.set(key, byForm);
+  }
+  let index = byForm.get(formsByModel);
+  if (index) return index;
+  index = new Map();
+  const relFieldsByModel = new Map<string, string[]>();
+  for (const [mName, form] of Object.entries(formsByModel)) {
+    const rels = form.fields.filter((f) => Boolean(relationTargetOf(f))).map((f) => f.name);
+    if (rels.length > 0) relFieldsByModel.set(mName, rels);
+  }
+  if (relFieldsByModel.size > 0) {
+    for (const n of key) {
+      if (n.models.length === 0) continue;
+      for (const mName of n.models) {
+        const rels = relFieldsByModel.get(mName);
+        if (!rels) continue;
+        for (const fName of rels) {
+          const ids = parseRelationTargetIds(n.props[fName]);
+          for (const targetId of ids) {
+            if (targetId === n.id) continue;
+            let list = index.get(targetId);
+            if (!list) {
+              list = [];
+              index.set(targetId, list);
+            }
+            list.push({ node: n, detail: `${mName}.${fName}` });
+          }
+        }
+      }
+    }
+  }
+  byForm.set(formsByModel, index);
   return index;
 }
 
@@ -613,12 +686,18 @@ export function computeBacklinks(
   const out: BacklinkEntry[] = [];
   const targetTitleLower = target.title.trim().toLowerCase();
 
-  // 1. O(1) lookup of body & property wikilink mentions from cached reverse index
+  // 1. O(1) lookup of body & property wikilink mentions from structurally-cached reverse index
+  //    plus incremental overlay for any nodes whose body changed since the structural snapshot.
   if (targetTitleLower) {
-    const hits = getWikilinkBacklinkIndex(allNodes).get(targetTitleLower);
+    const link = structuralLinkMap.get(allNodes);
+    const baseKey = link ? link.structural : allNodes;
+    const baseIndex = getWikilinkBacklinkIndex(baseKey);
+    const bodyDiff = link?.bodyDiff;
+    const hits = baseIndex.get(targetTitleLower);
     if (hits) {
       for (const h of hits) {
         if (h.node.id === target.id) continue;
+        if (bodyDiff && bodyDiff.has(h.node.id)) continue;
         out.push({
           node: h.node,
           via: "wikilink",
@@ -626,27 +705,31 @@ export function computeBacklinks(
         });
       }
     }
-  }
-
-  // 2. Typed Model relation fields pointing to target.id (fast skip when no models have relation fields)
-  const relFieldsByModel = new Map<string, string[]>();
-  for (const [mName, form] of Object.entries(formsByModel)) {
-    const rels = form.fields.filter((f) => Boolean(relationTargetOf(f))).map((f) => f.name);
-    if (rels.length > 0) relFieldsByModel.set(mName, rels);
-  }
-  if (relFieldsByModel.size > 0) {
-    for (const n of allNodes) {
-      if (n.id === target.id || n.models.length === 0) continue;
-      for (const mName of n.models) {
-        const rels = relFieldsByModel.get(mName);
-        if (!rels) continue;
-        for (const fName of rels) {
-          const val = n.props[fName];
-          if (val !== undefined && Number(val) === target.id) {
-            out.push({ node: n, via: "relation", detail: `${mName}.${fName}` });
+    if (bodyDiff && bodyDiff.size > 0) {
+      for (const fresh of bodyDiff.values()) {
+        if (fresh.id === target.id) continue;
+        if (bodyWikilinksFor(fresh).includes(targetTitleLower)) {
+          out.push({ node: fresh, via: "wikilink", detail: `[[${target.title}]]` });
+        }
+        const propsObj = fresh.props;
+        if (propsObj) {
+          for (const [k, v] of Object.entries(propsObj)) {
+            if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+            if (extractWikilinks(v).some((l) => l.toLowerCase() === targetTitleLower)) {
+              out.push({ node: fresh, via: "wikilink", detail: `${k}: [[${target.title}]]` });
+            }
           }
         }
       }
+    }
+  }
+
+  // 2. O(1) lookup of typed Model relation fields (including comma/space-separated multi-relations)
+  const relHits = getRelationBacklinkIndex(allNodes, formsByModel).get(target.id);
+  if (relHits) {
+    for (const h of relHits) {
+      if (h.node.id === target.id) continue;
+      out.push({ node: h.node, via: "relation", detail: h.detail });
     }
   }
 

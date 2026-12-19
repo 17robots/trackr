@@ -19,11 +19,11 @@ export interface DiagramDeps {
   nodeId: () => number;
   bodyMd: () => string;
   allNodes: () => TrackrNode[];
-  onSaveBody: (nextBodyMd: string) => void;
+  onSaveBody: (nextBodyMd: string, targetNodeId: number) => void;
   /** The page's title, for the undo entries' names. */
   title?: () => string;
   /** The page's whole text holding this diagram's JSON (default: the JSON is the text). */
-  bodyFor?: (json: string) => string;
+  bodyFor?: (json: string, targetNodeId?: number) => string;
 }
 
 export type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -176,6 +176,8 @@ export function createDiagramState(deps: DiagramDeps) {
     return node;
   }
 
+  let pendingSaveNodeId: number | null = null;
+
   function flushSaveNow() {
     if (saveTimer !== undefined) {
       window.clearTimeout(saveTimer);
@@ -183,24 +185,29 @@ export function createDiagramState(deps: DiagramDeps) {
     }
     if (!dirtyPending) return;
     dirtyPending = false;
+    const targetNodeId = pendingSaveNodeId ?? lastLoadedNodeId;
     const serialized = serializeCanvasDocument(pendingSaveDoc ?? doc());
     pendingSaveDoc = null;
+    pendingSaveNodeId = null;
     lastSerialized = serialized;
-    deps.onSaveBody(serialized);
+    deps.onSaveBody(serialized, targetNodeId);
   }
 
   function scheduleSave(nextDoc: CanvasDocument) {
     dirtyPending = true;
     pendingSaveDoc = nextDoc;
+    pendingSaveNodeId = lastLoadedNodeId;
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       saveTimer = undefined;
       if (!dirtyPending) return;
       dirtyPending = false;
+      const targetNodeId = pendingSaveNodeId ?? lastLoadedNodeId;
       const serialized = serializeCanvasDocument(pendingSaveDoc ?? doc());
       pendingSaveDoc = null;
+      pendingSaveNodeId = null;
       lastSerialized = serialized;
-      deps.onSaveBody(serialized);
+      deps.onSaveBody(serialized, targetNodeId);
     }, 240);
   }
 
@@ -222,7 +229,11 @@ export function createDiagramState(deps: DiagramDeps) {
     if (!host) return;
     if (lastLoadedNodeId === pageId) flushSaveNow();
     const bodyFor = deps.bodyFor ?? ((json: string) => json);
-    await host.restoreText(pageId, bodyFor(serializeCanvasDocument(from)), bodyFor(serializeCanvasDocument(to)));
+    await host.restoreText(
+      pageId,
+      bodyFor(serializeCanvasDocument(from), pageId),
+      bodyFor(serializeCanvasDocument(to), pageId),
+    );
   }
 
   /** Records a gesture that took the diagram from `before` to `after` (signal writes are batched: not read back). */
@@ -304,7 +315,7 @@ export function createDiagramState(deps: DiagramDeps) {
       setDragPreview(null);
       setResizePreview(null);
       typing = null;
-      requestAnimationFrame(() => zoomToFit());
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => zoomToFit());
       return;
     }
     if (!dirtyPending && raw !== lastSerialized) {
