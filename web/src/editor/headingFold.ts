@@ -29,6 +29,19 @@ function foldedAt(state: EditorState, lineTo: number): { from: number; to: numbe
   return found;
 }
 
+/**
+ * If 1-based line `lineNumber` is a currently folded heading, returns the 0-based
+ * last line of its folded section; otherwise returns `null`.
+ */
+export function foldedHeadingEndLine(state: EditorState, lineNumber: number): number | null {
+  if (lineNumber < 1 || lineNumber > state.doc.lines) return null;
+  const line = state.doc.line(lineNumber);
+  if (!HEADING.test(line.text)) return null;
+  const folded = foldedAt(state, line.to);
+  if (!folded || folded.to <= line.to) return null;
+  return state.doc.lineAt(folded.to).number - 1;
+}
+
 class FoldToggle extends WidgetType {
   constructor(readonly open: boolean, readonly lineFrom: number) {
     super();

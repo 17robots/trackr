@@ -28,10 +28,10 @@ export interface RowColumnSpec {
 export interface RowOps {
   dropOnBlock: (srcId: number, targetId: number, zone: DropZone) => void;
   dropAtColumnEnd: (srcId: number, colIdx: number) => void;
-  /** Drops a plain-text chunk (0-based body line) onto an edge of a block or text cell. */
-  dropProseOnBlock?: (srcLine: number, targetId: number, zone: DropZone) => void;
-  /** Drops a plain-text chunk (0-based body line) at the bottom of column `colIdx`. */
-  dropProseAtColumnEnd?: (srcLine: number, colIdx: number) => void;
+  /** Drops a plain-text block (0-based body line, optional folded/selected `srcEndLine`) onto an edge of a block or text cell. */
+  dropProseOnBlock?: (srcLine: number, targetId: number, zone: DropZone, srcEndLine?: number) => void;
+  /** Drops a plain-text block (0-based body line, optional folded/selected `srcEndLine`) at the bottom of column `colIdx`. */
+  dropProseAtColumnEnd?: (srcLine: number, colIdx: number, srcEndLine?: number) => void;
   /** Sets the widths of columns colIdx and colIdx + 1. */
   resize: (colIdx: number, leftW: number, rightW: number) => void;
   equalize: () => void;
@@ -252,11 +252,11 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
         clearDragState();
         if (hit.kind === "block") {
           if (payload.kind === "block") ops.dropOnBlock(payload.blockId, hit.blockId, hit.zone);
-          else ops.dropProseOnBlock?.(payload.line, hit.blockId, hit.zone);
+          else ops.dropProseOnBlock?.(payload.line, hit.blockId, hit.zone, payload.endLine);
           return true;
         }
         if (payload.kind === "block") ops.dropAtColumnEnd(payload.blockId, hit.colIdx);
-        else ops.dropProseAtColumnEnd?.(payload.line, hit.colIdx);
+        else ops.dropProseAtColumnEnd?.(payload.line, hit.colIdx, payload.endLine);
         return true;
       },
       onClear() {

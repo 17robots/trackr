@@ -14,6 +14,7 @@ import {
 import { docRows, rowAtLine, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { createEmbedSlots } from "./embedSlots";
 import type { FindReplace } from "./findReplace";
+import { foldedHeadingEndLine } from "./headingFold";
 import type { ObsidianEditorProps } from "./types";
 import { exitVimInsertIfLoaded } from "./vim";
 
@@ -63,9 +64,28 @@ export function createEditorKeymap(
   function moveTextSideways(view: EditorView, dir: -1 | 1, requireNormal = false): boolean {
     if (!props.onMoveTextSideways || props.mode === "preview") return false;
     if (requireNormal && props.vimMode && vimStatus() === "INSERT") return false;
-    const head = view.state.selection.main.head;
-    const at = view.state.doc.lineAt(head);
-    const moved = props.onMoveTextSideways(view.state.doc.toString(), at.number - 1, dir, head - at.from);
+    const sel = view.state.selection.main;
+    const doc = view.state.doc;
+    let line0: number;
+    let col: number;
+    let endLine0: number | undefined;
+    if (!sel.empty) {
+      const fromLine = doc.lineAt(sel.from);
+      const toPos = sel.to > sel.from && doc.lineAt(sel.to).from === sel.to ? sel.to - 1 : sel.to;
+      const toLine = doc.lineAt(toPos);
+      line0 = fromLine.number - 1;
+      col = sel.from - fromLine.from;
+      if (toLine.number > fromLine.number) {
+        endLine0 = toLine.number - 1;
+      }
+    } else {
+      const at = doc.lineAt(sel.head);
+      line0 = at.number - 1;
+      col = sel.head - at.from;
+      const foldedEnd = foldedHeadingEndLine(view.state, at.number);
+      if (foldedEnd !== null) endLine0 = foldedEnd;
+    }
+    const moved = props.onMoveTextSideways(doc.toString(), line0, dir, col, endLine0);
     return moved !== false;
   }
   function moveTextVertically(view: EditorView, dir: -1 | 1, requireNormal = false): boolean {

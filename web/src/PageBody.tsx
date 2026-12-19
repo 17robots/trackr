@@ -692,9 +692,15 @@ export function createPageBody(props: PageBodyProps) {
    * into the nearest row as a text cell, and the cursor with it, in the mode it was in.
    * On a blank line the row gets a new empty cell, ready to type in (Vim: Insert mode).
    */
-  function moveParagraphIntoRow(text: string, line: number, dir: -1 | 1, col: number): boolean {
+  function moveParagraphIntoRow(
+    text: string,
+    line: number,
+    dir: -1 | 1,
+    col: number,
+    endLine?: number,
+  ): boolean {
     if (proseOnly()) return false;
-    const res = moveTextIntoRow(text, line, dir);
+    const res = moveTextIntoRow(text, line, dir, endLine);
     if (res.item === null) return false;
     const empty = bodyRows(res.body).some((r) => r.texts.get(res.item!) === "");
     applyMove(text, res, empty ? "insert" : { line: res.cellLine ?? 0, col });
@@ -1028,23 +1034,6 @@ export function createPageBody(props: PageBodyProps) {
       <div class="row-text-body" data-empty={text().trim() === "" ? "true" : undefined}>
         <Show when={canEdit()}>
           <div class="row-text-controls">
-            <Show when={surface}>
-              <span
-                class="block-inline-grip"
-                title="Drag text cell to reorder or drop beside another block"
-                onClick={(e) => e.stopPropagation()}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-                onPointerDown={(e) => {
-                  const firstLine = text().split("\n").find((l) => l.trim()) ?? "Text";
-                  surface!.beginBlockPointerDrag(id, e, firstLine);
-                }}
-              >
-                ⋮⋮
-              </span>
-            </Show>
             <button
               type="button"
               class="row-text-dots"
@@ -1170,13 +1159,13 @@ export function createPageBody(props: PageBodyProps) {
           {surface!.renderRow(columns, {
             dropOnBlock: arrangement.dropOnBlock,
             dropAtColumnEnd: (src, col) => save(dropBlockAtColumnEnd(editorText(), src, lead, col)),
-            dropProseOnBlock: (srcLine, targetId, zone) => {
+            dropProseOnBlock: (srcLine, targetId, zone, srcEndLine) => {
               const cur = editorText();
-              applyMove(cur, dropTextLineOnBlock(cur, srcLine, targetId, zone));
+              applyMove(cur, dropTextLineOnBlock(cur, srcLine, targetId, zone, srcEndLine));
             },
-            dropProseAtColumnEnd: (srcLine, col) => {
+            dropProseAtColumnEnd: (srcLine, col, srcEndLine) => {
               const cur = editorText();
-              applyMove(cur, dropTextLineAtColumnEnd(cur, srcLine, lead, col));
+              applyMove(cur, dropTextLineAtColumnEnd(cur, srcLine, lead, col, srcEndLine));
             },
             resize: (col, leftW, rightW) => save(resizeRowColumns(editorText(), lead, col, leftW, rightW)),
             equalize: () => save(equalizeRow(editorText(), lead)),
@@ -1437,18 +1426,18 @@ export function createPageBody(props: PageBodyProps) {
               rowCell={rowCell}
               onDropBlockAtLine={
                 surface && !proseOnly()
-                  ? (id, line, side) => {
+                  ? (id, line, side, targetEndLine) => {
                       const cur = editorText();
-                      if (side) applyMove(cur, dropBlockOnTextLine(cur, id, line, side));
+                      if (side) applyMove(cur, dropBlockOnTextLine(cur, id, line, side, targetEndLine));
                       else save(dropBlockAtLine(cur, id, line));
                     }
                   : undefined
               }
               onDropProseAtLine={
                 surface && !proseOnly()
-                  ? (srcLine, targetLine, zone) => {
+                  ? (srcLine, targetLine, zone, srcEndLine, targetEndLine) => {
                       const cur = editorText();
-                      applyMove(cur, dropTextLineOnTextLine(cur, srcLine, targetLine, zone));
+                      applyMove(cur, dropTextLineOnTextLine(cur, srcLine, targetLine, zone, srcEndLine, targetEndLine));
                     }
                   : undefined
               }

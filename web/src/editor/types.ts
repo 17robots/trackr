@@ -46,16 +46,24 @@ export interface ObsidianEditorProps {
    * beside the prose chunk at 0-based `line`; without `side`, puts the block on its
    * own full-width row before 0-based `line`.
    */
-  onDropBlockAtLine?: (blockId: number, line: number, side?: "left" | "right") => void;
+  onDropBlockAtLine?: (
+    blockId: number,
+    line: number,
+    side?: "left" | "right",
+    targetEndLine?: number,
+  ) => void;
   /**
-   * A plain-text chunk (heading/paragraph) dragged by its hover gutter grip onto
-   * another text line (0-based): "left"/"right" pairs both into 2 columns;
-   * "above"/"below" moves the chunk before `targetLine`.
+   * A plain-text block (heading/paragraph/list/callout/etc., or folded section /
+   * selection `srcLine..srcEndLine`) dragged by its hover gutter grip onto another
+   * text line (0-based): "left"/"right" pairs both into 2 columns; "above"/"below"
+   * moves the block before `targetLine`.
    */
   onDropProseAtLine?: (
     srcLine: number,
     targetLine: number,
     zone: "above" | "below" | "left" | "right",
+    srcEndLine?: number,
+    targetEndLine?: number,
   ) => void;
   // Adding a block from the `/` menu: the server places it at `place`
   // (core add_block) and the text comes back with its marker.
@@ -88,7 +96,13 @@ export interface ObsidianEditorProps {
    * Return false when nothing moved (e.g. a prose page with no rows) so normal
    * cursor navigation can run.
    */
-  onMoveTextSideways?: (text: string, line: number, dir: -1 | 1, col: number) => boolean | void;
+  onMoveTextSideways?: (
+    text: string,
+    line: number,
+    dir: -1 | 1,
+    col: number,
+    endLine?: number,
+  ) => boolean | void;
   /**
    * Alt+↑ / Alt+↓ (Alt+k / Alt+j) when lines inside a text cell cannot move
    * further: moves the text cell itself vertically in its row/column.

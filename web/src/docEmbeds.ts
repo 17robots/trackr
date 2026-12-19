@@ -870,22 +870,23 @@ export function dropBlockAtColumnEnd(bodyMd: string, srcId: number, lead: number
 }
 
 /**
- * Drops block or text cell `srcId` beside the plain-text chunk (heading, paragraph,
- * list, or fenced block) at 0-based body line `targetLine`, pairing both into a
- * 2-column row (`side === "left"` puts `srcId` on the left, `"right"` on the right).
+ * Drops block or text cell `srcId` beside the plain-text block (or folded section
+ * `targetLine..targetEndLine`) at 0-based body line `targetLine`, pairing both into
+ * a 2-column row (`side === "left"` puts `srcId` on the left, `"right"` on the right).
  */
 export function dropBlockOnTextLine(
   bodyMd: string,
   srcId: number,
   targetLine: number,
   side: "left" | "right",
+  targetEndLine?: number,
 ): MoveResult {
   return editItem(bodyMd, srcId, (entries, { fresh, fences, starts }, src) => {
     const k = starts.indexOf(targetLine);
     if (k < 0 || typeof entries[k] !== "string" || (isBlankEntry(entries[k]) && fences[k] < 0)) {
       return false;
     }
-    const [s, e] = stepUnit(entries, fences, k);
+    const [s, e] = proseBlockRange(entries, fences, starts, k, targetEndLine);
     const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
     if (!takeItem(entries, src)) return false;
     const row: BlockRow =
@@ -900,14 +901,15 @@ export function dropBlockOnTextLine(
 }
 
 /**
- * Drops the plain-text chunk at 0-based body line `srcLine` (e.g. a heading or
- * paragraph dragged by its hover grip) onto an edge of block or text cell `targetId`.
+ * Drops the plain-text block (or folded section / selection `srcLine..srcEndLine`)
+ * at 0-based body line `srcLine` onto an edge of block or text cell `targetId`.
  */
 export function dropTextLineOnBlock(
   bodyMd: string,
   srcLine: number,
   targetId: number,
   zone: DropZone,
+  srcEndLine?: number,
 ): MoveResult {
   const loaded = loadEntries(bodyMd);
   const { entries, fences, starts } = loaded;
@@ -918,7 +920,7 @@ export function dropTextLineOnBlock(
   }
   const target = resolveItem(entries, targetId);
   if (target === null) return none;
-  const [s, e] = stepUnit(entries, fences, k);
+  const [s, e] = proseBlockRange(entries, fences, starts, k, srcEndLine);
   const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
   for (let i = s; i <= e; i += 1) entries[i] = null;
   const t = findSpot(entries, target)!;
@@ -942,12 +944,13 @@ export function dropTextLineOnBlock(
   return { body: written.text, item: newId, line };
 }
 
-/** Drops the plain-text chunk at 0-based `srcLine` to the bottom of column `col` of row `lead`. */
+/** Drops the plain-text block (or section `srcLine..srcEndLine`) at 0-based `srcLine` to the bottom of column `col` of row `lead`. */
 export function dropTextLineAtColumnEnd(
   bodyMd: string,
   srcLine: number,
   lead: number,
   col: number,
+  srcEndLine?: number,
 ): MoveResult {
   const loaded = loadEntries(bodyMd);
   const { entries, fences, starts } = loaded;
@@ -959,7 +962,7 @@ export function dropTextLineAtColumnEnd(
   const at = findLead(entries, lead);
   const anchor = at >= 0 ? (entries[at] as BlockRow)[col]?.items[0] : undefined;
   if (anchor === undefined) return none;
-  const [s, e] = stepUnit(entries, fences, k);
+  const [s, e] = proseBlockRange(entries, fences, starts, k, srcEndLine);
   const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
   for (let i = s; i <= e; i += 1) entries[i] = null;
   const spot = findSpot(entries, anchor);
@@ -970,15 +973,18 @@ export function dropTextLineAtColumnEnd(
 }
 
 /**
- * Drops the plain-text chunk at 0-based `srcLine` onto 0-based `targetLine`:
- * - `"left"` / `"right"` pairs both plain-text chunks into a 2-column text row.
- * - `"above"` / `"below"` moves the chunk before `targetLine` (0-based insertion line).
+ * Drops the plain-text block (or section `srcLine..srcEndLine`) at 0-based `srcLine`
+ * onto 0-based `targetLine` (optionally a folded section `targetLine..targetEndLine`):
+ * - `"left"` / `"right"` pairs both plain-text blocks into a 2-column text row.
+ * - `"above"` / `"below"` moves the block before `targetLine` (0-based insertion line).
  */
 export function dropTextLineOnTextLine(
   bodyMd: string,
   srcLine: number,
   targetLine: number,
   zone: DropZone,
+  srcEndLine?: number,
+  targetEndLine?: number,
 ): MoveResult {
   const loaded = loadEntries(bodyMd);
   const { entries, fences, starts } = loaded;
@@ -987,14 +993,14 @@ export function dropTextLineOnTextLine(
   if (sk < 0 || typeof entries[sk] !== "string" || (isBlankEntry(entries[sk]) && fences[sk] < 0)) {
     return none;
   }
-  const [ss, se] = stepUnit(entries, fences, sk);
+  const [ss, se] = proseBlockRange(entries, fences, starts, sk, srcEndLine);
   if (zone === "left" || zone === "right") {
     const tk = starts.indexOf(targetLine);
     if (tk < 0 || typeof entries[tk] !== "string" || (isBlankEntry(entries[tk]) && fences[tk] < 0)) {
       return none;
     }
-    const [ts, te] = stepUnit(entries, fences, tk);
-    if (ss === ts && se === te) return none;
+    const [ts, te] = proseBlockRange(entries, fences, starts, tk, targetEndLine);
+    if (ss <= te && ts <= se) return none;
     const srcCell: RowText = { text: (entries.slice(ss, se + 1) as string[]).join("\n") };
     const dstCell: RowText = { text: (entries.slice(ts, te + 1) as string[]).join("\n") };
     for (let i = ss; i <= se; i += 1) entries[i] = null;
@@ -1256,6 +1262,123 @@ function neighborRow(entries: BodyEntry[], at: number, dir: -1 | 1): number {
 
 const isBlankEntry = (x: BodyEntry) => x === null || (typeof x === "string" && x.trim() === "");
 
+const HEADING_LINE_RE = /^\s*#{1,6}(?:\s|$)/;
+const HR_LINE_RE = /^\s*(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})$/;
+const QUOTE_LINE_RE = /^\s*>/;
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const INDENTED_CONT_RE = /^(?: {2,}|\t)\S/;
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+
+function isTableCandidate(s: string): boolean {
+  return s.includes("|") && !HEADING_LINE_RE.test(s) && !QUOTE_LINE_RE.test(s) && !LIST_ITEM_RE.test(s);
+}
+
+/**
+ * Logical Markdown block range around entry `k` (inclusive entry indices `[s, e]`):
+ * - When `explicitEndLine > starts[k]` (a folded heading section or multi-line
+ *   selection), keeps that exact range (clipped before any embedded row, trimming
+ *   trailing blank lines, and completing any partially covered code fence).
+ * - Code fences, blockquotes/callouts (`> ...`), Markdown tables, and tight lists
+ *   stay grouped as one logical block.
+ * - Headings (`# ...`), dividers (`---`), and plain lines are each independently
+ *   separable blocks even when separated by a single Enter with no blank line.
+ */
+function proseBlockRange(
+  entries: BodyEntry[],
+  fences: readonly number[],
+  starts: readonly number[],
+  k: number,
+  explicitEndLine?: number,
+): [number, number] {
+  if (isRow(entries[k])) return [k, k];
+  if (explicitEndLine !== undefined && explicitEndLine > starts[k]) {
+    let e = k;
+    while (
+      e + 1 < entries.length &&
+      starts[e + 1] <= explicitEndLine &&
+      typeof entries[e + 1] === "string"
+    ) {
+      e += 1;
+    }
+    while (e > k && isBlankEntry(entries[e]) && fences[e] < 0) e -= 1;
+    if (fences[e] >= 0) {
+      while (e + 1 < entries.length && fences[e + 1] === fences[e]) e += 1;
+    }
+    return [k, e];
+  }
+  if (fences[k] >= 0) {
+    let s = k;
+    let e = k;
+    while (s > 0 && fences[s - 1] === fences[k]) s -= 1;
+    while (e + 1 < entries.length && fences[e + 1] === fences[k]) e += 1;
+    return [s, e];
+  }
+  const textLine = (i: number): string | null =>
+    i >= 0 && i < entries.length && typeof entries[i] === "string" && !isBlankEntry(entries[i]) && fences[i] < 0
+      ? (entries[i] as string)
+      : null;
+  const line = textLine(k);
+  if (line === null) return [k, k];
+  if (HEADING_LINE_RE.test(line) || HR_LINE_RE.test(line)) return [k, k];
+  if (QUOTE_LINE_RE.test(line)) {
+    let s = k;
+    let e = k;
+    while (s > 0) {
+      const prev = textLine(s - 1);
+      if (prev === null || !QUOTE_LINE_RE.test(prev)) break;
+      s -= 1;
+    }
+    while (e + 1 < entries.length) {
+      const next = textLine(e + 1);
+      if (next === null || !QUOTE_LINE_RE.test(next)) break;
+      e += 1;
+    }
+    return [s, e];
+  }
+  if (isTableCandidate(line)) {
+    let s = k;
+    let e = k;
+    while (s > 0) {
+      const prev = textLine(s - 1);
+      if (prev === null || !isTableCandidate(prev)) break;
+      s -= 1;
+    }
+    while (e + 1 < entries.length) {
+      const next = textLine(e + 1);
+      if (next === null || !isTableCandidate(next)) break;
+      e += 1;
+    }
+    let hasSep = false;
+    for (let i = s; i <= e; i += 1) {
+      const t = textLine(i);
+      if (t !== null && TABLE_SEP_RE.test(t)) {
+        hasSep = true;
+        break;
+      }
+    }
+    if (hasSep && e > s) return [s, e];
+  }
+  if (LIST_ITEM_RE.test(line) || INDENTED_CONT_RE.test(line)) {
+    let s = k;
+    let e = k;
+    while (s > 0) {
+      const prev = textLine(s - 1);
+      if (prev === null || (!LIST_ITEM_RE.test(prev) && !INDENTED_CONT_RE.test(prev))) break;
+      s -= 1;
+    }
+    const startLine = textLine(s);
+    if (startLine !== null && LIST_ITEM_RE.test(startLine)) {
+      while (e + 1 < entries.length) {
+        const next = textLine(e + 1);
+        if (next === null || (!LIST_ITEM_RE.test(next) && !INDENTED_CONT_RE.test(next))) break;
+        e += 1;
+      }
+      return [s, e];
+    }
+  }
+  return [k, k];
+}
+
 /**
  * The entry a lone block row steps past from entry `k` (inclusive first and last):
  * a row on its own, a whole fenced code block, or a chunk of text, the run of
@@ -1420,29 +1543,46 @@ export function moveBlockHorizontally(bodyMd: string, id: number, dir: -1 | 1): 
 }
 
 /**
- * Alt+← / Alt+→ (Alt+h / Alt+l) with the cursor in plain text: the chunk of text
- * at body line `line` (as a lone block steps past: a paragraph, a heading with its
- * lines, a tight list or a whole fenced code block) becomes a text cell in the
- * nearest row (see pairRow), a new column at its left or right end. When the page
- * has no row yet and the line is non-blank, it pairs side-by-side with the nearest
- * neighboring text chunk (or splits into a 2-column row with an empty column beside
- * it if it is the only text on the page). On a blank line the nearest row gets a
- * new empty text cell there instead (the blank line stays).
+ * Alt+← / Alt+→ (Alt+h / Alt+l) with the cursor in plain text: the logical block
+ * at body line `line` (heading, line, list, blockquote/callout, table, or code
+ * fence — or an explicit range `line..endLine` for a folded heading section or
+ * multi-line selection) becomes a text cell in the nearest row (see pairRow), a new
+ * column at its left or right end. When the page has no row yet and the block is
+ * non-blank, it pairs side-by-side with the nearest neighboring logical block (or
+ * splits into a 2-column row with an empty column beside it if it is the only block
+ * on the page). On a blank line the nearest row gets a new empty text cell there
+ * instead (the blank line stays).
  */
-export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): MoveResult {
+export function moveTextIntoRow(
+  bodyMd: string,
+  line: number,
+  dir: -1 | 1,
+  endLine?: number,
+): MoveResult {
   const loaded = loadEntries(bodyMd);
   const { entries, fences, starts } = loaded;
   const none = { body: bodyMd, item: null, line: null };
-  const k = starts.indexOf(line);
+  let k = starts.indexOf(line);
   if (k < 0 || typeof entries[k] !== "string") return none;
+  if (endLine !== undefined && endLine > line) {
+    while (
+      k + 1 < entries.length &&
+      starts[k] < endLine &&
+      typeof entries[k + 1] === "string" &&
+      isBlankEntry(entries[k]) &&
+      fences[k] < 0
+    ) {
+      k += 1;
+    }
+  }
   const blank = isBlankEntry(entries[k]) && fences[k] < 0;
-  const [s, e] = blank ? [k, k] : stepUnit(entries, fences, k);
+  const [s, e] = blank ? [k, k] : proseBlockRange(entries, fences, starts, k, endLine);
   const target = pairRow(entries, s, e);
   if (target < 0) {
     if (blank) return none;
     const cell: RowText = { text: (entries.slice(s, e + 1) as string[]).join("\n") };
-    // No existing row yet: pair side-by-side with the nearest neighboring text chunk,
-    // or create a 2-column row with a fresh blank column beside this chunk.
+    // No existing row yet: pair side-by-side with the nearest neighboring logical block,
+    // or create a 2-column row with a fresh blank column beside this block.
     let aboveIdx = -1;
     for (let i = s - 1; i >= 0; i -= 1) {
       if (!isBlankEntry(entries[i])) {
@@ -1469,7 +1609,7 @@ export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): Move
     let anchor = s;
     for (let i = s; i <= e; i += 1) entries[i] = null;
     if (neighborIdx >= 0 && typeof entries[neighborIdx] === "string") {
-      const [ns, ne] = stepUnit(entries, fences, neighborIdx);
+      const [ns, ne] = proseBlockRange(entries, fences, starts, neighborIdx);
       const neighborCell: RowText = { text: (entries.slice(ns, ne + 1) as string[]).join("\n") };
       for (let i = ns; i <= ne; i += 1) entries[i] = null;
       row =
@@ -1486,7 +1626,7 @@ export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): Move
     }
     entries[anchor] = row;
     const written = serializeEntries(entries, new Set([row]), bodyMd);
-    return { body: written.text, item: itemIdOf(entries, cell), line: null, cellLine: line - starts[s] };
+    return { body: written.text, item: itemIdOf(entries, cell), line: null, cellLine: Math.max(0, line - starts[s]) };
   }
   const row = entries[target] as BlockRow;
   if (row.length >= MAX_COLUMNS) return none;
@@ -1496,7 +1636,12 @@ export function moveTextIntoRow(bodyMd: string, line: number, dir: -1 | 1): Move
   else row.push({ w: 0, items: [cell] });
   evenRow(row);
   const written = serializeEntries(entries, new Set(), bodyMd);
-  return { body: written.text, item: itemIdOf(entries, cell), line: null, cellLine: blank ? 0 : line - starts[s] };
+  return {
+    body: written.text,
+    item: itemIdOf(entries, cell),
+    line: null,
+    cellLine: blank ? 0 : Math.max(0, line - starts[s]),
+  };
 }
 
 /** Takes item `id` out of its shared row onto its own below it (a text cell as plain text). */

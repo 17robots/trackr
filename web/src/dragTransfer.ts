@@ -16,7 +16,7 @@ const [activeNodeDrag, setActiveNodeDrag] = createSignal<DraggedItemsPayload | n
 const [activeProseDrag, setActiveProseDrag] = createSignal<number | null>(null);
 
 export type LayoutDragPayload =
-  | { kind: "prose"; line: number; label: string }
+  | { kind: "prose"; line: number; endLine?: number; label: string }
   | { kind: "block"; blockId: number; label: string };
 
 export interface LayoutDropHandler {

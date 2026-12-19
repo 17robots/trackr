@@ -931,17 +931,24 @@ describe("Text cells in rows (docEmbeds)", () => {
       line: null,
       cellLine: 0,
     });
-    // A paragraph's lines go together (cellLine: the cursor's line in the cell); the
-    // nearest row by the text between wins.
+    // A single-Enter plain line is its own separable block; an explicit range (selection or
+    // folded heading) or a multi-line construct moves together, and the nearest row wins.
     const two = "A\n\n:::trackr-embed 1:::\n\nfirst\nsecond\n\nfar\n\n:::trackr-embed 2:::";
     expect(into(two, 5, 1)).toEqual({
+      body: "A\n\n:::trackr-row 6:1 6:text\n\nsecond\n\n:::\n\nfirst\n\nfar\n\n:::trackr-embed 2:::",
+      item: -1,
+      line: null,
+      cellLine: 0,
+    });
+    expect(into(two, 4, 1, 5)).toEqual({
       body: "A\n\n:::trackr-row 6:1 6:text\n\nfirst\nsecond\n\n:::\n\nfar\n\n:::trackr-embed 2:::",
       item: -1,
       line: null,
-      cellLine: 1,
+      cellLine: 0,
     });
-    // A row line typed in the paragraph stays text in the cell.
-    expect(into("P\n:::\n\n:::trackr-embed 1:::", 0, 1).body).toBe(":::trackr-row 6:1 6:text\n\nP\n\\:::\n\n:::");
+    // A row line moved into a text cell is escaped so it stays text in the cell.
+    expect(into("P\n:::\n\n:::trackr-embed 1:::", 0, 1, 1).body).toBe(":::trackr-row 6:1 6:text\n\nP\n\\:::\n\n:::");
+    expect(into(":::\n\n:::trackr-embed 1:::", 0, 1).body).toBe(":::trackr-row 6:1 6:text\n\n\\:::\n\n:::");
     // A whole code fence is one chunk.
     const fence = ":::trackr-embed 1:::\n\n```\na\n\nb\n```";
     expect(into(fence, 3, 1).body).toBe(":::trackr-row 6:1 6:text\n\n```\na\n\nb\n```\n\n:::");
