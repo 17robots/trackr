@@ -4,9 +4,9 @@ version = 1
 packages {
   dcf {
     git = "https://github.com/17robots/dcf"
-    rev = "v0.18.3"
+    rev = "v0.18.5"
     dir = "dyn/dcf"
-    commit = "620864827c05dc05c58f0af4308b33c93df4c171"
-    hash = "sha256:2403897e7bf4654b2ad03b56a0016e1a2cd71d8be08a04de989fe85f30ccb69a"
+    commit = "77935865522ae868e06b38c4fed0a2110f2eb74d"
+    hash = "sha256:27f0034bf57ee187ff764c3797b25b2bc5a3451aea44688863d761b232bfc322"
   }
 }
