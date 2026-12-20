@@ -652,6 +652,7 @@ fn step_workspace_mirror(
 fn step_app_automations(
   app: *ServerApp,
   mirrors: []MirrorSlot,
+  relay_pool: *core.SafeHttpPool,
   ticks: i64,
   match_every: i64,
   now: i64,
@@ -663,6 +664,7 @@ fn step_app_automations(
   need_sched := ticks % 30 == 0
   need_match := ticks % match_every == 0
   need_relay := false
+  relay_disabled := false
   workspaces: []core.Workspace
   {
     sync.lock(&app.lock)
@@ -674,7 +676,8 @@ fn step_app_automations(
     mirror_checked = app.mirror_checked
     has_mirror = app.has_mirror
     need_mirror = !mirror_checked || (has_mirror && ticks % 2 == 0)
-    need_relay = app.relay_state >= 0
+    relay_disabled = app.relay_state < 0
+    need_relay = !relay_disabled && now >= app.relay_next_try
     if !events_dirty && !need_mirror && !need_sched && !need_match && !need_relay {
       sync.unlock(&app.lock)
       return true
@@ -705,26 +708,30 @@ fn step_app_automations(
 
   clock: core.Clock
   if need_match { clock = core.system_clock() }
-  for i in 0..workspaces.len {
-    region auto_ws_scratch(block: 64 * 1024) {
-      ws := &workspaces[i]
-      if events_dirty {
-        _ = core.dispatch_events(app.engine, &app.db_gate, ws.id)
-      }
-      if need_mirror && has_mirror && ticks % 2 == 0 {
-        step_workspace_mirror(app, ws, mirrors, now)
-      }
-      if need_sched {
-        _ = core.dispatch_schedules(app.engine, &app.db_gate, ws.id, now)
-        _ = core.dispatch_connection_events(app.engine, &app.db_gate, ws.id, now)
-      }
-      if need_match {
-        _ = core.dispatch_matches(app.engine, &app.db_gate, ws.id, &clock)
+  if workspaces.len > 0 {
+    ws_scratch := region(block: 64 * 1024)
+    for i in 0..workspaces.len {
+      #clear(&ws_scratch)
+      in ws_scratch {
+        ws := &workspaces[i]
+        if events_dirty {
+          _ = core.dispatch_events(app.engine, &app.db_gate, ws.id)
+        }
+        if need_mirror && has_mirror && ticks % 2 == 0 {
+          step_workspace_mirror(app, ws, mirrors, now)
+        }
+        if need_sched {
+          _ = core.dispatch_schedules(app.engine, &app.db_gate, ws.id, now)
+          _ = core.dispatch_connection_events(app.engine, &app.db_gate, ws.id, now)
+        }
+        if need_match {
+          _ = core.dispatch_matches(app.engine, &app.db_gate, ws.id, &clock)
+        }
       }
     }
   }
   if need_relay {
-    _ = run_relay_sync_round(app)
+    _ = run_relay_sync_round_with_pool(app, relay_pool)
   }
   sync.lock(&app.lock)
   app.auto_busy = false
@@ -737,10 +744,16 @@ fn step_app_automations(
 // items_match ones, after a change) for new events. Every 2 seconds: keep
 // any workspace with `mirror_dir` configured synced bidirectionally with disk.
 // Every 30 seconds: run due schedules. Every match tick: items_match automations.
-// Reuses one scratch arena with arena_reset across ticks to avoid per-second mmap churn.
+// Reuses one scratch arena and one persistent keep-alive relay HTTP pool across ticks.
 fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
   tick_reg := region(block: 64 * 1024, label: "auto_worker_tick")
+  roots_reg := region(block: 64 * 1024, label: "auto_worker_roots")
+  relay_pool := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  defer core.safe_pool_close(&relay_pool)
+  in roots_reg {
+    _ = http.pool_load_system_roots(&relay_pool.pool) catch {}
+  }
   match_every: i64 = 0
   in tick_reg {
     match_every = match_tick_seconds()
@@ -754,7 +767,7 @@ fn automation_worker(app: *ServerApp) {
     }
     ok := false
     in tick_reg {
-      ok = step_app_automations(app, mirrors[..], ticks, match_every, now)
+      ok = step_app_automations(app, mirrors[..], &relay_pool, ticks, match_every, now)
     }
     if !ok { return }
     ticks += 1

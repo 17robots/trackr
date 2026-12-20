@@ -4,6 +4,7 @@
 // user accounts/sessions, and storage quota accounting. It never sees
 // passphrases, vault keys, page titles, markdown bodies, or plaintext hashes.
 
+use "core/bytes"
 use "core/crypto/password"
 use "core/crypto/sha256"
 use "core/io"
@@ -11,14 +12,26 @@ use "heap/encoding/hex"
 use "heap/strings"
 use "std/crypto/random"
 use "std/fs"
+use "std/time"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
 
 pub const DefaultRelayQuotaBytes: i64 = 500 * 1024 * 1024
+pub const RelayLastSeenThrottleSeconds: i64 = 30
+const RelaySeenCacheSize: usize = 512
+
+struct RelaySeenSlot {
+  uid_buf: [64]u8,
+  uid_len: u8,
+  device_id: i64,
+  last_written: i64,
+}
 
 pub struct RelayStore {
   db: orm.Db,
   blobs_dir: str,
+  seen_cache: [RelaySeenCacheSize]RelaySeenSlot,
+  seen_write_count: i64,
 }
 
 pub struct RelayAccount {
@@ -602,6 +615,65 @@ pub fn relay_list_devices(
   )
 }
 
+fn relay_seen_slot_index(uid: str, device_id: i64) usize {
+  h := fnv1a_str(14695981039346656037, uid)
+  h = fnv1a_i64(h, device_id)
+  return h & (RelaySeenCacheSize - 1)
+}
+
+fn relay_seen_invalidate(st: *RelayStore, uid: str, device_id: i64) {
+  if uid.len == 0 || uid.len > 64 { return }
+  idx := relay_seen_slot_index(uid, device_id)
+  slot := &st.seen_cache[idx]
+  if slot.device_id == device_id && #cast(usize, slot.uid_len) == uid.len &&
+     bytes.equal(slot.uid_buf[..uid.len], #cast([]const u8, uid)) {
+    slot.uid_len = 0
+    slot.device_id = 0
+    slot.last_written = 0
+  }
+}
+
+fn relay_seen_record(st: *RelayStore, uid: str, device_id: i64, now_sec: i64) {
+  if uid.len == 0 || uid.len > 64 { return }
+  idx := relay_seen_slot_index(uid, device_id)
+  slot := &st.seen_cache[idx]
+  for i in 0..uid.len { slot.uid_buf[i] = uid[i] }
+  slot.uid_len = #cast(u8, uid.len)
+  slot.device_id = device_id
+  slot.last_written = now_sec
+}
+
+// Throttles SQLite UPDATE last_seen writes for (uid, device_id) to at most once
+// per RelayLastSeenThrottleSeconds (30s), avoiding 1 Hz SQLite write amplification.
+pub fn relay_touch_last_seen_at(st: *RelayStore, uid: str, device_id: i64, now_sec: i64) bool in region {
+  if uid.len > 0 && uid.len <= 64 {
+    idx := relay_seen_slot_index(uid, device_id)
+    slot := &st.seen_cache[idx]
+    if slot.device_id == device_id &&
+       #cast(usize, slot.uid_len) == uid.len &&
+       bytes.equal(slot.uid_buf[..uid.len], #cast([]const u8, uid)) &&
+       slot.last_written > 0 &&
+       now_sec >= slot.last_written &&
+       now_sec - slot.last_written < RelayLastSeenThrottleSeconds {
+      return false
+    }
+  }
+  _ = orm.exec_sql(
+    &st.db,
+    "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
+    now_iso(),
+    uid,
+    device_id,
+  ) catch 0
+  st.seen_write_count += 1
+  relay_seen_record(st, uid, device_id, now_sec)
+  return true
+}
+
+fn relay_maybe_touch_last_seen(st: *RelayStore, uid: str, device_id: i64) in region {
+  _ = relay_touch_last_seen_at(st, uid, device_id, time.realtime_now().seconds)
+}
+
 pub fn relay_revoke_device(
   st: *RelayStore,
   account_id: i64,
@@ -616,6 +688,7 @@ pub fn relay_revoke_device(
     uid,
     device_id,
   )
+  relay_seen_invalidate(st, uid, device_id)
 }
 
 // Issues a per-device bearer token bound to (vault_uid, device_id) so a revoked
@@ -652,13 +725,7 @@ pub fn relay_auth_device_token(st: *RelayStore, token: str) RelayDeviceAuth!io.I
   ) catch []
   if rows.len == 0 { fail .PermissionDenied }
   r := rows[0]
-  _ = orm.exec_sql(
-    &st.db,
-    "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
-    now_iso(),
-    r.vault_uid,
-    r.device_id,
-  ) catch 0
+  relay_maybe_touch_last_seen(st, r.vault_uid, r.device_id)
   return RelayDeviceAuth{
     account: RelayAccount{
       id: r.id,
@@ -683,13 +750,7 @@ pub fn relay_check_device_active(st: *RelayStore, uid: str, device_id: i64) !io.
     device_id,
   ) catch []
   if rows.len == 0 || rows[0].v != 0 { fail .PermissionDenied }
-  _ = orm.exec_sql(
-    &st.db,
-    "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
-    now_iso(),
-    uid,
-    device_id,
-  ) catch 0
+  relay_maybe_touch_last_seen(st, uid, device_id)
 }
 
 fn relay_recalc_vault_bytes(st: *RelayStore, uid: str) in region {
@@ -983,15 +1044,25 @@ pub fn relay_put_blob(
   try orm.commit(&tx)
 }
 
+pub fn relay_get_blob_path(
+  st: *RelayStore,
+  account_id: i64,
+  uid: str,
+  blob_id: str,
+) str!io.IoErr in region {
+  if !is_valid_blob_hash(blob_id) { fail .InvalidInput }
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  fpath := strings.format("{}/{}/{}", st.blobs_dir, uid, blob_id)
+  if !fs.exists(fpath) { fail .NotFound }
+  return fpath
+}
+
 pub fn relay_get_blob(
   st: *RelayStore,
   account_id: i64,
   uid: str,
   blob_id: str,
 ) []u8!io.IoErr in region {
-  if !is_valid_blob_hash(blob_id) { fail .InvalidInput }
-  _ = try relay_get_owned_vault(st, account_id, uid)
-  fpath := strings.format("{}/{}/{}", st.blobs_dir, uid, blob_id)
-  if !fs.exists(fpath) { fail .NotFound }
+  fpath := try relay_get_blob_path(st, account_id, uid, blob_id)
   return try fs.read_all(fpath, 32 * (1024 * 1024))
 }

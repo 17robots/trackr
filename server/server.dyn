@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.23.0"
+pub const Version: str = "0.23.1"
 
 const MaxPresence: usize = 64
 
@@ -58,6 +58,8 @@ struct ServerApp {
   // relay_state: 0 = unknown, -1 = disabled, 1 = enabled.
   relay_state: i8,
   relay_last_ok: i64,
+  relay_err_streak: i32,
+  relay_next_try: i64,
   mirror_checked: bool,
   has_mirror: bool,
   // Ephemeral in-memory live page presence slots (30s TTL, zero disk I/O), under lock.
@@ -1143,9 +1145,16 @@ fn resolve_sql_body_limit(eng: *const core.Engine, ws_id: i64, mode: str) i64 in
   return -1
 }
 
+fn canonical_bootstrap_body_mode(mode: str) str {
+  if mode == "0" || mode == "false" { return "0" }
+  if mode == "auto" { return "auto" }
+  return "1"
+}
+
 fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp, preferred_ws_id: i64) !io.IoErr {
   region {
     body_mode := query_include_bodies_mode(req)
+    mode_tag := canonical_bootstrap_body_mode(body_mode)
     workspaces: []const core.Workspace
     ws_id: i64 = 0
     models: []const core.Model
@@ -1158,6 +1167,8 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     forms_json: str = "{}"
     max_body_bytes: i64 = -1
     load_err: i64 = 0
+    not_modified := false
+    boot_etag: str = ""
     inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
     {
       sq.checkout(&app.db_gate)
@@ -1178,7 +1189,21 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
         if ws_id == 0 && workspaces.len > 0 {
           ws_id = workspaces[0].id
         }
-        if ws_id > 0 {
+        // Check If-None-Match against SQLite's exact mutation stamp BEFORE
+        // querying models, nodes, props, blocks, or serializing bootstrap JSON.
+        ver := core.db_mutation_version(app.engine)
+        boot_etag = strings.format(
+          "\"bs-{}-{x}-{}-{}-{}-{}\"",
+          Version,
+          ver.boot_nonce,
+          ws_id,
+          mode_tag,
+          ver.data_version,
+          ver.total_changes,
+        )
+        if inm.len > 0 && (inm == boot_etag || inm == strings.format("W/{}", boot_etag)) {
+          not_modified = true
+        } else if ws_id > 0 {
           event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
           models = core.list_models(app.engine, ws_id) catch []
           max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
@@ -1217,6 +1242,18 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
       try send_json(res, 500, encode_error("failed to query nodes"))
       return
     }
+    if not_modified {
+      headers_304: [8]http.Header
+      headers_304[0] = http.Header{ name: "ETag", value: boot_etag }
+      headers_304[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
+      n304 := add_cors_headers(headers_304[..], 2)
+      try http.respond(res, "", http.ResponseOptions{
+        status: 304,
+        content_type: "",
+        headers: headers_304[..n304],
+      })
+      return
+    }
     payload := encode_bootstrap_preloaded_with_forms_json(
       Version,
       workspaces,
@@ -1232,26 +1269,6 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
       body_omitted,
     )
     if payload != EncodeFailed {
-      // Content-exact ETag avoids stale 304s when workspace settings_dcf or blocks change
-      // without bumping events_log.seq, while still saving gzip + transfer on unchanged reloads.
-      h: u64 = 2166136261
-      for b in payload {
-        h ^= #cast(u64, b)
-        h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
-      }
-      boot_etag := strings.format("\"bs-{}-{:x}-{}\"", Version, h, payload.len)
-      if inm.len > 0 && (inm == boot_etag || inm == strings.format("W/{}", boot_etag)) {
-        headers_304: [8]http.Header
-        headers_304[0] = http.Header{ name: "ETag", value: boot_etag }
-        headers_304[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
-        n304 := add_cors_headers(headers_304[..], 2)
-        try http.respond(res, "", http.ResponseOptions{
-          status: 304,
-          content_type: "",
-          headers: headers_304[..n304],
-        })
-        return
-      }
       headers_ok: [8]http.Header
       headers_ok[0] = http.Header{ name: "ETag", value: boot_etag }
       headers_ok[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
@@ -2365,11 +2382,6 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       return
     }
 
-    data := fs.read_all(fpath, max_bytes) catch {
-      try send_json(res, 500, encode_error("failed to read blob"))
-      return
-    }
-
     // Only allowlisted types render inline unsandboxed. Everything else gets
     // the sandbox CSP, and types that can carry script are downloads, so an
     // upload can never run script on Trackr's origin.
@@ -2386,11 +2398,15 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       n += 1
     }
     n = add_cors_headers(headers[..], n)
-    try http.respond(res, data, http.ResponseOptions{
+    stream_file_response(res, fpath, http.ResponseOptions{
       status: 200,
       content_type: mime,
       headers: headers[..n],
-    })
+    }) catch {
+      if !res.finished {
+        try send_json(res, 500, encode_error("failed to read blob"))
+      }
+    }
   }
 }
 

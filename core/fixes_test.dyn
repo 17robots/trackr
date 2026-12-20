@@ -820,3 +820,241 @@ fn test_replica_bulk_export_and_missing_blobs_cache() {
     testing.expect(got.id == n.id && got.title == "Bulk Synced" && got.body_md == "Payload", "bulk-exported batch applies cleanly to fresh engine")
   }
 }
+
+fn test_relay_last_seen_throttled_and_blob_path() {
+  region {
+    base := "/tmp/trackr_test_relay_throttle"
+    _ = fs.remove_tree_in(base) catch {}
+    fs.make_directory_all(base) catch {
+      testing.expect(false, "mkdir failed")
+      return
+    }
+    defer { _ = fs.remove_tree_in(base) catch {} }
+
+    db_path := strings.format("{}/relay.db", base)
+    st := open_relay_store(db_path) catch {
+      testing.expect(false, "open_relay_store failed")
+      return
+    }
+    defer close_relay_store(st)
+
+    acc := relay_create_account(st, "throttle@example.com", "strong-pass-1234", "free", DefaultRelayQuotaBytes) catch {
+      testing.expect(false, "relay_create_account failed")
+      return
+    }
+    rv := relay_create_vault(st, acc.id, "v1234567890abcdef", "0123456789abcdef", "fedcba9876543210", "", "Laptop") catch {
+      testing.expect(false, "relay_create_vault failed")
+      return
+    }
+    tok := relay_create_device_token(st, acc.id, rv.uid, 1) catch {
+      testing.expect(false, "relay_create_device_token failed")
+      return
+    }
+
+    // Explicit clock test: first write succeeds, <30s is skipped, >=30s writes again.
+    testing.expect(relay_touch_last_seen_at(st, rv.uid, 2, 1000), "first last_seen write executes")
+    testing.expect(!relay_touch_last_seen_at(st, rv.uid, 2, 1010), "10s later is throttled")
+    testing.expect(!relay_touch_last_seen_at(st, rv.uid, 2, 1029), "29s later is still throttled")
+    testing.expect(relay_touch_last_seen_at(st, rv.uid, 2, 1030), "30s later writes again")
+    testing.expect(!relay_touch_last_seen_at(st, rv.uid, 2, 1045), "45s later is throttled again")
+
+    // Real-time auth polling: repeated 1 Hz polls do not keep rewriting SQLite.
+    writes_before := st.seen_write_count
+    _ = relay_auth_device_token(st, tok) catch {
+      testing.expect(false, "relay_auth_device_token failed")
+      return
+    }
+    _ = relay_auth_device_token(st, tok) catch {
+      testing.expect(false, "second relay_auth_device_token failed")
+      return
+    }
+    _ = relay_check_device_active(st, rv.uid, 1) catch {
+      testing.expect(false, "relay_check_device_active failed")
+      return
+    }
+    testing.expect(st.seen_write_count == writes_before, "repeated auth/active checks within 30s do zero extra SQLite writes")
+
+    // Blob path resolution for streaming downloads.
+    bid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    payload := #cast([]const u8, "encrypted-blob-payload-bytes")
+    relay_put_blob(st, acc.id, rv.uid, bid, payload) catch {
+      testing.expect(false, "relay_put_blob failed")
+      return
+    }
+    bpath := relay_get_blob_path(st, acc.id, rv.uid, bid) catch ""
+    testing.expect(bpath.len > 0 && fs.exists(bpath), "relay_get_blob_path resolves existing on-disk file")
+    got_blob := relay_get_blob(st, acc.id, rv.uid, bid) catch []
+    testing.expect(got_blob.len == payload.len, "relay_get_blob reads exact blob bytes")
+
+    // Revoking device clears cache and rejects subsequent auth.
+    relay_revoke_device(st, acc.id, rv.uid, 1) catch {
+      testing.expect(false, "relay_revoke_device failed")
+      return
+    }
+    revoked_rejected := false
+    _ = relay_auth_device_token(st, tok) catch {
+      revoked_rejected = true
+      break RelayDeviceAuth{}
+    }
+    testing.expect(revoked_rejected, "revoked device token is rejected")
+  }
+}
+
+fn test_mirror_export_skips_unchanged_files() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "mir", "Mirror") catch { break Workspace{} }
+    n1 := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Alpha", body_md: "Alpha body" }) catch { break Node{} }
+    n2 := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Beta", body_md: "Beta body" }) catch { break Node{} }
+    n3 := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Gamma", body_md: "Gamma body" }) catch { break Node{} }
+    _ = n1
+    _ = n3
+
+    dir := "/tmp/trackr_test_mirror_skip"
+    _ = fs.remove_tree_in(dir) catch {}
+    defer { _ = fs.remove_tree_in(dir) catch {} }
+
+    exp1 := export_workspace_dir(eng, ws.id, dir) catch {
+      testing.expect(false, "initial export failed")
+      return
+    }
+    testing.expect(exp1.nodes_exported == 3 && exp1.files_written >= 5, "initial export writes workspace metadata + all 3 pages")
+
+    // Re-exporting an unchanged workspace writes zero files.
+    exp2 := export_workspace_dir(eng, ws.id, dir) catch {
+      testing.expect(false, "second export failed")
+      return
+    }
+    testing.expect(exp2.nodes_exported == 3 && exp2.files_written == 0, "unchanged re-export writes zero files")
+
+    alpha_path := strings.format("{}/Alpha.md", dir)
+    beta_path := strings.format("{}/Beta.md", dir)
+    gamma_path := strings.format("{}/Gamma.md", dir)
+    alpha_meta_before := fs.metadata(alpha_path) catch fs.Metadata{}
+    gamma_meta_before := fs.metadata(gamma_path) catch fs.Metadata{}
+
+    last_seq := latest_event_seq(eng, ws.id) catch 0
+    last_fp := sync_dir_fingerprint(dir)
+
+    // Edit only Beta, then run sync_watch_step.
+    _ = update_node(eng, UpdateNode{
+      workspace_id: ws.id,
+      id: n2.id,
+      body_md: orm.some<str>("Beta updated body"),
+      actor: "test",
+    }) catch { break Node{} }
+
+    step := sync_watch_step(eng, ws.id, dir, &last_seq, &last_fp) catch {
+      testing.expect(false, "sync_watch_step failed")
+      return
+    }
+    testing.expect(step.action == .Exported, "sync_watch_step exported single DB edit")
+    // Only Beta.md and .trackr/workspace.dcf changed; Alpha.md, Gamma.md, sync.dcf, folders.dcf are untouched.
+    testing.expect(step.report.files_written == 2, "only the edited page and workspace.dcf were rewritten on disk")
+
+    beta_txt := fs.read_text_bounded(beta_path, 4096) catch ""
+    testing.expect(strings.contains(beta_txt, "Beta updated body"), "edited file has updated contents")
+    alpha_meta_after := fs.metadata(alpha_path) catch fs.Metadata{}
+    gamma_meta_after := fs.metadata(gamma_path) catch fs.Metadata{}
+    testing.expect(
+      alpha_meta_before.modified_seconds == alpha_meta_after.modified_seconds &&
+        alpha_meta_before.modified_nanoseconds == alpha_meta_after.modified_nanoseconds,
+      "untouched Alpha.md kept identical mtime",
+    )
+    testing.expect(
+      gamma_meta_before.modified_seconds == gamma_meta_after.modified_seconds &&
+        gamma_meta_before.modified_nanoseconds == gamma_meta_after.modified_nanoseconds,
+      "untouched Gamma.md kept identical mtime",
+    )
+  }
+}
+
+fn test_db_mutation_version_tracks_all_writes() {
+  region {
+    eng1 := open_memory() catch {
+      testing.expect(false, "open_memory 1 failed")
+      return
+    }
+    defer close_engine(eng1)
+    ws := ensure_workspace(eng1, "etag", "ETag") catch { break Workspace{} }
+
+    v0 := db_mutation_version(eng1)
+    _ = list_workspaces(eng1) catch []
+    _ = list_models(eng1, ws.id) catch []
+    v1 := db_mutation_version(eng1)
+    testing.expect(
+      v0.boot_nonce == v1.boot_nonce && v0.data_version == v1.data_version && v0.total_changes == v1.total_changes,
+      "read-only queries do not advance db_mutation_version",
+    )
+
+    // Updating workspace settings_dcf does not bump events_log.seq, but MUST advance db_mutation_version.
+    seq_before := latest_event_seq(eng1, ws.id) catch 0
+    _ = update_workspace_settings(eng1, ws.id, "pinned = [1]") catch { break Workspace{} }
+    seq_after := latest_event_seq(eng1, ws.id) catch 0
+    v2 := db_mutation_version(eng1)
+    testing.expect(seq_before == seq_after, "settings_dcf update leaves events_log.seq unchanged")
+    testing.expect(v2.total_changes > v1.total_changes, "settings_dcf update advances db_mutation_version")
+
+    n := create_node(eng1, CreateNode{ workspace_id: ws.id, title: "Page" }) catch { break Node{} }
+    v3 := db_mutation_version(eng1)
+    testing.expect(v3.total_changes > v2.total_changes, "create_node advances db_mutation_version")
+
+    _ = upsert_block(eng1, UpsertBlock{ workspace_id: ws.id, container_id: n.id, kind: "collection", config_dcf: "scope = \"local\"\n" }, "test") catch { break ContainerBlock{} }
+    v4 := db_mutation_version(eng1)
+    testing.expect(v4.total_changes > v3.total_changes, "upsert_block advances db_mutation_version")
+
+    eng2 := open_memory() catch {
+      testing.expect(false, "open_memory 2 failed")
+      return
+    }
+    defer close_engine(eng2)
+    v_other := db_mutation_version(eng2)
+    testing.expect(v_other.boot_nonce != v0.boot_nonce, "distinct engine opens get distinct boot_nonce")
+  }
+}
+
+fn test_subtree_trash_perms_cte_and_batched_checks() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "sub", "Subtree") catch { break Workspace{} }
+
+    // 1. Deep 4-level unprotected subtree -> non-owner allowed.
+    free_root := create_node(eng, CreateNode{ workspace_id: ws.id, title: "FreeRoot" }) catch { break Node{} }
+    free_c1 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(free_root.id), title: "FreeC1" }) catch { break Node{} }
+    free_c2 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(free_c1.id), title: "FreeC2" }) catch { break Node{} }
+    _ = create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(free_c2.id), title: "FreeLeaf" }) catch { break Node{} }
+    free_ids: [1]i64 = [free_root.id]
+    testing.expect(check_subtree_trash_perms(eng, ws.id, free_ids[..], "editor", "ed", false).len == 0, "unprotected deep subtree allowed for editor")
+
+    // 2. Deep descendant with _perm_policy -> blocked for non-owner, allowed for owner.
+    pol_root := create_node(eng, CreateNode{ workspace_id: ws.id, title: "PolRoot" }) catch { break Node{} }
+    pol_mid := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(pol_root.id), title: "PolMid" }) catch { break Node{} }
+    pol_leaf := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(pol_mid.id), title: "PolLeaf" }) catch { break Node{} }
+    _ = set_prop(eng, ws.id, pol_leaf.id, PropInput{ key: "_perm_policy", val_type: .String, val_text: "row_edit = \"owners\"", val_dcf: "row_edit = \"owners\"" }, "owner") catch {}
+    pol_ids: [1]i64 = [pol_root.id]
+    testing.expect(check_subtree_trash_perms(eng, ws.id, pol_ids[..], "editor", "ed", false).len > 0, "deep _perm_policy blocked for editor")
+    testing.expect(check_subtree_trash_perms(eng, ws.id, pol_ids[..], "owner", "own", false).len == 0, "deep _perm_policy allowed for owner")
+
+    // 3. Deep descendant with locked row (lock_scope = all) -> blocked even for owner!
+    col_host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Invoices", view_mode: "collection" }) catch { break Node{} }
+    _ = upsert_block(eng, UpsertBlock{
+      workspace_id: ws.id,
+      container_id: col_host.id,
+      kind: "collection",
+      config_dcf: "scope = \"local\"\nperm_mode = \"custom\"\nperm_edit = \"editors\"\nlock_field = \"Status\"\nlock_values = \"Approved\"\nlock_scope = \"all\"\n",
+    }, "owner") catch { break ContainerBlock{} }
+    row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(col_host.id), title: "INV-1" }) catch { break Node{} }
+    _ = set_prop(eng, ws.id, row.id, PropInput{ key: "Status", val_type: .String, val_text: "Approved", val_dcf: "Approved" }, "owner") catch {}
+    col_ids: [1]i64 = [col_host.id]
+    testing.expect(check_subtree_trash_perms(eng, ws.id, col_ids[..], "owner", "own", false).len > 0, "locked row with lock_scope=all blocks owner subtree trash")
+    testing.expect(check_subtree_trash_perms(eng, ws.id, col_ids[..], "editor", "ed", false).len > 0, "locked row blocks editor subtree trash")
+  }
+}

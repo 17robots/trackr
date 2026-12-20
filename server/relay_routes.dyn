@@ -972,21 +972,34 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
       try relay_send_bytes(res, 200, s3_data)
       return
     }
-    data: []u8
+    fpath: str = ""
     blob_ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      data = core.relay_get_blob(app.store, acc.id, uid, blob_id) catch {
+      fpath = core.relay_get_blob_path(app.store, acc.id, uid, blob_id) catch {
         blob_ok = false
-        break []
+        break ""
       }
     }
-    if !blob_ok {
+    if !blob_ok || fpath.len == 0 {
       try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
       return
     }
-    try relay_send_bytes(res, 200, data)
+    headers: [3]http.Header = [
+      http.Header{ name: "Cache-Control", value: "no-store" },
+      http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
+      http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, X-Trackr-Device-Id" },
+    ]
+    stream_file_response(res, fpath, http.ResponseOptions{
+      status: 200,
+      content_type: "application/octet-stream",
+      headers: headers[..],
+    }) catch {
+      if !res.finished {
+        try relay_send_json(res, 500, "{\"error\":\"failed to read blob\"}")
+      }
+    }
   }
 }
 

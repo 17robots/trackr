@@ -820,12 +820,12 @@ pub fn check_delete_block_perms(
   return ""
 }
 
-// Expands the full descendant subtree of node_ids in ws_id and verifies:
+// Expands the full descendant subtree of node_ids in ws_id using a single
+// batched recursive CTE and verifies:
 // 1. Non-owners cannot delete/trash any page carrying a _perm_policy.
-// 2. Every node in the subtree passes check_edit_node_collections_with_ctx
-//    (enforcing row edit, owner_field, lock_field, and automations-only rules).
-// 3. Every block inside the subtree passes check_delete_block_perms (preventing
-//    cascade deletion of protected collections or automations, SEC-09).
+// 2. Every node in the subtree passes collection row-edit / owner / lock rules.
+// 3. Every non-trashed block inside the subtree passes check_delete_block_perms
+//    (preventing cascade deletion of protected collections or automations, SEC-09).
 pub fn check_subtree_trash_perms(
   eng: *const Engine,
   ws_id: i64,
@@ -835,49 +835,146 @@ pub fn check_subtree_trash_perms(
   is_admin: bool,
 ) str in region {
   if node_ids.len == 0 { return "" }
+  non_owner := !is_owner_or_local(role, is_admin)
   ctx := load_workspace_perm_ctx(eng, ws_id)
-  seen: map[i64]bool
-  #reserve(&seen, node_ids.len * 4)
-  defer #clear(&seen)
-  queue: [..]i64
-  #reserve(&queue, node_ids.len * 4)
+  if !non_owner && ctx.collection_blocks.len == 0 { return "" }
+
+  seed_seen: map[i64]bool
+  #reserve(&seed_seen, node_ids.len)
+  defer #clear(&seed_seen)
+  seeds: [..]i64
+  #reserve(&seeds, node_ids.len)
   for nid in node_ids {
-    if nid <= 0 || (nid in seen) { continue }
-    seen[nid] = true
-    #push(&queue, nid)
+    if nid <= 0 || (nid in seed_seen) { continue }
+    seed_seen[nid] = true
+    #push(&seeds, nid)
   }
-  head: usize = 0
-  for head < queue.len {
-    cur := queue[head]
-    head += 1
-    children := orm.query_sql<IdRow>(
-      &eng.db,
-      "SELECT id FROM nodes WHERE workspace_id = {} AND parent_id = {}",
-      ws_id,
-      cur,
-    ) catch []
-    for ch in children {
-      if ch.id > 0 && !(ch.id in seen) {
-        seen[ch.id] = true
-        #push(&queue, ch.id)
+  if seeds.len == 0 { return "" }
+
+  // 1. Expand full descendant subtree in batched recursive CTEs (1 query for <= 256 roots).
+  sub_seen: map[i64]bool
+  #reserve(&sub_seen, seeds.len * 4)
+  defer #clear(&sub_seen)
+  sub_nodes: [..]ParentRow
+  #reserve(&sub_nodes, seeds.len * 4)
+  sub_ids: [..]i64
+  #reserve(&sub_ids, seeds.len * 4)
+
+  const BatchSize: usize = 256
+  s_off: usize = 0
+  for s_off < seeds.len {
+    s_end := s_off + BatchSize
+    if s_end > seeds.len { s_end = seeds.len }
+    chunk := seeds[s_off..s_end]
+    b := strings.make_builder(256 + chunk.len * 8)
+    strings.push(&b, "WITH RECURSIVE sub(id, parent_id) AS (SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id IN (")
+    append_i64_list(&b, chunk)
+    strings.push(&b, ") UNION SELECT n.id, n.parent_id FROM nodes n INNER JOIN sub s ON n.parent_id = s.id WHERE n.workspace_id = {}) SELECT id, parent_id FROM sub")
+    params: [2]orm.Value = [orm.val(ws_id), orm.val(ws_id)]
+    rows := orm.query_expr<ParentRow>(&eng.db, orm.Expr{ sql: strings.text(&b), params: params[..] }) catch []
+    for r in rows {
+      if r.id > 0 && !(r.id in sub_seen) {
+        sub_seen[r.id] = true
+        #push(&sub_nodes, r)
+        #push(&sub_ids, r.id)
       }
     }
+    s_off = s_end
   }
-  non_owner := !is_owner_or_local(role, is_admin)
-  for nid in queue {
-    if non_owner && ctx.has_policies {
-      if strings.trim(current_prop_text(eng, nid, "_perm_policy")).len > 0 {
+  if sub_ids.len == 0 { return "" }
+
+  // 2. Non-owners cannot delete any page carrying a _perm_policy (batched query).
+  if non_owner && ctx.has_policies {
+    off: usize = 0
+    for off < sub_ids.len {
+      end := off + BatchSize
+      if end > sub_ids.len { end = sub_ids.len }
+      chunk := sub_ids[off..end]
+      b := strings.make_builder(128 + chunk.len * 8)
+      strings.push(&b, "SELECT node_id AS id FROM node_props WHERE key = '_perm_policy' AND TRIM(val_text) != '' AND node_id IN (")
+      append_i64_list(&b, chunk)
+      strings.push(&b, ") LIMIT 1")
+      hits := orm.query_expr<IdRow>(&eng.db, orm.Expr{ sql: strings.text(&b) }) catch []
+      if hits.len > 0 {
         return "Only vault owners can delete a page with a permission policy"
       }
+      off = end
     }
-    err := check_edit_node_collections_with_ctx(eng, ws_id, &ctx, nid, [], [], false, role, username, is_admin)
-    if err.len > 0 { return err }
-    if non_owner {
-      blocks := list_blocks(eng, ws_id, nid) catch []
-      for b in blocks {
-        berr := check_delete_block_perms(eng, ws_id, b.id, role, is_admin)
-        if berr.len > 0 { return berr }
+  }
+
+  // 3. Verify collection row-edit / owner / lock rules across subtree (precomputing
+  //    effective collection perms once and batch-loading node_props per chunk).
+  if ctx.collection_blocks.len > 0 {
+    eff_perms := #alloc([]CollectionPerms, ctx.collection_blocks.len)
+    for ci in 0..ctx.collection_blocks.len {
+      eff_perms[ci] = effective_collection_perms_known(eng, ws_id, &ctx.collection_blocks[ci], ctx.has_policies)
+    }
+    off: usize = 0
+    for off < sub_ids.len {
+      end := off + BatchSize
+      if end > sub_ids.len { end = sub_ids.len }
+      chunk_ids := sub_ids[off..end]
+      chunk_nodes := sub_nodes[off..end]
+      b := strings.make_builder(128 + chunk_ids.len * 8)
+      strings.push(&b, "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id IN (")
+      append_i64_list(&b, chunk_ids)
+      strings.push(&b, ") ORDER BY node_id ASC, key ASC")
+      chunk_props: []NodeProp
+      if eng.db.dialect == .Sqlite {
+        empty_params: [0]orm.Value
+        chunk_props = sqlite_scan_props(eng, strings.text(&b), empty_params[..]) catch []
+      } else {
+        chunk_props = orm.query_expr<NodeProp>(&eng.db, orm.Expr{ sql: strings.text(&b) }) catch []
       }
+      for nr in chunk_nodes {
+        pstart := lower_bound_props(chunk_props, nr.id)
+        pend := pstart
+        for pend < chunk_props.len && chunk_props[pend].node_id == nr.id { pend += 1 }
+        props := chunk_props[pstart..pend]
+        already_template := false
+        for p in props {
+          if p.key == "_page_template" && (p.val_text == "true" || (p.val_bool.valid && p.val_bool.value != 0)) {
+            already_template = true
+            break
+          }
+        }
+        if already_template { continue }
+        tag := collection_tag_of_props(props)
+        for ci in 0..ctx.collection_blocks.len {
+          if !block_matches_target(&ctx.collection_blocks[ci], tag, nr.parent_id) { continue }
+          err := collection_allows_edit(&eff_perms[ci], props, [], [], role, username, is_admin)
+          if err.len > 0 { return err }
+        }
+      }
+      off = end
+    }
+  }
+
+  // 4. Non-owners cannot cascade-delete protected collections or automations (batched query).
+  if non_owner {
+    off: usize = 0
+    for off < sub_ids.len {
+      end := off + BatchSize
+      if end > sub_ids.len { end = sub_ids.len }
+      chunk := sub_ids[off..end]
+      b := strings.make_builder(192 + chunk.len * 8)
+      strings.push(&b, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND trashed = '' AND kind IN ('collection', 'automation') AND container_id IN (")
+      append_i64_list(&b, chunk)
+      strings.push(&b, ")")
+      params: [1]orm.Value = [orm.val(ws_id)]
+      blocks := orm.query_expr<ContainerBlock>(&eng.db, orm.Expr{ sql: strings.text(&b), params: params[..] }) catch []
+      for blk in blocks {
+        if blk.kind == "automation" {
+          return "Only vault owners can delete automations"
+        }
+        if blk.kind == "collection" {
+          p := effective_collection_perms_known(eng, ws_id, &blk, ctx.has_policies)
+          if collection_has_custom_perms(&p) {
+            return "Only vault owners can delete a collection with permission rules"
+          }
+        }
+      }
+      off = end
     }
   }
   return ""

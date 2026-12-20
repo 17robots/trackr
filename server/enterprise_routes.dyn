@@ -51,7 +51,7 @@ fn format_socket_ip(ip: socket.Ip) str in region {
   }
   if ip.length == 16 {
     return strings.format(
-      "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+      "{x}:{x}:{x}:{x}:{x}:{x}:{x}:{x}",
       (#cast(u16, ip.bytes[0]) << 8) | #cast(u16, ip.bytes[1]),
       (#cast(u16, ip.bytes[2]) << 8) | #cast(u16, ip.bytes[3]),
       (#cast(u16, ip.bytes[4]) << 8) | #cast(u16, ip.bytes[5]),
@@ -298,9 +298,11 @@ fn dir_bytes_shallow(dir_path: str) i64 {
   region {
     entries := fs.list(dir_path) catch { return 0 }
     total: i64 = 0
+    scratch := region(block: 8 * 1024)
     for e in entries {
       if e.name.len == 0 || e.name[0] == '.' { continue }
-      region dir_bytes_scratch(block: 64 * 1024) {
+      #clear(&scratch)
+      in scratch {
         full := strings.format("{}/{}", dir_path, e.name)
         meta := fs.metadata(full) catch { continue }
         total += #cast(i64, meta.size)
@@ -347,8 +349,10 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
   }
 
   total: i64 = 0
+  scratch := region(block: 8 * 1024)
   for i in 0..path_n {
-    region user_storage_scratch(block: 64 * 1024) {
+    #clear(&scratch)
+    in scratch {
       meta := fs.metadata(paths[i]) catch { continue }
       total += #cast(i64, meta.size)
       blobs := strings.format("{}.blobs", paths[i])

@@ -1307,7 +1307,14 @@ fn handle_offbox_backup_all(res: *http.Response, user: core.User) !io.IoErr in r
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
 
-fn background_tick_slot(slot: *VaultSlot, tick_reg: *region, ticks: i64, match_every: i64, now: i64) {
+fn background_tick_slot(
+  slot: *VaultSlot,
+  tick_reg: *region,
+  relay_pool: *core.SafeHttpPool,
+  ticks: i64,
+  match_every: i64,
+  now: i64,
+) {
   if slot.removed { return }
   #clear(tick_reg)
   if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
@@ -1315,7 +1322,7 @@ fn background_tick_slot(slot: *VaultSlot, tick_reg: *region, ticks: i64, match_e
   }
   if core.runs_automations(slot.app.engine) {
     in tick_reg.* {
-      _ = step_app_automations(&slot.app, slot.mirrors[..], ticks, match_every, now)
+      _ = step_app_automations(&slot.app, slot.mirrors[..], relay_pool, ticks, match_every, now)
     }
   }
   last_used := #cast(i64, atomic.load_u64(&slot.last_used_at, atomic.Acquire))
@@ -1352,6 +1359,12 @@ fn vaults_background_worker(arg: *BgWorkerArg) {
   shards := arg.shards
   ticks: i64 = 0
   tick_reg := region(block: 64 * 1024, label: "vault_bg_tick")
+  roots_reg := region(block: 64 * 1024, label: "vault_bg_roots")
+  relay_pool := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  defer core.safe_pool_close(&relay_pool)
+  in roots_reg {
+    _ = http.pool_load_system_roots(&relay_pool.pool) catch {}
+  }
   match_every: i64 = 0
   in tick_reg {
     match_every = match_tick_seconds()
@@ -1364,7 +1377,7 @@ fn vaults_background_worker(arg: *BgWorkerArg) {
     i := shard
     for i < count {
       if acquire_vault_idx_by_idx(i) {
-        background_tick_slot(host.slots[i], &tick_reg, ticks, match_every, now)
+        background_tick_slot(host.slots[i], &tick_reg, &relay_pool, ticks, match_every, now)
         release_vault_idx(i)
       }
       i += shards

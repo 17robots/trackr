@@ -416,12 +416,64 @@ fn resolve_redirect_url(current_url: str, location: str) str!io.IoErr in region 
   return strings.format("{}://{}/{}", cur.scheme, cur.authority, loc)
 }
 
-// Performs an SSRF-checked HTTP/HTTPS request with manual redirect validation
-// (up to max_redirects hops), cross-origin Authorization/Cookie stripping, and
-// cross-origin 307/308 body protection.
-// Note: std/net/http client_fetch does not expose a custom dialer or TLS SNI
-// override, so we validate DNS immediately before each hop.
-pub fn safe_http_request_opts(
+const ValidatedOriginTtlSeconds: i64 = 60
+
+// Persistent SSRF-checked HTTP client pool with keep-alive reuse and a short-lived
+// validated-origin cache to avoid per-second DNS lookups on steady-state polling.
+pub nocopy struct SafeHttpPool {
+  pool: http.ClientPool,
+  validated_origin: [256]u8,
+  validated_origin_len: usize,
+  validated_at: i64,
+}
+
+pub fn safe_pool_close(sp: *SafeHttpPool) {
+  http.pool_close(&sp.pool)
+  sp.validated_origin_len = 0
+  sp.validated_at = 0
+}
+
+fn safe_pool_origin_cached(sp: *const SafeHttpPool, origin: *const UrlOrigin, now: i64) bool {
+  if !origin.valid || sp.validated_origin_len == 0 { return false }
+  if now < sp.validated_at || now - sp.validated_at >= ValidatedOriginTtlSeconds { return false }
+  if is_blocked_hostname(origin.host) { return false }
+  expected_len := origin.scheme.len + 3 + origin.authority.len
+  if expected_len != sp.validated_origin_len || expected_len > sp.validated_origin.len { return false }
+  if !bytes.equal(sp.validated_origin[..origin.scheme.len], #cast([]const u8, origin.scheme)) { return false }
+  if sp.validated_origin[origin.scheme.len] != ':' ||
+     sp.validated_origin[origin.scheme.len + 1] != '/' ||
+     sp.validated_origin[origin.scheme.len + 2] != '/' {
+    return false
+  }
+  return bytes.equal(
+    sp.validated_origin[origin.scheme.len + 3..expected_len],
+    #cast([]const u8, origin.authority),
+  )
+}
+
+fn safe_pool_record_origin(sp: *SafeHttpPool, origin: *const UrlOrigin, now: i64) {
+  if !origin.valid { return }
+  total := origin.scheme.len + 3 + origin.authority.len
+  if total > sp.validated_origin.len {
+    sp.validated_origin_len = 0
+    sp.validated_at = 0
+    return
+  }
+  for i in 0..origin.scheme.len { sp.validated_origin[i] = origin.scheme[i] }
+  sp.validated_origin[origin.scheme.len] = ':'
+  sp.validated_origin[origin.scheme.len + 1] = '/'
+  sp.validated_origin[origin.scheme.len + 2] = '/'
+  for i in 0..origin.authority.len {
+    sp.validated_origin[origin.scheme.len + 3 + i] = origin.authority[i]
+  }
+  sp.validated_origin_len = total
+  sp.validated_at = now
+}
+
+// Performs an SSRF-checked HTTP/HTTPS request using a caller-owned persistent
+// SafeHttpPool (reusing TCP/TLS keep-alive sockets and cached system roots).
+pub fn safe_http_request_with_pool(
+  sp: *SafeHttpPool,
   url_text: str,
   method: str,
   headers: []const http.Header,
@@ -434,8 +486,9 @@ pub fn safe_http_request_opts(
       fail .InvalidInput
     }
   }
-  pool := http.ClientPool{ timeout_ns: 15 * time.Second }
-  defer http.pool_close(&pool)
+  if sp.pool.timeout_ns <= 0 {
+    sp.pool.timeout_ns = 15 * time.Second
+  }
 
   cur_url := url_text
   cur_method := method
@@ -444,8 +497,23 @@ pub fn safe_http_request_opts(
   orig_url := url_text
 
   for hop in 0..max_redirects + 1 {
-    try validate_outbound_url(cur_url, allow_private)
-    resp := try http.client_fetch(&pool, cur_url, cur_method, cur_headers, cur_body, 0)
+    if hop == 0 {
+      orig := parse_url_origin(cur_url)
+      if !orig.valid { fail .InvalidInput }
+      if !allow_private && !allow_private_outbound() {
+        now := time.realtime_now().seconds
+        if !safe_pool_origin_cached(sp, &orig, now) {
+          try validate_outbound_url(cur_url, false)
+          safe_pool_record_origin(sp, &orig, now)
+        }
+      }
+    } else {
+      try validate_outbound_url(cur_url, allow_private)
+    }
+    resp := http.client_fetch(&sp.pool, cur_url, cur_method, cur_headers, cur_body, 0) catch err {
+      sp.validated_at = 0
+      fail err
+    }
     is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
     if !is_redir || hop == max_redirects {
       return resp
@@ -468,6 +536,24 @@ pub fn safe_http_request_opts(
     cur_url = next_url
   }
   fail .InvalidInput
+}
+
+// Performs an SSRF-checked HTTP/HTTPS request with manual redirect validation
+// (up to max_redirects hops), cross-origin Authorization/Cookie stripping, and
+// cross-origin 307/308 body protection.
+// Note: std/net/http client_fetch does not expose a custom dialer or TLS SNI
+// override, so we validate DNS immediately before each hop.
+pub fn safe_http_request_opts(
+  url_text: str,
+  method: str,
+  headers: []const http.Header,
+  body: []const u8,
+  allow_private: bool,
+  max_redirects: usize,
+) http.ClientResponse!io.IoErr in region {
+  sp := SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  defer safe_pool_close(&sp)
+  return try safe_http_request_with_pool(&sp, url_text, method, headers, body, allow_private, max_redirects)
 }
 
 // Performs an SSRF-checked HTTP/HTTPS request with redirects completely disabled

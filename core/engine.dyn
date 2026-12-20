@@ -33,6 +33,42 @@ pub struct Engine {
   form_cache_valid: bool,
   form_cache_json_buf: [65536]u8,
   form_cache_json_len: usize,
+  // Unique per-open nonce so ETag mutation versions cannot collide across restarts.
+  boot_nonce: u64,
+}
+
+engine_open_seq: atomic.AtomicU64
+
+fn next_engine_boot_nonce() u64 {
+  seq := atomic.fetch_add_u64(&engine_open_seq, 1, atomic.Relaxed) + 1
+  now := time.realtime_now()
+  h := mix_u64(14695981039346656037, #cast(u64, now.seconds))
+  h = mix_u64(h, #cast(u64, now.nanoseconds))
+  return mix_u64(h, seq)
+}
+
+pub struct DbVersion {
+  boot_nonce: u64,
+  data_version: i64,
+  total_changes: i64,
+}
+
+// Fast SQLite mutation stamp (changes on every INSERT/UPDATE/DELETE on this
+// connection via total_changes(), and on any external writer via data_version).
+pub fn db_mutation_version(eng: *const Engine) DbVersion in region {
+  dv: i64 = 0
+  tc: i64 = 0
+  if eng.db.dialect == .Sqlite {
+    dv_rows := orm.query_sql<IdRow>(&eng.db, "PRAGMA data_version") catch []
+    if dv_rows.len > 0 { dv = dv_rows[0].id }
+    tc_rows := orm.query_sql<IdRow>(&eng.db, "SELECT total_changes() AS id") catch []
+    if tc_rows.len > 0 { tc = tc_rows[0].id }
+  }
+  return DbVersion{
+    boot_nonce: eng.boot_nonce,
+    data_version: dv,
+    total_changes: tc,
+  }
 }
 
 pub fn invalidate_model_form_cache(eng: *Engine) {
@@ -109,7 +145,13 @@ pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
   region engine_device(dev_buf[..]) {
     dev = load_device(&db)
   }
-  eng.* = Engine{ db: db, device: dev, dirty_events: atomic.atomic_u32(1), blobs_dirty: true }
+  eng.* = Engine{
+    db: db,
+    device: dev,
+    dirty_events: atomic.atomic_u32(1),
+    blobs_dirty: true,
+    boot_nonce: next_engine_boot_nonce(),
+  }
   region engine_sweeps {
     bdir: str = "/tmp/trackr_memory_blobs"
     bkdir: str = ""

@@ -43,39 +43,20 @@ fn share_block_is_local_collection(blk: *const core.ContainerBlock) bool in regi
   return true
 }
 
-fn collect_share_subtree_ids(eng: *const core.Engine, ws_id: i64, root_id: i64) []i64 in region {
+fn collect_share_subtree_set(eng: *const core.Engine, ws_id: i64, root_id: i64) map[i64]bool in region {
   seen: map[i64]bool
   #reserve(&seen, 32)
-  defer #clear(&seen)
-  queue: [..]i64
-  #reserve(&queue, 32)
   seen[root_id] = true
-  #push(&queue, root_id)
-  head: usize = 0
-  for head < queue.len && queue.len < 4096 {
-    cur := queue[head]
-    head += 1
-    children := orm.query_sql<ShareNodeIdRow>(
-      &eng.db,
-      "SELECT id FROM nodes WHERE workspace_id = {} AND parent_id = {}",
-      ws_id,
-      cur,
-    ) catch []
-    for ch in children {
-      if ch.id > 0 && !(ch.id in seen) {
-        seen[ch.id] = true
-        #push(&queue, ch.id)
-      }
-    }
+  rows := orm.query_sql<ShareNodeIdRow>(
+    &eng.db,
+    "WITH RECURSIVE sub(id) AS (SELECT {} AS id UNION SELECT n.id FROM nodes n INNER JOIN sub s ON n.parent_id = s.id WHERE n.workspace_id = {}) SELECT id FROM sub LIMIT 4096",
+    root_id,
+    ws_id,
+  ) catch []
+  for r in rows {
+    if r.id > 0 { seen[r.id] = true }
   }
-  return queue[..]
-}
-
-fn id_in_slice(ids: []const i64, target: i64) bool {
-  for x in ids {
-    if x == target { return true }
-  }
-  return false
+  return #take(&seen)
 }
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -704,7 +685,8 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
           }
         }
         if has_collections {
-          subtree_ids := collect_share_subtree_ids(app.engine, node.workspace_id, node.id)
+          subtree_set := collect_share_subtree_set(app.engine, node.workspace_id, node.id)
+          defer #clear(&subtree_set)
           col_rows = #alloc([][]core.Node, page_blocks.len)
           visible_nodes: [..]core.Node
           for bi in 0..page_blocks.len {
@@ -714,7 +696,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
             filtered: [..]core.Node
             #reserve(&filtered, rows.len)
             for rn in rows {
-              if id_in_slice(subtree_ids, rn.id) || (rn.parent_id.valid && id_in_slice(subtree_ids, rn.parent_id.value)) {
+              if (rn.id in subtree_set) || (rn.parent_id.valid && (rn.parent_id.value in subtree_set)) {
                 #push(&filtered, rn)
                 #push(&visible_nodes, rn)
               }
