@@ -204,6 +204,11 @@ function TrackrMobileInner() {
   blocksRef.current = blocks;
   const nodesRef = useRef<TrackrNode[]>([]);
   nodesRef.current = nodes;
+  const collectionRowsByBlockIdRef = useRef<Record<number, TrackrNode[]>>({});
+  collectionRowsByBlockIdRef.current = collectionRowsByBlockId;
+  const blockSaveSeqRef = useRef<Map<number, number>>(new Map());
+  const blockSaveChainRef = useRef<Map<number, Promise<unknown>>>(new Map());
+  const refreshPendingCountRef = useRef<(() => Promise<number>) | null>(null);
 
   // MOB-BUG-13: Clean up timers on unmount
   useEffect(() => {
@@ -600,9 +605,33 @@ function TrackrMobileInner() {
         setFormsByModelId(boot.forms_by_model_id ?? {});
         setBlocks(boot.blocks ?? []);
         setNodes(nextNodes);
-        // MOB-PERF-03: Don't wipe collectionRowsByBlockId on silent refresh
+        // MOB-PERF-03: Avoid flashing empty on silent refresh, but refresh loaded collection rows
+        // in the background so synced changes (new rows, moved rows, updated block queries) appear live.
         if (!opts?.silent) {
           setCollectionRowsByBlockId({});
+        } else {
+          const liveBlockIds = new Set((boot.blocks ?? []).filter(isCollectionBlock).map((b) => b.id));
+          const loadedBlockIds = Object.keys(collectionRowsByBlockIdRef.current)
+            .map(Number)
+            .filter((bid) => Number.isFinite(bid) && bid > 0);
+          const staleIds = loadedBlockIds.filter((bid) => !liveBlockIds.has(bid));
+          if (staleIds.length > 0) {
+            setCollectionRowsByBlockId((prev) => {
+              const next = { ...prev };
+              for (const bid of staleIds) delete next[bid];
+              return next;
+            });
+          }
+          for (const bid of loadedBlockIds) {
+            if (!liveBlockIds.has(bid)) continue;
+            void trackrApi
+              .collectionRows(currentServer, boot.workspace_id, bid)
+              .then((res) => {
+                if (isStale()) return;
+                setCollectionRowsByBlockId((prev) => ({ ...prev, [bid]: res.nodes ?? [] }));
+              })
+              .catch(() => {});
+          }
         }
         ensureDefaultNodeSelected(nextNodes);
 
@@ -951,6 +980,7 @@ function TrackrMobileInner() {
             baseUpdatedAt: existingNode?.updated_at,
             payload: patch,
           });
+          void refreshPendingCountRef.current?.();
           setConnected(false);
         } else {
           showToast(err instanceof Error ? err.message : "Save rejected by server", "error");
@@ -1010,19 +1040,78 @@ function TrackrMobileInner() {
   const handleUpdateBlock = useCallback(
     async (nextBlock: PageBlock) => {
       if (!activeServer || activeWsId <= 0) return;
-      setBlocks((prev) => prev.map((b) => (b.id === nextBlock.id ? nextBlock : b)));
-      try {
-        const saved = await trackrApi.upsertBlock(activeServer, activeWsId, {
-          id: nextBlock.id,
-          container_id: nextBlock.container_id,
-          kind: nextBlock.kind,
-          config_dcf: nextBlock.config_dcf,
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const seq = (blockSaveSeqRef.current.get(nextBlock.id) ?? 0) + 1;
+      blockSaveSeqRef.current.set(nextBlock.id, seq);
+
+      setBlocks((prev) => {
+        const nextBlocks = prev.map((b) => (b.id === nextBlock.id ? nextBlock : b));
+        if (lastBootstrapRef.current) {
+          scheduleCachedSnapshotSave(
+            srv.id,
+            srv.activeVault,
+            { ...lastBootstrapRef.current, nodes: nodesRef.current, blocks: nextBlocks },
+            bodiesCacheRef.current,
+            wsId,
+            srv.username,
+          );
+        }
+        return nextBlocks;
+      });
+
+      const prevChain = blockSaveChainRef.current.get(nextBlock.id) ?? Promise.resolve();
+      const savePayload = {
+        id: nextBlock.id,
+        container_id: nextBlock.container_id,
+        kind: nextBlock.kind,
+        config_dcf: nextBlock.config_dcf,
+      };
+      const job = prevChain
+        .catch(() => undefined)
+        .then(async () => {
+          try {
+            const saved = await trackrApi.upsertBlock(srv, wsId, savePayload);
+            setConnected(true);
+            if (blockSaveSeqRef.current.get(saved.id) !== seq) return;
+            setBlocks((prev) => {
+              const nextBlocks = prev.map((b) => (b.id === saved.id ? saved : b));
+              if (lastBootstrapRef.current) {
+                scheduleCachedSnapshotSave(
+                  srv.id,
+                  srv.activeVault,
+                  { ...lastBootstrapRef.current, nodes: nodesRef.current, blocks: nextBlocks },
+                  bodiesCacheRef.current,
+                  wsId,
+                  srv.username,
+                );
+              }
+              return nextBlocks;
+            });
+          } catch (err) {
+            if (isNetworkOrTransientError(err)) {
+              await enqueueMutation({
+                type: "upsertBlock",
+                serverId: srv.id,
+                vault: srv.activeVault,
+                wsId,
+                payload: savePayload,
+              });
+              void refreshPendingCountRef.current?.();
+              setConnected(false);
+            } else if (blockSaveSeqRef.current.get(nextBlock.id) === seq) {
+              showToast(err instanceof Error ? err.message : "Failed to update block", "error");
+              void loadVault(srv, wsId, { silent: true });
+            }
+          }
         });
-        setBlocks((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "Failed to update block", "error");
-        void loadVault(activeServer, activeWsId, { silent: true });
-      }
+      blockSaveChainRef.current.set(nextBlock.id, job);
+      void job.finally(() => {
+        if (blockSaveChainRef.current.get(nextBlock.id) === job) {
+          blockSaveChainRef.current.delete(nextBlock.id);
+        }
+      });
+      await job;
     },
     [activeServer, activeWsId, loadVault, showToast],
   );
@@ -1627,6 +1716,17 @@ function TrackrMobileInner() {
         }
         return next;
       });
+      const curLoadedRows = collectionRowsByBlockIdRef.current;
+      const loadedBlockIds = Object.keys(curLoadedRows)
+        .map(Number)
+        .filter((bid) => Number.isFinite(bid) && bid > 0);
+      const blocksNeedingRowRefresh = loadedBlockIds.filter((bid) => {
+        const list = curLoadedRows[bid] ?? [];
+        const existingIds = new Set(list.map((r) => r.id));
+        return changedNodes.some(
+          (n) => !delSet.has(n.id) && (!existingIds.has(n.id) || isTrashedNode(n)),
+        );
+      });
       setCollectionRowsByBlockId((prev) => {
         const next: Record<number, TrackrNode[]> = {};
         let mutated = false;
@@ -1652,10 +1752,15 @@ function TrackrMobileInner() {
         }
         return mutated ? next : prev;
       });
+      for (const bid of blocksNeedingRowRefresh) {
+        handleLoadCollectionRows(bid);
+      }
     },
-    onFullRefresh: () => {
-      if (activeServer && activeWsId > 0) {
-        void loadVault(activeServer, activeWsId, { silent: true });
+    onFullRefresh: async () => {
+      const srv = activeServerRef.current;
+      const ws = activeWsIdRef.current;
+      if (srv && ws > 0) {
+        await loadVault(srv, ws, { silent: true });
       }
     },
     onNodeSynced: (synced) => {
@@ -1673,6 +1778,24 @@ function TrackrMobileInner() {
         );
       }
     },
+    onBlockSynced: (saved) => {
+      setBlocks((prev) => {
+        const nextBlocks = prev.map((b) => (b.id === saved.id ? saved : b));
+        const srv = activeServerRef.current;
+        const ws = activeWsIdRef.current;
+        if (srv && ws > 0 && lastBootstrapRef.current) {
+          scheduleCachedSnapshotSave(
+            srv.id,
+            srv.activeVault,
+            { ...lastBootstrapRef.current, nodes: nodesRef.current, blocks: nextBlocks },
+            bodiesCacheRef.current,
+            ws,
+            srv.username,
+          );
+        }
+        return nextBlocks;
+      });
+    },
     onConflict: (conflict, mutation) => {
       setActiveConflict({ conflict, mutation });
     },
@@ -1680,6 +1803,7 @@ function TrackrMobileInner() {
       setConnected(online);
     },
   });
+  refreshPendingCountRef.current = liveSync.refreshPendingCount;
 
   // MOB-BUG-06: Derive pending count directly from liveSync.pendingCount
   const pendingOfflineCount = liveSync.pendingCount;

@@ -217,6 +217,33 @@ export async function enqueueMutation(
       }
     }
 
+    // Coalesce consecutive upsertBlock mutations for the same block so rapid auto-save view edits
+    // collapse into one latest block payload while incrementing monotonic rev.
+    if (input.type === "upsertBlock" && typeof input.payload.id === "number" && input.payload.id > 0) {
+      const targetBlockId = input.payload.id;
+      const existingIdx = queue.findIndex(
+        (m) =>
+          m.type === "upsertBlock" &&
+          m.serverId === input.serverId &&
+          normalizeVault(m.vault) === normalizedVault &&
+          m.wsId === input.wsId &&
+          m.payload.id === targetBlockId,
+      );
+      if (existingIdx >= 0) {
+        const existing = queue[existingIdx];
+        const updated: QueuedMutation = {
+          ...existing,
+          ts: now,
+          rev: (existing.rev ?? 1) + 1,
+          status: "pending",
+          payload: { ...existing.payload, ...input.payload },
+        };
+        queue[existingIdx] = updated;
+        writeQueueSync(queue);
+        return updated;
+      }
+    }
+
     const record: QueuedMutation = {
       id: input.id ?? generateMutationId(),
       ts: now,
@@ -352,6 +379,7 @@ export async function flushMutationQueue(
   wsId: number,
   onNodeSynced?: (node: TrackrNode) => void,
   onConflict?: (conflict: SyncConflict, mutation: QueuedMutation) => void,
+  onBlockSynced?: (block: PageBlock) => void,
 ): Promise<FlushQueueResult> {
   const all = await loadMutationQueue();
   const targetVault = normalizeVault(server.activeVault);
@@ -478,6 +506,7 @@ export async function flushMutationQueue(
         );
         await removeMutation(mut.id, snapshotRev);
         synced += 1;
+        onBlockSynced?.(res);
         if (res.page) {
           onNodeSynced?.(res.page);
         }
@@ -575,6 +604,7 @@ export interface UseLiveDeltaSyncOptions {
   onDeltaNodes: (nodes: TrackrNode[], deletedIds: number[]) => void;
   onFullRefresh: () => void | Promise<void>;
   onNodeSynced?: (node: TrackrNode) => void;
+  onBlockSynced?: (block: PageBlock) => void;
   onConflict?: (conflict: SyncConflict, mutation: QueuedMutation) => void;
   onOnlineChange?: (online: boolean) => void;
 }
@@ -621,6 +651,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const inFlightRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const wasEditingRef = useRef(isEditing);
 
   const callbacksRef = useRef(options);
   callbacksRef.current = options;
@@ -730,6 +761,11 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
               callbacksRef.current.onConflict?.(conflict, mut);
             }
           },
+          (block) => {
+            if (tickEpoch === scopeEpochRef.current) {
+              callbacksRef.current.onBlockSynced?.(block);
+            }
+          },
         );
         if (mountedRef.current && tickEpoch === scopeEpochRef.current) {
           setPendingCount(res.remaining);
@@ -781,6 +817,9 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
     void refreshPendingCount();
 
+    const exitedEditMode = wasEditingRef.current && !isEditing;
+    wasEditingRef.current = isEditing;
+
     if (!enabled || !server || !wsId || isEditing) {
       clearTimer();
       return;
@@ -813,7 +852,14 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     };
 
     if (appStateRef.current === "active") {
-      scheduleNext(ACTIVE_POLL_MS);
+      if (exitedEditMode) {
+        noopStreakRef.current = 0;
+        void runTick().finally(() => {
+          if (!cancelled) scheduleNext();
+        });
+      } else {
+        scheduleNext(ACTIVE_POLL_MS);
+      }
     }
 
     const sub = AppState.addEventListener("change", (nextState) => {
