@@ -71,6 +71,7 @@ def main() -> int:
                 "-lgdi32",
                 "-lole32",
                 "-lshell32",
+                "-luuid",
                 f"-Wl,--out-implib,{implib}",
                 "-o",
                 str(out),

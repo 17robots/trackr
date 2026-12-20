@@ -39,7 +39,9 @@ typedef struct ICoreWebView2NavigationStartingEventHandler
 typedef struct ICoreWebView2NewWindowRequestedEventHandler
     ICoreWebView2NewWindowRequestedEventHandler;
 
-// Official ABI-stable WebView2 COM interface IDs (WebView2 1.0).
+// Official ABI-stable COM / WebView2 interface IDs (WebView2 1.0).
+static const GUID kIID_IUnknown = {
+    0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID kIID_EnvCompletedHandler = {
     0x4E8A3389, 0xC9D8, 0x4BD2, {0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D}};
 static const GUID kIID_CtrlCompletedHandler = {
@@ -381,7 +383,7 @@ static HRESULT STDMETHODCALLTYPE nav_qi(void *self, REFIID riid, void **ppv) {
   if (!ppv) return E_POINTER;
   *ppv = NULL;
   if (!riid) return E_NOINTERFACE;
-  if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &kIID_NavStartingHandler)) {
+  if (IsEqualIID(riid, &kIID_IUnknown) || IsEqualIID(riid, &kIID_NavStartingHandler)) {
     nav_addref(self);
     *ppv = self;
     return S_OK;
@@ -431,7 +433,7 @@ static HRESULT STDMETHODCALLTYPE newwin_qi(void *self, REFIID riid, void **ppv) 
   if (!ppv) return E_POINTER;
   *ppv = NULL;
   if (!riid) return E_NOINTERFACE;
-  if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &kIID_NewWindowHandler)) {
+  if (IsEqualIID(riid, &kIID_IUnknown) || IsEqualIID(riid, &kIID_NewWindowHandler)) {
     newwin_addref(self);
     *ppv = self;
     return S_OK;
@@ -483,7 +485,7 @@ static HRESULT STDMETHODCALLTYPE ctrl_qi(void *self, REFIID riid, void **ppv) {
   if (!ppv) return E_POINTER;
   *ppv = NULL;
   if (!riid) return E_NOINTERFACE;
-  if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &kIID_CtrlCompletedHandler)) {
+  if (IsEqualIID(riid, &kIID_IUnknown) || IsEqualIID(riid, &kIID_CtrlCompletedHandler)) {
     ctrl_addref(self);
     *ppv = self;
     return S_OK;
@@ -564,7 +566,7 @@ static HRESULT STDMETHODCALLTYPE env_qi(void *self, REFIID riid, void **ppv) {
   if (!ppv) return E_POINTER;
   *ppv = NULL;
   if (!riid) return E_NOINTERFACE;
-  if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &kIID_EnvCompletedHandler)) {
+  if (IsEqualIID(riid, &kIID_IUnknown) || IsEqualIID(riid, &kIID_EnvCompletedHandler)) {
     env_addref(self);
     *ppv = self;
     return S_OK;
