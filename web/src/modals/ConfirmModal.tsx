@@ -1,4 +1,5 @@
-import { onSettled } from "solid-js";
+import { createUniqueId, onSettled } from "solid-js";
+import { backdropCloser, shouldConfirmModalHandleEnter, useDialogA11y } from "./backdropCloser";
 
 export interface ConfirmModalProps {
   title: string;
@@ -11,6 +12,16 @@ export interface ConfirmModalProps {
 }
 
 export function ConfirmModal(props: ConfirmModalProps) {
+  const titleId = createUniqueId();
+  const descId = createUniqueId();
+  let dialogRef: HTMLDivElement | undefined;
+  let cancelBtnRef: HTMLButtonElement | undefined;
+  let confirmBtnRef: HTMLButtonElement | undefined;
+
+  useDialogA11y(() => dialogRef, {
+    initialFocus: () => (props.danger ? cancelBtnRef : confirmBtnRef),
+  });
+
   onSettled(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -18,6 +29,9 @@ export function ConfirmModal(props: ConfirmModalProps) {
         e.stopPropagation();
         props.onCancel();
       } else if (e.key === "Enter") {
+        if (!shouldConfirmModalHandleEnter(e.target as Element | null, document.activeElement)) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         props.onConfirm();
@@ -28,14 +42,19 @@ export function ConfirmModal(props: ConfirmModalProps) {
   });
 
   return (
-    <div class="modal-backdrop" onClick={() => props.onCancel()}>
+    <div class="modal-backdrop" style="z-index: 200" {...backdropCloser(() => props.onCancel())}>
       <div
+        ref={dialogRef}
         class="modal"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         style="max-width: 440px"
         onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-head">
-          <h3>{props.title}</h3>
+          <h3 id={titleId}>{props.title}</h3>
           <button
             type="button"
             class="icon-btn"
@@ -45,11 +64,12 @@ export function ConfirmModal(props: ConfirmModalProps) {
             ×
           </button>
         </div>
-        <div style="font-size: 13.5px; line-height: 1.5; color: var(--text-soft)">
+        <div id={descId} style="font-size: 13.5px; line-height: 1.5; color: var(--text-soft)">
           {props.message}
         </div>
         <div class="modal-footer">
           <button
+            ref={cancelBtnRef}
             type="button"
             class="btn"
             onClick={() => props.onCancel()}
@@ -57,9 +77,9 @@ export function ConfirmModal(props: ConfirmModalProps) {
             {props.cancelLabel ?? "Cancel"}
           </button>
           <button
+            ref={confirmBtnRef}
             type="button"
             class={props.danger ? "btn danger" : "btn primary"}
-            autofocus
             onClick={() => props.onConfirm()}
           >
             {props.confirmLabel ?? "Confirm"}

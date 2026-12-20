@@ -1,5 +1,5 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { backdropCloser } from "./modals/backdropCloser";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isNarrowViewport } from "./app/mobile";
 import {
   choiceColorsOf,
@@ -86,6 +86,7 @@ export function QuickCaptureModal(props: {
   initialTitle?: string;
   initialBody?: string;
   workspaceName?: string;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onClose: () => void;
   onOpenNode?: (n: TrackrNode) => void;
   onMoveNode?: (n: TrackrNode) => void;
@@ -112,11 +113,51 @@ export function QuickCaptureModal(props: {
   const [input, setInput] = createSignal(props.initialTitle ?? "");
   const [notes, setNotes] = createSignal(props.initialBody ?? "");
   const [uploadingPhoto, setUploadingPhoto] = createSignal(false);
+  const [captureError, setCaptureError] = createSignal("");
   let photoInputEl: HTMLInputElement | undefined;
+  let dialogRef: HTMLDivElement | undefined;
+
+  useDialogA11y(() => dialogRef);
+
+  const isDirty = () =>
+    input().trim() !== (props.initialTitle ?? "").trim() ||
+    notes().trim() !== (props.initialBody ?? "").trim();
+
+  async function requestClose() {
+    if (isDirty() && props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Discard draft?",
+        message: "You have unsaved text in Quick Capture. Discard it and close?",
+        confirmLabel: "Discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    props.onClose();
+  }
+
+  onSettled(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (destPickerOpen()) {
+        setDestPickerOpen(false);
+        titleInputEl?.focus();
+      } else {
+        void requestClose();
+      }
+    };
+    window.addEventListener("keydown", onWinKey);
+    return () => window.removeEventListener("keydown", onWinKey);
+  });
 
   async function handleAttachFile(file: File) {
     if (!props.onUploadFile || uploadingPhoto()) return;
     setUploadingPhoto(true);
+    setCaptureError("");
     try {
       const att = await props.onUploadFile(file);
       if (!att) return;
@@ -127,6 +168,8 @@ export function QuickCaptureModal(props: {
         const stem = att.filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
         if (stem) setInput(stem);
       }
+    } catch (e) {
+      setCaptureError(e instanceof Error ? e.message : "Failed to attach file");
     } finally {
       setUploadingPhoto(false);
     }
@@ -457,6 +500,7 @@ export function QuickCaptureModal(props: {
       p.title ||
       (col ? `${col.title} Template` : "New Page Template");
     setSavingTpl(true);
+    setCaptureError("");
     try {
       const createdTplId = await props.onSaveAsTemplate({
         name: draftName,
@@ -473,6 +517,8 @@ export function QuickCaptureModal(props: {
         }
         queueMicrotask(() => titleInputEl?.focus());
       }
+    } catch (e) {
+      setCaptureError(e instanceof Error ? e.message : "Failed to save template");
     } finally {
       setSavingTpl(false);
     }
@@ -482,6 +528,7 @@ export function QuickCaptureModal(props: {
     const p = parsed();
     if (!p.title || saving()) return;
     setSaving(true);
+    setCaptureError("");
     try {
       const col = activeCollection();
       const tpl = activeTemplate();
@@ -531,6 +578,8 @@ export function QuickCaptureModal(props: {
         if (bodyInputEl) bodyInputEl.style.height = "auto";
         queueMicrotask(() => titleInputEl?.focus());
       }
+    } catch (e) {
+      setCaptureError(e instanceof Error ? e.message : "Failed to save capture");
     } finally {
       setSaving(false);
     }
@@ -546,9 +595,13 @@ export function QuickCaptureModal(props: {
   };
 
   return (
-    <div class="modal-backdrop quick-capture-backdrop" {...backdropCloser(props.onClose)}>
+    <div class="modal-backdrop quick-capture-backdrop" {...backdropCloser(() => void requestClose())}>
       <div
+        ref={dialogRef}
         class="quick-capture-card qc-revamp"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick capture"
         onClick={(e) => {
           e.stopPropagation();
           if (destPickerOpen() && !(e.target as HTMLElement).closest(".qc-dest-wrap")) {
@@ -579,15 +632,23 @@ export function QuickCaptureModal(props: {
           }
           if (e.key === "Escape") {
             e.preventDefault();
+            e.stopPropagation();
             if (destPickerOpen()) {
               setDestPickerOpen(false);
               titleInputEl?.focus();
             } else {
-              props.onClose();
+              void requestClose();
             }
           }
         }}
       >
+        <Show when={captureError()}>
+          {(err) => (
+            <div class="error-banner" role="alert" style="margin: 10px 14px 0">
+              {err()}
+            </div>
+          )}
+        </Show>
         {/* Row 1: Page-First Header (Destination + Template + Create Kind + Close) */}
         <div class="qc-head">
           {/* Destination Picker */}
@@ -772,7 +833,7 @@ export function QuickCaptureModal(props: {
               class="icon-btn qc-close-btn"
               title="Close (Esc)"
               aria-label="Close"
-              onClick={props.onClose}
+              onClick={() => void requestClose()}
             >
               ×
             </button>

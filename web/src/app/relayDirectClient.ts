@@ -15,6 +15,8 @@ import {
   sealBlob,
   sealEnvelopeB64,
   sealMetaB64,
+  validateDecryptedDeltaPayload,
+  validateDecryptedSnapshotPayload,
   verifyKeyCheck,
   type WebVaultKeys,
 } from "./relayCrypto";
@@ -168,23 +170,34 @@ export class DirectRelayClient {
   }
 
   async getSnapshot(uid: string, keys: WebVaultKeys): Promise<DirectRelaySnapshot | null> {
+    let res: {
+      through_seq: number;
+      device_id: number;
+      envelope_b64: string;
+      updated_at: string;
+    };
     try {
-      const res = await this.jsonReq<{
+      res = await this.jsonReq<{
         through_seq: number;
         device_id: number;
         envelope_b64: string;
         updated_at: string;
       }>(`/relay/v1/vaults/${encodeURIComponent(uid)}/snapshot`);
-      const plaintext = await openEnvelopeB64(keys, uid, res.device_id, res.envelope_b64);
-      return {
-        through_seq: res.through_seq,
-        device_id: res.device_id,
-        plaintext,
-        updated_at: res.updated_at,
-      };
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/404|not found/i.test(msg)) return null;
       return null;
     }
+    const plaintext = await openEnvelopeB64(keys, uid, res.device_id, res.envelope_b64);
+    if (!validateDecryptedSnapshotPayload(plaintext, res.through_seq)) {
+      throw new Error("Relay snapshot payload failed integrity validation");
+    }
+    return {
+      through_seq: res.through_seq,
+      device_id: res.device_id,
+      plaintext,
+      updated_at: res.updated_at,
+    };
   }
 
   async pullDeltas(
@@ -192,18 +205,31 @@ export class DirectRelayClient {
     keys: WebVaultKeys,
     afterSeq: number,
     skipDeviceId?: number,
-  ): Promise<{ head: number; deltas: DirectRelayDelta[] }> {
+  ): Promise<{ head: number; deltas: DirectRelayDelta[]; lastSeq: number; rawCount: number }> {
     const res = await this.jsonReq<{
       head: number;
       deltas: { seq: number; device_id: number; envelope_b64: string; created_at: string }[];
     }>(`/relay/v1/vaults/${encodeURIComponent(uid)}/deltas?after=${afterSeq}&limit=50`);
+    const rawDeltas = Array.isArray(res.deltas) ? res.deltas : [];
     const out: DirectRelayDelta[] = [];
-    for (const d of res.deltas ?? []) {
+    let lastSeq = afterSeq;
+    for (const d of rawDeltas) {
+      if (typeof d.seq !== "number" || !Number.isFinite(d.seq) || d.seq <= lastSeq) {
+        throw new Error(`Relay returned non-monotonic delta sequence (${d.seq} <= ${lastSeq})`);
+      }
+      lastSeq = d.seq;
       if (skipDeviceId !== undefined && d.device_id === skipDeviceId) continue;
       const plaintext = await openEnvelopeB64(keys, uid, d.device_id, d.envelope_b64);
+      const check = validateDecryptedDeltaPayload(plaintext);
+      if (!check.valid) {
+        throw new Error(`Relay delta seq ${d.seq} failed integrity validation`);
+      }
+      if (check.deviceId !== undefined && check.deviceId !== d.device_id) {
+        throw new Error(`Relay delta seq ${d.seq} device_id mismatch`);
+      }
       out.push({ seq: d.seq, device_id: d.device_id, plaintext, created_at: d.created_at });
     }
-    return { head: res.head, deltas: out };
+    return { head: res.head, deltas: out, lastSeq, rawCount: rawDeltas.length };
   }
 
   async pushDelta(uid: string, keys: WebVaultKeys, deviceId: number, plaintext: string): Promise<number> {

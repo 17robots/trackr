@@ -75,18 +75,35 @@ fn sanitize_ip_header(raw: str) str {
   return t
 }
 
+fn trust_cf_ip_header() bool {
+  region {
+    v := strings.trim(process.environment_or("TRACKR_TRUST_CF_IP", ""))
+    return v == "1" || strings.equal_ascii_fold(v, "true") || strings.equal_ascii_fold(v, "yes")
+  }
+}
+
 // Resolves client IP safely: honors proxy headers ONLY when TRACKR_TRUST_PROXY=1,
-// otherwise reads the TCP socket peer address directly (API-SEC-23).
+// reads CF-Connecting-IP ONLY when TRACKR_TRUST_CF_IP=1, and extracts the rightmost
+// X-Forwarded-For entry (appended by the immediate trusted proxy, not the client-forgeable
+// leftmost entry, SEC-15). Otherwise reads the TCP socket peer address directly.
 fn request_client_ip_from(res: *http.Response, req: *const http.Request) str in region {
   if trust_proxy_headers() {
     hdr := req.raw[..req.header_length]
-    cf := sanitize_ip_header(http.header(hdr, "CF-Connecting-IP") catch "")
-    if cf.len > 0 { return cf }
+    if trust_cf_ip_header() {
+      cf := sanitize_ip_header(http.header(hdr, "CF-Connecting-IP") catch "")
+      if cf.len > 0 { return cf }
+    }
     xff := strings.trim(http.header(hdr, "X-Forwarded-For") catch "")
     if xff.len > 0 {
-      comma := strings.find_byte(xff, ',') catch xff.len
-      first := sanitize_ip_header(xff[..comma])
-      if first.len > 0 { return first }
+      end := xff.len
+      for end > 0 {
+        start := end
+        for start > 0 && xff[start - 1] != ',' { start -= 1 }
+        cand := sanitize_ip_header(xff[start..end])
+        if cand.len > 0 { return cand }
+        if start == 0 { break }
+        end = start - 1
+      }
     }
   }
   if res != nil {
@@ -125,6 +142,8 @@ fn html_escape_str(s: str) str in region {
 // Never sleeps on HTTP worker threads; returns Retry-After seconds when over limit.
 
 const RateLimitSlots: usize = 1024
+// Sentinel marking a deleted slot so open-addressed linear-probe chains stay intact (SEC-28).
+const RateLimitTombstone: u64 = 1
 
 struct RateLimitBucket {
   hash: u64,
@@ -149,7 +168,7 @@ fn rl_hash(purpose: str, key: str) u64 {
     h ^= #cast(u64, c)
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
-  if h == 0 { return 1 }
+  if h < 2 { return 2 }
   return h
 }
 
@@ -177,6 +196,10 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
     if b.hash == 0 {
       if expired_slot == RateLimitSlots { expired_slot = idx }
       break
+    }
+    if b.hash == RateLimitTombstone {
+      if expired_slot == RateLimitSlots { expired_slot = idx }
+      continue
     }
     if now - b.window_start >= window_sec && expired_slot == RateLimitSlots {
       expired_slot = idx
@@ -216,7 +239,7 @@ fn rate_limit_reset(purpose: str, key: str) {
   for probe in 0..16 {
     idx := (start + probe) % RateLimitSlots
     if rate_limit_buckets[idx].hash == h {
-      rate_limit_buckets[idx] = RateLimitBucket{}
+      rate_limit_buckets[idx] = RateLimitBucket{ hash: RateLimitTombstone }
       return
     }
     if rate_limit_buckets[idx].hash == 0 { return }
@@ -263,7 +286,9 @@ fn send_resend_email(to_email: str, subject: str, html_body: str) bool in region
     http.Header{ name: "Authorization", value: strings.format("Bearer {}", api_key) },
     http.Header{ name: "Content-Type", value: "application/json" },
   ]
-  reply := http.client_request("https://api.resend.com/emails", "POST", hdrs[..], payload) catch {
+  pool := http.ClientPool{ timeout_ns: 10 * time.Second }
+  defer http.pool_close(&pool)
+  reply := http.client_fetch(&pool, "https://api.resend.com/emails", "POST", hdrs[..], payload, 0) catch {
     return false
   }
   return reply.status >= 200 && reply.status < 300
@@ -305,7 +330,8 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
   path_n: usize = 0
   for i in 0..slot_n {
     idx := idxs[i]
-    if vault_host.slots[idx].removed { continue }
+    if !acquire_vault_idx_by_idx(idx) { continue }
+    defer release_vault_idx(idx)
     mine := false
     for j in 0..owned_n {
       if owned_only[j] == vault_host.slots[idx].name {
@@ -382,27 +408,31 @@ fn handle_update_account_email(
     try send_json(res, 400, "{\"error\":\"enter a valid email address\"}")
     return
   }
-  client_ip := request_client_ip(req)
-  sq.checkout(&accounts_gate)
-  cur := core.get_account_plan(accounts_holder.acc, user.id)
-  _ = core.set_account_plan(
-    accounts_holder.acc,
-    user.id,
-    cur.plan,
-    cur.seats,
-    cur.quota_bytes,
-    cur.max_vaults,
-    cur.max_members,
-    email,
-    cur.stripe_customer_id,
-    cur.stripe_sub_id,
-  ) catch {
-    sq.checkin(&accounts_gate)
+  client_ip := request_client_ip_from(res, req)
+  err_status: u16 = 0
+  {
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
+    _ = core.set_billing_email(accounts_holder.acc, user.id, email) catch err {
+      if err == .AlreadyExists {
+        err_status = 409
+      } else {
+        err_status = 500
+      }
+      break core.AccountPlan{}
+    }
+    if err_status == 0 {
+      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.email_updated", user.username, email, client_ip)
+    }
+  }
+  if err_status == 409 {
+    try send_json(res, 409, "{\"error\":\"that email address is already linked to another account\"}")
+    return
+  }
+  if err_status != 0 {
     try send_json(res, 500, "{\"error\":\"could not save email\"}")
     return
   }
-  core.record_audit(accounts_holder.acc, user.id, user.username, "auth.email_updated", user.username, email, client_ip)
-  sq.checkin(&accounts_gate)
   w := json.writer(#alloc([]u8, 256))
   json.object_begin(&w)
   json.field(&w, "ok", true)
@@ -481,11 +511,15 @@ fn handle_billing_checkout(
     http.Header{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
     http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
   ]
-  reply := http.client_request(
+  pool := http.ClientPool{ timeout_ns: 10 * time.Second }
+  defer http.pool_close(&pool)
+  reply := http.client_fetch(
+    &pool,
     "https://api.stripe.com/v1/checkout/sessions",
     "POST",
     hdrs[..],
     form,
+    0,
   ) catch {
     try send_json(res, 502, "{\"error\":\"could not reach Stripe API\"}")
     return
@@ -534,11 +568,15 @@ fn handle_billing_portal(
     http.Header{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
     http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
   ]
-  reply := http.client_request(
+  pool := http.ClientPool{ timeout_ns: 10 * time.Second }
+  defer http.pool_close(&pool)
+  reply := http.client_fetch(
+    &pool,
     "https://api.stripe.com/v1/billing_portal/sessions",
     "POST",
     hdrs[..],
     form,
+    0,
   ) catch {
     try send_json(res, 502, "{\"error\":\"could not reach Stripe API\"}")
     return
@@ -580,6 +618,11 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
     return
   }
   if email_delivery_enabled() {
+    pub_origin := email_link_public_origin(req)
+    if pub_origin.len == 0 {
+      try send_json(res, 503, "{\"error\":\"TRACKR_PUBLIC_URL must be configured on exposed servers before sending password reset emails\"}")
+      return
+    }
     sq.checkout(&accounts_gate)
     found := core.user_by_name(accounts_holder.acc, ident) catch { break core.User{} }
     // Fallback lookup by account_plans.billing_email (API-BUG-12).
@@ -598,7 +641,7 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
     }
     sq.checkin(&accounts_gate)
     if token.len > 0 && to_email.len > 0 {
-      link := strings.format("{}/?reset={}", request_public_origin(req), token)
+      link := strings.format("{}/?reset={}", pub_origin, token)
       safe_user := html_escape_str(found.username)
       safe_link := html_escape_str(link)
       html := strings.format(
@@ -615,6 +658,14 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
 }
 
 fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+  client_ip := request_client_ip_from(res, req)
+  if client_ip.len > 0 {
+    ra := rate_limit_hit("reset_ip", client_ip, 900, 15, true)
+    if ra > 0 {
+      try send_rate_limited(res, ra)
+      return
+    }
+  }
   body := body_json(req)
   token := body_str(body, "token")
   pw := json.get<str>(body, "password") catch ""
@@ -622,11 +673,21 @@ fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoEr
     try send_json(res, 400, "{\"error\":\"password must be at least 8 characters\"}")
     return
   }
+  // Verify token exists & is unexpired BEFORE running expensive Argon2id hashing (SEC-17).
+  token_ok := false
+  {
+    sq.checkout(&accounts_gate)
+    token_ok = core.has_valid_password_reset_token(accounts_holder.acc, token)
+    sq.checkin(&accounts_gate)
+  }
+  if !token_ok {
+    try send_json(res, 400, "{\"error\":\"that reset link is invalid or has expired\"}")
+    return
+  }
   pw_hash := core.hash_user_password(pw) catch {
     try send_json(res, 500, "{\"error\":\"could not hash password\"}")
     return
   }
-  client_ip := request_client_ip_from(res, req)
   sq.checkout(&accounts_gate)
   u := core.consume_password_reset_with_hash(accounts_holder.acc, token, pw_hash) catch {
     sq.checkin(&accounts_gate)
@@ -662,7 +723,12 @@ fn handle_admin_user_reset_link(
   }
   core.record_audit(accounts_holder.acc, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", client_ip)
   sq.checkin(&accounts_gate)
-  link := strings.format("{}/?reset={}", request_public_origin(req), token)
+  pub_origin := email_link_public_origin(req)
+  link := if pub_origin.len > 0 {
+    strings.format("{}/?reset={}", pub_origin, token)
+  } else {
+    strings.format("/?reset={}", token)
+  }
   w := json.writer(#alloc([]u8, link.len * 6 + 160))
   json.object_begin(&w)
   json.field(&w, "reset_url", link)
@@ -884,9 +950,23 @@ fn handle_orgs(
   // /invites: Team owners/admins can create invite links scoped strictly to their team.
   if sub == "/invites" && req.method == "POST" {
     invite_email := body_str(body, "email")
+    pub_origin := email_link_public_origin(req)
+    if invite_email.len > 0 && email_delivery_enabled() && pub_origin.len == 0 {
+      sq.checkin(&accounts_gate)
+      try send_json(res, 503, "{\"error\":\"TRACKR_PUBLIC_URL must be configured on exposed servers before sending invite emails\"}")
+      return
+    }
+    used_seats := core.org_member_count(accounts_holder.acc, org.id)
+    if used_seats >= org.seats {
+      sq.checkin(&accounts_gate)
+      try send_json(res, 402, "{\"error\":\"team seat limit reached — add seats before inviting more members\"}")
+      return
+    }
+    avail_seats := org.seats - used_seats
     max_uses := json.get<i64>(body, "max_uses") catch 5
     if max_uses < 1 { max_uses = 1 }
     if max_uses > 50 { max_uses = 50 }
+    if max_uses > avail_seats { max_uses = avail_seats }
     inv := core.create_invite(accounts_holder.acc, user.id, "", "editor", false, max_uses) catch {
       sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not create team invite\"}")
@@ -895,7 +975,11 @@ fn handle_orgs(
     core.set_invite_org(accounts_holder.acc, inv.code, org.slug) catch {}
     core.record_audit(accounts_holder.acc, user.id, user.username, "org.invite_created", org.slug, inv.code, client_ip)
     sq.checkin(&accounts_gate)
-    invite_url := strings.format("{}/?invite={}", request_public_origin(req), inv.code)
+    invite_url := if pub_origin.len > 0 {
+      strings.format("{}/?invite={}", pub_origin, inv.code)
+    } else {
+      strings.format("/?invite={}", inv.code)
+    }
     emailed := false
     if invite_email.len > 0 && email_delivery_enabled() {
       html := strings.format(

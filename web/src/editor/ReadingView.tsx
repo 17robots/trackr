@@ -115,7 +115,7 @@ function InlineRich(props: {
           if (mediaKind === "pdf") {
             const src = safeMediaUrl(resolved, "pdf");
             if (!src) return <span>{tok.alt || "PDF Document"}</span>;
-            const embedSafe = isSafeEmbedPdfUrl(src);
+            const embedSafe = isSafeEmbedPdfUrl(src) && isSafeEmbedPdfUrl(tok.src);
             return (
               <div class="md-media-card md-pdf-card" onClick={(e) => e.stopPropagation()}>
                 <div class="md-media-head">

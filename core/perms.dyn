@@ -378,6 +378,37 @@ pub struct CreatePermsResult {
   owner_field: str,
 }
 
+fn is_truthy_prop_text(v: str) bool {
+  s := strings.trim(v)
+  return strings.equal_ascii_fold(s, "true") || s == "1"
+}
+
+fn prop_inputs_set_template(props: []const PropInput) bool {
+  found := find_prop_input(props, "_page_template")
+  if !found.valid { return false }
+  return is_truthy_prop_text(found.value)
+}
+
+fn build_resulting_prop_inputs(
+  props: []const NodeProp,
+  patch_props: []const PropInput,
+  delete_keys: []const str,
+) []PropInput in region {
+  out: [..]PropInput
+  #reserve(&out, props.len + patch_props.len)
+  for p in props {
+    if list_has_key_ci(delete_keys, p.key) { continue }
+    if find_prop_input(patch_props, p.key).valid { continue }
+    vt := prop_value_text(props, p.key)
+    #push(&out, PropInput{ key: p.key, val_type: .String, val_text: vt, val_dcf: vt })
+  }
+  for p in patch_props {
+    if list_has_key_ci(delete_keys, p.key) { continue }
+    #push(&out, p)
+  }
+  return out[..]
+}
+
 // Combined create check + default owner_field lookup so POST /nodes queries
 // collection blocks and page policies at most once instead of twice.
 pub fn check_and_prepare_create_in_collection(
@@ -393,10 +424,22 @@ pub fn check_and_prepare_create_in_collection(
   if !is_owner_or_local(role, is_admin) && find_prop_input(props, "_perm_policy").valid {
     return CreatePermsResult{ err: "Only vault owners can configure page permission policies" }
   }
+  setting_template := !is_owner_or_local(role, is_admin) && prop_inputs_set_template(props)
   want_owner := !is_owner_or_local(role, is_admin) && strings.trim(username).len > 0
   owner_field: str = ""
   has_pol_checked := false
   has_pol := false
+
+  if setting_template && parent_id.valid {
+    has_pol = has_any_perm_policy(eng, ws_id)
+    has_pol_checked = true
+    if has_pol {
+      pol := resolve_page_policy_known(eng, ws_id, parent_id.value, true)
+      if pol.found && (pol.row_enabled || pol.auto_enabled) {
+        return CreatePermsResult{ err: "Only vault owners can create template pages inside a protected policy scope" }
+      }
+    }
+  }
 
   if collection_block > 0 {
     blk := get_block(eng, ws_id, collection_block) catch { break ContainerBlock{} }
@@ -406,6 +449,9 @@ pub fn check_and_prepare_create_in_collection(
         has_pol_checked = true
       }
       p := effective_collection_perms_known(eng, ws_id, &blk, has_pol)
+      if setting_template && collection_has_custom_perms(&p) {
+        return CreatePermsResult{ err: "Only vault owners can create template pages in a protected collection" }
+      }
       err := collection_allows_create(&p, props, role, username, is_admin)
       if err.len > 0 { return CreatePermsResult{ err: err } }
       if want_owner && owner_field.len == 0 && p.owner_field.len > 0 {
@@ -428,6 +474,9 @@ pub fn check_and_prepare_create_in_collection(
     if blk.id == collection_block { continue }
     if !block_matches_target(&blk, tag, parent_id) { continue }
     p := effective_collection_perms_known(eng, ws_id, &blk, has_pol)
+    if setting_template && collection_has_custom_perms(&p) {
+      return CreatePermsResult{ err: "Only vault owners can create template pages in a protected collection" }
+    }
     err := collection_allows_create(&p, props, role, username, is_admin)
     if err.len > 0 { return CreatePermsResult{ err: err } }
     if want_owner && owner_field.len == 0 && p.owner_field.len > 0 {
@@ -562,12 +611,27 @@ pub fn check_edit_node_collections_with_ctx(
       }
     }
   }
-  // Template pages are edited by vault editors/owners as templates, not rows.
-  if already_template { return "" }
+  tpl_patch := find_prop_input(patch_props, "_page_template")
+  clearing_template := list_has_key_ci(delete_keys, "_page_template") || (tpl_patch.valid && !is_truthy_prop_text(tpl_patch.value))
+  // Template pages are edited by vault editors/owners as templates, not rows —
+  // EXCEPT when the patch clears/disables _page_template (promoting it into a
+  // live row, which must pass create/edit/owner/lock checks, SEC-10).
+  if already_template && !clearing_template { return "" }
   tag := collection_tag_of_props(props)
+  patched_tag := collection_tag_of_inputs(patch_props)
+  resulting_props: []PropInput
+  if already_template && clearing_template {
+    resulting_props = build_resulting_prop_inputs(props, patch_props, delete_keys)
+  }
   for blk in ctx.collection_blocks {
-    if !block_matches_target(&blk, tag, parent_id) { continue }
+    matches_old := block_matches_target(&blk, tag, parent_id)
+    matches_new := patched_tag.len > 0 && patched_tag != tag && block_matches_target(&blk, patched_tag, parent_id)
+    if !matches_old && !matches_new { continue }
     p := effective_collection_perms_known(eng, ws_id, &blk, ctx.has_policies)
+    if already_template && clearing_template {
+      cerr := collection_allows_create(&p, resulting_props, role, username, is_admin)
+      if cerr.len > 0 { return cerr }
+    }
     err := collection_allows_edit(&p, props, patch_props, delete_keys, role, username, is_admin)
     if err.len > 0 { return err }
   }
@@ -752,6 +816,69 @@ pub fn check_delete_block_perms(
     }
   } else if blk.kind == "automation" {
     return "Only vault owners can delete automations"
+  }
+  return ""
+}
+
+// Expands the full descendant subtree of node_ids in ws_id and verifies:
+// 1. Non-owners cannot delete/trash any page carrying a _perm_policy.
+// 2. Every node in the subtree passes check_edit_node_collections_with_ctx
+//    (enforcing row edit, owner_field, lock_field, and automations-only rules).
+// 3. Every block inside the subtree passes check_delete_block_perms (preventing
+//    cascade deletion of protected collections or automations, SEC-09).
+pub fn check_subtree_trash_perms(
+  eng: *const Engine,
+  ws_id: i64,
+  node_ids: []const i64,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  if node_ids.len == 0 { return "" }
+  ctx := load_workspace_perm_ctx(eng, ws_id)
+  seen: map[i64]bool
+  #reserve(&seen, node_ids.len * 4)
+  defer #clear(&seen)
+  queue: [..]i64
+  #reserve(&queue, node_ids.len * 4)
+  for nid in node_ids {
+    if nid <= 0 || (nid in seen) { continue }
+    seen[nid] = true
+    #push(&queue, nid)
+  }
+  head: usize = 0
+  for head < queue.len {
+    cur := queue[head]
+    head += 1
+    children := orm.query_sql<IdRow>(
+      &eng.db,
+      "SELECT id FROM nodes WHERE workspace_id = {} AND parent_id = {}",
+      ws_id,
+      cur,
+    ) catch []
+    for ch in children {
+      if ch.id > 0 && !(ch.id in seen) {
+        seen[ch.id] = true
+        #push(&queue, ch.id)
+      }
+    }
+  }
+  non_owner := !is_owner_or_local(role, is_admin)
+  for nid in queue {
+    if non_owner && ctx.has_policies {
+      if strings.trim(current_prop_text(eng, nid, "_perm_policy")).len > 0 {
+        return "Only vault owners can delete a page with a permission policy"
+      }
+    }
+    err := check_edit_node_collections_with_ctx(eng, ws_id, &ctx, nid, [], [], false, role, username, is_admin)
+    if err.len > 0 { return err }
+    if non_owner {
+      blocks := list_blocks(eng, ws_id, nid) catch []
+      for b in blocks {
+        berr := check_delete_block_perms(eng, ws_id, b.id, role, is_admin)
+        if berr.len > 0 { return berr }
+      }
+    }
   }
   return ""
 }

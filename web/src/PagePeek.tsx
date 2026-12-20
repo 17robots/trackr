@@ -309,9 +309,11 @@ export function PagePeek(props: PagePeekProps) {
     if (e.key === "Enter" || e.key === " ") {
       stop();
       // The highlighted title renames, as on the full page; otherwise Enter opens the page.
-      if (focusedSlot() === 0) rename();
-      else if (focusedSlot() === addPropSlot()) setStartAddTick((x) => x + 1);
-      else openFull();
+      if (focusedSlot() === 0) {
+        if (canEdit()) rename();
+      } else if (focusedSlot() === addPropSlot()) {
+        if (canEdit()) setStartAddTick((x) => x + 1);
+      } else openFull();
       return;
     }
     if (low === "p") {
@@ -326,6 +328,7 @@ export function PagePeek(props: PagePeekProps) {
     }
     if (e.key === "Delete") {
       stop();
+      if (!canEdit()) return;
       const slot = focusedSlot();
       if (slot === 0) {
         void props.onDelete(node());
@@ -506,7 +509,7 @@ export function PagePeek(props: PagePeekProps) {
             </button>
           </div>
         </Show>
-        <Show when={props.onMoveToCollection && !isTemplate()}>
+        <Show when={props.onMoveToCollection && !isTemplate() && canEdit()}>
           <button
             type="button"
             class="ghost-tool toolbar-truncate-btn"
@@ -705,16 +708,21 @@ export function PagePeek(props: PagePeekProps) {
                   <Show
                     when={textBody().trim().length > 0}
                     fallback={
-                      <button
-                        type="button"
-                        class="page-peek-empty-edit"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          startInlineEdit();
-                        }}
+                      <Show
+                        when={canEdit()}
+                        fallback={<div class="page-peek-empty muted">No notes</div>}
                       >
-                        Tap to write notes…
-                      </button>
+                        <button
+                          type="button"
+                          class="page-peek-empty-edit"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            startInlineEdit();
+                          }}
+                        >
+                          Tap to write notes…
+                        </button>
+                      </Show>
                     }
                   >
                     <Loading fallback={<div class="page-peek-empty">Loading…</div>}>
@@ -724,7 +732,9 @@ export function PagePeek(props: PagePeekProps) {
                         allNodes={props.allNodes}
                         blobBaseUrl={props.blobBaseUrl}
                         renderEmbed={(id) => embedChips(id)}
-                        onModeChange={() => startInlineEdit()}
+                        onModeChange={() => {
+                          if (canEdit()) startInlineEdit();
+                        }}
                         onOpenWikilink={props.onOpenWikilink}
                         onClickTag={props.onClickTag}
                         onJumpToHeading={() => {}}

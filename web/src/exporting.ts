@@ -93,9 +93,13 @@ export function printHtml(html: string): boolean {
 /* ---------------- Writers ---------------- */
 
 export function csvCell(val: string): string {
-  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) while keeping plain negative numbers.
+  // Neutralize spreadsheet formula injection (=, +, -, @ with optional leading whitespace/control chars,
+  // or leading tab/CR/LF) while keeping plain negative numbers intact.
   let safe = val;
-  if (/^[=+\-@\t\r]/.test(safe) && !/^-\d+(?:\.\d+)?$/.test(safe)) {
+  if (
+    (/^[\s\u0000-\u001f]*[=+\-@]/.test(safe) || /^[\t\r\n]/.test(safe)) &&
+    !/^-\d+(?:\.\d+)?$/.test(safe)
+  ) {
     safe = `'${safe}`;
   }
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
@@ -481,7 +485,12 @@ interface ZipEntryInput {
   content: string | Uint8Array;
 }
 
-function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
+export const MAX_ZIP_ENTRIES = 0xffff;
+
+export function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP archive cannot exceed ${MAX_ZIP_ENTRIES} entries (got ${entries.length}).`);
+  }
   const enc = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];

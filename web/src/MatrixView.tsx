@@ -40,6 +40,7 @@ export interface MatrixViewProps {
   onExitDown?: () => void;
   onOpenNode: (node: TrackrNode) => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
   onAddNew?: (initialProps?: Record<string, PropValue>) => void;
 }
 
@@ -69,21 +70,30 @@ export function MatrixView(props: MatrixViewProps) {
   );
 
   function canDrop(): boolean {
-    return Boolean(props.onQuickPropChange && (props.canEditRowProp || props.canEditColProp));
+    return Boolean((props.onQuickPropsChange || props.onQuickPropChange) && (props.canEditRowProp || props.canEditColProp));
   }
 
   function handleDrop(rk: string, ck: string) {
     const id = dragNodeId();
     setDragNodeId(null);
     setDragOverKey(null);
-    if (!id || !props.onQuickPropChange) return;
+    if (!id || (!props.onQuickPropsChange && !props.onQuickPropChange)) return;
     const node = props.nodes.find((n) => n.id === id);
     if (!node) return;
+    const patch: Record<string, PropValue> = {};
     if (props.canEditRowProp && props.rowField) {
-      props.onQuickPropChange(node, props.rowField, groupValueForColumn(rk));
+      patch[props.rowField] = groupValueForColumn(rk);
     }
     if (props.canEditColProp && props.colField && props.colField !== props.rowField) {
-      props.onQuickPropChange(node, props.colField, groupValueForColumn(ck));
+      patch[props.colField] = groupValueForColumn(ck);
+    }
+    if (Object.keys(patch).length === 0) return;
+    if (props.onQuickPropsChange) {
+      props.onQuickPropsChange(node, patch);
+    } else if (props.onQuickPropChange) {
+      for (const [k, v] of Object.entries(patch)) {
+        props.onQuickPropChange(node, k, v);
+      }
     }
   }
 

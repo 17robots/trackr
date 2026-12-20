@@ -28,7 +28,12 @@ $LoaderDll = Join-Path $Root "build\WebView2Loader.dll"
 if (!(Test-Path $LoaderDll)) {
   $PkgZip = Join-Path $Stage "webview2.zip"
   $PkgDir = Join-Path $Stage "webview2"
+  $ExpectedHash = "ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74"
   Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile $PkgZip
+  $ActualHash = (Get-FileHash -Path $PkgZip -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($ActualHash -ne $ExpectedHash) {
+    throw "WebView2 package SHA-256 mismatch: expected $ExpectedHash, got $ActualHash"
+  }
   Expand-Archive -Path $PkgZip -DestinationPath $PkgDir -Force
   $Found = Join-Path $PkgDir "build\native\x64\WebView2Loader.dll"
   if (Test-Path $Found) { Copy-Item $Found $LoaderDll }

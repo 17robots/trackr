@@ -44,6 +44,25 @@ fn mcp_find_runtime(allow_node: bool) str in region {
   return ""
 }
 
+fn mcp_cache_dir() str in region {
+  xdg := strings.trim(process.environment_or("XDG_CACHE_HOME", ""))
+  if xdg.len > 0 && xdg[0] == '/' {
+    for xdg.len > 1 && xdg[xdg.len - 1] == '/' { xdg = xdg[..xdg.len - 1] }
+    return strings.format("{}/trackr", xdg)
+  }
+  home := strings.trim(process.environment_or("HOME", ""))
+  if home.len > 0 {
+    for home.len > 1 && home[home.len - 1] == '/' { home = home[..home.len - 1] }
+    return strings.format("{}/.cache/trackr", home)
+  }
+  local := strings.trim(process.environment_or("LOCALAPPDATA", ""))
+  if local.len > 0 {
+    for local.len > 1 && (local[local.len - 1] == '/' || local[local.len - 1] == '\\') { local = local[..local.len - 1] }
+    return strings.format("{}/Trackr/cache", local)
+  }
+  return ""
+}
+
 fn mcp_temp_dir() str in region {
   dir := strings.trim(process.environment_or("TMPDIR", ""))
   if dir.len == 0 { dir = strings.trim(process.environment_or("TEMP", "")) }
@@ -53,21 +72,69 @@ fn mcp_temp_dir() str in region {
   return dir
 }
 
-fn mcp_child_environment() []str in region {
-  names: [28]str = [
+fn mcp_hash_hex(bytes: []const u8) str in region {
+  h: u64 = 2166136261
+  for b in bytes {
+    h = h ^ #cast(u64, b)
+    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
+  }
+  hex: str = "0123456789abcdef"
+  buf := #alloc([]u8, 16)
+  for i in 0..16 {
+    shift := #cast(u64, (15 - i) * 4)
+    buf[i] = hex[(h >> shift) & 0x0f]
+  }
+  return #cast(str, buf)
+}
+
+fn mcp_child_environment(override_token: str) []str in region {
+  names: [29]str = [
     "PATH", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "TZ", "LANG", "LC_ALL",
     "TRACKR_URL", "TRACKR_TOKEN", "TRACKR_VAULT", "TRACKR_WORKSPACE", "TRACKR_ACTOR", "TRACKR_BUN",
+    "TRACKR_MCP_ALLOW_DIRS",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
     "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT",
   ]
   out: [..]str
-  #reserve(&out, names.len)
+  #reserve(&out, names.len + 1)
   for name in names {
+    if override_token.len > 0 && name == "TRACKR_TOKEN" { continue }
     value := process.environment(name) catch { continue }
     #push(&out, strings.format("{}={}", name, value))
   }
+  if override_token.len > 0 {
+    #push(&out, strings.format("TRACKR_TOKEN={}", override_token))
+  }
   return out[..]
+}
+
+fn mcp_write_cached_script(data: str, digest: str) str in region {
+  dir := mcp_cache_dir()
+  if dir.len == 0 { return "" }
+  fs.make_directory_all(dir) catch { return "" }
+  target := strings.format("{}/trackr-mcp-{}.mjs", dir, digest)
+  if fs.exists(target) {
+    info := fs.metadata(target) catch fs.Metadata{}
+    if #cast(i64, info.size) == #cast(i64, data.len) {
+      return target
+    }
+  }
+  now := time.realtime_now()
+  tmp := strings.format("{}/.trackr-mcp-{}-{}.tmp", dir, process.process_id(), now.nanoseconds)
+  file := fs.create_private(tmp) catch { return "" }
+  ok := true
+  fs.write(&file, data) catch { ok = false }
+  fs.close(&file)
+  if !ok {
+    _ = fs.remove(tmp) catch {}
+    return ""
+  }
+  fs.rename(tmp, target) catch {
+    _ = fs.remove(tmp) catch {}
+    return ""
+  }
+  return target
 }
 
 fn mcp_write_temp_script(data: str) str in region {
@@ -86,18 +153,37 @@ fn mcp_write_temp_script(data: str) str in region {
   return ""
 }
 
+fn mcp_find_disk_script() str in region {
+  if fs.exists(McpDiskScript) { return McpDiskScript }
+  raw_args := process.arguments() catch { return "" }
+  if raw_args.len > 0 && raw_args[0].len > 0 {
+    exe := raw_args[0]
+    slash := exe.len
+    for slash > 0 {
+      slash -= 1
+      if exe[slash] == '/' || exe[slash] == '\\' {
+        cand := strings.format("{}/../{}", exe[..slash], McpDiskScript)
+        if fs.exists(cand) { return cand }
+        break
+      }
+    }
+  }
+  return ""
+}
+
 fn cmd_mcp(args: []const str) i32 in region {
   if has_flag(args, "--help") || has_flag(args, "-h") {
     console.println("Usage:")
-    console.println("  trackr mcp [--url URL] [--token TOKEN] [--vault NAME] [--workspace WS] [--actor NAME]")
+    console.println("  trackr mcp [--url URL] [--token TOKEN] [--vault NAME] [--workspace WS] [--actor NAME] [--allow-dir DIR]")
     console.println("")
     console.println("Starts the Trackr Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.")
-    console.println("Flags override TRACKR_URL, TRACKR_TOKEN, TRACKR_VAULT, TRACKR_WORKSPACE, and TRACKR_ACTOR.")
+    console.println("Flags override TRACKR_URL, TRACKR_TOKEN, TRACKR_VAULT, TRACKR_WORKSPACE, TRACKR_ACTOR, and TRACKR_MCP_ALLOW_DIRS.")
     return 0
   }
 
   has_embedded := EmbeddedMcpServerGz.len > 0
-  has_disk := fs.exists(McpDiskScript)
+  disk_script := mcp_find_disk_script()
+  has_disk := disk_script.len > 0
   use_embedded := has_embedded
   if !use_embedded && !has_disk {
     console.eprintln("trackr mcp: embedded MCP server bundle is empty and {} was not found (run `just build-all`)", McpDiskScript)
@@ -114,34 +200,56 @@ fn cmd_mcp(args: []const str) i32 in region {
     return 1
   }
 
-  script_path: str = McpDiskScript
+  script_path: str = disk_script
   temp_script: str = ""
   if use_embedded {
     inflated := gzip.decompress(EmbeddedMcpServerGz) catch {
       console.eprintln("trackr mcp: could not decompress embedded MCP server")
       return 1
     }
-    temp_script = mcp_write_temp_script(#cast(str, inflated.value))
-    if temp_script.len == 0 {
-      console.eprintln("trackr mcp: could not write temporary MCP server script")
-      return 1
+    digest := mcp_hash_hex(EmbeddedMcpServerGz)
+    cached := mcp_write_cached_script(#cast(str, inflated.value), digest)
+    if cached.len > 0 {
+      script_path = cached
+    } else {
+      temp_script = mcp_write_temp_script(#cast(str, inflated.value))
+      if temp_script.len == 0 {
+        console.eprintln("trackr mcp: could not write temporary MCP server script")
+        return 1
+      }
+      script_path = temp_script
     }
-    script_path = temp_script
   }
   defer {
     if temp_script.len > 0 { _ = fs.remove(temp_script) catch {} }
   }
 
+  // Strip --token / --token=... from child argv and forward it via TRACKR_TOKEN
+  // in the child environment so the secret never appears in `ps aux`.
+  token_override: str = ""
   argv: [..]str
   #reserve(&argv, args.len + 2)
   #push(&argv, runtime)
   #push(&argv, script_path)
-  for a in args {
+  ai: usize = 0
+  for ai < args.len {
+    a := args[ai]
+    if a == "--token" && ai + 1 < args.len {
+      token_override = args[ai + 1]
+      ai += 2
+      continue
+    }
+    if strings.starts_with(a, "--token=") {
+      token_override = a[8..]
+      ai += 1
+      continue
+    }
     #push(&argv, a)
+    ai += 1
   }
 
   child := process.spawn(runtime, argv[..], process.Options{
-    environment: mcp_child_environment(),
+    environment: mcp_child_environment(token_override),
   }) catch {
     console.eprintln("trackr mcp: failed to launch {} {}", runtime, script_path)
     return 1

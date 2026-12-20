@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { formatDateRangeValue, parseDateRange, type TrackrNode } from "./api";
 import { WikilinkInput } from "./WikilinkText";
 
@@ -171,6 +171,14 @@ export function DateRangeInput(p: {
   const [showEnd, setShowEnd] = createSignal(Boolean(parseDateRange(p.value)?.end));
   const [showTime, setShowTime] = createSignal(
     Boolean(parseDateRange(p.value)?.startTime || parseDateRange(p.value)?.endTime),
+  );
+  createEffect(
+    () => p.value,
+    (val) => {
+      const next = parseDateRange(val);
+      setShowEnd(Boolean(next?.end));
+      setShowTime(Boolean(next?.startTime || next?.endTime));
+    },
   );
   let endEl: HTMLInputElement | undefined;
   let startTimeEl: HTMLInputElement | undefined;

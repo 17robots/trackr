@@ -16,7 +16,11 @@ static BOOL is_safe_http_url(NSURL *u) {
   return [u host].length > 0;
 }
 
-@interface TrackrAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate>
+@interface TrackrAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate
+#if defined(__MAC_11_3)
+    , WKDownloadDelegate
+#endif
+>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, assign) trackr_check_exit_fn checkExit;
@@ -25,12 +29,28 @@ static BOOL is_safe_http_url(NSURL *u) {
 @property(nonatomic, strong) NSTimer *watchTimer;
 @end
 
+static void post_wakeup_event(void) {
+  NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                   location:NSZeroPoint
+                              modifierFlags:0
+                                  timestamp:0
+                               windowNumber:0
+                                    context:nil
+                                    subtype:0
+                                      data1:0
+                                      data2:0];
+  if (ev) {
+    [NSApp postEvent:ev atStart:YES];
+  }
+}
+
 @implementation TrackrAppDelegate
 
 - (void)windowWillClose:(NSNotification *)notification {
   (void)notification;
   [self.watchTimer invalidate];
   [NSApp stop:nil];
+  post_wakeup_event();
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
@@ -45,6 +65,7 @@ static BOOL is_safe_http_url(NSURL *u) {
     [self.watchTimer invalidate];
     [self.window close];
     [NSApp stop:nil];
+    post_wakeup_event();
   }
 }
 
@@ -70,12 +91,81 @@ static BOOL is_safe_http_url(NSURL *u) {
   (void)webView;
   NSURL *u = navigationAction.request.URL;
   NSString *scheme = [[u scheme] lowercaseString];
-  if (is_safe_http_url(u) || [scheme isEqualToString:@"about"]) {
+#if defined(__MAC_11_3)
+  if (@available(macOS 11.3, *)) {
+    if (navigationAction.shouldPerformDownload &&
+        (is_safe_http_url(u) || [scheme isEqualToString:@"blob"])) {
+      decisionHandler(WKNavigationActionPolicyDownload);
+      return;
+    }
+  }
+#endif
+  if (is_safe_http_url(u) || [scheme isEqualToString:@"about"] || [scheme isEqualToString:@"blob"]) {
     decisionHandler(WKNavigationActionPolicyAllow);
     return;
   }
   decisionHandler(WKNavigationActionPolicyCancel);
 }
+
+#if defined(__MAC_11_3)
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+  (void)webView;
+  if (@available(macOS 11.3, *)) {
+    if (!navigationResponse.canShowMIMEType) {
+      decisionHandler(WKNavigationResponsePolicyDownload);
+      return;
+    }
+    if ([navigationResponse.response isKindOfClass:[NSHTTPURLResponse class]]) {
+      NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)navigationResponse.response;
+      NSString *disp = [[httpResp valueForHTTPHeaderField:@"Content-Disposition"] lowercaseString];
+      if (disp && [disp containsString:@"attachment"]) {
+        decisionHandler(WKNavigationResponsePolicyDownload);
+        return;
+      }
+    }
+  }
+  decisionHandler(WKNavigationResponsePolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView
+    navigationAction:(WKNavigationAction *)navigationAction
+    didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+  (void)webView;
+  (void)navigationAction;
+  download.delegate = self;
+}
+
+- (void)webView:(WKWebView *)webView
+    navigationResponse:(WKNavigationResponse *)navigationResponse
+     didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+  (void)webView;
+  (void)navigationResponse;
+  download.delegate = self;
+}
+
+- (void)download:(WKDownload *)download
+    decideDestinationUsingResponse:(NSURLResponse *)response
+                 suggestedFilename:(NSString *)suggestedFilename
+                 completionHandler:(void (^)(NSURL * _Nullable destination))completionHandler
+    API_AVAILABLE(macos(11.3)) {
+  (void)download;
+  (void)response;
+  NSString *name = (suggestedFilename && suggestedFilename.length > 0) ? suggestedFilename : @"download";
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  [panel setNameFieldStringValue:name];
+  [panel setCanCreateDirectories:YES];
+  if (self.window) {
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+      completionHandler(result == NSModalResponseOK ? [panel URL] : nil);
+    }];
+  } else {
+    NSModalResponse result = [panel runModal];
+    completionHandler(result == NSModalResponseOK ? [panel URL] : nil);
+  }
+}
+#endif
 
 - (void)webView:(WKWebView *)webView
     runJavaScriptAlertPanelWithMessage:(NSString *)message
@@ -186,9 +276,12 @@ int trackr_macos_run_window(
 
     if (html && html[0] != '\0') {
       NSString *s = [NSString stringWithUTF8String:html];
-      [view loadHTMLString:s baseURL:nil];
+      if (s) {
+        [view loadHTMLString:s baseURL:nil];
+      }
     } else if (url && url[0] != '\0') {
-      NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+      NSString *uStr = [NSString stringWithUTF8String:url];
+      NSURL *u = uStr ? [NSURL URLWithString:uStr] : nil;
       if (is_safe_http_url(u)) {
         [view loadRequest:[NSURLRequest requestWithURL:u]];
       }

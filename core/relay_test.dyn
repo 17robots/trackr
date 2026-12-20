@@ -247,7 +247,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
 
     // 8. Stripe billing webhook verification + Pro/Free plan updates.
     stripe_sec := "whsec_test_secret_123"
-    stripe_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"customer_email\":\"alice@example.com\"}}}"
+    stripe_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"paid\",\"customer_email\":\"alice@example.com\"}}}"
     sig_hex := compute_stripe_v1_sig(stripe_sec, "1700000000", stripe_body)
     hdr := strings.format("t=1700000000,v1={}", sig_hex)
     testing.expect(verify_stripe_signature(stripe_sec, hdr, stripe_body, 1700000050), "valid stripe signature verifies")

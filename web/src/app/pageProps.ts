@@ -34,6 +34,7 @@ import type {
 } from "./modalState";
 import { nodeIconOf } from "./workspaceHelpers";
 import { rowOrderSiblings } from "./nodeInheritance";
+import { canEdit } from "./access";
 
 export interface PagePropsDeps {
   nodes: Accessor<TrackrNode[]>;
@@ -231,7 +232,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get nodeWorkflowCount() { return workflowCountForNode(node().id); },
       get collectionBadgeLabel() { return collectionBadgeLabelForNode(node()); },
       get onAddCollectionProperty() {
-        return owningCollectionsForNode(node()).length > 0
+        return canEdit() && owningCollectionsForNode(node()).length > 0
           ? handleAddCollectionPropertyFromPage
           : undefined;
       },
@@ -241,26 +242,53 @@ export function createPageProps(deps: PagePropsDeps) {
       get allBlocks() { return allBlocks(); },
       onOpenNodeNewTab: openNodeInNewTab,
       onClickTag: openTagSearch,
-      onEditModel: (mName: string) => openModelEditorByName(mName, false, node().id),
-      onNewModel: () => {
-        setModalError("");
-        setModelModal({ open: true, initial: null, scopeNode: node() });
+      get onEditModel() {
+        return canEdit() ? (mName: string) => openModelEditorByName(mName, false, node().id) : undefined;
       },
-      onCreatePresetModel: (presetId: string, n: TrackrNode) => handleCreatePresetModel(presetId, n),
-      onUpdateModels: (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels),
-      onUpdateTitle: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
-      onUpdateBody: (n: TrackrNode, b: string, how?: BodyChangeHow) => void handleQuickBodyChange(n, b, how),
-      onFinishUploadInNode: (id: number, ph: string, rep: string) => void finishUploadInNode(id, ph, rep),
-      onUpdateProp: ((n, k, v) => void handleQuickPropChange(n, k, v)) satisfies NodePageViewProps["onUpdateProp"],
-      onSaveAsTemplate: (n: TrackrNode) => void handleSavePageAsTemplate(n),
-      onToggleDefaultTemplate: (n: TrackrNode) => void handleToggleDefaultTemplateNode(n),
-      onUseTemplate: (n: TrackrNode) => void handleUseTemplateNode(n),
-      onTogglePin: (n: TrackrNode) => togglePin(n.id, n.title),
-      onPromoteChecklistLine: ((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies NodePageViewProps["onPromoteChecklistLine"],
-      onMoveToCollection: (n: TrackrNode) => setMoveNodeTarget(n),
-      onUploadFile: handleUploadFile,
+      get onNewModel() {
+        return canEdit()
+          ? () => {
+              setModalError("");
+              setModelModal({ open: true, initial: null, scopeNode: node() });
+            }
+          : undefined;
+      },
+      get onCreatePresetModel() {
+        return canEdit() ? (presetId: string, n: TrackrNode) => handleCreatePresetModel(presetId, n) : undefined;
+      },
+      get onUpdateModels() {
+        return canEdit() ? (n: TrackrNode, nextModels: string[]) => void handleUpdateNodeModels(n, nextModels) : undefined;
+      },
+      onUpdateTitle: (n: TrackrNode, t: string) => { if (canEdit()) void handleQuickRename(n, t); },
+      onUpdateBody: (n: TrackrNode, b: string, how?: BodyChangeHow) => { if (canEdit()) void handleQuickBodyChange(n, b, how); },
+      onFinishUploadInNode: (id: number, ph: string, rep: string) => { if (canEdit()) void finishUploadInNode(id, ph, rep); },
+      onUpdateProp: ((n, k, v) => { if (canEdit()) void handleQuickPropChange(n, k, v); }) satisfies NodePageViewProps["onUpdateProp"],
+      get onSaveAsTemplate() {
+        return canEdit() ? (n: TrackrNode) => void handleSavePageAsTemplate(n) : undefined;
+      },
+      get onToggleDefaultTemplate() {
+        return canEdit() ? (n: TrackrNode) => void handleToggleDefaultTemplateNode(n) : undefined;
+      },
+      get onUseTemplate() {
+        return canEdit() ? (n: TrackrNode) => void handleUseTemplateNode(n) : undefined;
+      },
+      get onTogglePin() {
+        return canEdit() ? (n: TrackrNode) => togglePin(n.id, n.title) : undefined;
+      },
+      onToast: showToast,
+      get onPromoteChecklistLine() {
+        return canEdit() ? (((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies NodePageViewProps["onPromoteChecklistLine"]) : undefined;
+      },
+      get onMoveToCollection() {
+        return canEdit() ? (n: TrackrNode) => setMoveNodeTarget(n) : undefined;
+      },
+      get onUploadFile() {
+        return canEdit() ? handleUploadFile : undefined;
+      },
       onListAttachments: handleListAttachments,
-      onDeleteAttachment: handleDeleteAttachment,
+      get onDeleteAttachment() {
+        return canEdit() ? handleDeleteAttachment : undefined;
+      },
       onAddDocCollection: handleAddDocCollection,
       onAddDocPageLink: handleAddDocPageLink,
       onAddDocNode: handleAddDocNode,

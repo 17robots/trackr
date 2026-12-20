@@ -51,11 +51,12 @@ const synced_tables: [8]SyncedTable = [
 // Tables a device never gets: secrets, OAuth connections, relay E2EE keys,
 // share links, tokens and device records stay on home, and automation state
 // stays on home because only home runs automations.
-const home_only_tables: [13]str = [
+const home_only_tables: [14]str = [
   "secrets",
   "connections",
   "relay_sync",
   "automation_delta_state",
+  "automation_runs",
   "page_shares",
   "access_tokens",
   "sync_devices",
@@ -425,28 +426,99 @@ fn delete_row(db: *const orm.Db, table: str, pk: str) !io.IoErr in region {
   try delete_row_cached(db, &cache, table, pk)
 }
 
+struct NodeParentEdge {
+  id: i64,
+  parent_id: i64,
+}
+
+struct WorkspaceMetaRow {
+  name: str,
+  slug: str,
+  settings_dcf: str,
+}
+
+struct AttachmentMetaRow {
+  id: i64,
+  workspace_id: i64,
+  node_id: orm.Null<i64>,
+}
+
+// Breaks any parent_id cycles in nodes deterministically (clearing the highest id in each cycle).
+fn break_node_parent_cycles(db: *const orm.Db) !io.IoErr in region {
+  edges := orm.query_sql<NodeParentEdge>(db, "SELECT id, parent_id FROM nodes WHERE parent_id IS NOT NULL") catch []
+  if edges.len == 0 { return }
+  parent_of: map[i64]i64
+  #reserve(&parent_of, edges.len)
+  defer #clear(&parent_of)
+  for e in edges {
+    parent_of[e.id] = e.parent_id
+  }
+  // 0 = unvisited, 1 = visiting, 2 = acyclic
+  state: map[i64]i64
+  #reserve(&state, edges.len)
+  defer #clear(&state)
+  for e in edges {
+    if (state[e.id] catch 0) != 0 { continue }
+    path: [..]i64
+    cur := e.id
+    for cur > 0 {
+      st := state[cur] catch 0
+      if st == 2 { break }
+      if st == 1 {
+        // Found a cycle containing cur: pick the highest id in the cycle to unlink.
+        max_id := cur
+        i := path.len
+        for i > 0 {
+          i -= 1
+          nid := path[i]
+          if nid > max_id { max_id = nid }
+          if nid == cur { break }
+        }
+        _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {}", max_id)
+        parent_of[max_id] = 0
+        break
+      }
+      state[cur] = 1
+      #push(&path, cur)
+      cur = parent_of[cur] catch 0
+    }
+    for nid in path {
+      state[nid] = 2
+    }
+  }
+}
+
 // After applying rows with foreign keys deferred: a page whose parent is gone
 // moves to the unfiled tray; any other row whose parent is gone is dropped.
+// Also breaks any parent_id cycles formed by concurrent reparents.
 fn repair_foreign_keys(db: *const orm.Db) !io.IoErr {
   for pass in 0..8 {
     _ = pass
+    done := false
     region fk_repair_scratch(block: 64 * 1024) {
       bad := orm.query_sql<FkRow>(db, "SELECT \"table\" AS tbl, rowid AS rid FROM pragma_foreign_key_check") catch []
-      if bad.len == 0 { return }
-      for b in bad {
-        if b.tbl == "nodes" {
-          _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
-          _ = orm.exec_sql(db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
-        } else if b.tbl == "attachments" {
-          _ = try orm.exec_sql(db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
-          _ = orm.exec_sql(db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
-        } else if is_synced_table(b.tbl) {
-          _ = try orm.exec_sql(db, strings.format("DELETE FROM {} WHERE rowid = {{}}", b.tbl), b.rid)
-        } else {
-          fail .InvalidInput
+      if bad.len == 0 {
+        done = true
+      } else {
+        for b in bad {
+          if b.tbl == "nodes" {
+            _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
+            _ = orm.exec_sql(db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+          } else if b.tbl == "attachments" {
+            _ = try orm.exec_sql(db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
+            _ = orm.exec_sql(db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+          } else if is_synced_table(b.tbl) {
+            _ = try orm.exec_sql(db, strings.format("DELETE FROM {} WHERE rowid = {{}}", b.tbl), b.rid)
+          } else {
+            fail .InvalidInput
+          }
         }
       }
     }
+    if done { break }
+  }
+  region cycle_repair_scratch(block: 64 * 1024) {
+    try break_node_parent_cycles(db)
   }
 }
 
@@ -538,20 +610,47 @@ pub fn last_seq(eng: *const Engine) i64 in region {
   return rows[0].seq
 }
 
-// Writes a copy of the vault for a new device to path, without home's own
-// tables (secrets, tokens, devices, automation state, change log).
-pub fn write_snapshot(eng: *const Engine, path: str) !io.IoErr in region {
-  if fs.exists(path) {
-    fs.remove(path) catch {}
-  }
-  _ = try orm.exec_sql(&eng.db, "VACUUM INTO {}", path)
+// Strips home-only sensitive tables (E2EE keys, secrets, tokens, connections,
+// shares, devices, automation state/runs) from a standalone SQLite vault copy
+// and vacuums it so deleted pages are purged from disk.
+pub fn redact_vault_file(path: str) !io.IoErr in region {
   snap := try sqlitedb.open(path)
   defer orm.close(&snap)
   for t in home_only_tables {
     _ = orm.exec_sql(&snap, strings.format("DELETE FROM {}", t)) catch 0
   }
-  _ = try orm.exec_sql(&snap, "UPDATE sync_self SET device = 0, applying = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0, access = ''")
+  _ = orm.exec_sql(&snap, "UPDATE sync_self SET device = 0, applying = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0, access = ''") catch 0
   _ = try orm.exec_sql(&snap, "VACUUM")
+}
+
+// Writes a copy of the vault for a new device to path, without home's own
+// tables (secrets, tokens, devices, automation state, change log).
+// Uses a 0600 private temp file and atomic rename so an unredacted copy is
+// never exposed at path on crash or error.
+pub fn write_snapshot(eng: *const Engine, path: str) !io.IoErr in region {
+  tmp_path := strings.format("{}.tmp-{}", path, random_token() catch "snap")
+  moved := false
+  defer {
+    if !moved {
+      _ = fs.remove(tmp_path) catch {}
+    }
+    _ = fs.remove(strings.format("{}-wal", tmp_path)) catch {}
+    _ = fs.remove(strings.format("{}-shm", tmp_path)) catch {}
+  }
+  if fs.exists(tmp_path) {
+    _ = fs.remove(tmp_path) catch {}
+  }
+  _ = try orm.exec_sql(&eng.db, "VACUUM INTO {}", tmp_path)
+  tf := fs.open(tmp_path) catch { break fs.File{} }
+  if fs.is_open(&tf) {
+    fs.set_permissions(&tf, 0o600) catch {}
+    fs.close(&tf)
+  }
+  try redact_vault_file(tmp_path)
+  _ = fs.remove(strings.format("{}-wal", tmp_path)) catch {}
+  _ = fs.remove(strings.format("{}-shm", tmp_path)) catch {}
+  try fs.rename(tmp_path, path)
+  moved = true
 }
 
 pub struct PullPage {
@@ -592,11 +691,14 @@ fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []cons
       )
     } else {
       strings.format(
-        "SELECT {} AS pk, {} AS t FROM {} WHERE {} IN (SELECT json_extract(value, '$[0]') FROM json_each({{}}))",
+        "SELECT {} AS pk, {} AS t FROM {} JOIN json_each({{}}) AS _k ON {}.{} = json_extract(_k.value, '$[0]') AND {}.{} = json_extract(_k.value, '$[1]')",
         pk_expr,
         row_expr,
         tname,
+        tname,
         keys[0],
+        tname,
+        keys[1],
       )
     }
     fetched := orm.query_sql<PkJsonRow>(db, sql, strings.text(&pk_buf)) catch []
@@ -655,6 +757,19 @@ fn home_change_at(eng: *const Engine, table: str, pk: str) i64 in region {
 // Saves text as a new page beside the page in row: same place, kind and
 // properties, titled as a conflicted copy from who.
 fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: str) !io.IoErr in region {
+  was_applying: i64 = 0
+  if eng.device > 0 {
+    ap := orm.query_sql<NumRow>(&eng.db, "SELECT applying AS seq FROM sync_self WHERE one = 1") catch []
+    if ap.len > 0 && ap[0].seq != 0 {
+      was_applying = ap[0].seq
+      _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
+    }
+  }
+  defer {
+    if was_applying != 0 {
+      _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = {}", was_applying) catch 0
+    }
+  }
   orig := json.get<i64>(row, "id") catch 0
   id := try next_id(eng, "nodes")
   title := strings.format("{} (conflicted copy from {})", json.get<str>(row, "title") catch "Untitled", who)
@@ -712,6 +827,27 @@ fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: st
   }
 }
 
+// Validates that change.pk is a JSON array matching the table's primary key
+// arity and that every primary key column inside change.row (when present)
+// strictly equals the corresponding element of change.pk (SEC-01).
+fn validate_change_pk_matches_row(table: str, pk_val: *const json.Value, row_val: *const json.Value) !io.IoErr in region {
+  if !is_synced_table(table) { fail .InvalidInput }
+  if json.kind(pk_val) != .Array { fail .InvalidInput }
+  keys := table_keys(table)
+  if keys.len == 0 || json.count(pk_val) != keys.len { fail .InvalidInput }
+  rk := json.kind(row_val)
+  if rk != .Object && rk != .Null && rk != .Missing { fail .InvalidInput }
+  for i in 0..keys.len {
+    pk_el := json.at(pk_val, i)
+    pk_k := json.kind(pk_el)
+    if pk_k == .Null || pk_k == .Missing { fail .InvalidInput }
+    if rk == .Object {
+      row_el := json.object_get(row_val, keys[i])
+      if !same_value(pk_el, row_el) { fail .InvalidInput }
+    }
+  }
+}
+
 // Merges one device change into home. Returns whether it conflicted.
 fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change: *const json.Value) bool!io.IoErr in region {
   table := json.get<str>(change, "tbl") catch { fail .InvalidInput }
@@ -719,8 +855,10 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
   if idx < 0 { fail .InvalidInput }
   u := #cast(usize, idx)
   ensure_table_schema(&eng.db, cache, u)
-  pk := json.encode(json.object_get(change, "pk"))
+  pk_val := json.object_get(change, "pk")
   theirs := json.object_get(change, "row")
+  try validate_change_pk_matches_row(table, pk_val, theirs)
+  pk := json.encode(pk_val)
   base := json.object_get(change, "base")
   is_new := json.get<bool>(change, "new") catch false
   their_at := json.get<i64>(change, "at") catch 0
@@ -795,51 +933,152 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
     strings.push_format(&out, "{}:{}", json.write_string(c.name), picked)
   }
   strings.push(&out, "}")
-  try upsert_row_cached(&eng.db, cache, table, strings.text(&out))
+  merged_json := strings.text(&out)
+  // On a relay-synced device applying remote changes, record non-trivial merges
+  // (where the reconciled row differs from what the remote device sent) into
+  // sync_log so the merged result propagates back to other devices (BUG-05).
+  was_applying: i64 = 0
+  if eng.device > 0 && !same_json_row(merged_json, theirs, cache.cols[u]) {
+    ap := orm.query_sql<NumRow>(&eng.db, "SELECT applying AS seq FROM sync_self WHERE one = 1") catch []
+    if ap.len > 0 && ap[0].seq != 0 {
+      was_applying = ap[0].seq
+      _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
+    }
+  }
+  defer {
+    if was_applying != 0 {
+      _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = {}", was_applying) catch 0
+    }
+  }
+  try upsert_row_cached(&eng.db, cache, table, merged_json)
   return conflicted
+}
+
+fn prop_input_from_row(key: str, theirs: *const json.Value) PropInput in region {
+  vt := json.get<str>(theirs, "val_text") catch ""
+  vd := json.get<str>(theirs, "val_dcf") catch vt
+  vb_val := json.object_get(theirs, "val_bool")
+  if vt.len == 0 && json.kind(vb_val) == .Number {
+    if (json.as<i64>(vb_val) catch 0) != 0 {
+      vt = "true"
+    } else {
+      vt = "false"
+    }
+  }
+  if vd.len == 0 { vd = vt }
+  return PropInput{ key: key, val_type: .String, val_text: vt, val_dcf: vd }
+}
+
+fn collect_batch_props_for_node(changes: *const json.Value, n_changes: usize, target_nid: i64) []PropInput in region {
+  out: [..]PropInput
+  for i in 0..n_changes {
+    ch := json.at(changes, i)
+    tbl := json.get<str>(ch, "tbl") catch ""
+    if tbl != "node_props" { continue }
+    theirs := json.object_get(ch, "row")
+    if json.kind(theirs) != .Object { continue }
+    pk := json.object_get(ch, "pk")
+    nid := json.as<i64>(json.at(pk, 0)) catch 0
+    if nid != target_nid { continue }
+    key := json.as<str>(json.at(pk, 1)) catch ""
+    if key.len == 0 { continue }
+    #push(&out, prop_input_from_row(key, theirs))
+  }
+  return out[..]
+}
+
+fn batch_node_workspace(changes: *const json.Value, n_changes: usize, target_nid: i64) i64 {
+  for i in 0..n_changes {
+    ch := json.at(changes, i)
+    tbl := json.get<str>(ch, "tbl") catch ""
+    if tbl != "nodes" { continue }
+    theirs := json.object_get(ch, "row")
+    if json.kind(theirs) != .Object { continue }
+    pk := json.object_get(ch, "pk")
+    nid := json.as<i64>(json.at(pk, 0)) catch 0
+    if nid == target_nid {
+      return json.get<i64>(theirs, "workspace_id") catch 0
+    }
+  }
+  return 0
+}
+
+fn batch_node_parent(changes: *const json.Value, n_changes: usize, target_nid: i64) orm.Null<i64> {
+  for i in 0..n_changes {
+    ch := json.at(changes, i)
+    tbl := json.get<str>(ch, "tbl") catch ""
+    if tbl != "nodes" { continue }
+    theirs := json.object_get(ch, "row")
+    if json.kind(theirs) != .Object { continue }
+    pk := json.object_get(ch, "pk")
+    nid := json.as<i64>(json.at(pk, 0)) catch 0
+    if nid == target_nid {
+      p_val := json.object_get(theirs, "parent_id")
+      if json.kind(p_val) == .Number {
+        return orm.some<i64>(json.as<i64>(p_val) catch 0)
+      }
+      return orm.none<i64>()
+    }
+  }
+  return orm.none<i64>()
 }
 
 // Enforces vault/collection/policy permissions on a single replica push change
 // when pushed by a non-owner account (e.g. an editor's offline copy).
 fn check_push_change_perms(
   eng: *const Engine,
+  changes: *const json.Value,
+  n_changes: usize,
   change: *const json.Value,
   role: str,
   username: str,
   is_admin: bool,
 ) !io.IoErr in region {
-  if is_owner_or_local(role, is_admin) { return }
   table := json.get<str>(change, "tbl") catch { fail .InvalidInput }
   theirs := json.object_get(change, "row")
   has_theirs := json.kind(theirs) == .Object
   pk := json.object_get(change, "pk")
+  try validate_change_pk_matches_row(table, pk, theirs)
+  if is_owner_or_local(role, is_admin) { return }
 
   if table == "workspaces" {
-    // Non-owners cannot delete workspaces or alter workspace settings (e.g. mirror_dir).
+    // Non-owners cannot delete/create workspaces or alter name, slug, or settings_dcf.
     if !has_theirs { fail .PermissionDenied }
-    ws_id := json.get<i64>(theirs, "id") catch 0
-    if ws_id > 0 {
-      existing := orm.one_sql<TextRow>(&eng.db, "SELECT settings_dcf AS t FROM workspaces WHERE id = {}", ws_id) catch { fail .PermissionDenied }
-      new_settings := json.get<str>(theirs, "settings_dcf") catch ""
-      if new_settings != existing.t { fail .PermissionDenied }
-    } else {
+    ws_id := json.as<i64>(json.at(pk, 0)) catch 0
+    if ws_id <= 0 { fail .PermissionDenied }
+    existing := orm.one_sql<WorkspaceMetaRow>(
+      &eng.db,
+      "SELECT name, slug, settings_dcf FROM workspaces WHERE id = {}",
+      ws_id,
+    ) catch { fail .PermissionDenied }
+    new_name := json.get<str>(theirs, "name") catch ""
+    new_slug := json.get<str>(theirs, "slug") catch ""
+    new_settings := json.get<str>(theirs, "settings_dcf") catch ""
+    if new_name != existing.name || new_slug != existing.slug || new_settings != existing.settings_dcf {
       fail .PermissionDenied
     }
     return
   }
 
+  if table == "models" || table == "prop_times" {
+    // Non-owners cannot modify/delete schema models or forge property timestamps.
+    fail .PermissionDenied
+  }
+
   if table == "container_blocks" {
     bid := json.as<i64>(json.at(pk, 0)) catch 0
+    if bid <= 0 { fail .PermissionDenied }
     if !has_theirs {
-      if bid > 0 {
-        ws_row := orm.one_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM container_blocks WHERE id = {}", bid) catch { return }
-        if check_delete_block_perms(eng, ws_row.seq, bid, role, is_admin).len > 0 {
-          fail .PermissionDenied
-        }
+      ws_row := orm.one_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM container_blocks WHERE id = {}", bid) catch { return }
+      if check_delete_block_perms(eng, ws_row.seq, bid, role, is_admin).len > 0 {
+        fail .PermissionDenied
       }
       return
     }
     ws_id := json.get<i64>(theirs, "workspace_id") catch 0
+    if ws_id <= 0 { fail .PermissionDenied }
+    old_ws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM container_blocks WHERE id = {}", bid) catch []
+    if old_ws.len > 0 && old_ws[0].seq != ws_id { fail .PermissionDenied }
     cont_id := json.get<i64>(theirs, "container_id") catch 0
     kind := json.get<str>(theirs, "kind") catch ""
     cfg := json.get<str>(theirs, "config_dcf") catch ""
@@ -849,29 +1088,125 @@ fn check_push_change_perms(
     return
   }
 
+  if table == "node_models" {
+    nid := json.as<i64>(json.at(pk, 0)) catch 0
+    if nid <= 0 { fail .PermissionDenied }
+    existing_ws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", nid) catch []
+    if existing_ws.len > 0 {
+      if check_edit_node_collections(eng, existing_ws[0].seq, nid, [], [], false, role, username, is_admin).len > 0 {
+        fail .PermissionDenied
+      }
+      return
+    }
+    bws := batch_node_workspace(changes, n_changes, nid)
+    if bws <= 0 { fail .PermissionDenied }
+    return
+  }
+
+  if table == "attachments" {
+    aid := json.as<i64>(json.at(pk, 0)) catch 0
+    if aid <= 0 { fail .PermissionDenied }
+    existing_rows := orm.query_sql<AttachmentMetaRow>(
+      &eng.db,
+      "SELECT id, workspace_id, node_id FROM attachments WHERE id = {}",
+      aid,
+    ) catch []
+    if !has_theirs {
+      if existing_rows.len > 0 {
+        ex := existing_rows[0]
+        if ex.node_id.valid {
+          if check_edit_node_collections(eng, ex.workspace_id, ex.node_id.value, [], [], false, role, username, is_admin).len > 0 {
+            fail .PermissionDenied
+          }
+        }
+      }
+      return
+    }
+    ws_id := json.get<i64>(theirs, "workspace_id") catch 0
+    if ws_id <= 0 { fail .PermissionDenied }
+    ws_exists := orm.query_sql<NumRow>(&eng.db, "SELECT id AS seq FROM workspaces WHERE id = {}", ws_id) catch []
+    if ws_exists.len == 0 { fail .PermissionDenied }
+    if existing_rows.len > 0 {
+      ex := existing_rows[0]
+      if ex.workspace_id != ws_id { fail .PermissionDenied }
+      if ex.node_id.valid {
+        if check_edit_node_collections(eng, ex.workspace_id, ex.node_id.value, [], [], false, role, username, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+      }
+    }
+    nv := json.object_get(theirs, "node_id")
+    if json.kind(nv) == .Number {
+      nid := json.as<i64>(nv) catch 0
+      if nid <= 0 { fail .PermissionDenied }
+      nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", nid) catch []
+      if nws.len > 0 {
+        if nws[0].seq != ws_id { fail .PermissionDenied }
+        if check_edit_node_collections(eng, ws_id, nid, [], [], false, role, username, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+      } else {
+        bws := batch_node_workspace(changes, n_changes, nid)
+        if bws != ws_id { fail .PermissionDenied }
+      }
+    }
+    return
+  }
+
   if table == "node_props" {
     nid := json.as<i64>(json.at(pk, 0)) catch 0
     key := json.as<str>(json.at(pk, 1)) catch ""
     if strings.equal_ascii_fold(key, "_perm_policy") { fail .PermissionDenied }
-    if nid <= 0 { return }
-    ws_id: i64 = 0
     if has_theirs {
-      ws_id = json.get<i64>(theirs, "workspace_id") catch 0
+      row_key := json.get<str>(theirs, "key") catch ""
+      if strings.equal_ascii_fold(row_key, "_perm_policy") { fail .PermissionDenied }
     }
-    if ws_id <= 0 {
-      ws_row := orm.one_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", nid) catch { return }
-      ws_id = ws_row.seq
-    }
-    if ws_id <= 0 { return }
-    if !has_theirs {
-      dels: [1]str = [key]
-      if check_edit_node_collections(eng, ws_id, nid, [], dels[..], false, role, username, is_admin).len > 0 {
-        fail .PermissionDenied
+    if nid <= 0 || key.len == 0 { fail .PermissionDenied }
+    existing_node := orm.one_sql<Node>(
+      &eng.db,
+      "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
+      nid,
+    ) catch { break Node{} }
+    ws_id: i64 = 0
+    if existing_node.id > 0 {
+      ws_id = existing_node.workspace_id
+      if has_theirs {
+        row_ws := json.get<i64>(theirs, "workspace_id") catch 0
+        if row_ws != ws_id { fail .PermissionDenied }
       }
     } else {
-      vt := json.get<str>(theirs, "val_text") catch ""
-      pin: [1]PropInput = [PropInput{ key: key, val_type: .String, val_text: vt, val_dcf: vt }]
-      if check_edit_node_collections(eng, ws_id, nid, pin[..], [], false, role, username, is_admin).len > 0 {
+      bws := batch_node_workspace(changes, n_changes, nid)
+      if bws <= 0 { fail .PermissionDenied }
+      ws_id = bws
+      if has_theirs {
+        row_ws := json.get<i64>(theirs, "workspace_id") catch 0
+        if row_ws != ws_id { fail .PermissionDenied }
+      }
+    }
+    if ws_id <= 0 { fail .PermissionDenied }
+    if existing_node.id > 0 {
+      if !has_theirs {
+        dels: [1]str = [key]
+        if check_edit_node_collections(eng, ws_id, nid, [], dels[..], false, role, username, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+      } else {
+        pin: [1]PropInput = [prop_input_from_row(key, theirs)]
+        if check_edit_node_collections(eng, ws_id, nid, pin[..], [], false, role, username, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+        if strings.equal_ascii_fold(key, "_collection") {
+          all_props := collect_batch_props_for_node(changes, n_changes, nid)
+          if check_create_in_collection(eng, ws_id, 0, existing_node.parent_id, all_props, role, username, is_admin).len > 0 {
+            fail .PermissionDenied
+          }
+        }
+      }
+    } else if has_theirs {
+      // New node in this same push batch: check collection create & _page_template guards.
+      all_props := collect_batch_props_for_node(changes, n_changes, nid)
+      bparent := batch_node_parent(changes, n_changes, nid)
+      if check_create_in_collection(eng, ws_id, 0, bparent, all_props, role, username, is_admin).len > 0 {
         fail .PermissionDenied
       }
     }
@@ -880,34 +1215,68 @@ fn check_push_change_perms(
 
   if table == "nodes" {
     nid := json.as<i64>(json.at(pk, 0)) catch 0
-    if nid <= 0 { return }
+    if nid <= 0 { fail .PermissionDenied }
     existing := orm.one_sql<Node>(
       &eng.db,
       "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
       nid,
     ) catch { break Node{} }
+    batch_props := collect_batch_props_for_node(changes, n_changes, nid)
     if existing.id > 0 {
       moving_parent := false
       if has_theirs {
+        new_ws := json.get<i64>(theirs, "workspace_id") catch 0
+        if new_ws != existing.workspace_id { fail .PermissionDenied }
         p_val := json.object_get(theirs, "parent_id")
         new_pid := if json.kind(p_val) == .Number { orm.some<i64>(json.as<i64>(p_val) catch 0) } else { orm.none<i64>() }
         moving_parent = (new_pid.valid != existing.parent_id.valid) || (new_pid.valid && new_pid.value != existing.parent_id.value)
-        if moving_parent && check_reparent_destination_perms(eng, existing.workspace_id, new_pid, [], role, username, is_admin).len > 0 {
+        if moving_parent && check_reparent_destination_perms(eng, existing.workspace_id, new_pid, batch_props, role, username, is_admin).len > 0 {
+          fail .PermissionDenied
+        }
+      } else {
+        // Deleting an existing node: verify full subtree/block/policy permissions.
+        one_id: [1]i64 = [nid]
+        if check_subtree_trash_perms(eng, existing.workspace_id, one_id[..], role, username, is_admin).len > 0 {
           fail .PermissionDenied
         }
       }
-      if check_edit_node_collections(eng, existing.workspace_id, nid, [], [], moving_parent, role, username, is_admin).len > 0 {
+      if check_edit_node_collections(eng, existing.workspace_id, nid, batch_props, [], moving_parent, role, username, is_admin).len > 0 {
         fail .PermissionDenied
       }
     } else if has_theirs {
       ws_id := json.get<i64>(theirs, "workspace_id") catch 0
+      if ws_id <= 0 { fail .PermissionDenied }
+      ws_exists := orm.query_sql<NumRow>(&eng.db, "SELECT id AS seq FROM workspaces WHERE id = {}", ws_id) catch []
+      if ws_exists.len == 0 { fail .PermissionDenied }
       p_val := json.object_get(theirs, "parent_id")
       new_pid := if json.kind(p_val) == .Number { orm.some<i64>(json.as<i64>(p_val) catch 0) } else { orm.none<i64>() }
-      if ws_id > 0 && check_create_in_collection(eng, ws_id, 0, new_pid, [], role, username, is_admin).len > 0 {
+      if check_create_in_collection(eng, ws_id, 0, new_pid, batch_props, role, username, is_admin).len > 0 {
+        fail .PermissionDenied
+      }
+      if new_pid.valid && check_reparent_destination_perms(eng, ws_id, new_pid, batch_props, role, username, is_admin).len > 0 {
         fail .PermissionDenied
       }
     }
+    return
   }
+
+  fail .InvalidInput
+}
+
+fn sanitize_sync_event_actor(raw: str, fallback: str) str in region {
+  s := strings.trim(raw)
+  if s.len == 0 { s = strings.trim(fallback) }
+  if s.len == 0 { s = "sync" }
+  low := strings.ascii_lower(s)
+  if strings.starts_with(low, "automation") {
+    fb := strings.trim(fallback)
+    fb_low := strings.ascii_lower(fb)
+    if fb.len > 0 && !strings.starts_with(fb_low, "automation") {
+      return fb
+    }
+    return strings.format("device:{}", s)
+  }
+  return s
 }
 
 // Applies a device's push on home:
@@ -921,10 +1290,26 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   conflicts: i64 = 0
   cache := SyncSchemaCache{}
   n_changes := json.count(changes)
-  // Enforce collection, row-lock, policy, and automation permissions before mutating.
-  if !is_owner_or_local(role, is_admin) {
-    for i in 0..n_changes {
-      try check_push_change_perms(eng, json.at(changes, i), role, username, is_admin)
+  is_privileged := is_owner_or_local(role, is_admin)
+  // Validate pk/row integrity for all callers and enforce permissions for non-owners.
+  authorized_nodes: map[i64]bool
+  #reserve(&authorized_nodes, n_changes)
+  defer #clear(&authorized_nodes)
+  for i in 0..n_changes {
+    ch := json.at(changes, i)
+    try check_push_change_perms(eng, changes, n_changes, ch, role, username, is_admin)
+    tbl := json.get<str>(ch, "tbl") catch ""
+    pk := json.object_get(ch, "pk")
+    row := json.object_get(ch, "row")
+    if tbl == "nodes" || tbl == "node_props" || tbl == "node_models" {
+      nid := json.as<i64>(json.at(pk, 0)) catch 0
+      if nid > 0 { authorized_nodes[nid] = true }
+    } else if tbl == "container_blocks" && json.kind(row) == .Object {
+      cid := json.get<i64>(row, "container_id") catch 0
+      if cid > 0 { authorized_nodes[cid] = true }
+    } else if tbl == "attachments" && json.kind(row) == .Object {
+      nid := json.get<i64>(row, "node_id") catch 0
+      if nid > 0 { authorized_nodes[nid] = true }
     }
   }
   tx := try orm.begin(&eng.db)
@@ -941,10 +1326,26 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
     if tbl == "models" { touched_models = true }
     if try merge_change(eng, &cache, label, ch) { conflicts += 1 }
   }
+  // Bind pushed event actors server-side and prevent non-owners from forging
+  // events against unauthorized nodes or spoofing automation:* actors (SEC-03).
+  clean_user := strings.trim(username)
   for i in 0..json.count(events) {
     ev := json.at(events, i)
     node_id := json.get<i64>(ev, "node_id") catch 0
     ws := json.get<i64>(ev, "workspace_id") catch 0
+    if !is_privileged {
+      if node_id <= 0 || !(node_id in authorized_nodes) { continue }
+      nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", node_id) catch []
+      if nws.len > 0 && ws != nws[0].seq { ws = nws[0].seq }
+    }
+    actor: str = ""
+    if clean_user.len > 0 {
+      actor = sanitize_sync_event_actor(clean_user, label)
+    } else if !is_privileged {
+      actor = sanitize_sync_event_actor(label, "sync")
+    } else {
+      actor = sanitize_sync_event_actor(json.get<str>(ev, "actor") catch label, label)
+    }
     if node_id > 0 {
       _ = try orm.exec_sql(
         &eng.db,
@@ -952,7 +1353,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
         ws,
         json.get<str>(ev, "event_type") catch "",
         node_id,
-        json.get<str>(ev, "actor") catch label,
+        actor,
         json.get<str>(ev, "payload_json") catch "{}",
         json.get<str>(ev, "created_at") catch now_iso(),
       )
@@ -962,7 +1363,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
         "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
         ws,
         json.get<str>(ev, "event_type") catch "",
-        json.get<str>(ev, "actor") catch label,
+        actor,
         json.get<str>(ev, "payload_json") catch "{}",
         json.get<str>(ev, "created_at") catch now_iso(),
       )
@@ -1238,7 +1639,14 @@ pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoE
   if !fs.exists(dir) { try fs.make_directory_all(dir) }
   path := strings.format("{}/{}", dir, hash)
   if fs.exists(path) { return }
-  try fs.write_all(path, data)
+  tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash, random_token() catch "t")
+  moved := false
+  defer {
+    if !moved { _ = fs.remove(tmp_path) catch {} }
+  }
+  try fs.write_all(tmp_path, data)
+  try fs.rename(tmp_path, path)
+  moved = true
 }
 
 // Files of attachments with changes waiting to be pushed, so home has them

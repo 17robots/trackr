@@ -551,6 +551,7 @@ fn is_inside(eng: *const Engine, workspace_id: i64, id: i64, root: i64) bool {
     }
     hops += 1
   }
+  if hops >= 128 { return true }
   return false
 }
 
@@ -756,6 +757,8 @@ fn place_offset(body: str, place: BlockPlace) usize in region {
   at: usize = 0
   if place.offset > 0 { at = #cast(usize, place.offset) }
   if at > body.len { at = body.len }
+  // Snap byte offset backward to a valid UTF-8 character boundary (BUG-14).
+  for at > 0 && at < body.len && (body[at] & 0xC0) == 0x80 { at -= 1 }
   line: usize = 0
   for i in 0..starts.len {
     if starts[i] <= at { line = i }

@@ -1,6 +1,7 @@
 import * as Haptics from "expo-haptics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
   Linking,
   PanResponder,
   Pressable,
@@ -531,9 +532,11 @@ interface DraggableCardProps {
   connectActive: boolean;
   linkedPage: TrackrNode | null;
   readOnly: boolean;
+  hasConnectedEdges: boolean;
   onSelect: (id: string) => void;
   onDragMove: (id: string, x: number, y: number) => void;
   onDragEnd: (id: string, x: number, y: number) => void;
+  onDragCancel: (id: string) => void;
 }
 
 const DraggableCard = React.memo(function DraggableCard({
@@ -546,11 +549,14 @@ const DraggableCard = React.memo(function DraggableCard({
   connectActive,
   linkedPage,
   readOnly,
+  hasConnectedEdges,
   onSelect,
   onDragMove,
   onDragEnd,
+  onDragCancel,
 }: DraggableCardProps) {
   const { theme } = useTheme();
+  const dragOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const nodePosRef = useRef({ x: node.x, y: node.y });
@@ -561,8 +567,10 @@ const DraggableCard = React.memo(function DraggableCard({
   readOnlyRef.current = readOnly;
   const connectActiveRef = useRef(connectActive);
   connectActiveRef.current = connectActive;
-  const callbacksRef = useRef({ onSelect, onDragMove, onDragEnd });
-  callbacksRef.current = { onSelect, onDragMove, onDragEnd };
+  const hasEdgesRef = useRef(hasConnectedEdges);
+  hasEdgesRef.current = hasConnectedEdges;
+  const callbacksRef = useRef({ onSelect, onDragMove, onDragEnd, onDragCancel });
+  callbacksRef.current = { onSelect, onDragMove, onDragEnd, onDragCancel };
 
   const panResponder = useRef(
     PanResponder.create({
@@ -575,18 +583,23 @@ const DraggableCard = React.memo(function DraggableCard({
       onPanResponderGrant: () => {
         dragOriginRef.current = { ...nodePosRef.current };
         movedRef.current = false;
+        dragOffset.setValue({ x: 0, y: 0 });
       },
       onPanResponderMove: (_evt, g) => {
         if (readOnlyRef.current || connectActiveRef.current) return;
-        if (Math.hypot(g.dx, g.dy) >= 5) {
+        if (movedRef.current || Math.hypot(g.dx, g.dy) >= 5) {
           movedRef.current = true;
-          const z = Math.max(0.2, zoomRef.current);
-          const nx = Math.round(dragOriginRef.current.x + g.dx / z);
-          const ny = Math.round(dragOriginRef.current.y + g.dy / z);
-          callbacksRef.current.onDragMove(node.id, nx, ny);
+          dragOffset.setValue({ x: g.dx, y: g.dy });
+          if (hasEdgesRef.current) {
+            const z = Math.max(0.2, zoomRef.current);
+            const nx = Math.round(dragOriginRef.current.x + g.dx / z);
+            const ny = Math.round(dragOriginRef.current.y + g.dy / z);
+            callbacksRef.current.onDragMove(node.id, nx, ny);
+          }
         }
       },
       onPanResponderRelease: (_evt, g) => {
+        dragOffset.setValue({ x: 0, y: 0 });
         if (movedRef.current) {
           const z = Math.max(0.2, zoomRef.current);
           const nx = Math.round(dragOriginRef.current.x + g.dx / z);
@@ -594,6 +607,13 @@ const DraggableCard = React.memo(function DraggableCard({
           callbacksRef.current.onDragEnd(node.id, nx, ny);
         } else {
           callbacksRef.current.onSelect(node.id);
+        }
+      },
+      onPanResponderTerminate: () => {
+        dragOffset.setValue({ x: 0, y: 0 });
+        if (movedRef.current) {
+          movedRef.current = false;
+          callbacksRef.current.onDragCancel(node.id);
         }
       },
     }),
@@ -616,7 +636,7 @@ const DraggableCard = React.memo(function DraggableCard({
 
   if (node.type === "group") {
     return (
-      <View
+      <Animated.View
         {...panResponder.panHandlers}
         style={[
           styles.groupCard,
@@ -632,6 +652,7 @@ const DraggableCard = React.memo(function DraggableCard({
                 ? "rgba(55, 53, 47, 0.04)"
                 : "rgba(255, 255, 255, 0.03)",
             borderWidth: selected || isConnectSource ? 2 : 1.25,
+            transform: dragOffset.getTranslateTransform(),
           },
         ]}
       >
@@ -659,7 +680,7 @@ const DraggableCard = React.memo(function DraggableCard({
             {node.label || "Group"}
           </Text>
         </View>
-      </View>
+      </Animated.View>
     );
   }
 
@@ -667,7 +688,7 @@ const DraggableCard = React.memo(function DraggableCard({
   const cardSurfaceBg = theme.bgCard;
 
   return (
-    <View
+    <Animated.View
       {...panResponder.panHandlers}
       style={[
         styles.cardWrap,
@@ -680,6 +701,7 @@ const DraggableCard = React.memo(function DraggableCard({
           borderColor,
           borderWidth: selected || isConnectSource ? 2 : 1,
           borderRadius: Math.max(6, Math.round(10 * fontScale)),
+          transform: dragOffset.getTranslateTransform(),
         },
       ]}
     >
@@ -802,7 +824,7 @@ const DraggableCard = React.memo(function DraggableCard({
           </Text>
         )}
       </View>
-    </View>
+    </Animated.View>
   );
 });
 
@@ -834,15 +856,35 @@ export function CanvasEditor({
   const initialSplit = useMemo(() => splitCanvasBody(body), []);
   const [prose, setProse] = useState<string>(initialSplit.prose);
   const [doc, setDoc] = useState<CanvasDocument>(() => parseCanvasDocument(body));
+  const docRef = useRef<CanvasDocument>(doc);
+  docRef.current = doc;
+  const proseRef = useRef<string>(prose);
+  proseRef.current = prose;
   const lastEmittedRef = useRef<string>(body);
+  const [dragPreview, setDragPreview] = useState<{ id: string; x: number; y: number } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragRef = useRef<{ id: string; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Sync external body prop changes (e.g. when switching pages or restoring history)
   useEffect(() => {
     if (body === lastEmittedRef.current) return;
     lastEmittedRef.current = body;
     const split = splitCanvasBody(body);
+    const parsed = parseCanvasDocument(body);
+    proseRef.current = split.prose;
+    docRef.current = parsed;
     setProse(split.prose);
-    setDoc(parseCanvasDocument(body));
+    setDoc(parsed);
+    setDragPreview(null);
     setSelectedNodeId(null);
     setConnectFromId(null);
     setConnectMode(false);
@@ -915,23 +957,24 @@ export function CanvasEditor({
     [onSaveBody],
   );
 
+  // Keep emitSave outside React state updater functions so side effects never run during render/commit
   const commitDoc = useCallback(
     (updater: (prev: CanvasDocument) => CanvasDocument) => {
-      setDoc((prev) => {
-        const next = updater(prev);
-        emitSave(next, prose);
-        return next;
-      });
+      const next = updater(docRef.current);
+      docRef.current = next;
+      setDoc(next);
+      emitSave(next, proseRef.current);
     },
-    [emitSave, prose],
+    [emitSave],
   );
 
   const handleProseChange = useCallback(
     (nextProse: string) => {
+      proseRef.current = nextProse;
       setProse(nextProse);
-      emitSave(doc, nextProse);
+      emitSave(docRef.current, nextProse);
     },
-    [doc, emitSave],
+    [emitSave],
   );
 
   // Fit viewport to all cards
@@ -1145,16 +1188,35 @@ export function CanvasEditor({
     [commitDoc, connectFromId, connectMode],
   );
 
-  // Live drag without saving every frame; commit on drag end
+  // Throttle live edge preview updates via requestAnimationFrame; card itself moves via Animated.ValueXY
   const handleDragMove = useCallback((id: string, x: number, y: number) => {
-    setDoc((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
-    }));
+    pendingDragRef.current = { id, x, y };
+    if (dragRafRef.current !== null) return;
+    dragRafRef.current = requestAnimationFrame(() => {
+      dragRafRef.current = null;
+      if (pendingDragRef.current) {
+        setDragPreview(pendingDragRef.current);
+      }
+    });
+  }, []);
+
+  const handleDragCancel = useCallback((id: string) => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    pendingDragRef.current = null;
+    setDragPreview((cur) => (cur?.id === id ? null : cur));
   }, []);
 
   const handleDragEnd = useCallback(
     (id: string, x: number, y: number) => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingDragRef.current = null;
+      setDragPreview(null);
       commitDoc((prev) => ({
         ...prev,
         nodes: prev.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
@@ -1284,16 +1346,33 @@ export function CanvasEditor({
     [doc.nodes],
   );
 
+  const connectedNodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const e of doc.edges) {
+      ids.add(e.fromNode);
+      ids.add(e.toNode);
+    }
+    return ids;
+  }, [doc.edges]);
+
   const edgeGeometries = useMemo(() => {
     return doc.edges
       .map((edge) => {
-        const from = nodeById.get(edge.fromNode);
-        const to = nodeById.get(edge.toNode);
-        if (!from || !to) return null;
+        const rawFrom = nodeById.get(edge.fromNode);
+        const rawTo = nodeById.get(edge.toNode);
+        if (!rawFrom || !rawTo) return null;
+        const from =
+          dragPreview && dragPreview.id === rawFrom.id
+            ? { ...rawFrom, x: dragPreview.x, y: dragPreview.y }
+            : rawFrom;
+        const to =
+          dragPreview && dragPreview.id === rawTo.id
+            ? { ...rawTo, x: dragPreview.x, y: dragPreview.y }
+            : rawTo;
         return { edge, geom: edgeCurveBetween(edge, from, to) };
       })
       .filter((x): x is { edge: CanvasEdge; geom: ReturnType<typeof edgeCurveBetween> } => Boolean(x));
-  }, [doc.edges, nodeById]);
+  }, [doc.edges, nodeById, dragPreview]);
 
   const filteredPages = useMemo(() => {
     const q = pageSearch.trim().toLowerCase();
@@ -1607,9 +1686,11 @@ export function CanvasEditor({
             connectActive={connectMode}
             linkedPage={resolveLinkedPage(node)}
             readOnly={readOnly}
+            hasConnectedEdges={connectedNodeIds.has(node.id)}
             onSelect={handleSelectCard}
             onDragMove={handleDragMove}
             onDragEnd={handleDragEnd}
+            onDragCancel={handleDragCancel}
           />
         ))}
 

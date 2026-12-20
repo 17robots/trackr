@@ -13,13 +13,15 @@ stages = [
     from = "docker.io/library/debian:bookworm-slim"
     workdir = /var/lib/trackr-cloud
     run = [
-      "apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates && rm -rf /var/lib/trackr-cloud-tmp /var/lib/apt/lists/*"
+      "apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates && groupadd -r trackr && useradd -r -g trackr -d /var/lib/trackr-cloud -s /usr/sbin/nologin trackr && mkdir -p /var/lib/trackr-cloud/vaults && chown -R trackr:trackr /var/lib/trackr-cloud && rm -rf /var/lib/trackr-cloud-tmp /var/lib/apt/lists/*"
     ]
     copy = [
       { src = "build/trackr", dst = "/usr/local/bin/trackr" }
     ]
+    user = "trackr"
     env {
       TRACKR_ENFORCE_PLANS = "1"
+      // Set TRACKR_ALLOW_SIGNUP = "1" at runtime to opt in to open self-registration.
     }
     expose = [7331]
     cmd = [
@@ -30,8 +32,7 @@ stages = [
       "--host",
       "0.0.0.0",
       "--port",
-      "7331",
-      "--allow-signup"
+      "7331"
     ]
   }
 ]

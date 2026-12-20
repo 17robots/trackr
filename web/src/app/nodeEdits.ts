@@ -33,6 +33,7 @@ import type { HistoryEntry } from "./modalState";
 import { computeRecurringCompletionPatch } from "../calendarRecurrence";
 import { buildModelSchemaFromFields, buildPresetModelSchema } from "./modelGraduation";
 import { isNetworkLikeError, queueOfflinePropEdit, queueOfflineTitleEdit } from "./offlineEdits";
+import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface NodeEditDeps {
@@ -364,66 +365,140 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     }
   }
 
-  async function handleQuickPropChange(node: TrackrNode, key: string, val: PropValue) {
-    const ws = workspace();
-    if (!ws) return;
-    const roll = computeRecurringCompletionPatch(node, key, val);
-    const patch: Record<string, PropValue> = roll ? roll.patch : { [key]: val };
-    const prevPatch: Record<string, PropValue> = {};
-    for (const k of Object.keys(patch)) {
-      prevPatch[k] = node.props[k] !== undefined ? node.props[k] : "";
-    }
-    const prevNode = node;
-    // Optimistic UI update on frame 0!
-    setNodes(
-      (prev) => prev.map((n) => (n.id === node.id ? { ...n, props: { ...n.props, ...patch } } : n)),
-    );
+  type PendingPropBatch = {
+    wsId: number;
+    nodeId: number;
+    baseNode: TrackrNode;
+    patch: Record<string, PropValue>;
+    prevPatch: Record<string, PropValue>;
+    rollNextDate?: string;
+    promise: Promise<void>;
+    resolve: () => void;
+  };
+  const pendingPropBatches = new Map<string, PendingPropBatch>();
+
+  async function executePropsBatch(
+    wsId: number,
+    baseNode: TrackrNode,
+    patch: Record<string, PropValue>,
+    prevPatch: Record<string, PropValue>,
+    rollNextDate?: string,
+  ) {
+    const keys = Object.keys(patch);
+    if (keys.length === 0) return;
     try {
-      const updated = await client().updateNode(ws.id, node.id, { props: patch });
+      const updated = await client().updateNode(wsId, baseNode.id, { props: patch });
       setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       markLocalMutation();
-      const changed = Object.keys(patch).some((k) => node.props[k] !== patch[k]);
+      const changed = keys.some((k) => baseNode.props[k] !== patch[k]);
       if (changed) {
-        const label = roll
-          ? `Rolled "${node.title}" to ${roll.nextDate}`
-          : `Set ${key} on "${node.title}"`;
+        const label = rollNextDate
+          ? `Rolled "${baseNode.title}" to ${rollNextDate}`
+          : keys.length === 1
+            ? `Set ${keys[0]} on "${baseNode.title}"`
+            : `Updated ${keys.join(", ")} on "${baseNode.title}"`;
         pushHistory({
           label,
           undo: async () => {
             setNodes(
               (prev) => prev.map((n) =>
-                n.id === node.id ? { ...n, props: { ...n.props, ...prevPatch } } : n,
+                n.id === baseNode.id ? { ...n, props: { ...n.props, ...prevPatch } } : n,
               ),
             );
-            const r = await client().updateNode(ws.id, node.id, { props: prevPatch });
+            const r = await client().updateNode(wsId, baseNode.id, { props: prevPatch });
             setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
           redo: async () => {
             setNodes(
               (prev) => prev.map((n) =>
-                n.id === node.id ? { ...n, props: { ...n.props, ...patch } } : n,
+                n.id === baseNode.id ? { ...n, props: { ...n.props, ...patch } } : n,
               ),
             );
-            const r = await client().updateNode(ws.id, node.id, { props: patch });
+            const r = await client().updateNode(wsId, baseNode.id, { props: patch });
             setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
         });
-        if (roll) {
-          showToast(`↻ Rolled "${node.title}" forward to ${roll.nextDate}`, true);
+        if (rollNextDate) {
+          showToast(`↻ Rolled "${baseNode.title}" forward to ${rollNextDate}`, true);
         }
       }
     } catch (e) {
       if (isNetworkLikeError(e)) {
         for (const [k, v] of Object.entries(patch)) {
-          queueOfflinePropEdit(client().baseUrl, ws.id, node.id, k, v, prevNode.updated_at);
+          queueOfflinePropEdit(client().baseUrl, wsId, baseNode.id, k, v, baseNode.updated_at);
         }
         showToast("Saved offline — will sync when online");
         return;
       }
       // Rollback cleanly if validation failed
-      setNodes((prev) => prev.map((n) => (n.id === prevNode.id ? prevNode : n)));
+      setNodes((prev) => prev.map((n) => (n.id === baseNode.id ? { ...n, props: { ...n.props, ...prevPatch } } : n)));
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  async function handleQuickPropsChange(node: TrackrNode, rawPatch: Record<string, PropValue>) {
+    const ws = workspace();
+    if (!ws) return;
+    if (!canEdit()) {
+      showToast(VIEW_ONLY_MESSAGE);
+      return;
+    }
+    const entries = Object.entries(rawPatch);
+    if (entries.length === 0) return;
+
+    const batchKey = `${ws.id}:${node.id}`;
+    let batch = pendingPropBatches.get(batchKey);
+    if (!batch) {
+      let resolveFn!: () => void;
+      const promise = new Promise<void>((res) => {
+        resolveFn = res;
+      });
+      batch = {
+        wsId: ws.id,
+        nodeId: node.id,
+        baseNode: node,
+        patch: {},
+        prevPatch: {},
+        promise,
+        resolve: resolveFn,
+      };
+      pendingPropBatches.set(batchKey, batch);
+      const currentBatch = batch;
+      queueMicrotask(() => {
+        pendingPropBatches.delete(batchKey);
+        void executePropsBatch(
+          currentBatch.wsId,
+          currentBatch.baseNode,
+          currentBatch.patch,
+          currentBatch.prevPatch,
+          currentBatch.rollNextDate,
+        ).finally(() => currentBatch.resolve());
+      });
+    }
+
+    const mergedNow: Record<string, PropValue> = {};
+    for (const [k, v] of entries) {
+      const roll = computeRecurringCompletionPatch(batch.baseNode, k, v);
+      const subPatch: Record<string, PropValue> = roll ? roll.patch : { [k]: v };
+      if (roll) batch.rollNextDate = roll.nextDate;
+      for (const [sk, sv] of Object.entries(subPatch)) {
+        if (!(sk in batch.prevPatch)) {
+          batch.prevPatch[sk] = batch.baseNode.props[sk] !== undefined ? batch.baseNode.props[sk] : "";
+        }
+        batch.patch[sk] = sv;
+        mergedNow[sk] = sv;
+      }
+    }
+
+    // Optimistic UI update on frame 0!
+    setNodes(
+      (prev) => prev.map((n) => (n.id === node.id ? { ...n, props: { ...n.props, ...mergedNow } } : n)),
+    );
+    return batch.promise;
+  }
+
+  async function handleQuickPropChange(node: TrackrNode, key: string, val: PropValue) {
+    return handleQuickPropsChange(node, { [key]: val });
   }
 
   // Fast case-insensitive check for whether a markdown body contains a [[from]] / [[from|alias]] /
@@ -645,6 +720,6 @@ export function createNodeEditActions(deps: NodeEditDeps) {
 
   return {
     updateNodeClearProps, handlePromoteCollectionToModel, handleCreatePresetModel, handlePromoteChecklistLine,
-    handleSwitchView, handleQuickPropChange, handleQuickRename,
+    handleSwitchView, handleQuickPropChange, handleQuickPropsChange, handleQuickRename,
   };
 }

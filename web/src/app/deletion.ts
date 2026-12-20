@@ -368,6 +368,20 @@ export function createDeletionActions(deps: DeletionDeps) {
   async function permanentlyDeleteNodes(list: TrackrNode[]) {
     const ws = workspace();
     if (!ws || list.length === 0) return;
+    if (!canEdit()) {
+      showToast(VIEW_ONLY_MESSAGE);
+      return;
+    }
+    const ok = await askConfirm({
+      title: list.length === 1 ? "Delete page permanently?" : `Delete ${list.length} pages permanently?`,
+      message:
+        list.length === 1
+          ? `Permanently delete "${list[0].title}" and any nested pages? This cannot be undone.`
+          : `Permanently delete ${list.length} pages and any nested pages? This cannot be undone.`,
+      confirmLabel: "Delete permanently",
+      danger: true,
+    });
+    if (!ok) return;
     const prevRaw = rawNodes();
     const prevBlocks = allBlocks();
     const gone = new Set<number>();
@@ -427,6 +441,17 @@ export function createDeletionActions(deps: DeletionDeps) {
   async function purgeTrashedBlock(tb: TrashedBlock) {
     const ws = workspace();
     if (!ws) return;
+    if (!canEdit()) {
+      showToast(VIEW_ONLY_MESSAGE);
+      return;
+    }
+    const ok = await askConfirm({
+      title: "Delete block permanently?",
+      message: `Permanently delete ${trashedBlockName(tb)}? This cannot be undone.`,
+      confirmLabel: "Delete permanently",
+      danger: true,
+    });
+    if (!ok) return;
     setTrashedBlocks((prev) => prev.filter((b) => b.id !== tb.id));
     try {
       await client().purgeTrash(ws.id, { blockIds: [tb.id] });
@@ -438,6 +463,10 @@ export function createDeletionActions(deps: DeletionDeps) {
   }
 
   async function confirmAndEmptyTrash() {
+    if (!canEdit()) {
+      showToast(VIEW_ONLY_MESSAGE);
+      return;
+    }
     const list = trashedNodes();
     const blocks = trashedBlocks().length;
     if (list.length === 0 && blocks === 0) {

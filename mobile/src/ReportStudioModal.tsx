@@ -1,5 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import { File, Paths } from "expo-file-system";
+import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,6 +20,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import { isSafeRegexPattern } from "./formulas";
 import {
   IconAlertCircle,
@@ -1612,17 +1613,21 @@ export function ReportStudioModal({
     if (!server || !workspaceId || !existingBlock || renderingServer) return;
     setRenderingServer(true);
     setError("");
+    let out: File | null = null;
     try {
       const res = await trackrApi.renderReport(server, workspaceId, existingBlock.id, {
         params: runtimeParams,
       });
-      const safeName = (res.filename || `${name || "report"}.${kind}`).replace(/[^A-Za-z0-9._-]/g, "_");
-      const out = new File(Paths.cache, `studio_${Date.now()}_${safeName}`);
-      out.write(res.bytes);
+      out = await writeTempExportFile(
+        "studio",
+        res.filename || `${name || "report"}.${kind}`,
+        res.bytes,
+      );
       await Share.share({ url: out.uri, title: res.filename });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Server render failed");
     } finally {
+      cleanupTempExportFile(out);
       setRenderingServer(false);
     }
   };

@@ -1530,6 +1530,7 @@ export function VaultHealthModal({
 export interface ConflictDiffModalProps {
   visible: boolean;
   conflict: SyncConflict | null;
+  queueCount?: number;
   onClose: () => void;
   onResolve: (choice: "local" | "remote" | "both", conflict: SyncConflict) => void | Promise<void>;
 }
@@ -1602,6 +1603,7 @@ function computeLineDiff(remoteText: string, localText: string): DiffLine[] {
 export function ConflictDiffModal({
   visible,
   conflict,
+  queueCount = 1,
   onClose,
   onResolve,
 }: ConflictDiffModalProps) {
@@ -1671,10 +1673,14 @@ export function ConflictDiffModal({
             </View>
             <View style={styles.flex1}>
               <Text style={[styles.conflictTitle, { color: theme.text }]} numberOfLines={1}>
-                Sync Conflict: {conflict.title || "Untitled"}
+                Sync Conflict{queueCount > 1 ? ` (1 of ${queueCount})` : ""}:{" "}
+                {conflict.title || "Untitled"}
               </Text>
               <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
-                Server changed {formatRelativeDate(conflict.remoteUpdatedAt)} while edited offline
+                Server changed {formatRelativeDate(conflict.remoteUpdatedAt)}
+                {conflict.conflictFields && conflict.conflictFields.length > 0
+                  ? ` · ${conflict.conflictFields.join(", ")}`
+                  : " while edited offline"}
               </Text>
             </View>
             <Pressable

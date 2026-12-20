@@ -177,7 +177,14 @@ pub fn save_blob(
   try fs.make_directory_all(dir)
   fpath := strings.format("{}/{}", dir, hash_hex)
   if !fs.exists(fpath) {
-    try fs.write_all(fpath, data)
+    tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash_hex, random_token() catch "t")
+    moved := false
+    defer {
+      if !moved { _ = fs.remove(tmp_path) catch {} }
+    }
+    try fs.write_all(tmp_path, data)
+    try fs.rename(tmp_path, fpath)
+    moved = true
   }
 
   size_i64 := #cast(i64, data.len)

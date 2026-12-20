@@ -42,24 +42,27 @@ RAW="$(prompt_input || true)"
 RAW="$(printf '%s' "$RAW" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 [[ -z "$RAW" ]] && exit 0
 
-# Extract optional #tags and !priority tokens
+# Extract optional #tags and !priority tokens without pathname glob expansion
 TAGS=()
 PRIO=""
-TITLE="$RAW"
-for tok in $RAW; do
+TITLE_PARTS=()
+set -f
+read -ra TOKENS <<< "$RAW"
+for tok in "${TOKENS[@]}"; do
   if [[ "$tok" =~ ^#([A-Za-z0-9_-]+)$ ]]; then
     TAGS+=("${BASH_REMATCH[1]}")
-    TITLE="${TITLE//$tok/}"
   elif [[ "$tok" =~ ^!(high|medium|med|low)$ ]]; then
     PRIO="${BASH_REMATCH[1]}"
     [[ "$PRIO" == "med" ]] && PRIO="medium"
-    TITLE="${TITLE//$tok/}"
+  else
+    TITLE_PARTS+=("$tok")
   fi
 done
-TITLE="$(printf '%s' "$TITLE" | tr -s ' ' | sed 's/^ //;s/ $//')"
+set +f
+TITLE="${TITLE_PARTS[*]:-}"
 [[ -z "$TITLE" ]] && TITLE="$RAW"
 
-ARGS=("capture" "$TITLE")
+ARGS=("capture" "--title" "$TITLE")
 if [[ ${#TAGS[@]} -gt 0 ]]; then
   IFS=','; TAG_CSV="${TAGS[*]}"; unset IFS
   ARGS+=("--prop" "tags=$TAG_CSV")
@@ -71,7 +74,8 @@ fi
 if [[ -n "${TRACKR_SERVER:-}" ]]; then
   ARGS+=("--server" "$TRACKR_SERVER")
   [[ -n "${TRACKR_VAULT:-}" ]] && ARGS+=("--vault" "$TRACKR_VAULT")
-  [[ -n "${TRACKR_TOKEN:-}" ]] && ARGS+=("--token" "$TRACKR_TOKEN")
+  # Forward TRACKR_TOKEN via environment rather than argv so it is hidden from `ps aux`.
+  [[ -n "${TRACKR_TOKEN:-}" ]] && export TRACKR_TOKEN
 else
   DB="${TRACKR_DB:-}"
   if [[ -z "$DB" ]]; then

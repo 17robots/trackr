@@ -1,4 +1,4 @@
-import { StateField, type EditorSelection, type EditorState, type Range } from "@codemirror/state";
+import { StateField, type EditorSelection, type EditorState, type Range, type Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { isBlockMarkerLine } from "../docEmbeds";
 import {
@@ -568,6 +568,63 @@ function buildRichBlockDecorations(
   return { decos: Decoration.set(decos, true), regions };
 }
 
+const RICH_BLOCK_DELIM_RE = /[`%>$!\[\]|:]/;
+
+function canMapRichBlocksIncrementally(blocks: RichBlocks, tr: Transaction): boolean {
+  const oldDoc = tr.startState.doc;
+  const newDoc = tr.state.doc;
+  let needsRescan = false;
+
+  tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    if (needsRescan) return;
+    // Line merges/splits can form or break multi-line rich blocks (tables, fences, callouts, math).
+    if (inserted.lines > 1) {
+      needsRescan = true;
+      return;
+    }
+    const startLineA = oldDoc.lineAt(fromA);
+    const endLineA = oldDoc.lineAt(toA);
+    if (startLineA.number !== endLineA.number) {
+      needsRescan = true;
+      return;
+    }
+    // Check if the edited line (before or after) or its immediate neighbors contain rich-block syntax.
+    const insText = inserted.toString();
+    const newLineB = newDoc.lineAt(fromB);
+    if (
+      RICH_BLOCK_DELIM_RE.test(insText) ||
+      RICH_BLOCK_DELIM_RE.test(startLineA.text) ||
+      RICH_BLOCK_DELIM_RE.test(newLineB.text)
+    ) {
+      needsRescan = true;
+      return;
+    }
+    if (startLineA.number > 1 && RICH_BLOCK_DELIM_RE.test(oldDoc.line(startLineA.number - 1).text)) {
+      needsRescan = true;
+      return;
+    }
+    if (
+      startLineA.number < oldDoc.lines &&
+      RICH_BLOCK_DELIM_RE.test(oldDoc.line(startLineA.number + 1).text)
+    ) {
+      needsRescan = true;
+      return;
+    }
+    // Check if the edit touches or sits adjacent to any existing rich-block region.
+    const lineFrom = startLineA.from;
+    const lineTo = startLineA.to;
+    for (let i = 0; i < blocks.regions.length; i++) {
+      const [rFrom, rTo] = blocks.regions[i];
+      if (lineFrom <= rTo + 1 && lineTo >= rFrom - 1) {
+        needsRescan = true;
+        return;
+      }
+    }
+  });
+
+  return !needsRescan;
+}
+
 export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
   const field = StateField.define<RichBlocks>({
     create(state) {
@@ -583,7 +640,35 @@ export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
           ([from, to]) => selectionTouches(before, from, to) !== selectionTouches(after, from, to),
         );
         if (!flips) return blocks;
+        return buildRichBlockDecorations(tr.state, opts);
       }
+
+      // Fast path: typing plain prose outside rich blocks maps existing decorations & regions
+      // through `tr.changes` in O(R) without rescanning the entire document.
+      if (canMapRichBlocksIncrementally(blocks, tr)) {
+        const mappedRegions: [number, number][] = blocks.regions.map(([from, to]) => [
+          tr.changes.mapPos(from, 1),
+          tr.changes.mapPos(to, -1),
+        ]);
+        const beforeSel = tr.startState.selection;
+        const afterSel = tr.state.selection;
+        let flips = false;
+        for (let i = 0; i < blocks.regions.length; i++) {
+          const [oldFrom, oldTo] = blocks.regions[i];
+          const [newFrom, newTo] = mappedRegions[i];
+          if (selectionTouches(beforeSel, oldFrom, oldTo) !== selectionTouches(afterSel, newFrom, newTo)) {
+            flips = true;
+            break;
+          }
+        }
+        if (!flips) {
+          return {
+            decos: blocks.decos.map(tr.changes),
+            regions: mappedRegions,
+          };
+        }
+      }
+
       return buildRichBlockDecorations(tr.state, opts);
     },
     provide: (f) => EditorView.decorations.from(f, (blocks) => blocks.decos),

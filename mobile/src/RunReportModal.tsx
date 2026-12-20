@@ -1,4 +1,4 @@
-import { File, Paths } from "expo-file-system";
+import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import { IconFileText, IconPlay } from "./Icons";
 import { useTheme } from "./theme";
 import { parseFlatDcf, type PageBlock, type SavedServer } from "./types";
@@ -89,6 +90,7 @@ export function RunReportModal({
     if (!server || !workspaceId || !reportBlock || running) return;
     setRunning(true);
     setStatusNote("");
+    let out: File | null = null;
     try {
       const cleanParams: Record<string, string> = {};
       for (const [k, v] of Object.entries(paramVals)) {
@@ -98,12 +100,11 @@ export function RunReportModal({
         params: Object.keys(cleanParams).length > 0 ? cleanParams : undefined,
         filename: filename.trim() || undefined,
       });
-      const safeName = (res.filename || `${meta.name}.${meta.kind || "pdf"}`).replace(
-        /[^A-Za-z0-9._-]/g,
-        "_",
+      out = await writeTempExportFile(
+        "report",
+        res.filename || `${meta.name}.${meta.kind || "pdf"}`,
+        res.bytes,
       );
-      const out = new File(Paths.cache, `report_${Date.now()}_${safeName}`);
-      out.write(res.bytes);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const note = res.note
         ? res.note
@@ -122,6 +123,7 @@ export function RunReportModal({
         err instanceof Error ? err.message : "Could not render report on server.",
       );
     } finally {
+      cleanupTempExportFile(out);
       setRunning(false);
     }
   };

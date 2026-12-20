@@ -37,7 +37,8 @@ import {
 import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
 import { isLocalVaultUrl, isMobileOfflineEnabled } from "./localVaults";
-import { applyOfflineOpsToNodes } from "./offlineEdits";
+import { applyOfflineOpsToNodes, countOfflineEditsFor } from "./offlineEdits";
+import { hasDirtyBodiesFor, isBodyDirtyFor, latestDirtyBodyFor } from "./pageBodies";
 import {
   purgeAuthCaches,
   readVaultSnapshot,
@@ -95,6 +96,8 @@ export interface VaultConnectionDeps {
   setEventCursorReady: (ready: boolean) => void;
   setLastSyncedEventSeq: (seq: number) => void;
   setSuppressHashPush: (on: boolean) => void;
+  isBodyDirty?: (nodeId: number) => boolean;
+  bodyOf?: (nodeId: number) => string | undefined;
 }
 
 export function createVaultConnectionActions(deps: VaultConnectionDeps) {
@@ -107,6 +110,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, openNode, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
+    isBodyDirty, bodyOf,
   } = deps;
 
   function saveVaults(list: VaultConnection[]) {
@@ -405,7 +409,9 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       typeof window !== "undefined"
         ? ((window as unknown as { __trackrBootMeta?: { user?: { username?: string } } }).__trackrBootMeta ?? null)
         : null;
-    if (bootMeta?.user?.username) {
+    if (bootMeta?.user?.username && typeof window !== "undefined" && window.location?.origin) {
+      setSnapshotUserScope(window.location.origin, bootMeta.user.username);
+    } else if (bootMeta?.user?.username) {
       setSnapshotUserScope(bootMeta.user.username);
     }
     const snapPromise = hadLoadedView
@@ -454,6 +460,18 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       }
       if (isStale()) return;
       const { boot, meta } = initial;
+      const targetOrigin = serverOrigin(normUrl);
+      const authedUsername =
+        (meta as { user?: { username?: string } | null }).user?.username ??
+        (boot as { user?: { username?: string } | null } | null)?.user?.username ??
+        (typeof window !== "undefined" && targetOrigin && targetOrigin === window.location?.origin
+          ? bootMeta?.user?.username
+          : undefined);
+      if (targetOrigin && authedUsername) {
+        setSnapshotUserScope(targetOrigin, authedUsername);
+      } else if (targetOrigin && (meta as { user?: unknown }).user === null) {
+        setSnapshotUserScope(targetOrigin, "");
+      }
       if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
       if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
       networkDone = true;
@@ -483,13 +501,33 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             ]);
         if (isStale()) return;
         setModels(mRes.models);
-        setRawNodes((prev) => (hydratedFromCache ? reconcileNodesById(prev, nRes.nodes) : nRes.nodes));
+        // Preserve any queued offline ops and in-flight/dirty local bodies so reconnect never
+        // clobbers unsaved local edits with stale server data.
+        const overlaidNodes = applyOfflineOpsToNodes(normUrl, ws.id, nRes.nodes);
+        const preserveDirtyBodies = (prev: TrackrNode[], incoming: TrackrNode[]): TrackrNode[] => {
+          const prevById = new Map(prev.map((n) => [n.id, n]));
+          return incoming.map((n) => {
+            const dirty = isBodyDirtyFor(normUrl, ws.id, n.id) || (isBodyDirty ? isBodyDirty(n.id) : false);
+            if (!dirty) return n;
+            const localBody =
+              latestDirtyBodyFor(normUrl, ws.id, n.id) ??
+              bodyOf?.(n.id) ??
+              prevById.get(n.id)?.body_md;
+            return localBody !== undefined ? { ...n, body_md: localBody, body_omitted: false } : n;
+          });
+        };
+        let effectiveNodes: TrackrNode[] = overlaidNodes;
+        setRawNodes((prev) => {
+          const merged = preserveDirtyBodies(prev, overlaidNodes);
+          effectiveNodes = merged;
+          return hydratedFromCache ? reconcileNodesById(prev, merged) : merged;
+        });
 
         // The vault's settings hold its pinned pages, sidebar order and default
         // page template. Ids once kept in browser storage are taken once, by
         // the first vault opened without them, and the browser keys removed.
         const wsPrefs = parseFlatDcf(ws.settings_dcf || "");
-        const nodeIds = new Set(nRes.nodes.map((n) => n.id));
+        const nodeIds = new Set(effectiveNodes.map((n) => n.id));
         const legacyPinned = takeLegacyIds("trackr.pinned.v1");
         const legacyOrder = takeLegacyIds("trackr.sidebarOrder.v1");
         const prefPatch: WorkspaceSettingsPatch = {};
@@ -577,17 +615,20 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         );
         pruneNodeIdsFromHistory(staleIds);
 
-        void writeVaultSnapshot({
-          url: normUrl,
-          workspaceId: ws.id,
-          version: meta.version,
-          workspace: ws,
-          serverWorkspaces: meta.workspaces ?? [ws],
-          models: mRes.models,
-          nodes: nRes.nodes,
-          blocks: loadedBlocks,
-          formsByModelId: loadedById,
-        });
+        const hasPendingOffline = countOfflineEditsFor(normUrl, ws.id) > 0 || hasDirtyBodiesFor(normUrl, ws.id);
+        if (!hasPendingOffline) {
+          void writeVaultSnapshot({
+            url: normUrl,
+            workspaceId: ws.id,
+            version: meta.version,
+            workspace: ws,
+            serverWorkspaces: meta.workspaces ?? [ws],
+            models: mRes.models,
+            nodes: nRes.nodes,
+            blocks: loadedBlocks,
+            formsByModelId: loadedById,
+          });
+        }
 
         // When silently reconnecting to the same already-open workspace, preserve the user's
         // open tabs and scroll position instead of resetting them.
@@ -595,10 +636,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           // The page open last, else the first top-level page.
           const rootPage =
             (preferredPageId !== undefined && liveIds.has(preferredPageId)
-              ? nRes.nodes.find((n) => n.id === preferredPageId)
+              ? effectiveNodes.find((n) => n.id === preferredPageId)
               : undefined) ??
-            nRes.nodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
-            nRes.nodes[0] ??
+            effectiveNodes.find((n) => n.parent_id === null && liveIds.has(n.id) && !isTemplateNode(n)) ??
+            effectiveNodes[0] ??
             null;
 
           if (rootPage) {
@@ -608,7 +649,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               reconcileSavedTabs(
                 savedTabs,
                 liveIds,
-                new Map(nRes.nodes.map((n) => [n.id, n.parent_id])),
+                new Map(effectiveNodes.map((n) => [n.id, n.parent_id])),
                 new Map(allBlocks().map((b) => [b.id, b.container_id])),
                 rootPage.id,
               );
@@ -643,7 +684,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
               setSuppressHashPush(false);
             }
             if (hashNodeId !== null && liveIds.has(hashNodeId)) {
-              const hashTarget = nRes.nodes.find((n) => n.id === hashNodeId);
+              const hashTarget = effectiveNodes.find((n) => n.id === hashNodeId);
               if (hashTarget) {
                 setSuppressHashPush(true);
                 try {

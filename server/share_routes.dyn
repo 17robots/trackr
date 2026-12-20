@@ -9,7 +9,74 @@ use "std/net/http"
 use "std/net/http/evented"
 use core "../core"
 use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
+
+struct ShareNodeIdRow {
+  id: i64,
+}
+
+fn check_share_manage_perms(eng: *const core.Engine, ws_id: i64, node_id: i64) str in region {
+  caller_user := current_vault_username()
+  err := core.check_edit_node_collections(eng, ws_id, node_id, [], [], false, vault_access, caller_user, vault_is_admin)
+  if err.len > 0 { return err }
+  if !is_vault_owner_caller() {
+    pol := core.resolve_page_policy(eng, ws_id, node_id)
+    if pol.found && (pol.row_enabled || pol.auto_enabled) {
+      return "Only vault owners can manage public sharing on a protected policy page"
+    }
+  }
+  return ""
+}
+
+fn share_block_is_local_collection(blk: *const core.ContainerBlock) bool in region {
+  if blk.kind != "collection" { return false }
+  if blk.config_dcf.len == 0 { return true }
+  cfg := dcf.parse_value(blk.config_dcf) catch { return false }
+  if cfg == nil { return true }
+  scope := strings.ascii_lower(strings.trim(dcf.text(dcf.get(cfg, "scope"))))
+  if scope.len > 0 && scope != "local" { return false }
+  // Linked views pointing at another container/block could expose non-shared pages.
+  if strings.trim(dcf.text(dcf.get(cfg, "source_block_id"))).len > 0 { return false }
+  if strings.trim(dcf.text(dcf.get(cfg, "source_container_id"))).len > 0 { return false }
+  if strings.trim(dcf.text(dcf.get(cfg, "source_id"))).len > 0 { return false }
+  return true
+}
+
+fn collect_share_subtree_ids(eng: *const core.Engine, ws_id: i64, root_id: i64) []i64 in region {
+  seen: map[i64]bool
+  #reserve(&seen, 32)
+  defer #clear(&seen)
+  queue: [..]i64
+  #reserve(&queue, 32)
+  seen[root_id] = true
+  #push(&queue, root_id)
+  head: usize = 0
+  for head < queue.len && queue.len < 4096 {
+    cur := queue[head]
+    head += 1
+    children := orm.query_sql<ShareNodeIdRow>(
+      &eng.db,
+      "SELECT id FROM nodes WHERE workspace_id = {} AND parent_id = {}",
+      ws_id,
+      cur,
+    ) catch []
+    for ch in children {
+      if ch.id > 0 && !(ch.id in seen) {
+        seen[ch.id] = true
+        #push(&queue, ch.id)
+      }
+    }
+  }
+  return queue[..]
+}
+
+fn id_in_slice(ids: []const i64, target: i64) bool {
+  for x in ids {
+    if x == target { return true }
+  }
+  return false
+}
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
@@ -424,18 +491,26 @@ fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    created := true
+    err_status: u16 = 0
+    err_msg: str = ""
     sh: core.PageShare
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      sh = core.create_page_share(app.engine, ws_id, node_id) catch {
-        created = false
-        break core.PageShare{}
+      perm_err := check_share_manage_perms(app.engine, ws_id, node_id)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = #clone(perm_err)
+      } else {
+        sh = core.create_page_share(app.engine, ws_id, node_id) catch {
+          err_status = 404
+          err_msg = "page not found or could not be shared"
+          break core.PageShare{}
+        }
       }
     }
-    if !created {
-      try send_json(res, 404, encode_error("page not found or could not be shared"))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 200, encode_share_status(true, sh.token, sh.created_at))
@@ -452,16 +527,24 @@ fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    revoked := true
+    err_status: u16 = 0
+    err_msg: str = ""
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      core.revoke_page_share(app.engine, ws_id, node_id) catch {
-        revoked = false
+      perm_err := check_share_manage_perms(app.engine, ws_id, node_id)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = #clone(perm_err)
+      } else {
+        core.revoke_page_share(app.engine, ws_id, node_id) catch {
+          err_status = 500
+          err_msg = "failed to revoke share link"
+        }
       }
     }
-    if !revoked {
-      try send_json(res, 500, encode_error("failed to revoke share link"))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 200, encode_share_status(false, "", ""))
@@ -599,6 +682,7 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     node: core.Node
     props: []core.NodeProp
     page_blocks: []core.ContainerBlock
+    col_allowed: []bool
     col_rows: [][]core.Node
     ws_props: []core.NodeProp
     {
@@ -611,21 +695,31 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
       if found {
         props = core.list_props(app.engine, node.id) catch []
         page_blocks = core.list_blocks(app.engine, node.workspace_id, node.id) catch []
+        col_allowed = #alloc([]bool, page_blocks.len)
         has_collections := false
-        for blk in page_blocks {
-          if blk.kind == "collection" {
+        for bi in 0..page_blocks.len {
+          if share_block_is_local_collection(&page_blocks[bi]) {
+            col_allowed[bi] = true
             has_collections = true
-            break
           }
         }
         if has_collections {
+          subtree_ids := collect_share_subtree_ids(app.engine, node.workspace_id, node.id)
           col_rows = #alloc([][]core.Node, page_blocks.len)
           visible_nodes: [..]core.Node
           for bi in 0..page_blocks.len {
-            if page_blocks[bi].kind != "collection" { continue }
+            if !col_allowed[bi] { continue }
             rows := core.collection_rows(app.engine, node.workspace_id, page_blocks[bi].id) catch []
-            col_rows[bi] = rows
-            for rn in rows { #push(&visible_nodes, rn) }
+            // Restrict rendered collection rows strictly to the shared page's subtree (SEC-20).
+            filtered: [..]core.Node
+            #reserve(&filtered, rows.len)
+            for rn in rows {
+              if id_in_slice(subtree_ids, rn.id) || (rn.parent_id.valid && id_in_slice(subtree_ids, rn.parent_id.value)) {
+                #push(&filtered, rn)
+                #push(&visible_nodes, rn)
+              }
+            }
+            col_rows[bi] = filtered[..]
           }
           if visible_nodes.len > 0 {
             ws_props = core.list_props_for_nodes(app.engine, node.workspace_id, visible_nodes[..]) catch []
@@ -712,10 +806,10 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     render_markdown_to_safe_html(&out, node.body_md)
     strings.push(&out, "</div>")
 
-    // Render any collection blocks on this page as clean read-only public tables.
+    // Render any local collection blocks on this page as clean read-only public tables.
     for bi in 0..page_blocks.len {
       blk := page_blocks[bi]
-      if blk.kind != "collection" { continue }
+      if !col_allowed[bi] { continue }
       rows := col_rows[bi]
       col_title: str = "Collection"
       if blk.config_dcf.len > 0 {

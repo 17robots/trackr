@@ -1,5 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import { File, Paths } from "expo-file-system";
+import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -20,6 +20,7 @@ import { openSafeExternalUrl, trackrApi } from "./api";
 import { AutomationEditorModal } from "./AutomationEditorModal";
 import { MOBILE_AUTOMATION_RECIPES, type MobileAutomationRecipe } from "./automationRecipes";
 import { BottomSheet } from "./BottomSheet";
+import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import {
   IconArrowLeft,
   IconCanvas,
@@ -454,15 +455,15 @@ export function PageSettingsModal({
   const handleShareRunFile = async (file: AutomationRunFile) => {
     if (downloadingFileUrl) return;
     setDownloadingFileUrl(file.url);
+    let out: File | null = null;
     try {
       const bytes = await trackrApi.downloadAuthenticatedBlob(server, file.url);
-      const safeName = (file.filename || "report.pdf").replace(/[^A-Za-z0-9._-]/g, "_");
-      const out = new File(Paths.cache, `run_${Date.now()}_${safeName}`);
-      out.write(bytes);
+      out = await writeTempExportFile("run", file.filename || "report.pdf", bytes);
       await Share.share({ url: out.uri, title: file.filename });
     } catch (err) {
       Alert.alert("Download failed", err instanceof Error ? err.message : "Could not download file.");
     } finally {
+      cleanupTempExportFile(out);
       setDownloadingFileUrl(null);
     }
   };

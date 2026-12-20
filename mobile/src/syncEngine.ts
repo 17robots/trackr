@@ -87,11 +87,39 @@ function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
 
 function writeQueueSync(items: QueuedMutation[]): void {
   queueMemoryCache = items;
+  const json = JSON.stringify(items);
+  const dir = queueDir();
+  if (!dir.exists) {
+    try {
+      dir.create({ intermediates: true, idempotent: true });
+    } catch {
+      // ignore
+    }
+  }
+  const target = new File(dir, QUEUE_FILE_NAME);
+  const tmp = new File(
+    dir,
+    `${QUEUE_FILE_NAME}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+  );
   try {
-    const file = queueFile();
-    file.write(JSON.stringify(items));
+    tmp.writeSync(json);
+    tmp.moveSync(target, { overwrite: true });
+    return;
   } catch {
-    // Non-fatal: avoid crashing if storage is temporarily unavailable
+    try {
+      if (tmp.exists) tmp.delete();
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+  try {
+    target.writeSync(json);
+  } catch {
+    try {
+      void target.write(json);
+    } catch {
+      // Non-fatal: avoid crashing if storage is temporarily unavailable
+    }
   }
 }
 
@@ -295,6 +323,32 @@ export async function markMutationConflict(id: string, expectedRev?: number): Pr
   });
 }
 
+export async function requeueConflictMutations(filter: {
+  serverId: string;
+  vault: string;
+  wsId: number;
+}): Promise<number> {
+  return withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    const targetVault = normalizeVault(filter.vault);
+    let changed = 0;
+    for (let i = 0; i < queue.length; i++) {
+      const m = queue[i];
+      if (
+        m.status === "conflict" &&
+        m.serverId === filter.serverId &&
+        normalizeVault(m.vault) === targetVault &&
+        m.wsId === filter.wsId
+      ) {
+        queue[i] = { ...m, status: "pending" };
+        changed += 1;
+      }
+    }
+    if (changed > 0) writeQueueSync(queue);
+    return changed;
+  });
+}
+
 export async function clearMutationQueue(filter?: {
   serverId?: string;
   vault?: string;
@@ -380,6 +434,7 @@ export async function flushMutationQueue(
   onNodeSynced?: (node: TrackrNode) => void,
   onConflict?: (conflict: SyncConflict, mutation: QueuedMutation) => void,
   onBlockSynced?: (block: PageBlock) => void,
+  onMutationDropped?: (mutation: QueuedMutation, error: TrackrHttpError) => void,
 ): Promise<FlushQueueResult> {
   const all = await loadMutationQueue();
   const targetVault = normalizeVault(server.activeVault);
@@ -434,6 +489,7 @@ export async function flushMutationQueue(
           } catch (err) {
             if (err instanceof TrackrHttpError && err.status === 404) {
               await removeMutation(mut.id, snapshotRev);
+              onMutationDropped?.(mut, err);
               continue;
             }
             throw err;
@@ -479,8 +535,11 @@ export async function flushMutationQueue(
         await removeMutation(mut.id, snapshotRev);
         synced += 1;
         onNodeSynced?.(made.node);
-        for (const extra of made.pages) {
+        for (const extra of made.pages ?? []) {
           onNodeSynced?.(extra);
+        }
+        for (const blk of made.blocks ?? []) {
+          onBlockSynced?.(blk);
         }
       } else if (mut.type === "trashNode") {
         const nodeId = mut.nodeId ?? Number(mut.payload.nodeId || 0);
@@ -520,6 +579,7 @@ export async function flushMutationQueue(
           break;
         }
         await removeMutation(mut.id, snapshotRev);
+        onMutationDropped?.(mut, err);
         continue;
       }
       failed = true;
@@ -606,6 +666,7 @@ export interface UseLiveDeltaSyncOptions {
   onNodeSynced?: (node: TrackrNode) => void;
   onBlockSynced?: (block: PageBlock) => void;
   onConflict?: (conflict: SyncConflict, mutation: QueuedMutation) => void;
+  onMutationDropped?: (mutation: QueuedMutation, error: TrackrHttpError) => void;
   onOnlineChange?: (online: boolean) => void;
 }
 
@@ -764,6 +825,11 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
           (block) => {
             if (tickEpoch === scopeEpochRef.current) {
               callbacksRef.current.onBlockSynced?.(block);
+            }
+          },
+          (mut, err) => {
+            if (tickEpoch === scopeEpochRef.current) {
+              callbacksRef.current.onMutationDropped?.(mut, err);
             }
           },
         );

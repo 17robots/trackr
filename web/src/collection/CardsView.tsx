@@ -14,6 +14,7 @@ export interface CardsViewProps {
   selectedIdSet?: Set<number>;
   onToggleSelect?: (id: number) => void;
   previewCols: string[];
+  blobBaseUrl?: string;
   cardSize: "md" | "lg";
   showExcerpt: boolean;
   addLabel?: string;
@@ -85,7 +86,7 @@ export function CardsView(props: CardsViewProps) {
       <For each={virtualCardsWindow().items}>
         {(n) => {
           const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
-          const thumb = createMemo(() => resolveCardThumbnail(n));
+          const thumb = createMemo(() => resolveCardThumbnail(n, props.blobBaseUrl));
           const rowActions = createMemo(() =>
             props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
           );

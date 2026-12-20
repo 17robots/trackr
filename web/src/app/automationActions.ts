@@ -29,6 +29,7 @@ export interface AutomationActionsDeps {
   fileUrl: (url: string) => string;
   /** Blocks to Trash as one undo step (app/deletion.ts). */
   deleteBlocks: (blockIds: number[], label: string, toast: string) => Promise<boolean>;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function createAutomationActions(deps: AutomationActionsDeps) {
@@ -403,6 +404,15 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   async function removeSecret(name: string) {
     const ws = workspace();
     if (!ws) return;
+    if (deps.askConfirm) {
+      const ok = await deps.askConfirm({
+        title: "Delete secret?",
+        message: `Delete secret "${name}"? Automations referencing {{secret.${name}}} will stop working.`,
+        confirmLabel: "Delete secret",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     try {
       await client().deleteSecret(ws.id, name);
       await refreshSecrets();

@@ -3,6 +3,7 @@ import { isTemplateNode, isTrashedNode, type PageBlock, type Model, type TrackrN
 import type { AddBlockKind, AddBlockScope } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
+import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
 import { renderUiIcon } from "./Icons";
@@ -1210,10 +1211,17 @@ export function CommandPaletteModal(props: {
     setActiveIdx(0);
   }
 
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
   return (
-    <div class="modal-backdrop cmd-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop cmd-backdrop" {...backdropCloser(() => props.onClose())}>
       <div
+        ref={dialogRef}
         class="cmd-palette cmd-revamp"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >

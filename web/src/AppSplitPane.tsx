@@ -40,9 +40,8 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
   } = props.ctx;
 
   return (
-    <Show when={splitTabId() && tabs().find((t) => t.id === splitTabId())}>
-      {(() => {
-        const sTab = () => tabs().find((t) => t.id === splitTabId())!;
+    <Show when={splitTabId() ? tabs().find((t) => t.id === splitTabId()) : undefined}>
+      {(sTab) => {
         const openInSplit = (n: TrackrNode) =>
           patchTabById(sTab().id, { containerId: n.id, containerTab: "page", expandedBlockId: null });
         const sInfo = () => tabDisplayInfo(sTab());
@@ -86,7 +85,7 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
             />
           </SplitPaneShell>
         );
-      })()}
+      }}
     </Show>
   );
 }

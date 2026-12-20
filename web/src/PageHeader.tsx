@@ -369,7 +369,7 @@ export function PageHeader(props: PageHeaderProps) {
             </div>
           </Show>
           {props.barRight}
-          <Show when={props.onChangeView}>
+          <Show when={props.onChangeView && canEdit()}>
             {(() => {
               let viewBtnEl: HTMLButtonElement | undefined;
               return (
@@ -422,6 +422,7 @@ export function PageHeader(props: PageHeaderProps) {
               type="button"
               class={props.isPinned ? "ghost-tool active page-pin-btn" : "ghost-tool page-pin-btn"}
               title={props.isPinned ? "Unpin from Favorites" : "Pin to Favorites"}
+              aria-label={props.isPinned ? "Unpin from Favorites" : "Pin to Favorites"}
               onClick={() => props.onTogglePin?.()}
             >
               {props.isPinned ? "★" : "☆"}
@@ -444,6 +445,7 @@ export function PageHeader(props: PageHeaderProps) {
               type="button"
               class="icon-btn"
               title="Close (Esc)"
+              aria-label="Close"
               onClick={() => props.onClosePeek?.()}
             >
               ×
@@ -576,18 +578,28 @@ export function PageHeader(props: PageHeaderProps) {
         onClick={() => props.onTitleRowClick?.()}
       >
         <div class="popover-anchor page-icon-anchor">
-          <button
-            type="button"
-            class={icon() ? "page-icon-btn has-icon" : "page-icon-btn"}
-            title="Set icon"
-            onClick={(e) => {
-              e.stopPropagation();
-              setIconPickerOpen(!iconPickerOpen());
-            }}
+          <Show
+            when={canEdit()}
+            fallback={
+              <span class={icon() ? "page-icon-btn has-icon" : "page-icon-btn"} aria-hidden="true">
+                {icon() || viewIcon(props.view)}
+              </span>
+            }
           >
-            {icon() || viewIcon(props.view)}
-          </button>
-          <Show when={iconPickerOpen()}>
+            <button
+              type="button"
+              class={icon() ? "page-icon-btn has-icon" : "page-icon-btn"}
+              title="Set icon"
+              aria-label="Set page icon"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIconPickerOpen(!iconPickerOpen());
+              }}
+            >
+              {icon() || viewIcon(props.view)}
+            </button>
+          </Show>
+          <Show when={canEdit() && iconPickerOpen()}>
             <MobileSheetPortal onClose={() => setIconPickerOpen(false)}>
               <div class="base-popover icon-picker-popover">
                 <div class="popover-label">Choose Icon</div>

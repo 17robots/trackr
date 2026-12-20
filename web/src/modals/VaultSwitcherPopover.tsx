@@ -27,9 +27,15 @@ import {
   clearOfflineEditsForOrigin,
   countOfflineEditsFor,
   downloadVaultForOffline,
+  loadOfflineEdits,
+  loadOfflineOps,
   subscribeOfflineEdits,
 } from "../app/offlineEdits";
-import { clearAllOfflineAttachments, clearOfflineAttachmentsForOrigin } from "../app/offlineAttachments";
+import {
+  clearAllOfflineAttachments,
+  clearOfflineAttachmentsForOrigin,
+  listOfflineAttachmentMeta,
+} from "../app/offlineAttachments";
 import { deleteVaultSnapshotsForOrigin, purgeAuthCaches } from "../app/vaultSnapshotCache";
 import {
   blockedByMixedContent,
@@ -77,6 +83,7 @@ export interface VaultSwitcherPopoverProps {
   onOpenAccounts: (tab: AccountsTab, vault: { name: string; title: string }, origin?: string) => void;
   /** Called after a vault is renamed so the active sidebar footer updates immediately. */
   onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 type GroupState = "loading" | "ready" | "token" | "unreachable" | "blocked";
@@ -236,6 +243,17 @@ function ServerGroup(props: ServerGroupProps) {
 
   async function signOut() {
     if (props.current) {
+      const pendingCount =
+        loadOfflineEdits().length + loadOfflineOps().length + listOfflineAttachmentMeta().length;
+      if (pendingCount > 0 && props.popover.askConfirm) {
+        const ok = await props.popover.askConfirm({
+          title: "Unsynced offline changes",
+          message: `You have ${pendingCount} unsynced offline change${pendingCount === 1 ? "" : "s"}. Signing out will permanently discard them. Sign out anyway?`,
+          confirmLabel: "Discard & Sign out",
+          danger: true,
+        });
+        if (!ok) return;
+      }
       saveServerToken(window.location.origin, "");
       clearAllOfflineEdits();
       await Promise.allSettled([
@@ -245,6 +263,20 @@ function ServerGroup(props: ServerGroupProps) {
       ]);
       window.location.reload();
       return;
+    }
+    const normOrigin = serverOrigin(props.origin);
+    const pendingForOrigin =
+      loadOfflineEdits().filter((e) => serverOrigin(e.url) === normOrigin).length +
+      loadOfflineOps().filter((o) => serverOrigin(o.url) === normOrigin).length +
+      listOfflineAttachmentMeta().filter((a) => serverOrigin(a.url) === normOrigin).length;
+    if (pendingForOrigin > 0 && props.popover.askConfirm) {
+      const ok = await props.popover.askConfirm({
+        title: "Unsynced offline changes",
+        message: `You have ${pendingForOrigin} unsynced offline change${pendingForOrigin === 1 ? "" : "s"} for this server. Signing out will permanently discard them. Sign out anyway?`,
+        confirmLabel: "Discard & Sign out",
+        danger: true,
+      });
+      if (!ok) return;
     }
     const viewingThisRemote =
       props.here.isDesktop() && serverOrigin(props.popover.activeUrl) === props.origin;

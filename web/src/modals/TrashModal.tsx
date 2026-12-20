@@ -1,6 +1,8 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { TrackrNode, TrashedBlock } from "../api";
+import { canEdit } from "../app/access";
 import { trashedBlockName } from "../app/deletion";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 export interface TrashModalProps {
   trashedNodes: TrackrNode[];
@@ -22,6 +24,9 @@ export interface TrashModalProps {
 
 export function TrashModal(props: TrashModalProps) {
   const [query, setQuery] = createSignal("");
+  const titleId = createUniqueId();
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
 
   const q = () => query().trim().toLowerCase();
   const filteredTrash = () =>
@@ -40,16 +45,24 @@ export function TrashModal(props: TrashModalProps) {
     );
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal" style="max-width: 540px" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
+      <div
+        ref={dialogRef}
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        style="max-width: 540px"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-head">
           <div>
-            <h3>Trash</h3>
+            <h3 id={titleId}>Trash</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
               Deleted pages and blocks stay here until restored or permanently deleted.
             </div>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose}>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}>
             ×
           </button>
         </div>
@@ -65,7 +78,7 @@ export function TrashModal(props: TrashModalProps) {
             onInput={(e) => setQuery(e.currentTarget.value)}
             placeholder="Filter Trash..."
           />
-          <Show when={total() > 0}>
+          <Show when={canEdit() && total() > 0}>
             <button
               type="button"
               class="btn compact danger"
@@ -102,24 +115,27 @@ export function TrashModal(props: TrashModalProps) {
                         {parentName() || "Workspace"}
                       </span>
                     </div>
-                    <div class="row" style="gap: 4px; flex-shrink: 0">
-                      <button
-                        type="button"
-                        class="btn compact"
-                        title="Restore page"
-                        onClick={() => props.onRestoreNode(item)}
-                      >
-                        Restore
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-btn danger-hover"
-                        title="Delete permanently"
-                        onClick={() => props.onPermanentlyDeleteNode(item)}
-                      >
-                        ×
-                      </button>
-                    </div>
+                    <Show when={canEdit()}>
+                      <div class="row" style="gap: 4px; flex-shrink: 0">
+                        <button
+                          type="button"
+                          class="btn compact"
+                          title="Restore page"
+                          onClick={() => props.onRestoreNode(item)}
+                        >
+                          Restore
+                        </button>
+                        <button
+                          type="button"
+                          class="icon-btn danger-hover"
+                          title="Delete permanently"
+                          aria-label={`Delete ${item.title} permanently`}
+                          onClick={() => props.onPermanentlyDeleteNode(item)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </Show>
                   </div>
                 );
               }}
@@ -134,24 +150,27 @@ export function TrashModal(props: TrashModalProps) {
                       on {b.host_title || "a page"}{b.host_trashed ? " (in Trash)" : ""}
                     </span>
                   </div>
-                  <div class="row" style="gap: 4px; flex-shrink: 0">
-                    <button
-                      type="button"
-                      class="btn compact"
-                      title="Restore block"
-                      onClick={() => props.onRestoreBlock(b)}
-                    >
-                      Restore
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-btn danger-hover"
-                      title="Delete permanently"
-                      onClick={() => props.onPermanentlyDeleteBlock(b)}
-                    >
-                      ×
-                    </button>
-                  </div>
+                  <Show when={canEdit()}>
+                    <div class="row" style="gap: 4px; flex-shrink: 0">
+                      <button
+                        type="button"
+                        class="btn compact"
+                        title="Restore block"
+                        onClick={() => props.onRestoreBlock(b)}
+                      >
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-btn danger-hover"
+                        title="Delete permanently"
+                        aria-label={`Delete ${trashedBlockName(b)} permanently`}
+                        onClick={() => props.onPermanentlyDeleteBlock(b)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </Show>
                 </div>
               )}
             </For>
@@ -161,14 +180,16 @@ export function TrashModal(props: TrashModalProps) {
             <div class="popover-divider" style="margin: 10px 0" />
             <div class="popover-label" style="display: flex; justify-content: space-between; align-items: center; gap: 8px">
               <span>Previously Deleted / Unlinked ({filteredOrphans().length})</span>
-              <button
-                type="button"
-                class="link-btn"
-                style="font-size: 11px; color: var(--danger, #e05d5d)"
-                onClick={() => props.onPermanentlyDeleteOrphans(filteredOrphans())}
-              >
-                Delete all permanently
-              </button>
+              <Show when={canEdit()}>
+                <button
+                  type="button"
+                  class="link-btn"
+                  style="font-size: 11px; color: var(--danger, #e05d5d)"
+                  onClick={() => props.onPermanentlyDeleteOrphans(filteredOrphans())}
+                >
+                  Delete all permanently
+                </button>
+              </Show>
             </div>
             <For each={filteredOrphans()}>
               {(item) => (
@@ -182,16 +203,19 @@ export function TrashModal(props: TrashModalProps) {
                       unlinked page
                     </span>
                   </div>
-                  <div class="row" style="gap: 4px; flex-shrink: 0">
-                    <button
-                      type="button"
-                      class="icon-btn danger-hover"
-                      title="Delete permanently"
-                      onClick={() => props.onPermanentlyDeleteNode(item)}
-                    >
-                      ×
-                    </button>
-                  </div>
+                  <Show when={canEdit()}>
+                    <div class="row" style="gap: 4px; flex-shrink: 0">
+                      <button
+                        type="button"
+                        class="icon-btn danger-hover"
+                        title="Delete permanently"
+                        aria-label={`Delete ${item.title} permanently`}
+                        onClick={() => props.onPermanentlyDeleteNode(item)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </Show>
                 </div>
               )}
             </For>

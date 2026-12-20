@@ -12,6 +12,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { getMobileOfflineMeta, isMobileOfflineEnabled, setMobileOfflineMeta } from "./localVaults";
+import { remapOfflineAttachmentNodeId } from "./offlineAttachments";
 import { writeVaultSnapshot } from "./vaultSnapshotCache";
 
 const STORAGE_KEY = "trackr.offlineEdits.v1";
@@ -65,8 +66,32 @@ export interface OfflineDeleteOp {
 export type OfflineStructuralOp = OfflineCreateOp | OfflineDeleteOp;
 
 const listeners = new Set<() => void>();
+let storageErrorHandler: ((err: unknown) => void) | null = null;
+let lastStorageError = "";
+
 function notifyListeners() {
   for (const fn of listeners) fn();
+}
+
+export function setOfflineStorageErrorHandler(fn: ((err: unknown) => void) | null): void {
+  storageErrorHandler = fn;
+}
+
+export function getLastOfflineStorageError(): string {
+  return lastStorageError;
+}
+
+function reportStorageError(err: unknown): void {
+  lastStorageError = err instanceof Error ? err.message : String(err);
+  if (storageErrorHandler) {
+    try {
+      storageErrorHandler(err);
+    } catch {
+      // ignore handler errors
+    }
+  } else {
+    console.error("[Trackr Offline] Failed to persist offline queue:", err);
+  }
 }
 
 export function subscribeOfflineEdits(fn: () => void): () => void {
@@ -127,22 +152,56 @@ export function loadOfflineEdits(): OfflineNodeEdit[] {
   }
 }
 
-function saveOfflineEdits(list: OfflineNodeEdit[]) {
-  try {
-    if (list.length === 0) {
+function saveOfflineEdits(list: OfflineNodeEdit[], preferredUrl?: string): boolean {
+  if (list.length === 0) {
+    try {
       localStorage.removeItem(STORAGE_KEY);
       cachedEditsRaw = null;
       cachedEditsList = [];
-    } else {
-      const raw = JSON.stringify(list);
-      localStorage.setItem(STORAGE_KEY, raw);
-      cachedEditsRaw = raw;
-      cachedEditsList = list.map((item) => ({ ...item }));
+      lastStorageError = "";
+      notifyListeners();
+      return true;
+    } catch (err) {
+      reportStorageError(err);
+      return false;
     }
-  } catch {
-    // ignore storage quota errors
   }
-  notifyListeners();
+
+  const tryWrite = (candidate: OfflineNodeEdit[]): boolean => {
+    const raw = JSON.stringify(candidate);
+    localStorage.setItem(STORAGE_KEY, raw);
+    cachedEditsRaw = raw;
+    cachedEditsList = candidate.map((item) => ({ ...item }));
+    lastStorageError = "";
+    notifyListeners();
+    return true;
+  };
+
+  try {
+    return tryWrite(list);
+  } catch (err) {
+    // On quota exhaustion, attempt to evict the oldest entries from OTHER vaults first
+    // so the active vault's latest unsynced edits can still be saved.
+    if (preferredUrl && list.length > 1) {
+      const otherVaultEntries = list
+        .filter((e) => e.url !== preferredUrl)
+        .sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
+      let pruned = list.slice();
+      for (const stale of otherVaultEntries) {
+        pruned = pruned.filter((e) => e !== stale);
+        try {
+          const ok = tryWrite(pruned);
+          reportStorageError(err);
+          return ok;
+        } catch {
+          // keep evicting stale other-vault entries
+        }
+      }
+    }
+    // Do NOT mutate cachedEditsRaw/cachedEditsList or notify listeners when persistence failed.
+    reportStorageError(err);
+    return false;
+  }
 }
 
 export function loadOfflineOps(): OfflineStructuralOp[] {
@@ -173,22 +232,53 @@ export function loadOfflineOps(): OfflineStructuralOp[] {
   }
 }
 
-function saveOfflineOps(list: OfflineStructuralOp[]) {
-  try {
-    if (list.length === 0) {
+function saveOfflineOps(list: OfflineStructuralOp[], preferredUrl?: string): boolean {
+  if (list.length === 0) {
+    try {
       localStorage.removeItem(OPS_STORAGE_KEY);
       cachedOpsRaw = null;
       cachedOpsList = [];
-    } else {
-      const raw = JSON.stringify(list);
-      localStorage.setItem(OPS_STORAGE_KEY, raw);
-      cachedOpsRaw = raw;
-      cachedOpsList = list.map((item) => ({ ...item }));
+      lastStorageError = "";
+      notifyListeners();
+      return true;
+    } catch (err) {
+      reportStorageError(err);
+      return false;
     }
-  } catch {
-    // ignore storage quota errors
   }
-  notifyListeners();
+
+  const tryWrite = (candidate: OfflineStructuralOp[]): boolean => {
+    const raw = JSON.stringify(candidate);
+    localStorage.setItem(OPS_STORAGE_KEY, raw);
+    cachedOpsRaw = raw;
+    cachedOpsList = candidate.map((item) => ({ ...item }));
+    lastStorageError = "";
+    notifyListeners();
+    return true;
+  };
+
+  try {
+    return tryWrite(list);
+  } catch (err) {
+    if (preferredUrl && list.length > 1) {
+      const otherVaultOps = list
+        .filter((o) => o.url !== preferredUrl)
+        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      let pruned = list.slice();
+      for (const stale of otherVaultOps) {
+        pruned = pruned.filter((o) => o !== stale);
+        try {
+          const ok = tryWrite(pruned);
+          reportStorageError(err);
+          return ok;
+        } catch {
+          // keep evicting stale other-vault ops
+        }
+      }
+    }
+    reportStorageError(err);
+    return false;
+  }
 }
 
 export function queueOfflineBodyEdit(
@@ -208,7 +298,7 @@ export function queueOfflineBodyEdit(
   } else {
     list.push({ url: u, wsId, nodeId, body_md, baseUpdatedAt, updatedAt: Date.now() });
   }
-  saveOfflineEdits(list);
+  saveOfflineEdits(list, u);
 }
 
 export function queueOfflineTitleEdit(
@@ -223,13 +313,17 @@ export function queueOfflineTitleEdit(
   const existing = list.find((e) => e.url === u && e.wsId === wsId && e.nodeId === nodeId);
   if (existing) {
     if (patch.title !== undefined) existing.title = patch.title;
-    if (patch.icon !== undefined) existing.icon = patch.icon;
+    if (patch.icon !== undefined) {
+      existing.icon = patch.icon;
+      existing.props = { ...(existing.props ?? {}), _icon: patch.icon };
+    }
     if (!existing.baseUpdatedAt && baseUpdatedAt) existing.baseUpdatedAt = baseUpdatedAt;
     existing.updatedAt = Date.now();
   } else {
-    list.push({ url: u, wsId, nodeId, ...patch, baseUpdatedAt, updatedAt: Date.now() });
+    const props = patch.icon !== undefined ? { _icon: patch.icon } : undefined;
+    list.push({ url: u, wsId, nodeId, ...patch, ...(props ? { props } : {}), baseUpdatedAt, updatedAt: Date.now() });
   }
-  saveOfflineEdits(list);
+  saveOfflineEdits(list, u);
 }
 
 export function clearOfflineBodyEdit(url: string, wsId: number, nodeId: number): void {
@@ -272,7 +366,7 @@ export function queueOfflinePropEdit(
   } else {
     list.push({ url: u, wsId, nodeId, props: { [key]: val }, baseUpdatedAt, updatedAt: Date.now() });
   }
-  saveOfflineEdits(list);
+  saveOfflineEdits(list, u);
 }
 
 export function dropOfflineEdit(url: string, wsId: number, nodeId: number): void {
@@ -309,7 +403,7 @@ export function queueOfflineCreate(
     models: input.models,
     createdAt: Date.now(),
   };
-  saveOfflineOps([...loadOfflineOps(), op]);
+  saveOfflineOps([...loadOfflineOps(), op], u);
   return {
     id: tempId,
     workspace_id: wsId,
@@ -327,25 +421,33 @@ export function queueOfflineCreate(
 export function queueOfflineDelete(url: string, wsId: number, nodeId: number): void {
   const u = normUrl(url);
   const ops = loadOfflineOps();
+  // Always drop pending queued edits for the deleted node (whether temp negative ID or real positive ID).
+  const currentEdits = loadOfflineEdits();
+  const remainingEdits = currentEdits.filter((e) => !(e.url === u && e.wsId === wsId && e.nodeId === nodeId));
+  if (remainingEdits.length !== currentEdits.length) {
+    saveOfflineEdits(remainingEdits, u);
+  }
   // If deleting a page created offline that never reached the server, just cancel its create + edits!
   if (nodeId < 0) {
-    saveOfflineOps(ops.filter((o) => !(o.url === u && o.wsId === wsId && o.kind === "create" && o.tempId === nodeId)));
-    saveOfflineEdits(loadOfflineEdits().filter((e) => !(e.url === u && e.wsId === wsId && e.nodeId === nodeId)));
+    saveOfflineOps(ops.filter((o) => !(o.url === u && o.wsId === wsId && o.kind === "create" && o.tempId === nodeId)), u);
     return;
   }
   const already = ops.some((o) => o.kind === "delete" && o.url === u && o.wsId === wsId && o.nodeId === nodeId);
   if (!already) {
-    saveOfflineOps([
-      ...ops,
-      {
-        kind: "delete",
-        opId: `d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        url: u,
-        wsId,
-        nodeId,
-        createdAt: Date.now(),
-      },
-    ]);
+    saveOfflineOps(
+      [
+        ...ops,
+        {
+          kind: "delete",
+          opId: `d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          url: u,
+          wsId,
+          nodeId,
+          createdAt: Date.now(),
+        },
+      ],
+      u,
+    );
   }
 }
 
@@ -392,12 +494,16 @@ export function applyOfflineOpsToNodes(url: string, wsId: number, nodes: TrackrN
     .map((n) => {
       const e = editById.get(n.id);
       if (!e) return n;
+      const mergedProps =
+        e.props || e.icon !== undefined
+          ? { ...n.props, ...(e.props ?? {}), ...(e.icon !== undefined ? { _icon: e.icon } : {}) }
+          : n.props;
       return {
         ...n,
         title: e.title !== undefined ? e.title : n.title,
         body_md: e.body_md !== undefined ? e.body_md : n.body_md,
         body_omitted: e.body_md !== undefined ? false : n.body_omitted,
-        props: e.props ? { ...n.props, ...e.props } : n.props,
+        props: mergedProps,
       };
     });
 }
@@ -492,15 +598,24 @@ export async function flushOfflineEditsFor(
       // Merge any queued edits targeting this tempId directly into the create call
       const tempEdit = loadOfflineEdits().find((e) => e.url === u && e.wsId === wsId && e.nodeId === op.tempId);
       try {
+        const mergedCreateProps =
+          tempEdit?.props || tempEdit?.icon !== undefined
+            ? {
+                ...(op.props ?? {}),
+                ...(tempEdit?.props ?? {}),
+                ...(tempEdit?.icon !== undefined ? { _icon: tempEdit.icon } : {}),
+              }
+            : op.props;
         const created = await client.createNode(wsId, {
           title: tempEdit?.title ?? op.title,
           parent_id: mappedParent,
           view_mode: op.view_mode,
           body_md: tempEdit?.body_md ?? op.body_md,
-          props: tempEdit?.props ? { ...(op.props ?? {}), ...tempEdit.props } : op.props,
+          props: mergedCreateProps,
           models: op.models,
         });
         tempIdMap.set(op.tempId, created.id);
+        remapOfflineAttachmentNodeId(u, op.tempId, created.id);
         doneOpIds.add(op.opId);
         onTempIdReplaced?.(op.tempId, created);
         onNodeSynced(created);
@@ -537,29 +652,34 @@ export async function flushOfflineEditsFor(
       for (const item of matchingEdits) {
         const targetId = item.nodeId < 0 ? (tempIdMap.get(item.nodeId) ?? 0) : item.nodeId;
         if (targetId <= 0) continue;
-        const patch: { title?: string; icon?: string; body_md?: string; props?: Record<string, PropValue> } = {};
+        const patch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {};
         if (item.title !== undefined) patch.title = item.title;
-        if (item.icon !== undefined) patch.icon = item.icon;
         if (item.body_md !== undefined) patch.body_md = item.body_md;
-        if (item.props && Object.keys(item.props).length > 0) patch.props = item.props;
+        const mergedProps: Record<string, PropValue> = {
+          ...(item.props ?? {}),
+          ...(item.icon !== undefined ? { _icon: item.icon } : {}),
+        };
+        if (Object.keys(mergedProps).length > 0) patch.props = mergedProps;
         if (Object.keys(patch).length === 0) {
           succeededEdits.set(item.nodeId, item.updatedAt);
           continue;
         }
         try {
           // Conflict check: if the server version moved ahead while this device was offline
-          // and the body diverged, pause this edit and surface it for user resolution instead
-          // of silently clobbering the server copy.
-          if (onConflict && item.baseUpdatedAt && item.body_md !== undefined && item.nodeId > 0) {
+          // and any edited field (body, title, icon, or props) diverged, pause this edit
+          // and surface it for user resolution instead of silently clobbering the server copy.
+          if (onConflict && item.baseUpdatedAt && item.nodeId > 0) {
             const live = await client.getNode(wsId, targetId);
-            if (
-              live &&
-              live.updated_at &&
-              live.updated_at !== item.baseUpdatedAt &&
-              (live.body_md ?? "") !== item.body_md
-            ) {
-              onConflict({ url: u, wsId, nodeId: targetId, serverNode: live, localEdit: item });
-              continue;
+            if (live && live.updated_at && live.updated_at !== item.baseUpdatedAt) {
+              const bodyDiverged = item.body_md !== undefined && (live.body_md ?? "") !== item.body_md;
+              const titleDiverged = item.title !== undefined && (live.title ?? "") !== item.title;
+              const propsDiverged =
+                patch.props !== undefined &&
+                Object.entries(patch.props).some(([k, v]) => !Object.is(live.props?.[k], v));
+              if (bodyDiverged || titleDiverged || propsDiverged) {
+                onConflict({ url: u, wsId, nodeId: targetId, serverNode: live, localEdit: item });
+                continue;
+              }
             }
           }
           const updated = await client.updateNode(wsId, targetId, patch);

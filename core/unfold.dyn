@@ -74,6 +74,50 @@ fn dcf_str_lit(text: str) str in region {
   return strings.text(&b)
 }
 
+fn dcf_is_bare_key(text: str) bool {
+  if text.len == 0 || text == "true" || text == "false" || text == "use" || text == "extend" {
+    return false
+  }
+  if !dcf_bare_start(text[0]) { return false }
+  for byte in text {
+    ok := dcf_bare_start(byte) || (byte >= '0' && byte <= '9') || byte == '-'
+    if !ok { return false }
+  }
+  return true
+}
+
+fn push_dcf_key(out: *strings.Builder, text: str) in region {
+  if dcf_is_bare_key(text) {
+    strings.push(out, text)
+    return
+  }
+  digits := "0123456789abcdef"
+  strings.push_byte(out, '"')
+  start: usize = 0
+  for i in 0..text.len {
+    byte := text[i]
+    if byte != '"' && byte != '\\' && byte >= 0x20 && byte != 0x7f { continue }
+    if i > start { strings.push(out, text[start..i]) }
+    start = i + 1
+    if byte == '"' {
+      strings.push(out, "\\\"")
+    } else if byte == '\\' {
+      strings.push(out, "\\\\")
+    } else if byte == '\n' {
+      strings.push(out, "\\n")
+    } else if byte == '\r' {
+      strings.push(out, "\\r")
+    } else if byte == '\t' {
+      strings.push(out, "\\t")
+    } else {
+      esc: [6]u8 = ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}']
+      strings.push_bytes(out, esc[..])
+    }
+  }
+  if text.len > start { strings.push(out, text[start..]) }
+  strings.push_byte(out, '"')
+}
+
 pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr in region {
   ws := try orm.one_sql<Workspace>(
     &eng.db,
@@ -84,7 +128,7 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
   nodes := try query_collection(eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
-    limit: 10000,
+    limit: NoLimit,
   })
 
   all_models: []NodeModelRow
@@ -122,7 +166,7 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
     strings.push(&b, "\nmodels {\n")
     for m in models {
       strings.push(&b, "  ")
-      strings.push(&b, m.name)
+      push_dcf_key(&b, m.name)
       strings.push(&b, " = ")
       push_dcf_str_lit(&b, m.schema_dcf)
       strings.push_byte(&b, '\n')
@@ -168,9 +212,9 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
         for pi < all_props.len && all_props[pi].node_id == n.id {
           p := all_props[pi]
           strings.push(&b, "      ")
-          strings.push(&b, p.key)
+          push_dcf_key(&b, p.key)
           strings.push(&b, " = ")
-          if p.val_dcf.len > 0 {
+          if p.val_type != "string" && p.val_dcf.len > 0 {
             strings.push(&b, p.val_dcf)
           } else {
             push_dcf_str_lit(&b, p.val_text)

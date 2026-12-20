@@ -473,6 +473,8 @@ const FUNCTIONS = new Set([
 
 const MAX_EXPR_DEPTH = 64;
 const MAX_REGEX_LEN = 256;
+const MAX_REGEX_QUANTIFIERS = 8;
+const MAX_REGEX_REPEAT_BOUND = 100;
 const MAX_EVAL_STEPS = 50_000;
 const MAX_AGG_DEPTH = 3;
 
@@ -481,66 +483,252 @@ interface EvalBudget {
   aggDepth: number;
 }
 
-/** Rejects long patterns or patterns with nested quantifiers (catastrophic backtracking / ReDoS). */
+/**
+ * Checks whether a quantified alternation group like `(open|closed)+` is safe:
+ * every top-level branch must be a non-empty plain literal with mutually disjoint
+ * first characters (case-insensitive) so backtracking cannot explode.
+ */
+function isSafeQuantifiedAlternation(inner: string): boolean {
+  const branches: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let inClass = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === "\\") {
+      // Any escape shorthand (\w, \d, \s, etc.) or escape inside quantified alternation -> reject
+      return false;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      return false;
+    }
+    if (ch === "[") return false;
+    if (ch === "(" || ch === ")") return false;
+    if (ch === "|" && depth === 0) {
+      branches.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  branches.push(cur);
+  if (branches.length < 2) return false;
+  const firstChars = new Set<string>();
+  for (const b of branches) {
+    if (!b || !/^[A-Za-z0-9 _./:-]+$/.test(b)) return false;
+    const fc = b[0].toLowerCase();
+    if (firstChars.has(fc)) return false;
+    firstChars.add(fc);
+  }
+  return true;
+}
+
+/**
+ * Rejects long patterns, nested quantifiers, quantified overlapping alternations,
+ * excessive quantifiers, and adjacent variable-length overlapping quantified atoms (ReDoS).
+ */
 export function isSafeRegexPattern(pat: string): boolean {
   if (pat.length > MAX_REGEX_LEN) return false;
   let inClass = false;
-  const groupHasQuant: boolean[] = [false];
+  const groupStack: Array<{ contentStart: number; hasQuant: boolean; hasAlt: boolean }> = [
+    { contentStart: 0, hasQuant: false, hasAlt: false },
+  ];
+  let quantifierCount = 0;
   let prevWasAtomQuant = false;
+  // Track the immediately preceding atom and whether the previous atom had a variable-length quantifier.
+  let currentAtom: string | null = null;
+  let prevQuantAtom: string | null = null;
+
+  const isBroadAtom = (atom: string) =>
+    atom === "." ||
+    atom === "[class]" ||
+    atom === "(group)" ||
+    /^\\[dswDSW]$/.test(atom);
+
+  const registerQuantifier = (variableLength: boolean, isGroupClose: boolean): boolean => {
+    quantifierCount += 1;
+    if (quantifierCount > MAX_REGEX_QUANTIFIERS) return false;
+    groupStack[groupStack.length - 1].hasQuant = true;
+    if (variableLength) {
+      const atom = isGroupClose ? "(group)" : currentAtom;
+      if (prevQuantAtom && atom) {
+        if (isBroadAtom(prevQuantAtom) || isBroadAtom(atom) || prevQuantAtom === atom) {
+          return false;
+        }
+      }
+      prevQuantAtom = atom ?? "(group)";
+    } else {
+      prevQuantAtom = null;
+    }
+    currentAtom = null;
+    return true;
+  };
+
   for (let i = 0; i < pat.length; i++) {
     const ch = pat[i];
     if (ch === "\\") {
       const next = pat[i + 1];
       if (!inClass && next && next >= "1" && next <= "9") return false;
       i++;
-      prevWasAtomQuant = false;
+      if (!inClass) {
+        if (currentAtom !== null) prevQuantAtom = null;
+        currentAtom = next ? `\\${next}` : "\\";
+        prevWasAtomQuant = false;
+      }
       continue;
     }
     if (inClass) {
-      if (ch === "]") inClass = false;
+      if (ch === "]") {
+        inClass = false;
+        currentAtom = "[class]";
+        prevWasAtomQuant = false;
+      }
       continue;
     }
     if (ch === "[") {
+      if (currentAtom !== null) prevQuantAtom = null;
       inClass = true;
+      currentAtom = null;
       prevWasAtomQuant = false;
       continue;
     }
     if (ch === "(") {
-      groupHasQuant.push(false);
+      if (currentAtom !== null) prevQuantAtom = null;
+      currentAtom = null;
+      prevWasAtomQuant = false;
+      let contentStart = i + 1;
+      if (pat[i + 1] === "?") {
+        const kind = pat[i + 2];
+        if (kind === ":") {
+          contentStart = i + 3;
+          i += 2;
+        } else if (kind === "=" || kind === "!" || kind === "<") {
+          // Reject lookarounds in user formula regexes
+          return false;
+        }
+      }
+      groupStack.push({ contentStart, hasQuant: false, hasAlt: false });
+      continue;
+    }
+    if (ch === "|") {
+      groupStack[groupStack.length - 1].hasAlt = true;
+      currentAtom = null;
+      prevQuantAtom = null;
       prevWasAtomQuant = false;
       continue;
     }
     if (ch === ")") {
-      const closedHadQuant = groupHasQuant.length > 1 ? groupHasQuant.pop()! : false;
+      const closed =
+        groupStack.length > 1
+          ? groupStack.pop()!
+          : { contentStart: 0, hasQuant: false, hasAlt: false };
       const q = pat[i + 1];
-      if (q === "+" || q === "*" || q === "{") {
-        if (closedHadQuant) return false;
-        groupHasQuant[groupHasQuant.length - 1] = true;
-      } else if (closedHadQuant) {
-        groupHasQuant[groupHasQuant.length - 1] = true;
+      let hasRepeatQuant = false;
+      let variableLength = false;
+      let consumedEnd = i;
+      if (q === "+" || q === "*") {
+        hasRepeatQuant = true;
+        variableLength = true;
+        consumedEnd = i + 1;
+        if (pat[consumedEnd + 1] === "?") consumedEnd += 1;
+      } else if (q === "?") {
+        // Optional group: not repeating itself, but counts as a quantifier inside outer groups
+        quantifierCount += 1;
+        if (quantifierCount > MAX_REGEX_QUANTIFIERS) return false;
+        groupStack[groupStack.length - 1].hasQuant = true;
+        consumedEnd = i + 1;
+        if (pat[consumedEnd + 1] === "?") consumedEnd += 1;
+        if (prevQuantAtom) return false;
+        prevQuantAtom = "(group)";
+        currentAtom = null;
+        prevWasAtomQuant = true;
+        i = consumedEnd;
+        continue;
+      } else if (q === "{") {
+        const close = pat.indexOf("}", i + 2);
+        const body = close > i + 2 ? pat.slice(i + 2, close) : "";
+        const m = body.match(/^(\d+)(?:,(\d*))?$/);
+        if (m) {
+          const min = Number(m[1]);
+          const max = m[2] === undefined ? min : m[2] === "" ? Infinity : Number(m[2]);
+          if (min > MAX_REGEX_REPEAT_BOUND || (Number.isFinite(max) && max > MAX_REGEX_REPEAT_BOUND)) {
+            return false;
+          }
+          if (max > 1) hasRepeatQuant = true;
+          variableLength = min !== max;
+          consumedEnd = close;
+          if (pat[consumedEnd + 1] === "?") consumedEnd += 1;
+        }
       }
-      prevWasAtomQuant = false;
+
+      if (hasRepeatQuant) {
+        if (closed.hasQuant) return false;
+        if (closed.hasAlt) {
+          const inner = pat.slice(closed.contentStart, i);
+          if (!isSafeQuantifiedAlternation(inner)) return false;
+        }
+        if (!registerQuantifier(variableLength, true)) return false;
+        prevWasAtomQuant = true;
+        i = consumedEnd;
+        continue;
+      }
+
+      if (closed.hasQuant) {
+        groupStack[groupStack.length - 1].hasQuant = true;
+      }
+      if (consumedEnd > i) {
+        if (!registerQuantifier(variableLength, true)) return false;
+        prevWasAtomQuant = true;
+        i = consumedEnd;
+      } else {
+        currentAtom = "(group)";
+        prevWasAtomQuant = false;
+      }
       continue;
     }
     if (ch === "+" || ch === "*") {
       if (prevWasAtomQuant) return false;
-      groupHasQuant[groupHasQuant.length - 1] = true;
+      if (!registerQuantifier(true, false)) return false;
       prevWasAtomQuant = true;
+      if (pat[i + 1] === "?") i++;
       continue;
     }
     if (ch === "{") {
       const close = pat.indexOf("}", i + 1);
-      if (close > i + 1 && /^\d+(?:,\d*)?$/.test(pat.slice(i + 1, close))) {
+      const body = close > i + 1 ? pat.slice(i + 1, close) : "";
+      const m = body.match(/^(\d+)(?:,(\d*))?$/);
+      if (m) {
         if (prevWasAtomQuant) return false;
-        groupHasQuant[groupHasQuant.length - 1] = true;
+        const min = Number(m[1]);
+        const max = m[2] === undefined ? min : m[2] === "" ? Infinity : Number(m[2]);
+        if (min > MAX_REGEX_REPEAT_BOUND || (Number.isFinite(max) && max > MAX_REGEX_REPEAT_BOUND)) {
+          return false;
+        }
+        if (!registerQuantifier(min !== max, false)) return false;
         prevWasAtomQuant = true;
         i = close;
+        if (pat[i + 1] === "?") i++;
         continue;
       }
     }
     if (ch === "?") {
-      prevWasAtomQuant = false;
+      if (prevWasAtomQuant) {
+        // Lazy modifier after an already-counted quantifier
+        prevWasAtomQuant = false;
+        continue;
+      }
+      if (!registerQuantifier(true, false)) return false;
+      prevWasAtomQuant = true;
       continue;
+    }
+    // Plain literal or anchor: if there was a previous unquantified atom, break adjacency.
+    if (currentAtom !== null) prevQuantAtom = null;
+    if (ch === "^" || ch === "$") {
+      currentAtom = null;
+      prevQuantAtom = null;
+    } else {
+      currentAtom = ch;
     }
     prevWasAtomQuant = false;
   }
@@ -1340,7 +1528,7 @@ export function evaluateRollup(
   const nums = linked
     .map((item) => {
       const raw = item.props[propKey];
-      return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : Number(raw);
+      return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : toNumber(raw);
     })
     .filter((x) => Number.isFinite(x));
 

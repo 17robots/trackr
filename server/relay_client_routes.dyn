@@ -359,6 +359,8 @@ fn handle_vault_relay_join(
   }
   jdoc := json.parse_borrowed_bytes(jresp.body) catch &json.Nil
   dev_id := json.get<i64>(jdoc, "device_id") catch 0
+  dev_tok := strings.trim(json.get<str>(jdoc, "device_token") catch "")
+  sync_tok := if dev_tok.len > 0 { dev_tok } else { token }
   salt_hex := json.get<str>(jdoc, "salt_hex") catch ""
   key_check := json.get<str>(jdoc, "key_check_hex") catch ""
   keys := core.derive_vault_keys(passphrase, salt_hex) catch {
@@ -372,7 +374,7 @@ fn handle_vault_relay_join(
   join_cfg := core.RelaySyncConfig{
     enabled: 1,
     relay_url: relay_url,
-    token: token,
+    token: sync_tok,
     vault_uid: vault_uid_in,
     device_id: dev_id,
     salt_hex: salt_hex,
@@ -457,6 +459,8 @@ fn handle_vault_relay_create(
   vobj := json.object_get(cdoc, "vault")
   uid := json.get<str>(vobj, "uid") catch ""
   dev_id := json.get<i64>(cdoc, "device_id") catch 1
+  dev_tok := strings.trim(json.get<str>(cdoc, "device_token") catch "")
+  sync_tok := if dev_tok.len > 0 { dev_tok } else { token }
   if uid.len == 0 {
     try send_json(res, 502, encode_error("relay returned empty vault uid"))
     return
@@ -467,7 +471,7 @@ fn handle_vault_relay_create(
   seed_cfg := core.RelaySyncConfig{
     enabled: 1,
     relay_url: relay_url,
-    token: token,
+    token: sync_tok,
     vault_uid: uid,
     device_id: dev_id,
     salt_hex: salt_hex,
@@ -521,7 +525,7 @@ fn handle_vault_relay_create(
     json.field(&sw, "envelope_b64", env_b64)
     json.object_end(&sw)
     dpath := strings.format("/relay/v1/vaults/{}/deltas", uid)
-    dresp := relay_http_call(relay_url, token, "POST", dpath, "application/json", json.finish(&sw) catch "{}") catch err {
+    dresp := relay_http_call(relay_url, sync_tok, "POST", dpath, "application/json", json.finish(&sw) catch "{}") catch err {
       try send_json(res, 502, encode_error(strings.format("failed to upload initial encrypted seed ({})", err)))
       return
     }
@@ -592,6 +596,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
 
 fn handle_vault_relay_sync_now(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
+  if !(try require_vault_owner(res)) { return }
   region {
     _ = run_relay_sync_round(app)
     try send_json(res, 200, write_relay_status_json(app))

@@ -83,6 +83,10 @@ export function VaultSwitcherSheet({
       const best = await pickReachableServerUrl(
         activeServer.urls,
         activeServer.token || undefined,
+        {
+          currentUrl: activeServer.activeUrl,
+          allowHttpDowngrade: Boolean(activeServer.allowCleartextFallback),
+        },
       );
       if (!best) {
         setProbeMsg("Server unreachable on Tailscale or LAN.");

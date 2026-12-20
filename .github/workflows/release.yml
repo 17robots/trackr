@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux:
@@ -98,9 +98,14 @@ jobs:
           DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build . --release --output build/trackr
           DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build desktop --release --link build/libtrackr_webview.dylib --output build/trackr-desktop
       - name: Package macOS DMG
-        env:
-          VERSION: ${{ github.ref_name }}
-        run: bash packaging/macos/build-dmg.sh
+        run: |
+          RAW_VER="${GITHUB_REF_NAME#v}"
+          if [[ "$RAW_VER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            VERSION="$RAW_VER"
+          else
+            VERSION="0.0.0"
+          fi
+          VERSION="$VERSION" bash packaging/macos/build-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: dist-macos
@@ -116,7 +121,10 @@ jobs:
         shell: pwsh
         run: |
           $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.85/dyn-0.1.0-preview.85-windows-x86_64.zip"
+          $expected = "a0f7719efd7b5dca6d8eb26f1d57c435020f9cf6c42d5d967ac7de74f1a439c1"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
+          $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "dyn-sdk.zip SHA-256 mismatch: expected $expected, got $actual" }
           Expand-Archive -Path dyn-sdk.zip -DestinationPath dyn-sdk -Force
           $bin = (Get-ChildItem -Path dyn-sdk -Filter dyn.exe -Recurse | Select-Object -First 1).Directory.FullName
           Add-Content -Path $env:GITHUB_PATH -Value $bin
@@ -137,7 +145,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build | Out-Null
+          $expected = "6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3"
           Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
+          $actual = (Get-FileHash -Path sqlite.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "sqlite.zip SHA-256 mismatch: expected $expected, got $actual" }
           Expand-Archive -Path sqlite.zip -DestinationPath sqlite-src -Force
           $src = (Get-ChildItem -Path sqlite-src -Filter sqlite3.c -Recurse | Select-Object -First 1).FullName
           gcc -shared -static-libgcc -O2 "-DSQLITE_API=__declspec(dllexport)" -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 $src "-Wl,--out-implib,build/libsqlite3.dll.a" -o build/sqlite3.dll
@@ -163,6 +174,8 @@ jobs:
   publish:
     needs: [build-linux, build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

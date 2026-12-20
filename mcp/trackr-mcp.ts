@@ -13,6 +13,7 @@
  *   --vault NAME       Default vault name on a --vaults server (or TRACKR_VAULT)
  *   --workspace WS     Default workspace id or slug (or TRACKR_WORKSPACE)
  *   --actor NAME       Actor recorded in events_log (default: ai, or TRACKR_ACTOR)
+ *   --allow-dir DIR    Opt-in directory allowed for file_path/output_path (repeatable; or TRACKR_MCP_ALLOW_DIRS)
  */
 
 import fs from "node:fs";
@@ -21,8 +22,10 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.22.2";
+const SERVER_VERSION = "0.23.0";
 const PROTOCOL_VERSION = "2024-11-05";
+const FETCH_TIMEOUT_MS = 30_000;
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB
 
 export interface McpRuntimeConfig {
   baseUrl: string;
@@ -30,6 +33,7 @@ export interface McpRuntimeConfig {
   defaultVault: string;
   defaultWorkspace: string;
   actor: string;
+  allowDirs?: string[];
 }
 
 export function parseMcpConfig(
@@ -46,13 +50,36 @@ export function parseMcpConfig(
     }
     return "";
   };
+  const multiFlag = (name: string): string[] => {
+    const out: string[] = [];
+    const prefix = `${name}=`;
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] === name && i + 1 < argv.length) {
+        const v = (argv[i + 1] ?? "").trim();
+        if (v) out.push(v);
+        i++;
+      } else if (argv[i].startsWith(prefix)) {
+        const v = argv[i].slice(prefix.length).trim();
+        if (v) out.push(v);
+      }
+    }
+    return out;
+  };
   const rawUrl = (flag("--url") || flag("--server") || env.TRACKR_URL || "http://127.0.0.1:7331").trim();
   const baseUrl = rawUrl.replace(/\/+$/, "");
   const token = (flag("--token") || env.TRACKR_TOKEN || "").trim();
   const defaultVault = (flag("--vault") || env.TRACKR_VAULT || "").trim();
   const defaultWorkspace = (flag("--workspace") || env.TRACKR_WORKSPACE || "").trim();
   const actor = (flag("--actor") || env.TRACKR_ACTOR || "ai").trim() || "ai";
-  return { baseUrl, token, defaultVault, defaultWorkspace, actor };
+  const cliAllowDirs = multiFlag("--allow-dir");
+  const envAllowDirs = (env.TRACKR_MCP_ALLOW_DIRS || "")
+    .split(path.delimiter === ":" ? /[,:]/ : /[,;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowDirs = cliAllowDirs.length > 0 ? cliAllowDirs : envAllowDirs;
+  const cfg: McpRuntimeConfig = { baseUrl, token, defaultVault, defaultWorkspace, actor };
+  if (allowDirs.length > 0) cfg.allowDirs = allowDirs;
+  return cfg;
 }
 
 const SERVER_INSTRUCTIONS = [
@@ -123,9 +150,16 @@ function encodeFlatDcf(map: Record<string, string>): string {
   return Object.entries(map)
     .filter(([, v]) => v !== "")
     .map(([k, v]) => {
+      if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(k)) {
+        throw new Error(`Invalid DCF key: ${JSON.stringify(k)}`);
+      }
       const bare = /^[A-Za-z0-9_./-]+$/.test(v);
       if (bare) return `${k} = ${v}`;
-      const escaped = v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+      const escaped = v
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, "\\r")
+        .replace(/\n/g, "\\n");
       return `${k} = "${escaped}"`;
     })
     .join("\n");
@@ -141,16 +175,150 @@ function parseFlatDcf(text: string): Record<string, string> {
     const key = line.slice(0, eq).trim();
     const rawVal = line.slice(eq + 1).trim();
     if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
-      out[key] = rawVal
-        .slice(1, -1)
-        .replace(/\\n/g, "\n")
-        .replace(/\\"/g, '"')
-        .replace(/\\\\/g, "\\");
+      out[key] = rawVal.slice(1, -1).replace(/\\([\\nr"])/g, (_, ch: string) => {
+        if (ch === "n") return "\n";
+        if (ch === "r") return "\r";
+        if (ch === '"') return '"';
+        return "\\";
+      });
     } else {
       out[key] = rawVal;
     }
   }
   return out;
+}
+
+function hasDotSegment(relPath: string): boolean {
+  return relPath
+    .split(/[\\/]/)
+    .some((seg) => seg.length > 0 && seg.startsWith("."));
+}
+
+function hasSymlinkComponent(rootPath: string, relPath: string): boolean {
+  const parts = relPath.split(/[\\/]/).filter(Boolean);
+  let cur = rootPath;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return true;
+    } catch {
+      // Does not exist yet (write path); remaining segments cannot be symlinks yet.
+      break;
+    }
+  }
+  return false;
+}
+
+function resolveAllowedHostPath(
+  rawPath: string,
+  mode: "read" | "write",
+  allowDirs: string[],
+): string {
+  if (!allowDirs || allowDirs.length === 0) {
+    throw new Error(
+      "Host filesystem access is disabled by default. Pass `content_base64` (for uploads) or start trackr-mcp with `--allow-dir <dir>` (or `TRACKR_MCP_ALLOW_DIRS`) to allow accessing files inside specific directories.",
+    );
+  }
+  if (!rawPath || rawPath.includes("\0")) {
+    throw new Error("Invalid file path.");
+  }
+  const canonicalRoots: { abs: string; real: string }[] = [];
+  for (const dir of allowDirs) {
+    const abs = path.resolve(dir);
+    try {
+      const real = fs.realpathSync(abs);
+      if (fs.statSync(real).isDirectory()) {
+        canonicalRoots.push({ abs, real });
+      }
+    } catch {
+      // Ignore non-existent allow-dir entries.
+    }
+  }
+  if (canonicalRoots.length === 0) {
+    throw new Error("No valid directories configured via `--allow-dir` / `TRACKR_MCP_ALLOW_DIRS`.");
+  }
+
+  const absTarget = path.resolve(rawPath);
+
+  if (mode === "read") {
+    let lst: fs.Stats;
+    try {
+      lst = fs.lstatSync(absTarget);
+    } catch {
+      throw new Error(`File not found: ${rawPath}`);
+    }
+    if (lst.isSymbolicLink()) {
+      throw new Error("Refusing to read symbolic link.");
+    }
+    if (!lst.isFile()) {
+      throw new Error("Target path must be a regular file.");
+    }
+    if (lst.size > MAX_UPLOAD_BYTES) {
+      throw new Error(`File exceeds maximum allowed upload size (${MAX_UPLOAD_BYTES} bytes).`);
+    }
+    const realTarget = fs.realpathSync(absTarget);
+    for (const root of canonicalRoots) {
+      const rel = path.relative(root.real, realTarget);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      if (hasDotSegment(rel)) {
+        throw new Error("Refusing to access dotfiles or hidden directories.");
+      }
+      if (hasSymlinkComponent(root.real, rel)) {
+        throw new Error("Refusing to traverse symbolic links.");
+      }
+      // Also verify the originally supplied path did not traverse a symlink under root.abs
+      const rawRel = path.relative(root.abs, absTarget);
+      if (rawRel && !rawRel.startsWith("..") && !path.isAbsolute(rawRel)) {
+        if (hasDotSegment(rawRel) || hasSymlinkComponent(root.abs, rawRel)) {
+          throw new Error("Refusing to traverse symbolic links or hidden paths.");
+        }
+      }
+      return realTarget;
+    }
+    throw new Error("Path is outside allowed directories (`--allow-dir`).");
+  }
+
+  // mode === "write"
+  if (fs.existsSync(absTarget)) {
+    const lst = fs.lstatSync(absTarget);
+    if (lst.isSymbolicLink()) {
+      throw new Error("Refusing to overwrite symbolic link.");
+    }
+    if (lst.isDirectory()) {
+      throw new Error("Output path cannot be an existing directory.");
+    }
+  }
+  let existingAncestor = path.dirname(absTarget);
+  while (!fs.existsSync(existingAncestor)) {
+    const parent = path.dirname(existingAncestor);
+    if (parent === existingAncestor) break;
+    existingAncestor = parent;
+  }
+  if (!fs.existsSync(existingAncestor)) {
+    throw new Error("Output path parent directory does not exist.");
+  }
+  const realAncestor = fs.realpathSync(existingAncestor);
+  const pendingSuffix = path.relative(existingAncestor, absTarget);
+  const canonicalTarget = path.resolve(realAncestor, pendingSuffix);
+
+  for (const root of canonicalRoots) {
+    const rel = path.relative(root.real, canonicalTarget);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    if (hasDotSegment(rel)) {
+      throw new Error("Refusing to write dotfiles or inside hidden directories.");
+    }
+    if (hasSymlinkComponent(root.real, rel)) {
+      throw new Error("Refusing to traverse symbolic links.");
+    }
+    const rawRel = path.relative(root.abs, absTarget);
+    if (rawRel && !rawRel.startsWith("..") && !path.isAbsolute(rawRel)) {
+      if (hasDotSegment(rawRel) || hasSymlinkComponent(root.abs, rawRel)) {
+        throw new Error("Refusing to traverse symbolic links or hidden paths.");
+      }
+    }
+    return canonicalTarget;
+  }
+  throw new Error("Output path is outside allowed directories (`--allow-dir`).");
 }
 
 function isTrashed(n: TrackrNode): boolean {
@@ -538,7 +706,7 @@ export const TOOLS = [
   },
   {
     name: "trackr_get_node",
-    description: "Get a page by ID or exact title, including body, props, models, backlinks, attachments, and blocks.",
+    description: "Get a page by ID or exact title, including body, props, models, attachments, blocks, and optional backlinks.",
     inputSchema: {
       type: "object",
       properties: {
@@ -546,6 +714,10 @@ export const TOOLS = [
         workspace_id: WS_PROP,
         id: { type: "integer", description: "Page ID." },
         title: { type: "string", description: "Exact page title (case-insensitive) if ID is unknown." },
+        include_backlinks: {
+          type: "boolean",
+          description: "Scan workspace pages to include backlinks (default false when fetching by id, true when fetching by title).",
+        },
       },
     },
   },
@@ -1033,7 +1205,10 @@ export const TOOLS = [
         report_id: { type: "integer", description: "Report block ID." },
         params: { type: "object", description: "Optional report parameter overrides." },
         filename: { type: "string", description: "Optional output filename override." },
-        output_path: { type: "string", description: "Optional local filesystem path to save the rendered report file." },
+        output_path: {
+          type: "string",
+          description: "Optional local filesystem path to save the rendered report file (requires --allow-dir).",
+        },
       },
       required: ["report_id"],
     },
@@ -1047,7 +1222,10 @@ export const TOOLS = [
         vault: VAULT_PROP,
         workspace_id: WS_PROP,
         node_id: { type: "integer", description: "Optional page ID to attach the file to." },
-        file_path: { type: "string", description: "Absolute local file path to upload." },
+        file_path: {
+          type: "string",
+          description: "Local file path to upload (requires --allow-dir; prefer content_base64 when disabled).",
+        },
         content_base64: { type: "string", description: "Alternative to file_path: base64-encoded file bytes." },
         filename: { type: "string", description: "Display filename (required when using content_base64)." },
         mime_type: { type: "string", description: "Optional MIME type override." },
@@ -1112,10 +1290,50 @@ export function createMcpServer(config: McpRuntimeConfig) {
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
   const pinnedVaultMatch = baseUrl.match(/^(.*)\/v\/([^/]+)$/);
   const rootOrigin = pinnedVaultMatch ? pinnedVaultMatch[1] : baseUrl;
-  const pinnedVaultName = pinnedVaultMatch ? decodeURIComponent(pinnedVaultMatch[2]) : "";
+  let pinnedVaultName = "";
+  if (pinnedVaultMatch) {
+    try {
+      pinnedVaultName = decodeURIComponent(pinnedVaultMatch[2]);
+    } catch {
+      pinnedVaultName = pinnedVaultMatch[2];
+    }
+  }
+  const allowDirs = config.allowDirs ?? [];
 
   let cachedMultiVaultMode: boolean | null = pinnedVaultName ? true : null;
   let cachedDefaultVault = config.defaultVault || pinnedVaultName;
+
+  function requirePositiveInt(val: unknown, name: string): number {
+    const n =
+      typeof val === "number"
+        ? val
+        : typeof val === "string" && /^\d+$/.test(val.trim())
+          ? Number(val.trim())
+          : NaN;
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new Error(`\`${name}\` must be a positive integer.`);
+    }
+    return n;
+  }
+
+  function optionalPositiveInt(val: unknown, name: string): number | undefined {
+    if (val === undefined || val === null) return undefined;
+    return requirePositiveInt(val, name);
+  }
+
+  function optionalNonNegInt(val: unknown, name: string): number | undefined {
+    if (val === undefined || val === null) return undefined;
+    const n =
+      typeof val === "number"
+        ? val
+        : typeof val === "string" && /^\d+$/.test(val.trim())
+          ? Number(val.trim())
+          : NaN;
+    if (!Number.isInteger(n) || n < 0) {
+      throw new Error(`\`${name}\` must be a non-negative integer.`);
+    }
+    return n;
+  }
 
   function buildHeaders(extra?: Record<string, string>, hasBody = false): Record<string, string> {
     const headers: Record<string, string> = {
@@ -1132,6 +1350,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
   async function rawFetch(fullUrl: string, init?: RequestInit): Promise<Response> {
     const res = await fetch(fullUrl, {
       ...init,
+      signal: init?.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: buildHeaders(
         init?.headers as Record<string, string> | undefined,
         init?.body !== undefined,
@@ -1215,7 +1434,11 @@ export function createMcpServer(config: McpRuntimeConfig) {
         : config.defaultWorkspace;
 
     if (want && /^\d+$/.test(want)) {
-      return Number(want);
+      const n = Number(want);
+      if (!Number.isSafeInteger(n) || n <= 0) {
+        throw new Error(`Invalid workspace_id: "${want}"`);
+      }
+      return n;
     }
 
     const { workspaces } = await apiRequest<{ workspaces: Workspace[] }>("/api/v1/workspaces", { vault });
@@ -1392,33 +1615,43 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_get_node": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault });
-        let target: TrackrNode | undefined;
-        if (typeof args.id === "number") {
-          target = nodes.find((n) => n.id === args.id);
+        let nodeId: number;
+        let allNodes: TrackrNode[] | null = null;
+        if (args.id !== undefined && args.id !== null) {
+          nodeId = requirePositiveInt(args.id, "id");
         } else if (typeof args.title === "string" && args.title.trim()) {
+          const res = await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault });
+          allNodes = res.nodes;
           const low = args.title.trim().toLowerCase();
-          target = nodes.find((n) => !isTrashed(n) && n.title.trim().toLowerCase() === low);
+          const target = allNodes.find((n) => !isTrashed(n) && n.title.trim().toLowerCase() === low);
+          if (!target) {
+            throw new Error(`Page not found (${args.title}) in workspace ${wsId}`);
+          }
+          nodeId = target.id;
         } else {
           throw new Error("Provide either `id` or `title` to trackr_get_node.");
         }
-        if (!target) {
-          throw new Error(`Page not found (${args.id ?? args.title}) in workspace ${wsId}`);
-        }
-        const [fullNode, blocksRes, attRes] = await Promise.all([
-          apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${target.id}`, { vault }),
+        const wantBacklinks =
+          typeof args.include_backlinks === "boolean" ? args.include_backlinks : allNodes !== null;
+        const [fullNode, blocksRes, attRes, nodesForBacklinks] = await Promise.all([
+          apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}`, { vault }),
           apiRequest<{ blocks: ContainerBlock[] }>(
-            `/api/v1/workspaces/${wsId}/containers/${target.id}/blocks`,
+            `/api/v1/workspaces/${wsId}/containers/${nodeId}/blocks`,
             { vault },
           ).catch(() => ({ blocks: [] })),
           apiRequest<{ attachments: Attachment[] }>(
-            `/api/v1/workspaces/${wsId}/blobs?node_id=${target.id}`,
+            `/api/v1/workspaces/${wsId}/blobs?node_id=${nodeId}`,
             { vault },
           ).catch(() => ({ attachments: [] })),
+          wantBacklinks && allNodes === null
+            ? apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault })
+                .then((r) => r.nodes)
+                .catch(() => [] as TrackrNode[])
+            : Promise.resolve(allNodes),
         ]);
         return {
           node: { ...fullNode, view: viewOf(fullNode) },
-          backlinks: findBacklinks(fullNode, nodes),
+          backlinks: wantBacklinks && nodesForBacklinks ? findBacklinks(fullNode, nodesForBacklinks) : [],
           attachments: attRes.attachments,
           blocks: blocksRes.blocks.map((b) => ({
             ...b,
@@ -1429,19 +1662,19 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_create_node": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const parentId = optionalPositiveInt(args.parent_id, "parent_id") ?? null;
+        const colBlockId = optionalPositiveInt(args.collection_block_id, "collection_block_id");
         const created = await apiRequest<TrackrNode & { made?: unknown }>(`/api/v1/workspaces/${wsId}/nodes`, {
           vault,
           method: "POST",
           body: JSON.stringify({
             title: String(args.title),
             view_mode: typeof args.view === "string" ? args.view : "",
-            parent_id: typeof args.parent_id === "number" ? args.parent_id : null,
+            parent_id: parentId,
             body_md: typeof args.body_md === "string" ? args.body_md : "",
             models: Array.isArray(args.models) ? (args.models as string[]) : [],
             props: (args.props as Record<string, string | number | boolean> | undefined) ?? {},
-            ...(typeof args.collection_block_id === "number"
-              ? { collection_block: args.collection_block_id }
-              : {}),
+            ...(colBlockId !== undefined ? { collection_block: colBlockId } : {}),
           }),
         });
         delete created.made;
@@ -1450,7 +1683,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_update_node": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const id = Number(args.id);
+        const id = requirePositiveInt(args.id, "id");
         const existing = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, { vault });
         const patch: Record<string, unknown> = {};
         if (typeof args.title === "string") patch.title = args.title;
@@ -1491,13 +1724,15 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_move_node": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const ids = Array.isArray(args.ids) ? args.ids.map(Number).filter((n) => n > 0) : [];
+        const ids = Array.isArray(args.ids) ? args.ids.map((v, i) => requirePositiveInt(v, `ids[${i}]`)) : [];
         if (ids.length === 0) throw new Error("`ids` must be a non-empty array of page IDs.");
         const body: Record<string, unknown> = { ids };
-        if (typeof args.to_collection_block_id === "number" && args.to_collection_block_id > 0) {
-          body.collection_block = args.to_collection_block_id;
-        } else if (typeof args.to_page_id === "number") {
-          body.page = args.to_page_id;
+        const toColId = optionalPositiveInt(args.to_collection_block_id, "to_collection_block_id");
+        const toPageId = optionalNonNegInt(args.to_page_id, "to_page_id");
+        if (toColId !== undefined) {
+          body.collection_block = toColId;
+        } else if (toPageId !== undefined) {
+          body.page = toPageId;
         }
         if (typeof args.tile === "boolean") body.tile = args.tile;
         return await apiRequest<Record<string, unknown>>(`/api/v1/workspaces/${wsId}/move-pages`, {
@@ -1509,9 +1744,12 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_insert_template": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const nodeId = Number(args.node_id);
-        const body: Record<string, unknown> = { template: Number(args.template_id) };
-        if (typeof args.at_offset === "number") body.at_offset = args.at_offset;
+        const nodeId = requirePositiveInt(args.node_id, "node_id");
+        const templateId = requirePositiveInt(args.template_id, "template_id");
+        const body: Record<string, unknown> = { template: templateId };
+        if (args.at_offset !== undefined && args.at_offset !== null) {
+          body.at_offset = optionalNonNegInt(args.at_offset, "at_offset");
+        }
         return await apiRequest<Record<string, unknown>>(
           `/api/v1/workspaces/${wsId}/nodes/${nodeId}/insert-template`,
           { vault, method: "POST", body: JSON.stringify(body) },
@@ -1521,9 +1759,9 @@ export function createMcpServer(config: McpRuntimeConfig) {
       case "trackr_delete_node": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const ids = Array.isArray(args.ids)
-          ? args.ids.map(Number).filter((n) => n > 0)
-          : typeof args.id === "number"
-            ? [args.id]
+          ? args.ids.map((v, i) => requirePositiveInt(v, `ids[${i}]`))
+          : args.id !== undefined && args.id !== null
+            ? [requirePositiveInt(args.id, "id")]
             : [];
         if (ids.length === 0) throw new Error("Provide `id` or `ids` to trackr_delete_node.");
         const step = await apiRequest<{ stamp: string; blocks: number[]; nodes: TrackrNode[] }>(
@@ -1549,8 +1787,10 @@ export function createMcpServer(config: McpRuntimeConfig) {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const body: Record<string, unknown> = {};
         if (typeof args.stamp === "string" && args.stamp.trim()) body.stamp = args.stamp.trim();
-        if (typeof args.node_id === "number" && args.node_id > 0) body.node_id = args.node_id;
-        if (typeof args.block_id === "number" && args.block_id > 0) body.block_id = args.block_id;
+        const nodeId = optionalPositiveInt(args.node_id, "node_id");
+        const blockId = optionalPositiveInt(args.block_id, "block_id");
+        if (nodeId !== undefined) body.node_id = nodeId;
+        if (blockId !== undefined) body.block_id = blockId;
         if (Object.keys(body).length === 0) {
           throw new Error("Provide `stamp`, `node_id`, or `block_id` to trackr_restore_trash.");
         }
@@ -1564,17 +1804,19 @@ export function createMcpServer(config: McpRuntimeConfig) {
       /* --- Collections, Views, Labels & Blocks --- */
       case "trackr_query_collection": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        if (typeof args.collection_block === "number") {
+        const colBlockId = optionalPositiveInt(args.collection_block, "collection_block");
+        if (colBlockId !== undefined) {
           return await apiRequest<{ nodes: TrackrNode[] }>(
-            `/api/v1/workspaces/${wsId}/blocks/${args.collection_block}/rows`,
+            `/api/v1/workspaces/${wsId}/blocks/${colBlockId}/rows`,
             { vault },
           );
         }
         const payload: Record<string, unknown> = {
           scope: (args.scope as string) || "global",
-          limit: Number(args.limit || 100),
+          limit: Math.min(500, Math.max(1, Number(args.limit || 100))),
         };
-        if (typeof args.container_id === "number") payload.container_id = args.container_id;
+        const containerId = optionalPositiveInt(args.container_id, "container_id");
+        if (containerId !== undefined) payload.container_id = containerId;
         if (typeof args.has_children === "boolean") payload.has_children = args.has_children;
         if (typeof args.model === "string") payload.model = args.model;
         if (typeof args.prop_key === "string") payload.prop_key = args.prop_key;
@@ -1588,9 +1830,10 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_list_blocks": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const nodeId = optionalPositiveInt(args.node_id, "node_id");
         const endpoint =
-          typeof args.node_id === "number"
-            ? `/api/v1/workspaces/${wsId}/containers/${args.node_id}/blocks`
+          nodeId !== undefined
+            ? `/api/v1/workspaces/${wsId}/containers/${nodeId}/blocks`
             : `/api/v1/workspaces/${wsId}/blocks`;
         const res = await apiRequest<{ blocks: ContainerBlock[] }>(endpoint, { vault });
         const kindFilter = strArg(args, "kind");
@@ -1607,7 +1850,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_embed_collection": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const hostId = Number(args.host_node_id);
+        const hostId = requirePositiveInt(args.host_node_id, "host_node_id");
         const title = strArg(args, "title") || "Collection";
         const viewType = strArg(args, "view_type") || "table";
         const scope = args.scope === "global" || args.scope === "subtree" ? args.scope : "local";
@@ -1664,11 +1907,11 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_upsert_block": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const containerId = Number(args.container_id);
+        const containerId = requirePositiveInt(args.container_id, "container_id");
         const kind = String(args.kind);
         const rawCfg = (args.config as Record<string, unknown> | undefined) ?? {};
         let merged: Record<string, string> = {};
-        const blockId = typeof args.block_id === "number" && args.block_id > 0 ? args.block_id : undefined;
+        const blockId = optionalPositiveInt(args.block_id, "block_id");
         if (blockId && args.merge_config !== false) {
           const existing = await findBlock(wsId, blockId, vault);
           merged = parseFlatDcf(existing.config_dcf);
@@ -1699,7 +1942,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_delete_block": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const blockId = Number(args.block_id);
+        const blockId = requirePositiveInt(args.block_id, "block_id");
         const step = await apiRequest<{ stamp: string; blocks: number[] }>(
           `/api/v1/workspaces/${wsId}/trash`,
           { vault, method: "POST", body: JSON.stringify({ node_ids: [], block_ids: [blockId] }) },
@@ -1709,7 +1952,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_manage_collection_views": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const block = await findBlock(wsId, Number(args.block_id), vault);
+        const block = await findBlock(wsId, requirePositiveInt(args.block_id, "block_id"), vault);
         if (block.kind !== "collection") throw new Error(`Block ${block.id} is not a collection block.`);
         const cfg = parseFlatDcf(block.config_dcf);
         let views: Record<string, unknown>[] = [];
@@ -1770,7 +2013,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_manage_collection_labels": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const block = await findBlock(wsId, Number(args.block_id), vault);
+        const block = await findBlock(wsId, requirePositiveInt(args.block_id, "block_id"), vault);
         if (block.kind !== "collection") throw new Error(`Block ${block.id} is not a collection block.`);
         const cfg = parseFlatDcf(block.config_dcf);
         let labels: Record<string, unknown>[] = [];
@@ -1833,8 +2076,9 @@ export function createMcpServer(config: McpRuntimeConfig) {
           name: String(args.name),
           schema_dcf: schemaDcf,
         };
-        if (typeof args.scope_node_id === "number" && args.scope_node_id > 0) {
-          body.scope_node_id = args.scope_node_id;
+        const scopeNodeId = optionalPositiveInt(args.scope_node_id, "scope_node_id");
+        if (scopeNodeId !== undefined) {
+          body.scope_node_id = scopeNodeId;
         }
         return await apiRequest(`/api/v1/workspaces/${wsId}/models`, {
           vault,
@@ -1845,8 +2089,9 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_delete_model": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        if (typeof args.id === "number" && args.id > 0) {
-          return await apiRequest(`/api/v1/workspaces/${wsId}/models/by-id/${args.id}`, {
+        const modelId = optionalPositiveInt(args.id, "id");
+        if (modelId !== undefined) {
+          return await apiRequest(`/api/v1/workspaces/${wsId}/models/by-id/${modelId}`, {
             vault,
             method: "DELETE",
           });
@@ -1862,9 +2107,10 @@ export function createMcpServer(config: McpRuntimeConfig) {
       /* --- Automations, Recipes, Connections & Secrets --- */
       case "trackr_list_automations": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const containerId = optionalPositiveInt(args.container_id, "container_id");
         const endpoint =
-          typeof args.container_id === "number"
-            ? `/api/v1/workspaces/${wsId}/containers/${args.container_id}/blocks`
+          containerId !== undefined
+            ? `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`
             : `/api/v1/workspaces/${wsId}/blocks`;
         const { blocks } = await apiRequest<{ blocks: ContainerBlock[] }>(endpoint, { vault });
         const automations = blocks
@@ -1894,7 +2140,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_save_automation": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const containerId = Number(args.container_id);
+        const containerId = requirePositiveInt(args.container_id, "container_id");
         const nameStr = String(args.name).trim();
         if (!nameStr) throw new Error("`name` is required.");
         const autoJson = {
@@ -1914,8 +2160,9 @@ export function createMcpServer(config: McpRuntimeConfig) {
           automation_json: JSON.stringify(autoJson),
         });
         const payload: Record<string, unknown> = { kind: "automation", config_dcf: configDcf };
-        if (typeof args.automation_id === "number" && args.automation_id > 0) {
-          payload.id = args.automation_id;
+        const autoId = optionalPositiveInt(args.automation_id, "automation_id");
+        if (autoId !== undefined) {
+          payload.id = autoId;
         }
         const saved = await apiRequest<ContainerBlock & { page?: TrackrNode }>(
           `/api/v1/workspaces/${wsId}/containers/${containerId}/blocks`,
@@ -1926,7 +2173,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_install_recipe": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const containerId = Number(args.container_id);
+        const containerId = requirePositiveInt(args.container_id, "container_id");
         const recipeId = String(args.recipe_id);
         let connName = strArg(args, "connection_name");
         if (!connName) {
@@ -1940,8 +2187,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
         }
         const drafts = buildRecipeDrafts(recipeId, {
           containerId,
-          collectionBlockId:
-            typeof args.collection_block_id === "number" ? args.collection_block_id : undefined,
+          collectionBlockId: optionalPositiveInt(args.collection_block_id, "collection_block_id"),
           connectionName: connName,
         });
         const created: { id: number; name: string }[] = [];
@@ -1961,11 +2207,11 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_run_automation": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const autoId = Number(args.automation_id);
+        const autoId = requirePositiveInt(args.automation_id, "automation_id");
         const inputs = (args.inputs as Record<string, string> | undefined) ?? {};
         const token = strArg(args, "token");
         const bulkIds = Array.isArray(args.item_ids)
-          ? args.item_ids.map(Number).filter((n) => n > 0)
+          ? args.item_ids.map((v, i) => requirePositiveInt(v, `item_ids[${i}]`))
           : [];
         if (bulkIds.length > 0) {
           const runs: unknown[] = [];
@@ -1983,7 +2229,8 @@ export function createMcpServer(config: McpRuntimeConfig) {
           return { bulk: true, count: runs.length, runs };
         }
         const body: Record<string, unknown> = { inputs };
-        if (typeof args.item_id === "number" && args.item_id > 0) body.item_id = args.item_id;
+        const itemId = optionalPositiveInt(args.item_id, "item_id");
+        if (itemId !== undefined) body.item_id = itemId;
         if (token) body.token = token;
         return await apiRequest<Record<string, unknown>>(
           `/api/v1/workspaces/${wsId}/automations/${autoId}/run`,
@@ -1994,7 +2241,8 @@ export function createMcpServer(config: McpRuntimeConfig) {
       case "trackr_list_automation_runs": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const q = new URLSearchParams();
-        if (typeof args.automation_id === "number") q.set("automation", String(args.automation_id));
+        const autoId = optionalPositiveInt(args.automation_id, "automation_id");
+        if (autoId !== undefined) q.set("automation", String(autoId));
         q.set("limit", String(Math.min(200, Math.max(1, Number(args.limit || 25)))));
         return await apiRequest(`/api/v1/workspaces/${wsId}/automation-runs?${q.toString()}`, { vault });
       }
@@ -2067,7 +2315,11 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_render_report": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const reportId = Number(args.report_id);
+        const reportId = requirePositiveInt(args.report_id, "report_id");
+        let validatedOutputPath: string | undefined;
+        if (typeof args.output_path === "string" && args.output_path.trim()) {
+          validatedOutputPath = resolveAllowedHostPath(args.output_path.trim(), "write", allowDirs);
+        }
         const vBase = await vaultBaseUrl(vault);
         const body: Record<string, unknown> = {};
         if (args.params && typeof args.params === "object") body.params = args.params;
@@ -2082,11 +2334,13 @@ export function createMcpServer(config: McpRuntimeConfig) {
         const mime = res.headers.get("Content-Type") || "application/octet-stream";
         const buf = Buffer.from(await res.arrayBuffer());
         let savedPath: string | undefined;
-        if (typeof args.output_path === "string" && args.output_path.trim()) {
-          const target = path.resolve(args.output_path.trim());
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          fs.writeFileSync(target, buf);
-          savedPath = target;
+        if (validatedOutputPath) {
+          fs.mkdirSync(path.dirname(validatedOutputPath), { recursive: true });
+          if (fs.existsSync(validatedOutputPath) && fs.lstatSync(validatedOutputPath).isSymbolicLink()) {
+            throw new Error("Refusing to overwrite symbolic link.");
+          }
+          fs.writeFileSync(validatedOutputPath, buf);
+          savedPath = validatedOutputPath;
         }
         const isText =
           mime.startsWith("text/") || mime.includes("json") || mime.includes("csv") || mime.includes("xml");
@@ -2108,20 +2362,26 @@ export function createMcpServer(config: McpRuntimeConfig) {
         let bytes: Buffer;
         let filename: string;
         if (typeof args.file_path === "string" && args.file_path.trim()) {
-          const filePath = args.file_path.trim();
-          if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
-          bytes = fs.readFileSync(filePath);
-          filename = strArg(args, "filename") || path.basename(filePath);
+          const safePath = resolveAllowedHostPath(args.file_path.trim(), "read", allowDirs);
+          bytes = fs.readFileSync(safePath);
+          if (bytes.length > MAX_UPLOAD_BYTES) {
+            throw new Error(`File exceeds maximum allowed upload size (${MAX_UPLOAD_BYTES} bytes).`);
+          }
+          filename = strArg(args, "filename") || path.basename(safePath);
         } else if (typeof args.content_base64 === "string" && args.content_base64.trim()) {
           bytes = Buffer.from(args.content_base64.trim(), "base64");
+          if (bytes.length > MAX_UPLOAD_BYTES) {
+            throw new Error(`Upload exceeds maximum allowed size (${MAX_UPLOAD_BYTES} bytes).`);
+          }
           filename = strArg(args, "filename") || "attachment.bin";
         } else {
-          throw new Error("Provide `file_path` or `content_base64` to trackr_upload_attachment.");
+          throw new Error("Provide `content_base64` (or `file_path` when started with `--allow-dir`) to trackr_upload_attachment.");
         }
         const mime = strArg(args, "mime_type") || inferMimeFromFilename(filename);
         const params = new URLSearchParams({ filename });
-        if (typeof args.node_id === "number" && args.node_id > 0) {
-          params.set("node_id", String(args.node_id));
+        const attachNodeId = optionalPositiveInt(args.node_id, "node_id");
+        if (attachNodeId !== undefined) {
+          params.set("node_id", String(attachNodeId));
         }
         const res = await apiRequest<{ attachment: Attachment }>(
           `/api/v1/workspaces/${wsId}/blobs?${params.toString()}`,
@@ -2143,7 +2403,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_manage_page_share": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const nodeId = Number(args.node_id);
+        const nodeId = requirePositiveInt(args.node_id, "node_id");
         const action = String(args.action);
         const method = action === "create" ? "POST" : action === "revoke" ? "DELETE" : "GET";
         const res = await apiRequest<{ shared: boolean; token?: string; created_at?: string }>(
@@ -2159,8 +2419,8 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_list_events": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const since = Number(args.since_seq || 0);
-        const limit = Number(args.limit || 50);
+        const since = optionalNonNegInt(args.since_seq, "since_seq") ?? 0;
+        const limit = Math.min(500, Math.max(1, Number(args.limit || 50)));
         return await apiRequest(`/api/v1/workspaces/${wsId}/events?since=${since}&limit=${limit}`, { vault });
       }
 
@@ -2411,14 +2671,34 @@ async function runStdioServer() {
   for await (const rawLine of rl) {
     const line = rawLine.trim();
     if (!line) continue;
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(line);
-      const reply = await server.handleRequest(parsed);
+      parsed = JSON.parse(line);
+    } catch (err) {
+      process.stderr.write(`[trackr-mcp] parse error: ${String(err)}\n`);
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error" },
+        })}\n`,
+      );
+      continue;
+    }
+    try {
+      const reply = await server.handleRequest(
+        (parsed && typeof parsed === "object" ? parsed : {}) as {
+          jsonrpc?: string;
+          id?: string | number | null;
+          method?: string;
+          params?: Record<string, unknown>;
+        },
+      );
       if (reply !== null) {
         process.stdout.write(`${JSON.stringify(reply)}\n`);
       }
     } catch (err) {
-      process.stderr.write(`[trackr-mcp] parse error: ${String(err)}\n`);
+      process.stderr.write(`[trackr-mcp] request error: ${String(err)}\n`);
     }
   }
 }

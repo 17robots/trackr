@@ -30,7 +30,12 @@ export interface TimelineViewProps {
   keyboardActive?: boolean;
   onOpenNode: (node: TrackrNode) => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
   onDeleteNode?: (node: TrackrNode) => void;
+}
+
+export function formatChronoYearLabel(start: number, end?: number | null): string {
+  return end !== undefined && end !== null ? `${start}–${end}` : String(start);
 }
 
 const SHORT_MONTHS = [
@@ -63,6 +68,7 @@ export function TimelineView(props: TimelineViewProps) {
   const [anchorDate, setAnchorDate] = createSignal<Date>(addDays(todayMidnight, -3));
   const [showUnscheduled, setShowUnscheduled] = createSignal(false);
   const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
+  let justDraggedBar = false;
 
   // Hand j/k past the ends to the page around the collection, as tables do.
   function leaveCollection(dir: 1 | -1): boolean {
@@ -354,9 +360,21 @@ export function TimelineView(props: TimelineViewProps) {
 
     const startX = ev.clientX;
     const stepPx = colPx();
+    let moved = false;
     setDragPreview({ nodeId: item.node.id, deltaStart: 0, deltaEnd: 0 });
 
+    const applyProps = (node: TrackrNode, patch: Record<string, PropValue>) => {
+      if (props.onQuickPropsChange) {
+        props.onQuickPropsChange(node, patch);
+      } else {
+        for (const [k, v] of Object.entries(patch)) {
+          props.onQuickPropChange?.(node, k, v);
+        }
+      }
+    };
+
     const onMove = (e: PointerEvent) => {
+      if (Math.abs(e.clientX - startX) > 3) moved = true;
       const deltaDays = Math.round((e.clientX - startX) / stepPx);
       if (mode === "move") {
         setDragPreview({ nodeId: item.node.id, deltaStart: deltaDays, deltaEnd: deltaDays });
@@ -386,6 +404,12 @@ export function TimelineView(props: TimelineViewProps) {
       detach();
       const final = dragPreview();
       setDragPreview(null);
+      if (moved || (final && (final.deltaStart !== 0 || final.deltaEnd !== 0))) {
+        justDraggedBar = true;
+        window.setTimeout(() => {
+          justDraggedBar = false;
+        }, 0);
+      }
       if (!final) return;
 
       if (mode === "move" && final.deltaStart !== 0) {
@@ -393,21 +417,17 @@ export function TimelineView(props: TimelineViewProps) {
         const inlineRange = parseDateRange(item.node.props[props.startDateField]);
         if (inlineRange?.end) {
           const newEnd = isoDate(addDays(item.end, final.deltaEnd));
-          props.onQuickPropChange?.(
-            item.node,
-            props.startDateField,
-            formatDateRangeValue(newStart, newEnd, inlineRange.startTime, inlineRange.endTime),
-          );
+          applyProps(item.node, {
+            [props.startDateField]: formatDateRangeValue(newStart, newEnd, inlineRange.startTime, inlineRange.endTime),
+          });
         } else {
-          props.onQuickPropChange?.(
-            item.node,
-            props.startDateField,
-            formatDateRangeValue(newStart, "", inlineRange?.startTime),
-          );
+          const patch: Record<string, PropValue> = {
+            [props.startDateField]: formatDateRangeValue(newStart, "", inlineRange?.startTime),
+          };
           if (hasSeparateEndField() && nodeDate(item.node, props.endDateField)) {
-            const newEnd = isoDate(addDays(item.end, final.deltaEnd));
-            props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
+            patch[props.endDateField] = isoDate(addDays(item.end, final.deltaEnd));
           }
+          applyProps(item.node, patch);
         }
       } else if (mode === "resize-end" && final.deltaEnd !== 0) {
         const newEnd = isoDate(addDays(item.end, final.deltaEnd));
@@ -620,7 +640,7 @@ export function TimelineView(props: TimelineViewProps) {
                 {([yr, items]) => (
                   <div class="chrono-year-group" data-chrono-year={yr}>
                     <div class="chrono-year-marker">
-                      <span class="chrono-year-badge">WY {yr}</span>
+                      <span class="chrono-year-badge">{formatChronoYearLabel(yr)}</span>
                       <span class="chrono-year-line" />
                     </div>
                     <div class="chrono-year-cards">
@@ -642,7 +662,7 @@ export function TimelineView(props: TimelineViewProps) {
                               <span class="chrono-card-title">{item.node.title}</span>
                               <Show when={item.end !== null}>
                                 <span class="subtle-tag">
-                                  WY {item.start}–{item.end}
+                                  {formatChronoYearLabel(item.start, item.end)}
                                 </span>
                               </Show>
                               <Show when={item.node.props.type}>
@@ -860,7 +880,7 @@ export function TimelineView(props: TimelineViewProps) {
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (!preview()) props.onOpenNode(item.node);
+                            if (!justDraggedBar && !preview()) props.onOpenNode(item.node);
                           }}
                         >
                           <span class="timeline-bar-label">{item.node.title}</span>

@@ -48,12 +48,48 @@ async function readJsonFile<T>(name: string, fallback: T): Promise<T> {
   }
 }
 
+let serversLockChain: Promise<unknown> = Promise.resolve();
+let metaLockChain: Promise<unknown> = Promise.resolve();
+
+function withServersLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = serversLockChain.then(fn, fn);
+  serversLockChain = next.catch(() => {});
+  return next;
+}
+
+function withMetaLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = metaLockChain.then(fn, fn);
+  metaLockChain = next.catch(() => {});
+  return next;
+}
+
 function writeJsonFileSync(name: string, value: unknown): void {
+  const json = JSON.stringify(value);
+  const dir = metaDir();
+  const target = new File(dir, name);
+  const tmp = new File(
+    dir,
+    `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+  );
   try {
-    const file = metaFile(name);
-    file.write(JSON.stringify(value));
+    tmp.writeSync(json);
+    tmp.moveSync(target, { overwrite: true });
+    return;
   } catch {
-    // non-fatal
+    try {
+      if (tmp.exists) tmp.delete();
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+  try {
+    target.writeSync(json);
+  } catch {
+    try {
+      void target.write(json);
+    } catch {
+      // non-fatal
+    }
   }
 }
 
@@ -119,33 +155,35 @@ export async function saveSavedServers(
   servers: SavedServer[],
   activeId: string | null,
 ): Promise<void> {
-  // Identify removed servers so we can delete their SecureStore tokens
-  const prev = await readJsonFile<StoredServersPayload>(SERVERS_META_FILE, {
-    servers: [],
-    activeId: null,
-  });
-  const nextIds = new Set(servers.map((s) => s.id));
-  for (const old of prev.servers ?? []) {
-    if (!nextIds.has(old.id)) {
-      await SecureStore.deleteItemAsync(tokenKeyFor(old.id)).catch(() => {});
+  return withServersLock(async () => {
+    // Identify removed servers so we can delete their SecureStore tokens
+    const prev = await readJsonFile<StoredServersPayload>(SERVERS_META_FILE, {
+      servers: [],
+      activeId: null,
+    });
+    const nextIds = new Set(servers.map((s) => s.id));
+    for (const old of prev.servers ?? []) {
+      if (!nextIds.has(old.id)) {
+        await SecureStore.deleteItemAsync(tokenKeyFor(old.id)).catch(() => {});
+      }
     }
-  }
 
-  // Write per-server tokens to SecureStore (each well under the 2048-byte limit)
-  for (const srv of servers) {
-    const key = tokenKeyFor(srv.id);
-    if (srv.token && srv.token.trim()) {
-      await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS).catch(() => {});
-    } else {
-      await SecureStore.deleteItemAsync(key).catch(() => {});
+    // Write per-server tokens to SecureStore (each well under the 2048-byte limit)
+    for (const srv of servers) {
+      const key = tokenKeyFor(srv.id);
+      if (srv.token && srv.token.trim()) {
+        await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS).catch(() => {});
+      } else {
+        await SecureStore.deleteItemAsync(key).catch(() => {});
+      }
     }
-  }
 
-  // Write non-secret metadata to Paths.document JSON
-  const stripped: StoredServerMeta[] = servers.map(({ token: _tok, ...rest }) => rest);
-  writeJsonFileSync(SERVERS_META_FILE, {
-    servers: stripped,
-    activeId: activeId && nextIds.has(activeId) ? activeId : stripped[0]?.id ?? null,
+    // Write non-secret metadata atomically to Paths.document JSON
+    const stripped: StoredServerMeta[] = servers.map(({ token: _tok, ...rest }) => rest);
+    writeJsonFileSync(SERVERS_META_FILE, {
+      servers: stripped,
+      activeId: activeId && nextIds.has(activeId) ? activeId : stripped[0]?.id ?? null,
+    });
   });
 }
 
@@ -153,68 +191,106 @@ export async function deleteServerToken(serverId: string): Promise<void> {
   await SecureStore.deleteItemAsync(tokenKeyFor(serverId)).catch(() => {});
 }
 
+function legacySingleColonKey(scopeKey: string): string | null {
+  const idx = scopeKey.indexOf("::");
+  if (idx < 0) return null;
+  return `${scopeKey.slice(0, idx)}:${scopeKey.slice(idx + 2)}`;
+}
+
 export async function loadFavoriteIds(scopeKey: string): Promise<number[]> {
-  try {
-    const file = metaFile(FAVORITES_META_FILE);
-    if (!file.exists) {
-      const legacy = await SecureStore.getItemAsync(LEGACY_FAVORITES_KEY).catch(() => null);
-      if (legacy) {
-        const map = JSON.parse(legacy) as Record<string, number[]>;
-        writeJsonFileSync(FAVORITES_META_FILE, map);
-        await SecureStore.deleteItemAsync(LEGACY_FAVORITES_KEY).catch(() => {});
-        const list = map?.[scopeKey];
-        return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+  return withMetaLock(async () => {
+    try {
+      const file = metaFile(FAVORITES_META_FILE);
+      if (!file.exists) {
+        const legacy = await SecureStore.getItemAsync(LEGACY_FAVORITES_KEY).catch(() => null);
+        if (legacy) {
+          const map = JSON.parse(legacy) as Record<string, number[]>;
+          writeJsonFileSync(FAVORITES_META_FILE, map);
+          await SecureStore.deleteItemAsync(LEGACY_FAVORITES_KEY).catch(() => {});
+          const legacyKey = legacySingleColonKey(scopeKey);
+          const list = map?.[scopeKey] ?? (legacyKey ? map?.[legacyKey] : undefined);
+          return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+        }
+        return [];
       }
+      const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
+      let list = map?.[scopeKey];
+      if (!Array.isArray(list)) {
+        const legacyKey = legacySingleColonKey(scopeKey);
+        if (legacyKey && Array.isArray(map?.[legacyKey])) {
+          list = map[legacyKey];
+          map[scopeKey] = list;
+          delete map[legacyKey];
+          writeJsonFileSync(FAVORITES_META_FILE, map);
+        }
+      }
+      return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+    } catch {
       return [];
     }
-    const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
-    const list = map?.[scopeKey];
-    return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
-  } catch {
-    return [];
-  }
+  });
 }
 
 export async function saveFavoriteIds(scopeKey: string, ids: number[]): Promise<void> {
-  try {
-    const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
-    map[scopeKey] = ids;
-    writeJsonFileSync(FAVORITES_META_FILE, map);
-  } catch {
-    // ignore storage errors
-  }
+  return withMetaLock(async () => {
+    try {
+      const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
+      map[scopeKey] = ids;
+      const legacyKey = legacySingleColonKey(scopeKey);
+      if (legacyKey && legacyKey in map) delete map[legacyKey];
+      writeJsonFileSync(FAVORITES_META_FILE, map);
+    } catch {
+      // ignore storage errors
+    }
+  });
 }
 
 export async function loadRecentIds(scopeKey: string): Promise<number[]> {
-  try {
-    const file = metaFile(RECENTS_META_FILE);
-    if (!file.exists) {
-      const legacy = await SecureStore.getItemAsync(LEGACY_RECENTS_KEY).catch(() => null);
-      if (legacy) {
-        const map = JSON.parse(legacy) as Record<string, number[]>;
-        writeJsonFileSync(RECENTS_META_FILE, map);
-        await SecureStore.deleteItemAsync(LEGACY_RECENTS_KEY).catch(() => {});
-        const list = map?.[scopeKey];
-        return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+  return withMetaLock(async () => {
+    try {
+      const file = metaFile(RECENTS_META_FILE);
+      if (!file.exists) {
+        const legacy = await SecureStore.getItemAsync(LEGACY_RECENTS_KEY).catch(() => null);
+        if (legacy) {
+          const map = JSON.parse(legacy) as Record<string, number[]>;
+          writeJsonFileSync(RECENTS_META_FILE, map);
+          await SecureStore.deleteItemAsync(LEGACY_RECENTS_KEY).catch(() => {});
+          const legacyKey = legacySingleColonKey(scopeKey);
+          const list = map?.[scopeKey] ?? (legacyKey ? map?.[legacyKey] : undefined);
+          return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+        }
+        return [];
       }
+      const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
+      let list = map?.[scopeKey];
+      if (!Array.isArray(list)) {
+        const legacyKey = legacySingleColonKey(scopeKey);
+        if (legacyKey && Array.isArray(map?.[legacyKey])) {
+          list = map[legacyKey];
+          map[scopeKey] = list;
+          delete map[legacyKey];
+          writeJsonFileSync(RECENTS_META_FILE, map);
+        }
+      }
+      return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
+    } catch {
       return [];
     }
-    const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
-    const list = map?.[scopeKey];
-    return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
-  } catch {
-    return [];
-  }
+  });
 }
 
 export async function saveRecentIds(scopeKey: string, ids: number[]): Promise<void> {
-  try {
-    const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
-    map[scopeKey] = ids.slice(0, 12);
-    writeJsonFileSync(RECENTS_META_FILE, map);
-  } catch {
-    // ignore storage errors
-  }
+  return withMetaLock(async () => {
+    try {
+      const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
+      map[scopeKey] = ids.slice(0, 12);
+      const legacyKey = legacySingleColonKey(scopeKey);
+      if (legacyKey && legacyKey in map) delete map[legacyKey];
+      writeJsonFileSync(RECENTS_META_FILE, map);
+    } catch {
+      // ignore storage errors
+    }
+  });
 }
 
 function lastWsKey(serverId: string, vaultName: string): string {
@@ -225,9 +301,11 @@ export async function loadLastWorkspaceId(
   serverId: string,
   vaultName: string,
 ): Promise<number | undefined> {
-  const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
-  const val = map[lastWsKey(serverId, vaultName)];
-  return typeof val === "number" && Number.isFinite(val) && val > 0 ? val : undefined;
+  return withMetaLock(async () => {
+    const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
+    const val = map[lastWsKey(serverId, vaultName)];
+    return typeof val === "number" && Number.isFinite(val) && val > 0 ? val : undefined;
+  });
 }
 
 export async function saveLastWorkspaceId(
@@ -236,28 +314,33 @@ export async function saveLastWorkspaceId(
   wsId: number,
 ): Promise<void> {
   if (!Number.isFinite(wsId) || wsId <= 0) return;
-  const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
-  map[lastWsKey(serverId, vaultName)] = wsId;
-  writeJsonFileSync(LAST_WS_META_FILE, map);
+  return withMetaLock(async () => {
+    const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
+    map[lastWsKey(serverId, vaultName)] = wsId;
+    writeJsonFileSync(LAST_WS_META_FILE, map);
+  });
 }
 
 export async function clearServerMetaRecords(serverId: string): Promise<void> {
-  try {
-    const prefix = `${serverId}::`;
-    for (const fileName of [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE]) {
-      const map = await readJsonFile<Record<string, unknown>>(fileName, {});
-      let changed = false;
-      for (const k of Object.keys(map)) {
-        if (k === serverId || k.startsWith(prefix)) {
-          delete map[k];
-          changed = true;
+  return withMetaLock(async () => {
+    try {
+      const prefix = `${serverId}::`;
+      const legacyPrefix = `${serverId}:`;
+      for (const fileName of [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE]) {
+        const map = await readJsonFile<Record<string, unknown>>(fileName, {});
+        let changed = false;
+        for (const k of Object.keys(map)) {
+          if (k === serverId || k.startsWith(prefix) || k.startsWith(legacyPrefix)) {
+            delete map[k];
+            changed = true;
+          }
         }
+        if (changed) writeJsonFileSync(fileName, map);
       }
-      if (changed) writeJsonFileSync(fileName, map);
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
+  });
 }
 
 export function isLocalOrPrivateHost(host: string): boolean {
@@ -433,20 +516,45 @@ export async function probeServerUrl(
   return fetchMetaProbe(clean, undefined, timeoutMs);
 }
 
+export interface PickServerUrlOptions {
+  /** Currently active server URL; prevents silent HTTPS -> HTTP downgrade when starting with https://. */
+  currentUrl?: string;
+  /** Explicitly opt in to falling back from HTTPS to cleartext HTTP. */
+  allowHttpDowngrade?: boolean;
+}
+
 /**
  * Picks the fastest reachable URL:
- * 1. Always probes HTTPS URLs first (unauthenticated) before falling back to cleartext HTTP LAN URLs.
- * 2. Only sends the optional Bearer token once to the single winning URL to hydrate user/vault metadata.
+ * 1. Always probes HTTPS URLs first (unauthenticated).
+ * 2. SEC-19: Never silently downgrades from HTTPS to cleartext HTTP when a Bearer token is present
+ *    or when `currentUrl` is `https://`, unless `allowHttpDowngrade` is explicitly enabled or the
+ *    server has no HTTPS URLs at all.
+ * 3. Only sends the optional Bearer token once to the single winning URL to hydrate user/vault metadata.
  */
 export async function pickReachableServerUrl(
   urls: string[],
   token?: string,
+  opts?: PickServerUrlOptions,
 ): Promise<{ url: string; latencyMs: number; meta: ServerMeta } | null> {
   const unique = Array.from(new Set(urls.map(normalizeServerUrl).filter(Boolean)));
   if (unique.length === 0) return null;
 
   const httpsUrls = unique.filter((u) => u.startsWith("https://"));
   const httpUrls = unique.filter((u) => u.startsWith("http://"));
+
+  const trimmedToken = token?.trim() ?? "";
+  const hasToken = trimmedToken.length > 0;
+  const currentIsHttps = Boolean(
+    opts?.currentUrl && normalizeServerUrl(opts.currentUrl).startsWith("https://"),
+  );
+
+  // Refuse automatic HTTPS -> HTTP fallback whenever credentials are present alongside HTTPS
+  // or when the active URL is already HTTPS, unless explicitly permitted by the user.
+  const disallowImplicitHttpFallback = (httpsUrls.length > 0 && hasToken) || currentIsHttps;
+  const allowHttpFallback =
+    opts?.allowHttpDowngrade === true ||
+    (httpsUrls.length === 0 && !currentIsHttps) ||
+    (!disallowImplicitHttpFallback && opts?.allowHttpDowngrade !== false);
 
   const pickFastest = async (candidates: string[]) => {
     if (candidates.length === 0) return null;
@@ -459,11 +567,14 @@ export async function pickReachableServerUrl(
     return ok[0];
   };
 
-  const winner = (await pickFastest(httpsUrls)) ?? (await pickFastest(httpUrls));
+  let winner = await pickFastest(httpsUrls);
+  if (!winner && allowHttpFallback) {
+    winner = await pickFastest(httpUrls);
+  }
   if (!winner) return null;
 
-  if (token && token.trim()) {
-    const authed = await fetchMetaProbe(winner.url, token.trim(), 8000);
+  if (hasToken) {
+    const authed = await fetchMetaProbe(winner.url, trimmedToken, 8000);
     if (authed) return authed;
   }
   return winner;

@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Model, TrackrNode } from "../api";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   clearRecentSearches,
   getSearchIndex,
@@ -38,6 +39,8 @@ function HighlightedSnippet(props: { text: string; start: number; end: number })
 
 export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
+  let dialogRef: HTMLDivElement | undefined;
+  let resultsEl: HTMLDivElement | undefined;
   const [query, setQuery] = createSignal(props.initialQuery ?? "");
   const [caseSensitive, setCaseSensitive] = createSignal(false);
   const [viewFilter, setViewFilter] = createSignal<"all" | PageView>("all");
@@ -47,9 +50,21 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [debouncedQuery, setDebouncedQuery] = createSignal(props.initialQuery ?? "");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   const [ftsExtraNodes, setFtsExtraNodes] = createSignal<TrackrNode[]>([]);
+  const [serverSearchError, setServerSearchError] = createSignal("");
   let ftsTimer: number | undefined;
   let localTimer: number | undefined;
   const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
+
+  useDialogA11y(() => dialogRef, { initialFocus: () => inputEl });
+
+  createEffect(
+    () => activeHitIdx(),
+    (idx) => {
+      if (!resultsEl) return;
+      const target = resultsEl.querySelectorAll<HTMLElement>(".gsearch-group")[idx];
+      target?.scrollIntoView({ block: "nearest" });
+    },
+  );
 
   createEffect(
     () => query(),
@@ -75,16 +90,21 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       if (!props.onServerSearch || q.length < 2) {
         setFtsRankMap(new Map());
         setFtsExtraNodes([]);
+        setServerSearchError("");
         return;
       }
       ftsTimer = window.setTimeout(() => {
+        setServerSearchError("");
         void props.onServerSearch?.(q).then((rows) => {
           if (query().trim() !== q) return;
           const m = new Map<number, number>();
           rows.forEach((n, idx) => m.set(n.id, idx));
           setFtsRankMap(m);
           setFtsExtraNodes(rows);
-        }).catch(() => {});
+        }).catch((e) => {
+          if (query().trim() !== q) return;
+          setServerSearchError(e instanceof Error ? e.message : "Server search unavailable; showing local results");
+        });
       }, 140);
       return () => {
         if (ftsTimer !== undefined) window.clearTimeout(ftsTimer);
@@ -157,13 +177,15 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   }
 
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-    >
-      <div class="modal gsearch-modal" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
+      <div
+        ref={dialogRef}
+        class="modal gsearch-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Global search"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="gsearch-head">
           <div class="gsearch-input-row">
             <span class="gsearch-icon">⌕</span>
@@ -218,7 +240,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
             >
               Aa
             </button>
-            <button type="button" class="icon-btn" title="Close (Esc)" onClick={props.onClose}>
+            <button type="button" class="icon-btn" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
               ×
             </button>
           </div>
@@ -288,7 +310,15 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
           </Show>
         </div>
 
-        <div class="gsearch-results">
+        <Show when={serverSearchError()}>
+          {(err) => (
+            <div class="muted" role="status" style="padding: 4px 14px; font-size: 11.5px; color: var(--danger)">
+              Server search error ({err()}) — showing local results
+            </div>
+          )}
+        </Show>
+
+        <div class="gsearch-results" ref={resultsEl}>
           <Show
             when={query().trim().length > 0}
             fallback={

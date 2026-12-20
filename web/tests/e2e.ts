@@ -7111,6 +7111,11 @@ async function run() {
         const row = Array.from(document.querySelectorAll('.trash-row')).find((r) => r.querySelector('.trash-row-title')?.textContent === 'G150 Gone');
         if (!row) return 'not in Trash';
         row.querySelector('button[title="Delete permanently"]').click();
+        for (let i = 0; i < 15; i++) {
+          await new Promise(r => setTimeout(r, 60));
+          const ok = document.querySelector('[role="alertdialog"] .btn.danger');
+          if (ok) { ok.click(); break; }
+        }
         await new Promise(r => setTimeout(r, 400));
         return 'ok';
       })()`);
@@ -7863,7 +7868,14 @@ async function run() {
       await Bun.sleep(150);
       assert((await openTrash()) === "ok", "Trash opens again");
       await settle(() => safeEval(`!!document.querySelector('.trash-block-row[data-block-id="${auto.id}"]')`, false), (v) => v, 4000);
-      await cdp.eval(`document.querySelector('.trash-block-row[data-block-id="${auto.id}"] button[title="Delete permanently"]')?.click()`);
+      await cdp.eval(`(async () => {
+        document.querySelector('.trash-block-row[data-block-id="${auto.id}"] button[title="Delete permanently"]')?.click();
+        for (let i = 0; i < 15; i++) {
+          await new Promise(r => setTimeout(r, 60));
+          const ok = document.querySelector('[role="alertdialog"] .btn.danger');
+          if (ok) { ok.click(); break; }
+        }
+      })()`);
       assert((await settle(listed, (l) => l.length === 0, 6000)).length === 0, "it leaves Trash");
       const restoreGone = await rawCall("POST", `${wsPath}/trash/restore`, { block_id: auto.id });
       const after = await restoreGone.json().catch(() => ({}));

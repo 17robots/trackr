@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createSignal, createUniqueId, onSettled } from "solid-js";
 import {
   formatFileSize,
   parseFlatDcf,
@@ -32,8 +32,9 @@ import {
   type GithubReleaseCheck,
 } from "../app/versionWatcher";
 import { isLocalVaultUrl } from "../app/localVaults";
-import { clearAllOfflineAttachments } from "../app/offlineAttachments";
-import { clearAllOfflineEdits } from "../app/offlineEdits";
+import { clearAllOfflineAttachments, listOfflineAttachmentMeta } from "../app/offlineAttachments";
+import { clearAllOfflineEdits, loadOfflineEdits, loadOfflineOps } from "../app/offlineEdits";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { purgeAuthCaches } from "../app/vaultSnapshotCache";
 import { AddServerForm } from "./AddServerForm";
 import { DesktopSharingPanel } from "./DesktopSharingPanel";
@@ -85,6 +86,7 @@ export interface AppSettingsModalProps {
   onDownloadBackup?: (filename: string) => Promise<void>;
   onOpenImport?: (source?: "obsidian" | "notion") => void;
   onOpenShortcuts: () => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function AppSettingsModal(props: AppSettingsModalProps) {
@@ -173,7 +175,22 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
     }
   }
 
+  const titleId = createUniqueId();
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
   async function logOutCurrentServer() {
+    const pendingCount =
+      loadOfflineEdits().length + loadOfflineOps().length + listOfflineAttachmentMeta().length;
+    if (pendingCount > 0 && props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Unsynced offline changes",
+        message: `You have ${pendingCount} unsynced offline change${pendingCount === 1 ? "" : "s"}. Signing out will permanently discard them. Sign out anyway?`,
+        confirmLabel: "Discard & Sign out",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     saveServerToken(window.location.origin, "");
     clearAllOfflineEdits();
     await Promise.allSettled([
@@ -219,15 +236,19 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   });
 
   return (
-    <div class="modal-backdrop" onClick={() => props.onClose()}>
+    <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
       <div
+        ref={dialogRef}
         class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         style="max-width: 520px"
         onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-head">
           <div>
-            <h3>Trackr Settings</h3>
+            <h3 id={titleId}>Trackr Settings</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
               Appearance, editor, servers &amp; backups (Ctrl+Shift+,)
               <Show when={currentClientVersion()}>
@@ -238,6 +259,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           <button
             type="button"
             class="icon-btn"
+            aria-label="Close"
             onClick={() => props.onClose()}
           >
             ×

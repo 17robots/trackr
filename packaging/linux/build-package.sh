@@ -34,7 +34,7 @@ mkdir -p "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/mime/packages
   "$PREFIX/share/icons/hicolor/scalable/apps" "$PREFIX/share/icons/hicolor/256x256/apps"
 install -m 755 "$HERE/bin/trackr-desktop" "$PREFIX/bin/trackr-desktop"
 install -m 755 "$HERE/bin/trackr" "$PREFIX/bin/trackr"
-sed "s|^Exec=trackr-desktop|Exec=$PREFIX/bin/trackr-desktop|" "$HERE/share/applications/trackr.desktop" > "$PREFIX/share/applications/trackr.desktop"
+PREFIX="$PREFIX" awk '{ if ($0 ~ /^Exec=trackr-desktop/) { sub(/^Exec=trackr-desktop/, ""); printf "Exec=\"%s/bin/trackr-desktop\"%s\n", ENVIRON["PREFIX"], $0 } else print }' "$HERE/share/applications/trackr.desktop" > "$PREFIX/share/applications/trackr.desktop"
 chmod 644 "$PREFIX/share/applications/trackr.desktop"
 install -m 644 "$HERE/share/mime/packages/trackr.xml" "$PREFIX/share/mime/packages/trackr.xml"
 install -m 644 "$HERE/share/icons/hicolor/scalable/apps/trackr.svg" "$PREFIX/share/icons/hicolor/scalable/apps/trackr.svg"
@@ -56,11 +56,29 @@ SERVER_TAR="$DIST/trackr-server-linux-${ARCH}.tar.gz"
 tar -C "$ROOT/build" -czf "$SERVER_TAR" trackr
 echo "wrote $SERVER_TAR"
 
-# Optional AppImage build
+# Optional AppImage build (pinned release + SHA-256 verification)
 APPIMAGETOOL="$(command -v appimagetool || true)"
 if [ -z "$APPIMAGETOOL" ] && [ "${DOWNLOAD_APPIMAGETOOL:-0}" = "1" ]; then
+  APPIMAGETOOL_VERSION="1.9.1"
+  case "$ARCH" in
+    x86_64)  EXPECTED_SHA256="${APPIMAGETOOL_SHA256:-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0}" ;;
+    aarch64) EXPECTED_SHA256="${APPIMAGETOOL_SHA256:-f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158}" ;;
+    *)
+      if [ -z "${APPIMAGETOOL_SHA256:-}" ]; then
+        echo "No pinned SHA-256 for appimagetool-${ARCH}.AppImage (set APPIMAGETOOL_SHA256 or install appimagetool)" >&2
+        exit 1
+      fi
+      EXPECTED_SHA256="$APPIMAGETOOL_SHA256"
+      ;;
+  esac
   APPIMAGETOOL="$STAGE/appimagetool"
-  curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${ARCH}.AppImage" -o "$APPIMAGETOOL"
+  curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-${ARCH}.AppImage" -o "$APPIMAGETOOL"
+  ACTUAL_SHA256="$(sha256sum "$APPIMAGETOOL" | awk '{print $1}')"
+  if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+    echo "appimagetool SHA-256 mismatch: expected $EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
+    rm -f "$APPIMAGETOOL"
+    exit 1
+  fi
   chmod +x "$APPIMAGETOOL"
 fi
 

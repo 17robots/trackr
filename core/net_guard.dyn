@@ -190,7 +190,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
   }
   if all_zero_prefix && (b[15] == 0 || b[15] == 1) { return true }
 
-  // IPv4-mapped ::ffff:a.b.c.d
+  // IPv4-mapped ::ffff:0:0/96 (block all IPv4-mapped IPv6 transition addresses, SEC-12)
   v4_mapped := true
   for i in 0..10 {
     if b[i] != 0 {
@@ -199,7 +199,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
     }
   }
   if v4_mapped && b[10] == 0xFF && b[11] == 0xFF {
-    return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] })
+    return true
   }
 
   // IPv4-compatible ::a.b.c.d
@@ -212,6 +212,11 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
   }
   if v4_compat {
     return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] })
+  }
+
+  // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+  if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 {
+    return true
   }
 
   // NAT64 well-known prefix 64:ff9b::/96
@@ -227,6 +232,11 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
       return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] })
     }
   }
+
+  // 6to4 prefix 2002::/16 (embeds IPv4 addresses; block to prevent SSRF bypass)
+  if b[0] == 0x20 && b[1] == 0x02 { return true }
+  // Teredo tunneling prefix 2001::/32 (embeds IPv4 addresses; block to prevent SSRF bypass)
+  if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 { return true }
 
   // fc00::/7 (Unique Local Address)
   if (b[0] & 0xFE) == 0xFC { return true }
@@ -407,13 +417,17 @@ fn resolve_redirect_url(current_url: str, location: str) str!io.IoErr in region 
 }
 
 // Performs an SSRF-checked HTTP/HTTPS request with manual redirect validation
-// (up to 5 hops) and cross-origin Authorization/Cookie stripping.
-pub fn safe_http_request(
+// (up to max_redirects hops), cross-origin Authorization/Cookie stripping, and
+// cross-origin 307/308 body protection.
+// Note: std/net/http client_fetch does not expose a custom dialer or TLS SNI
+// override, so we validate DNS immediately before each hop.
+pub fn safe_http_request_opts(
   url_text: str,
   method: str,
   headers: []const http.Header,
   body: []const u8,
   allow_private: bool,
+  max_redirects: usize,
 ) http.ClientResponse!io.IoErr in region {
   for h in headers {
     if !header_name_safe(h.name) || !header_value_safe(h.value) {
@@ -429,24 +443,53 @@ pub fn safe_http_request(
   cur_headers := headers
   orig_url := url_text
 
-  for hop in 0..6 {
+  for hop in 0..max_redirects + 1 {
     try validate_outbound_url(cur_url, allow_private)
     resp := try http.client_fetch(&pool, cur_url, cur_method, cur_headers, cur_body, 0)
     is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
-    if !is_redir || hop == 5 {
+    if !is_redir || hop == max_redirects {
       return resp
     }
     loc := http.client_header(&resp, "Location") catch ""
     if loc.len == 0 { return resp }
     next_url := try resolve_redirect_url(cur_url, loc)
+    cross_origin := !same_url_origin(orig_url, next_url)
     if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
       cur_method = "GET"
       cur_body = ""
+    } else if (resp.status == 307 || resp.status == 308) && cross_origin && cur_body.len > 0 {
+      // Never forward sensitive POST/PUT/PATCH bodies across origins on 307/308 (SEC-12).
+      cur_body = ""
+      fail .PermissionDenied
     }
-    if !same_url_origin(orig_url, next_url) {
+    if cross_origin {
       cur_headers = strip_sensitive_headers(cur_headers)
     }
     cur_url = next_url
   }
   fail .InvalidInput
+}
+
+// Performs an SSRF-checked HTTP/HTTPS request with redirects completely disabled
+// (for OAuth token refresh and other credential-bearing POSTs, SEC-12).
+pub fn safe_http_request_no_redirect(
+  url_text: str,
+  method: str,
+  headers: []const http.Header,
+  body: []const u8,
+  allow_private: bool,
+) http.ClientResponse!io.IoErr in region {
+  return try safe_http_request_opts(url_text, method, headers, body, allow_private, 0)
+}
+
+// Performs an SSRF-checked HTTP/HTTPS request with manual redirect validation
+// (up to 5 hops) and cross-origin Authorization/Cookie stripping.
+pub fn safe_http_request(
+  url_text: str,
+  method: str,
+  headers: []const http.Header,
+  body: []const u8,
+  allow_private: bool,
+) http.ClientResponse!io.IoErr in region {
+  return try safe_http_request_opts(url_text, method, headers, body, allow_private, 5)
 }

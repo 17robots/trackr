@@ -72,6 +72,7 @@ import type { RowColumnSpec } from "./canvas/canvasDragDrop";
 import { shallowArrayEqual } from "./reactive";
 import { savePageSnapshot } from "./pageHistory";
 import { canEdit } from "./app/access";
+import { queueOfflineBodyEdit } from "./app/offlineEdits";
 import {
   checklistStatsOf,
   clearCompletedChecklistLines,
@@ -305,9 +306,20 @@ export function createPageBody(props: PageBodyProps) {
     if (d !== null) save(d, owner, false, "typed");
   }
 
-  // Unsaved edits are saved when the page closes or the window unloads, not just on blur,
-  // and before a delete or a restore changes pages' text on the server (trackr:flush-text).
-  const flushOnUnload = () => flush();
+  // Unsaved edits are persisted synchronously to offlineEdits on unload/pagehide
+  // (so browser-aborted fetches inside the debounce window never drop text),
+  // and flushed before a delete or restore changes pages' text on the server.
+  const flushOnUnload = () => {
+    const owner = loaded.owner();
+    const d = draft();
+    if (owner && d !== null) {
+      const next = toBody(d, owner.body_md);
+      if (next !== owner.body_md && owner.workspace_id > 0) {
+        queueOfflineBodyEdit(props.blobBaseUrl ?? "", owner.workspace_id, owner.id, next, owner.updated_at);
+      }
+    }
+    flush();
+  };
   // Before the server changes this page's text: the draft as last typed (writes
   // made in this tick, such as a slash command's query taken out, included).
   const flushNow = () => {
@@ -315,12 +327,14 @@ export function createPageBody(props: PageBodyProps) {
     flush();
   };
   window.addEventListener("beforeunload", flushOnUnload);
+  window.addEventListener("pagehide", flushOnUnload);
   window.addEventListener("trackr:flush-text", flushNow);
   // Read once: an upload can finish after this view is gone, when props can't be read.
   const finishUploadInApp = props.onFinishUploadInNode;
   let disposed = false;
   onCleanup(() => {
     window.removeEventListener("beforeunload", flushOnUnload);
+    window.removeEventListener("pagehide", flushOnUnload);
     window.removeEventListener("trackr:flush-text", flushNow);
     flush(loaded.last());
     disposed = true;

@@ -62,7 +62,9 @@ export function SplitView(props: SplitViewProps) {
       saveTimer = null;
     }
     if (draftOwnerId === null || !props.onUpdateBody) return;
-    const owner = props.nodes.find((n) => n.id === draftOwnerId);
+    const owner =
+      props.allNodes?.find((n) => n.id === draftOwnerId) ??
+      props.nodes.find((n) => n.id === draftOwnerId);
     if (owner && draftBody() !== owner.body_md) {
       props.onUpdateBody(owner, draftBody());
     }

@@ -1,6 +1,7 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { EventRecord, TrackrNode } from "../api";
 import { renderUiIcon } from "../Icons";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 export interface ActivityFeedModalProps {
   workspaceName: string;
@@ -90,17 +91,23 @@ export function ActivityFeedModal(props: ActivityFeedModalProps) {
     });
   });
 
+  const titleId = createUniqueId();
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-    >
-      <div class="modal activity-feed-modal" role="dialog" aria-label="Vault activity feed">
+    <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
+      <div
+        ref={dialogRef}
+        class="modal activity-feed-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-header">
           <div>
-            <h3>Activity Feed</h3>
+            <h3 id={titleId}>Activity Feed</h3>
             <div class="muted" style="font-size: 12px; margin-top: 2px">
               Recent edits and sync events in <strong>{props.workspaceName}</strong>
             </div>

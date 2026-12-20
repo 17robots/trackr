@@ -12,6 +12,7 @@ import { RelayLocalClient } from "./relayLocalClient";
 import {
   allocDeviceId,
   createEmptyLocalRelayState,
+  getLocalRelayBlob,
   listWorkspacesFromState,
   readLocalRelayState,
   writeLocalRelayState,
@@ -31,7 +32,21 @@ export class LocalVaultClient extends RelayLocalClient {
       this.statePromise = (async () => {
         const key = `local:${this.localId}`;
         const existing = await readLocalRelayState(key);
-        if (existing) return existing;
+        if (existing) {
+          if (Object.keys(existing.workspaces).length === 0) {
+            const entry = loadLocalDeviceVaults().find((v) => v.id === this.localId);
+            const title = existing.profile.name || entry?.title || "Personal";
+            existing.workspaces["1"] = {
+              id: 1,
+              slug: "personal",
+              name: title,
+              settings_dcf: "",
+              created_at: new Date().toISOString(),
+            };
+            await writeLocalRelayState(existing);
+          }
+          return existing;
+        }
         const entry = loadLocalDeviceVaults().find((v) => v.id === this.localId);
         const title = entry?.title || "Personal";
         const fresh = createEmptyLocalRelayState({
@@ -44,8 +59,15 @@ export class LocalVaultClient extends RelayLocalClient {
           keyCheckHex: "",
           masterKeyHex: "",
         });
-        // Seed one clean root page so a new local phone vault opens immediately ready to write.
+        // Seed default workspace and one clean root page so a new local vault opens ready to write.
         const now = new Date().toISOString();
+        fresh.workspaces["1"] = {
+          id: 1,
+          slug: "personal",
+          name: title,
+          settings_dcf: "",
+          created_at: now,
+        };
         const rootId = allocDeviceId(fresh);
         fresh.nodes[String(rootId)] = {
           id: rootId,
@@ -90,10 +112,63 @@ export class LocalVaultClient extends RelayLocalClient {
   }
 }
 
+function orderNodesTopologically(nodes: TrackrNode[]): TrackrNode[] {
+  const byId = new Map<number, TrackrNode>();
+  for (const n of nodes) byId.set(n.id, n);
+  const visited = new Set<number>();
+  const ordered: TrackrNode[] = [];
+
+  const visit = (n: TrackrNode) => {
+    if (visited.has(n.id)) return;
+    visited.add(n.id);
+    if (n.parent_id !== null) {
+      const parent = byId.get(n.parent_id);
+      if (parent) visit(parent);
+    }
+    ordered.push(n);
+  };
+
+  for (const n of nodes) visit(n);
+  return ordered;
+}
+
+function remapBlockConfigDcf(configDcf: string, nodeIdMap: Map<number, number>): string {
+  if (!configDcf) return configDcf;
+  return configDcf.replace(
+    /^(\s*(?:source_id|target_id|node_id|parent_id)\s*:\s*)(\d+)\s*$/gm,
+    (full, prefix: string, rawId: string) => {
+      const mapped = nodeIdMap.get(Number(rawId));
+      return mapped !== undefined ? `${prefix}${mapped}` : full;
+    },
+  );
+}
+
+function remapBodyBlockEmbeds(body: string, blockIdMap: Map<number, number>): string {
+  if (!body || blockIdMap.size === 0) return body;
+  let out = body.replace(/^([ \t]*:::trackr-embed\s+)(\d+)(:::[ \t]*)$/gm, (full, pre: string, idStr: string, post: string) => {
+    const mapped = blockIdMap.get(Number(idStr));
+    return mapped !== undefined ? `${pre}${mapped}${post}` : full;
+  });
+  out = out.replace(/^([ \t]*:::trackr-row\s+)(.+?)(\s*:::?[ \t]*)$/gm, (_full, pre: string, spec: string, post: string) => {
+    const remappedSpec = spec.replace(/(\d+:)([0-9,a-zA-Z_-]+)/g, (_m, wPre: string, items: string) => {
+      const parts = items.split(",").map((tok) => {
+        if (/^\d+$/.test(tok)) {
+          const mapped = blockIdMap.get(Number(tok));
+          return mapped !== undefined ? String(mapped) : tok;
+        }
+        return tok;
+      });
+      return `${wPre}${parts.join(",")}`;
+    });
+    return `${pre}${remappedSpec}${post}`;
+  });
+  return out;
+}
+
 /**
  * Uploads a pure local device vault (`local://<id>`) into a newly created vault
  * on any signed-in Trackr Account server (`trackr serve`), preserving models,
- * pages, hierarchy, text bodies, properties, and blocks.
+ * pages, hierarchy, text bodies, properties, blocks, and local blobs.
  */
 export async function promoteLocalVaultToAccount(
   localUrl: string,
@@ -118,10 +193,11 @@ export async function promoteLocalVaultToAccount(
   const destWs = remoteMeta.workspaces?.[0];
   if (!destWs) throw new Error("Could not initialize target vault workspace.");
 
-  const [modelsRes, nodesRes, blocksRes] = await Promise.all([
+  const [modelsRes, nodesRes, blocksRes, attachmentsRes] = await Promise.all([
     localClient.listModels(srcWs.id),
     localClient.listNodes(srcWs.id),
     localClient.listAllBlocks(srcWs.id),
+    localClient.listAttachments(srcWs.id),
   ]);
 
   // 1. Copy models first
@@ -133,48 +209,79 @@ export async function promoteLocalVaultToAccount(
     }
   }
 
-  // 2. Copy non-trashed pages top-down (parents before children)
-  const liveNodes = nodesRes.nodes.filter((n) => !isTrashedNode(n));
+  // 2. Copy non-trashed pages in O(N) topological parent-first order
+  const liveNodes = orderNodesTopologically(nodesRes.nodes.filter((n) => !isTrashedNode(n)));
   const nodeIdMap = new Map<number, number>();
-  const pending: TrackrNode[] = [...liveNodes];
+  const migratedBodies = new Map<number, string>();
   let migratedPages = 0;
 
-  for (let pass = 0; pass < liveNodes.length + 2 && pending.length > 0; pass++) {
-    let progressed = false;
-    for (let i = 0; i < pending.length; ) {
-      const n = pending[i];
-      if (n.parent_id !== null && !nodeIdMap.has(n.parent_id) && liveNodes.some((x) => x.id === n.parent_id)) {
-        i += 1;
-        continue;
-      }
-      pending.splice(i, 1);
-      progressed = true;
-      const mappedParent = n.parent_id !== null ? (nodeIdMap.get(n.parent_id) ?? null) : null;
-      const made = await remoteClient.createNode(destWs.id, {
-        title: n.title,
-        parent_id: mappedParent,
-        view_mode: n.view_mode,
-        body_md: n.body_md,
-        props: n.props,
-        models: n.models,
-      });
-      nodeIdMap.set(n.id, made.id);
-      migratedPages += 1;
-    }
-    if (!progressed) break;
+  for (const n of liveNodes) {
+    const mappedParent = n.parent_id !== null ? (nodeIdMap.get(n.parent_id) ?? null) : null;
+    const made = await remoteClient.createNode(destWs.id, {
+      title: n.title,
+      parent_id: mappedParent,
+      view_mode: n.view_mode,
+      body_md: n.body_md,
+      props: n.props,
+      models: n.models,
+    });
+    nodeIdMap.set(n.id, made.id);
+    migratedBodies.set(made.id, n.body_md);
+    migratedPages += 1;
   }
 
-  // 3. Copy container blocks onto mapped pages
+  // 3. Migrate local blobs if present and collect URL rewrites
+  const blobUrlRewrites = new Map<string, string>();
+  const localVaultKey = `local:${localClient.localId}`;
+  for (const att of attachmentsRes.attachments) {
+    try {
+      const bytes = await getLocalRelayBlob(localVaultKey, att.hash);
+      if (!bytes) continue;
+      const mappedNodeId = att.node_id !== null ? (nodeIdMap.get(att.node_id) ?? null) : null;
+      const blob = new Blob([bytes as BlobPart], { type: att.mime_type || "application/octet-stream" });
+      const uploaded = await remoteClient.uploadBlob(destWs.id, blob, att.filename, mappedNodeId);
+      if (att.url && uploaded.attachment?.url) {
+        blobUrlRewrites.set(att.url, uploaded.attachment.url);
+      }
+    } catch {
+      // Best-effort blob migration
+    }
+  }
+
+  // 4. Copy container blocks onto mapped pages and track old->new block IDs
+  const blockIdMap = new Map<number, number>();
   for (const b of blocksRes.blocks) {
     const mappedContainer = nodeIdMap.get(b.container_id);
     if (!mappedContainer) continue;
     try {
-      await remoteClient.addBlock(destWs.id, mappedContainer, {
+      const added = await remoteClient.addBlock(destWs.id, mappedContainer, {
         kind: b.kind,
-        config_dcf: b.config_dcf,
+        config_dcf: remapBlockConfigDcf(b.config_dcf ?? "", nodeIdMap),
       });
+      if (added.block?.id) {
+        blockIdMap.set(b.id, added.block.id);
+      }
     } catch {
       // skip non-essential block migration failure
+    }
+  }
+
+  // 5. Remap `:::trackr-embed` / `:::trackr-row` block IDs and migrated blob URLs in page bodies
+  if (blockIdMap.size > 0 || blobUrlRewrites.size > 0) {
+    for (const [newNodeId, originalBody] of migratedBodies.entries()) {
+      let nextBody = remapBodyBlockEmbeds(originalBody, blockIdMap);
+      for (const [oldUrl, newUrl] of blobUrlRewrites.entries()) {
+        if (nextBody.includes(oldUrl)) {
+          nextBody = nextBody.split(oldUrl).join(newUrl);
+        }
+      }
+      if (nextBody !== originalBody) {
+        try {
+          await remoteClient.updateNode(destWs.id, newNodeId, { body_md: nextBody });
+        } catch {
+          // Best-effort body remap
+        }
+      }
     }
   }
 

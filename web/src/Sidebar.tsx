@@ -76,6 +76,7 @@ export interface SidebarProps {
   onRemoveServer: (origin: string) => void;
   onOpenAccounts: (tab: AccountsTab, vault: { name: string; title: string }, origin?: string) => void;
   onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -175,7 +176,9 @@ export function Sidebar(props: SidebarProps) {
             .filter(Boolean)
             .join(" ")}
           data-sidebar-node-id={page.id}
-          role="button"
+          data-parent-id={page.parent_id ?? ""}
+          role="treeitem"
+          aria-expanded={hasChildren() ? (isExp() ? "true" : "false") : undefined}
           tabindex={0}
           draggable={isRenaming() || !canEdit() ? "false" : "true"}
           style={{ "padding-left": `${6 + depth * 14}px` }}
@@ -306,29 +309,37 @@ export function Sidebar(props: SidebarProps) {
           </Show>
           <Show when={!isRenaming()}>
             <span class="tree-actions">
-              <span
-                class={props.isPinned(page.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
-                title={props.isPinned(page.id) ? "Unpin from Favorites" : "Pin to Favorites"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onTogglePin(page.id, page.title);
-                }}
-              >
-                {props.isPinned(page.id) ? "★" : "☆"}
-              </span>
-              <span
-                class="tree-action edit-only"
-                title="New child page"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onNewPage(page, e.shiftKey);
-                }}
-              >
-                <IconPlus size={12} />
-              </span>
-              <span
+              <Show when={canEdit()}>
+                <button
+                  type="button"
+                  class={props.isPinned(page.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
+                  title={props.isPinned(page.id) ? "Unpin from Favorites" : "Pin to Favorites"}
+                  aria-label={props.isPinned(page.id) ? `Unpin ${page.title}` : `Pin ${page.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onTogglePin(page.id, page.title);
+                  }}
+                >
+                  {props.isPinned(page.id) ? "★" : "☆"}
+                </button>
+                <button
+                  type="button"
+                  class="tree-action edit-only"
+                  title="New child page"
+                  aria-label={`New child page under ${page.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onNewPage(page, e.shiftKey);
+                  }}
+                >
+                  <IconPlus size={12} />
+                </button>
+              </Show>
+              <button
+                type="button"
                 class="tree-action mobile-only-tree-menu"
                 title={`Options for "${page.title}"`}
+                aria-label={`Options for ${page.title}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   const r = e.currentTarget.getBoundingClientRect();
@@ -336,17 +347,21 @@ export function Sidebar(props: SidebarProps) {
                 }}
               >
                 ⋯
-              </span>
-              <span
-                class="tree-action danger-hover edit-only"
-                title={`Delete "${page.title}"`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onDeletePage(page);
-                }}
-              >
-                ×
-              </span>
+              </button>
+              <Show when={canEdit()}>
+                <button
+                  type="button"
+                  class="tree-action danger-hover edit-only"
+                  title={`Delete "${page.title}"`}
+                  aria-label={`Delete ${page.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onDeletePage(page);
+                  }}
+                >
+                  ×
+                </button>
+              </Show>
             </span>
           </Show>
         </div>
@@ -399,6 +414,7 @@ export function Sidebar(props: SidebarProps) {
             type="button"
             class="sidebar-filter-clear"
             title="Clear filter (Esc)"
+            aria-label="Clear filter"
             onClick={() => {
               setTreeFilter("");
               filterInputEl?.focus();
@@ -432,16 +448,20 @@ export function Sidebar(props: SidebarProps) {
                     </span>
                     <span class="tree-label">{fav.title}</span>
                     <span class="tree-actions">
-                      <span
-                        class="tree-action pinned edit-only"
-                        title="Unpin"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onTogglePin(fav.id, fav.title);
-                        }}
-                      >
-                        ★
-                      </span>
+                      <Show when={canEdit()}>
+                        <button
+                          type="button"
+                          class="tree-action pinned edit-only"
+                          title="Unpin"
+                          aria-label={`Unpin ${fav.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onTogglePin(fav.id, fav.title);
+                          }}
+                        >
+                          ★
+                        </button>
+                      </Show>
                     </span>
                   </div>
                 );
@@ -470,16 +490,20 @@ export function Sidebar(props: SidebarProps) {
                   </span>
                   <span class="tree-label">{sv.label}</span>
                   <span class="tree-actions">
-                    <span
-                      class="tree-action edit-only"
-                      title="Remove saved search"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onRemoveSavedSearch?.(sv.id);
-                      }}
-                    >
-                      ×
-                    </span>
+                    <Show when={canEdit()}>
+                      <button
+                        type="button"
+                        class="tree-action edit-only"
+                        title="Remove saved search"
+                        aria-label={`Remove saved search ${sv.label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onRemoveSavedSearch?.(sv.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </Show>
                   </span>
                 </div>
               )}
@@ -521,26 +545,32 @@ export function Sidebar(props: SidebarProps) {
                     </span>
                     <span class="tree-label">{rec.title}</span>
                     <span class="tree-actions">
-                      <span
-                        class={props.isPinned(rec.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
-                        title={props.isPinned(rec.id) ? "Unpin" : "Pin to Favorites"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onTogglePin(rec.id, rec.title);
-                        }}
-                      >
-                        {props.isPinned(rec.id) ? "★" : "☆"}
-                      </span>
-                      <span
+                      <Show when={canEdit()}>
+                        <button
+                          type="button"
+                          class={props.isPinned(rec.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
+                          title={props.isPinned(rec.id) ? "Unpin" : "Pin to Favorites"}
+                          aria-label={props.isPinned(rec.id) ? `Unpin ${rec.title}` : `Pin ${rec.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onTogglePin(rec.id, rec.title);
+                          }}
+                        >
+                          {props.isPinned(rec.id) ? "★" : "☆"}
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
                         class="tree-action"
                         title="Dismiss from Recent (Del moves the page to Trash)"
+                        aria-label={`Dismiss ${rec.title} from Recent`}
                         onClick={(e) => {
                           e.stopPropagation();
                           props.onDismissRecent(rec.id);
                         }}
                       >
                         ×
-                      </span>
+                      </button>
                     </span>
                   </div>
                 )}
@@ -556,9 +586,17 @@ export function Sidebar(props: SidebarProps) {
               <div class="sidebar-heading">
                 <span>Pages</span>
                 <div class="row" style="gap: 2px">
-                  <button class="icon-btn edit-only" title="New page" onClick={(e) => props.onNewPage(null, e.shiftKey)}>
-                    <IconPlus size={13} />
-                  </button>
+                  <Show when={canEdit()}>
+                    <button
+                      type="button"
+                      class="icon-btn edit-only"
+                      title="New page"
+                      aria-label="New page"
+                      onClick={(e) => props.onNewPage(null, e.shiftKey)}
+                    >
+                      <IconPlus size={13} />
+                    </button>
+                  </Show>
                 </div>
               </div>
               <Show
@@ -569,7 +607,7 @@ export function Sidebar(props: SidebarProps) {
                   </div>
                 }
               >
-                <div class="sidebar-tree">
+                <div class="sidebar-tree" role="tree" aria-label="Pages">
                   <For each={props.rootPages}>{(p) => renderPageBranch(p, 0)}</For>
                 </div>
               </Show>
@@ -652,6 +690,7 @@ export function Sidebar(props: SidebarProps) {
               onRemoveServer={props.onRemoveServer}
               onOpenAccounts={props.onOpenAccounts}
               onVaultRenamed={props.onVaultRenamed}
+              askConfirm={props.askConfirm}
             />
           </Loading>
         </Show>

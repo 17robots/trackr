@@ -269,6 +269,51 @@ fn cmd_init(args: []const str) i32 in region {
   return 0
 }
 
+fn env_truthy(name: str) bool in region {
+  v := strings.trim(process.environment_or(name, ""))
+  return v == "1" || v == "true" || v == "TRUE" || v == "yes" || v == "YES"
+}
+
+fn ascii_eq_icase(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    ca := if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }
+    cb := if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }
+    if ca != cb { return false }
+  }
+  return true
+}
+
+fn is_valid_vault_name(v: str) bool {
+  if v.len == 0 { return false }
+  if strings.contains(v, "..") { return false }
+  for b in v {
+    if b <= 0x20 || b == 0x7f || b == '/' || b == '\\' || b == '?' || b == '#' || b == '%' {
+      return false
+    }
+  }
+  return true
+}
+
+fn url_encode_path_segment(s: str) str in region {
+  hex: str = "0123456789ABCDEF"
+  sb := strings.make_builder(s.len + 8)
+  for b in s {
+    unreserved := (b >= 'A' && b <= 'Z') ||
+      (b >= 'a' && b <= 'z') ||
+      (b >= '0' && b <= '9') ||
+      b == '-' || b == '_' || b == '.' || b == '~'
+    if unreserved {
+      strings.push_byte(&sb, b)
+    } else {
+      strings.push_byte(&sb, '%')
+      strings.push_byte(&sb, hex[(b >> 4) & 0x0f])
+      strings.push_byte(&sb, hex[b & 0x0f])
+    }
+  }
+  return strings.text(&sb)
+}
+
 fn cmd_serve(args: []const str) i32 in region {
   db_path := positional_db(args, "trackr.db")
   port_str := flag_value(args, "--port", "7331")
@@ -284,7 +329,7 @@ fn cmd_serve(args: []const str) i32 in region {
   }
   srv.parent_pid = parse.value<isize>(flag_value(args, "--parent-pid", "0")) catch 0
   srv.desktop_mode = has_flag(args, "--desktop")
-  srv.allow_signup_flag = has_flag(args, "--allow-signup")
+  srv.allow_signup_flag = has_flag(args, "--allow-signup") || env_truthy("TRACKR_ALLOW_SIGNUP")
 
   vaults_dir := flag_value(args, "--vaults", "")
   if vaults_dir.len > 0 {
@@ -408,8 +453,48 @@ fn cmd_model(args: []const str) i32 in region {
   }
   sub := args[0]
   rest := args[1..]
-  db_path := positional_db(rest, "trackr.db")
   as_json := has_flag(rest, "--json")
+
+  // Collect positional arguments (skipping flags like --workspace W, --json)
+  // BEFORE opening SQLite so `trackr model add NAME` never creates `./NAME`.
+  pos: [..]str
+  pi: usize = 0
+  for pi < rest.len {
+    a := rest[pi]
+    if a == "--workspace" || a == "-w" {
+      pi += 2
+      continue
+    }
+    if a.len > 0 && a[0] == '-' {
+      pi += 1
+      continue
+    }
+    #push(&pos, a)
+    pi += 1
+  }
+
+  db_path: str = "trackr.db"
+  add_name: str = ""
+  add_schema: str = ""
+  if sub == "list" {
+    if pos.len >= 1 { db_path = pos[0] }
+  } else if sub == "add" {
+    // Support: trackr model add [DB] NAME [SCHEMA]
+    // If pos.len == 1 -> db=trackr.db, name=pos[0]
+    if pos.len == 1 {
+      add_name = pos[0]
+    } else if pos.len >= 2 {
+      db_path = pos[0]
+      add_name = pos[1]
+      if pos.len >= 3 { add_schema = pos[2] }
+    } else {
+      console.eprintln("usage: trackr model add [DB] NAME [SCHEMA_DCF]")
+      return 2
+    }
+  } else {
+    console.eprintln("usage: trackr model <list|add> ...")
+    return 2
+  }
 
   eng := core.open_sqlite(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
@@ -442,30 +527,16 @@ fn cmd_model(args: []const str) i32 in region {
   }
 
   if sub == "add" {
-    // Support: trackr model add [DB] NAME [SCHEMA]
-    // If rest.len == 1 -> db=trackr.db, name=rest[0]
-    name: str = ""
-    schema: str = ""
-    if rest.len == 1 {
-      name = rest[0]
-      db_path = "trackr.db"
-    } else if rest.len >= 2 {
-      name = rest[1]
-      if rest.len >= 3 { schema = rest[2] }
-    } else {
-      console.eprintln("usage: trackr model add [DB] NAME [SCHEMA_DCF]")
-      return 2
-    }
     m := core.upsert_model( eng, core.CreateModel{
       workspace_id: ws.id,
-      name: name,
-      schema_dcf: schema,
+      name: add_name,
+      schema_dcf: add_schema,
     }) catch {
       msg := core.last_error(eng)
       if msg.len > 0 {
         console.eprintln("trackr: {}", msg)
       } else {
-        console.eprintln("trackr: failed to save model {}", name)
+        console.eprintln("trackr: failed to save model {}", add_name)
       }
       return 1
     }
@@ -1132,12 +1203,55 @@ fn cmd_capture(args: []const str) i32 in region {
     base := trim_slashes(server_raw)
     vault := strings.trim(flag_value(args, "--vault", process.environment_or("TRACKR_VAULT", "")))
     if vault.len > 0 && !strings.contains(base, "/v/") {
-      base = strings.format("{}/v/{}", base, vault)
+      if !is_valid_vault_name(vault) {
+        console.eprintln("trackr: invalid --vault name \"{}\"", vault)
+        return 2
+      }
+      base = strings.format("{}/v/{}", base, url_encode_path_segment(vault))
     }
     token := strings.trim(flag_value(args, "--token", process.environment_or("TRACKR_TOKEN", "")))
-    ws_flag := strings.trim(flag_value(args, "--workspace", "1"))
-    ws_id := parse.value<i64>(ws_flag) catch 1
-    if ws_id <= 0 { ws_id = 1 }
+    ws_flag := strings.trim(flag_value(args, "--workspace", ""))
+    ws_id: i64 = 0
+    if ws_flag.len == 0 {
+      ws_id = 1
+    } else {
+      parsed_ws := parse.value<i64>(ws_flag) catch -1
+      if parsed_ws > 0 {
+        ws_id = parsed_ws
+      } else {
+        // Resolve workspace slug or name via GET /api/v1/workspaces.
+        ws_hdrs: [..]http.Header
+        if token.len > 0 {
+          #push(&ws_hdrs, http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) })
+        }
+        ws_reply := http.client_request(strings.format("{}/api/v1/workspaces", base), "GET", ws_hdrs[..], "") catch err {
+          console.eprintln("trackr: could not resolve workspace \"{}\" on {} ({})", ws_flag, base, err)
+          return 1
+        }
+        if ws_reply.status < 200 || ws_reply.status >= 300 {
+          console.eprintln("trackr: could not resolve workspace \"{}\" (HTTP {})", ws_flag, ws_reply.status)
+          return 1
+        }
+        ws_doc := json.parse_borrowed_bytes(ws_reply.body) catch &json.Nil
+        ws_arr := json.object_get(ws_doc, "workspaces")
+        if json.is_array(ws_arr) {
+          ws_n := json.count(ws_arr)
+          for wi in 0..ws_n {
+            item := json.at(ws_arr, wi)
+            slug := json.get<str>(item, "slug") catch ""
+            wname := json.get<str>(item, "name") catch ""
+            if ascii_eq_icase(slug, ws_flag) || ascii_eq_icase(wname, ws_flag) {
+              ws_id = json.get<i64>(item, "id") catch 0
+              break
+            }
+          }
+        }
+        if ws_id <= 0 {
+          console.eprintln("trackr: workspace \"{}\" not found on {}", ws_flag, base)
+          return 1
+        }
+      }
+    }
 
     // Build JSON body for POST /api/v1/workspaces/:ws/nodes.
     sb := strings.make_builder(256)
@@ -1266,7 +1380,7 @@ fn cmd_relay(args: []const str) i32 in region {
     host := flag_value(rest, "--host", process.environment_or("TRACKR_RELAY_HOST", "127.0.0.1"))
     port_s := flag_value(rest, "--port", process.environment_or("TRACKR_RELAY_PORT", "7332"))
     port := parse.value<u16>(port_s) catch 7332
-    allow_signup := has_flag(rest, "--allow-signup")
+    allow_signup := has_flag(rest, "--allow-signup") || env_truthy("TRACKR_ALLOW_SIGNUP")
     quota_mb := parse.value<i64>(flag_value(rest, "--quota-mb", "500")) catch 500
     if quota_mb <= 0 { quota_mb = 500 }
     store := core.open_relay_store(db_path) catch {
@@ -1327,10 +1441,15 @@ fn cmd_relay(args: []const str) i32 in region {
         email = pos[1]
       }
       plan := flag_value(uargs, "--plan", "free")
-      quota_mb := parse.value<i64>(flag_value(uargs, "--quota-mb", "500")) catch 500
-      pw := strings.trim(process.environment_or("TRACKR_PASSWORD", ""))
+      quota_raw := strings.trim(flag_value(uargs, "--quota-mb", "500"))
+      quota_mb := parse.value<i64>(quota_raw) catch -1
+      if quota_mb < 0 {
+        console.eprintln("trackr relay user add: --quota-mb must be a non-negative integer")
+        return 2
+      }
+      pw := strings.trim(read_password())
       if pw.len == 0 {
-        console.eprintln("trackr relay user add: set TRACKR_PASSWORD env var (6+ chars)")
+        console.eprintln("trackr relay user add: provide password via TRACKR_PASSWORD env var or stdin (6+ chars)")
         return 2
       }
       store := core.open_relay_store(db_path) catch {
@@ -1368,7 +1487,12 @@ fn cmd_relay(args: []const str) i32 in region {
         email = pos[1]
       }
       plan := flag_value(uargs, "--plan", "pro")
-      quota_mb := parse.value<i64>(flag_value(uargs, "--quota-mb", "5120")) catch 5120
+      quota_raw := strings.trim(flag_value(uargs, "--quota-mb", "5120"))
+      quota_mb := parse.value<i64>(quota_raw) catch -1
+      if quota_mb < 0 {
+        console.eprintln("trackr relay user plan: --quota-mb must be a non-negative integer")
+        return 2
+      }
       store := core.open_relay_store(db_path) catch {
         console.eprintln("trackr relay: failed to open {}", db_path)
         return 1

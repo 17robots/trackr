@@ -1,4 +1,5 @@
 import * as Clipboard from "expo-clipboard";
+import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -31,6 +33,7 @@ import {
   QueryBlockCard,
 } from "./BlockWidgets";
 import { BottomSheet } from "./BottomSheet";
+import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import { canvasHasCards, CanvasEditor } from "./CanvasEditor";
 import {
   CollectionPropertyEditorForm,
@@ -280,6 +283,7 @@ const PageScreenInner = function PageScreen({
     typeof node.props?.description === "string" ? node.props.description : "",
   );
   const [uploading, setUploading] = useState(false);
+  const [downloadingAttId, setDownloadingAttId] = useState<number | null>(null);
 
   // Presence, Attachments, Model picker, Text-cell editor, Template picker, Find bar, Undo/Redo
   const [presenceViewers, setPresenceViewers] = useState<PresenceViewer[]>([]);
@@ -2376,14 +2380,45 @@ const PageScreenInner = function PageScreen({
                       }}
                     >
                       <Pressable
+                        disabled={downloadingAttId === att.id}
                         onPress={() => {
-                          const src = authenticatedImageSource(server, att.url);
-                          if (src) void openSafeExternalUrl(src.uri);
+                          void (async () => {
+                            if (downloadingAttId === att.id) return;
+                            setDownloadingAttId(att.id);
+                            let out: File | null = null;
+                            try {
+                              if (server.token && server.token.trim()) {
+                                const bytes = await trackrApi.downloadAuthenticatedBlob(server, att.url);
+                                out = await writeTempExportFile(
+                                  "att",
+                                  att.filename || "attachment",
+                                  bytes,
+                                );
+                                await Share.share({ url: out.uri, title: att.filename });
+                              } else {
+                                const src = authenticatedImageSource(server, att.url);
+                                if (src) await openSafeExternalUrl(src.uri);
+                              }
+                            } catch (err) {
+                              Alert.alert(
+                                "Attachment failed",
+                                err instanceof Error ? err.message : "Could not open attachment.",
+                              );
+                            } finally {
+                              cleanupTempExportFile(out);
+                              setDownloadingAttId((cur) => (cur === att.id ? null : cur));
+                            }
+                          })();
                         }}
                       >
-                        <Text style={{ fontSize: 12.5, fontWeight: "500", color: theme.text }} numberOfLines={1}>
-                          {att.filename}
-                        </Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                          {downloadingAttId === att.id ? (
+                            <ActivityIndicator size="small" color={theme.accent} />
+                          ) : null}
+                          <Text style={{ fontSize: 12.5, fontWeight: "500", color: theme.text }} numberOfLines={1}>
+                            {att.filename}
+                          </Text>
+                        </View>
                       </Pressable>
                       {!pageLocked && (
                         <Pressable

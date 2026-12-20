@@ -30,11 +30,13 @@
 // PDF base64-encoded ("encoding": "base64"). With no browser it sends the
 // print-ready HTML page and a "note" that the run log shows.
 
+use "core/crypto/sha256"
 use "core/io"
 use "core/slice"
 use "core/sync/atomic"
 use "heap/compress/gzip"
 use base64 "heap/encoding/base64"
+use "heap/encoding/hex"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/fs"
@@ -69,16 +71,26 @@ fn get_or_extract_embedded_renderer() str in region {
   defer sync.unlock(&report_cfg_lock)
   if embedded_renderer_path_len > 0 {
     cached := #clone(#cast(str, embedded_renderer_path_buf[..embedded_renderer_path_len]))
-    if fs.exists(cached) { return cached }
+    if fs.exists(cached) && !is_symlink_path(cached) { return cached }
     embedded_renderer_path_len = 0
   }
   path := ""
   region scratch {
-    inflated := gzip.decompress(EmbeddedReportRendererGz) catch { return "" }
-    written := write_temp_file("trackr-renderer", "mjs", #cast(str, inflated.value))
-    if written.len == 0 { return "" }
-    embedded_renderer_path_len = slice.copy(embedded_renderer_path_buf[..], written)
-    if embedded_renderer_path_len != written.len {
+    digest: [32]u8
+    tag := hex.encode_str(sha256.sum(digest[..], EmbeddedReportRendererGz))[..16]
+    dest := strings.format("{}/trackr-renderer-{}.mjs", temp_dir(), tag)
+    if is_symlink_path(dest) { return "" }
+    if !fs.exists(dest) {
+      inflated := gzip.decompress(EmbeddedReportRendererGz) catch { return "" }
+      tmp := write_temp_file("trackr-renderer-tmp", "mjs", #cast(str, inflated.value))
+      if tmp.len == 0 { return "" }
+      fs.rename(tmp, dest) catch {
+        _ = fs.remove(tmp) catch {}
+        if !fs.exists(dest) || is_symlink_path(dest) { return "" }
+      }
+    }
+    embedded_renderer_path_len = slice.copy(embedded_renderer_path_buf[..], dest)
+    if embedded_renderer_path_len != dest.len {
       embedded_renderer_path_len = 0
       return ""
     }
@@ -223,12 +235,22 @@ fn write_temp_input(data: str) str in region {
   return write_temp_file("trackr-report", "json", data)
 }
 
-// The renderer's input: the report to render, the param values, every node
-// and block of the workspace, and each model with its form.
-fn report_input_json(eng: *Engine, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) str!io.IoErr in region {
+struct ReportWorkspaceSnapshot {
+  nodes: []Node,
+  all_models: []NodeModelRow,
+  all_props: []NodeProp,
+  blocks: []ContainerBlock,
+  models: []Model,
+  forms: []ModelForm,
+  form_ok: []bool,
+}
+
+fn load_report_workspace_snapshot(eng: *Engine, workspace_id: i64) ReportWorkspaceSnapshot!io.IoErr in region {
+  // Exclude trashed and template pages from report datasets (PERF-02).
   nodes := try query_collection(eng, CollectionQuery{
     workspace_id: workspace_id,
     scope: .Global,
+    live_only: true,
     limit: NoLimit,
   })
   all_models := list_workspace_node_models(eng, workspace_id) catch []
@@ -240,7 +262,8 @@ fn report_input_json(eng: *Engine, workspace_id: i64, report_id: i64, params: *c
   #reserve(&forms, models.len)
   #reserve(&form_ok, models.len)
   for m in models {
-    form := describe_model_form_scoped(eng, workspace_id, m.scope_node_id, m.name) catch {
+    // Compile directly from the already-loaded Model row (avoiding N+1 scope queries).
+    form := describe_model_form_from_model(eng, workspace_id, &m) catch {
       #push(&forms, ModelForm{})
       #push(&form_ok, false)
       continue
@@ -248,14 +271,25 @@ fn report_input_json(eng: *Engine, workspace_id: i64, report_id: i64, params: *c
     #push(&forms, form)
     #push(&form_ok, true)
   }
+  return ReportWorkspaceSnapshot{
+    nodes: nodes,
+    all_models: all_models,
+    all_props: all_props,
+    blocks: blocks,
+    models: models,
+    forms: forms[..],
+    form_ok: form_ok[..],
+  }
+}
 
+fn encode_report_input_json(snap: *const ReportWorkspaceSnapshot, report_id: i64, params: *const json.Value, filename: str) str!io.IoErr in region {
   size: usize = 16 * JsonMemberSize + json_text_size(filename) + json.encode(params).len * 2
-  for n in nodes { size += node_json_size(n) }
-  for m in all_models { size += json_text_size(m.name) }
-  for p in all_props { size += prop_json_size(p) }
-  for b in blocks { size += block_json_size(b) }
-  for m in models { size += model_json_size(m) + JsonMemberSize }
-  for f in forms[..] { size += model_form_json_size(f) }
+  for n in snap.nodes { size += node_json_size(n) }
+  for m in snap.all_models { size += json_text_size(m.name) }
+  for p in snap.all_props { size += prop_json_size(p) }
+  for b in snap.blocks { size += block_json_size(b) }
+  for m in snap.models { size += model_json_size(m) + JsonMemberSize }
+  for f in snap.forms { size += model_form_json_size(f) }
 
   w := json.writer(#alloc([]u8, size))
   json.object_begin(&w)
@@ -265,29 +299,36 @@ fn report_input_json(eng: *Engine, workspace_id: i64, report_id: i64, params: *c
   json.field(&w, "filename", filename)
   json.key(&w, "nodes")
   json.array_begin(&w)
-  for n in nodes { write_node_preloaded(&w, n, all_models, all_props) }
+  for n in snap.nodes { write_node_preloaded(&w, n, snap.all_models, snap.all_props) }
   json.array_end(&w)
   json.key(&w, "blocks")
   json.array_begin(&w)
-  for b in blocks { write_block(&w, b) }
+  for b in snap.blocks { write_block(&w, b) }
   json.array_end(&w)
   json.key(&w, "models")
   json.array_begin(&w)
-  for m in models { write_model(&w, m) }
+  for m in snap.models { write_model(&w, m) }
   json.array_end(&w)
   json.key(&w, "forms")
   json.array_begin(&w)
-  for i in 0..models.len {
-    if !form_ok[i] { continue }
+  for i in 0..snap.models.len {
+    if !snap.form_ok[i] { continue }
     json.object_begin(&w)
-    json.field(&w, "modelId", models[i].id)
+    json.field(&w, "modelId", snap.models[i].id)
     json.key(&w, "form")
-    write_model_form(&w, forms[i])
+    write_model_form(&w, snap.forms[i])
     json.object_end(&w)
   }
   json.array_end(&w)
   json.object_end(&w)
   return json.finish(&w) catch { fail .InvalidInput }
+}
+
+// The renderer's input: the report to render, the param values, every live node
+// and block of the workspace, and each model with its form.
+fn report_input_json(eng: *Engine, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) str!io.IoErr in region {
+  snap := try load_report_workspace_snapshot(eng, workspace_id)
+  return try encode_report_input_json(&snap, report_id, params, filename)
 }
 
 pub struct RenderedReport {
@@ -391,20 +432,27 @@ pub fn run_report_renderer(input: str) RenderedReport in region out {
 }
 
 // Renders a saved report block directly (for preview downloads without running
-// an automation). Holds `lock` only while snapshotting workspace rows/blocks.
+// an automation). Holds `gate` only while reading SQLite rows; JSON serialization
+// and subprocess execution run without holding the lock (PERF-02).
 pub fn render_saved_report(eng: *Engine, gate: *sq.Gate, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) RenderedReport in region out {
   if report_id <= 0 { return render_failed("report not found") }
   region scratch {
     sq.checkout(gate)
     blk := get_block(eng, workspace_id, report_id) catch { break ContainerBlock{} }
-    input: str = ""
+    has_snap := false
+    snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) {
-      input = report_input_json(eng, workspace_id, report_id, params, filename) catch ""
+      snap = load_report_workspace_snapshot(eng, workspace_id) catch { break ReportWorkspaceSnapshot{} }
+      has_snap = true
     }
     sq.checkin(gate)
 
     if blk.id <= 0 || !is_report_block(blk) {
       return render_failed("report not found")
+    }
+    input: str = ""
+    if has_snap {
+      input = encode_report_input_json(&snap, report_id, params, filename) catch ""
     }
     if input.len == 0 {
       return render_failed("could not read the workspace to render the report")
@@ -507,10 +555,12 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
       }
       in out { target_title = #clone(page.title) }
     }
-    input: str = ""
+    has_snap := false
+    snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) && target_ok {
       in out { report_name = #clone(report_block_name(blk)) }
-      input = report_input_json(r.eng, r.req.workspace_id, report_id, param_values, filename) catch ""
+      snap = load_report_workspace_snapshot(r.eng, r.req.workspace_id) catch { break ReportWorkspaceSnapshot{} }
+      has_snap = true
     }
     sq.checkin(r.gate)
     if blk.id <= 0 || !is_report_block(blk) {
@@ -520,6 +570,10 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
     if !target_ok {
       in out { log_step(r, "generate_report", false, "The page to attach the file to no longer exists") }
       return
+    }
+    input: str = ""
+    if has_snap {
+      input = encode_report_input_json(&snap, report_id, param_values, filename) catch ""
     }
     if input.len == 0 {
       in out { log_step(r, "generate_report", false, strings.format("Could not read the workspace to render \"{}\"", report_name)) }

@@ -494,6 +494,22 @@ pub fn list_automations(eng: *const Engine, workspace_id: i64) []AutomationDef i
   return out[..]
 }
 
+// Returns true when an automation trigger has a non-empty configured secret name.
+pub fn trigger_has_secret(def: *const AutomationDef) bool {
+  return strings.trim(json.get<str>(def.trigger, "secret") catch "").len > 0
+}
+
+// Returns true when an unauthenticated /hooks/:id invocation must be refused
+// unless the caller is authenticated & passes check_automation_run_allowed (SEC-02).
+// Only webhook triggers with a configured secret (or explicit public: true opt-in)
+// may be invoked unauthenticated via /hooks/:id.
+pub fn hook_requires_auth(def: *const AutomationDef) bool {
+  if def.trigger_kind != "webhook" { return true }
+  if trigger_has_secret(def) { return false }
+  if json.get<bool>(def.trigger, "public") catch false { return false }
+  return true
+}
+
 // Whether a caller may start this automation. Form and webhook triggers that
 // name a secret need its value as the token; everything else needs none.
 pub fn trigger_token_ok(eng: *const Engine, workspace_id: i64, def: *const AutomationDef, sent: str) bool in region {
@@ -1288,24 +1304,40 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
       if set_props.len == 1 && new_title.len == 0 {
         failed_what = set_props[0].key
       } else {
-        // Identify the specific field that caused validation/update failure
-        // inside a rolled-back savepoint so failed runs never commit partial edits.
-        _ = orm.exec_sql(&r.eng.db, "SAVEPOINT auto_diag") catch 0
-        for p in props {
-          ok := true
-          if p.val_text.len == 0 {
-            delete_prop(r.eng, r.req.workspace_id, id, p.key, r.actor) catch { ok = false }
-          } else {
-            set_prop(r.eng, r.req.workspace_id, id, p, r.actor) catch { ok = false }
-          }
-          if !ok {
-            failed_what = p.key
-            err_len = slice.copy(err_buf[..], last_error(r.eng))
-            break
+        // Identify the specific field that caused validation failure without
+        // opening a nested transaction inside a SAVEPOINT (BUG-06).
+        mnames := list_node_models(r.eng, id) catch []
+        existing_props := list_props(r.eng, id) catch []
+        if mnames.len > 0 {
+          for p in props {
+            combined: [..]PropInput
+            #reserve(&combined, existing_props.len + 1)
+            replaced := false
+            for ep in existing_props {
+              if ep.key == p.key {
+                if p.val_text.len > 0 {
+                  #push(&combined, p)
+                  replaced = true
+                }
+              } else {
+                #push(&combined, stored_prop_to_input(ep))
+              }
+            }
+            if !replaced && p.val_text.len > 0 {
+              #push(&combined, p)
+            }
+            ok := true
+            _ = validate_props_for_scope(r.eng, r.req.workspace_id, orm.some<i64>(id), mnames, combined[..]) catch {
+              ok = false
+              break []
+            }
+            if !ok {
+              failed_what = p.key
+              err_len = slice.copy(err_buf[..], last_error(r.eng))
+              break
+            }
           }
         }
-        _ = orm.exec_sql(&r.eng.db, "ROLLBACK TO SAVEPOINT auto_diag") catch 0
-        _ = orm.exec_sql(&r.eng.db, "RELEASE SAVEPOINT auto_diag") catch 0
         if failed_what.len == 0 {
           if new_title.len > 0 { failed_what = "the title" } else { failed_what = "the item" }
         }
@@ -1768,9 +1800,15 @@ pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationR
     clock: run_clock,
   }
 
+  const MaxAutomationSteps: usize = 50
   steps := req.def.steps
   if json.is_array(steps) {
-    for _ in 0..json.count(steps) {
+    total_steps := json.count(steps)
+    run_steps := total_steps
+    if run_steps > MaxAutomationSteps {
+      run_steps = MaxAutomationSteps
+    }
+    for _ in 0..run_steps {
       #push(&r.step_items, ItemView{})
       #push(&r.step_files, FileView{})
       #push(&r.step_responses, HttpResponseView{})
@@ -1778,7 +1816,7 @@ pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationR
     r.scope.steps = r.step_items[..]
     r.scope.files = r.step_files[..]
     r.scope.responses = r.step_responses[..]
-    for i in 0..json.count(steps) {
+    for i in 0..run_steps {
       if r.failed { break }
       r.step_index = i
       step := json.at(steps, i)
@@ -1794,6 +1832,10 @@ pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationR
         "generate_report" => step_generate_report(&r, step)
         _ => log_step(&r, kind, false, strings.format("Unknown step \"{}\"", kind))
       }
+    }
+    if total_steps > MaxAutomationSteps && !r.failed {
+      r.capped = true
+      log_step(&r, "limit", true, strings.format("Stopped after {} steps (step cap reached)", MaxAutomationSteps))
     }
   }
 
@@ -1872,11 +1914,14 @@ pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in r
   clock := system_clock()
 
   runs: i64 = 0
-  last := since
   changed := false
   for ev in events {
-    last = ev.seq
-    if strings.starts_with(ev.actor, "automation") || !ev.node_id.valid { continue }
+    // Advance automation_cursor per event so a mid-batch crash never replays
+    // earlier webhooks or mutations (BUG-05).
+    sq.checkout(gate)
+    set_automation_cursor(eng, workspace_id, ev.seq)
+    sq.checkin(gate)
+    if strings.starts_with(ev.actor, "automation:") || !ev.node_id.valid { continue }
     changed = true
     is_created := ev.event_type == "node.created"
     is_prop := ev.event_type == "prop.updated"
@@ -1895,7 +1940,7 @@ pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in r
         if change.from == change.to { continue }
       }
       actor_user: str = ""
-      if ev.actor.len > 0 && ev.actor != "api" && !strings.starts_with(ev.actor, "automation") {
+      if ev.actor.len > 0 && ev.actor != "api" && !strings.starts_with(ev.actor, "automation:") {
         actor_user = ev.actor
       }
       region event_dispatch_scratch(block: 64 * 1024) {
@@ -1917,9 +1962,6 @@ pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in r
       }
     }
   }
-  sq.checkout(gate)
-  set_automation_cursor(eng, workspace_id, last)
-  sq.checkin(gate)
   if changed { runs += dispatch_matches(eng, gate, workspace_id, &clock) }
   return runs
 }

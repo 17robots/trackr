@@ -98,6 +98,20 @@ export function ConnectScreen({
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
 
+  const clearSensitiveState = () => {
+    setPassword("");
+    setAccessToken("");
+    setAuthToken("");
+    setSetupCode("");
+    setResetToken("");
+    setInviteCode("");
+  };
+
+  const handleClose = () => {
+    clearSensitiveState();
+    onClose?.();
+  };
+
   const finalizeServer = (
     url: string,
     urls: string[],
@@ -124,6 +138,7 @@ export function ConnectScreen({
       username: userName,
       addedAt: Date.now(),
     };
+    clearSensitiveState();
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     onServerSaved(saved);
     onClose?.();
@@ -257,6 +272,10 @@ export function ConnectScreen({
           setAuthToken(token);
           setSignedInUser(userName);
           setAvailableVaults(vaults);
+          if (vaults.length === 0) {
+            setErrorMsg("Signed in, but this account has no accessible vaults on this server.");
+            return;
+          }
           if (vaults.length === 1) {
             finalizeServer(resolvedUrl, candidateUrls, check, token, userName, vaults, vaults[0]);
             return;
@@ -429,7 +448,10 @@ export function ConnectScreen({
     setProbingId(srv.id);
     setErrorMsg("");
     try {
-      const best = await pickReachableServerUrl(srv.urls, srv.token || undefined);
+      const best = await pickReachableServerUrl(srv.urls, srv.token || undefined, {
+        currentUrl: srv.activeUrl,
+        allowHttpDowngrade: Boolean(srv.allowCleartextFallback),
+      });
       if (!best) {
         setErrorMsg(`Could not reach ${srv.name} on Tailscale or LAN.`);
       } else {
@@ -480,7 +502,7 @@ export function ConnectScreen({
           <Text style={[styles.topTitle, { color: theme.text }]}>Connect to Trackr</Text>
         </View>
         {onClose ? (
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable onPress={handleClose} hitSlop={10}>
             <Text style={[styles.doneTxt, { color: theme.accent }]}>Done</Text>
           </Pressable>
         ) : null}
@@ -682,7 +704,13 @@ export function ConnectScreen({
                       {resolvedUrl}
                     </Text>
                   </View>
-                  <Pressable onPress={() => setStage("url")} hitSlop={8}>
+                  <Pressable
+                    onPress={() => {
+                      clearSensitiveState();
+                      setStage("url");
+                    }}
+                    hitSlop={8}
+                  >
                     <IconX size={16} color={theme.textMuted} />
                   </Pressable>
                 </View>
@@ -1046,47 +1074,76 @@ export function ConnectScreen({
               <>
                 <View style={styles.stageHeader}>
                   <Text style={[styles.helperTxt, { color: theme.textSoft, flex: 1 }]}>
-                    {signedInUser ? `Signed in as ${signedInUser}. ` : ""}Select a vault to open:
+                    {signedInUser ? `Signed in as ${signedInUser}. ` : ""}
+                    {availableVaults.length > 0
+                      ? "Select a vault to open:"
+                      : "No accessible vaults found."}
                   </Text>
-                  <Pressable onPress={() => setStage("url")} hitSlop={8}>
+                  <Pressable
+                    onPress={() => {
+                      clearSensitiveState();
+                      setStage("url");
+                    }}
+                    hitSlop={8}
+                  >
                     <IconX size={16} color={theme.textMuted} />
                   </Pressable>
                 </View>
 
-                <View style={{ gap: 8 }}>
-                  {availableVaults.map((v) => (
+                {availableVaults.length === 0 ? (
+                  <View style={{ gap: 10 }}>
+                    <Text style={[styles.helperTxt, { color: theme.textMuted }]}>
+                      This account has no accessible vaults on this server. Ask an admin to grant
+                      vault access or create a vault, then try again.
+                    </Text>
                     <Pressable
-                      key={v.name}
-                      style={[
-                        styles.vaultTile,
-                        { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                      ]}
-                      onPress={() =>
-                        finalizeServer(
-                          resolvedUrl,
-                          candidateUrls,
-                          probedMeta,
-                          authToken,
-                          signedInUser,
-                          availableVaults,
-                          v,
-                        )
-                      }
+                      style={[styles.outlineBtn, { borderColor: theme.borderStrong }]}
+                      onPress={() => {
+                        clearSensitiveState();
+                        setStage("url");
+                      }}
                     >
-                      <IconDatabase size={16} color={theme.accent} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.vaultName, { color: theme.text }]}>
-                          {v.title || v.name}
-                        </Text>
-                        <Text style={[styles.vaultSlug, { color: theme.textMuted }]}>
-                          /v/{v.name}
-                          {v.role ? ` · ${v.role}` : ""}
-                        </Text>
-                      </View>
-                      <IconCheck size={15} color={theme.textDim} />
+                      <Text style={[styles.outlineTxt, { color: theme.text }]}>
+                        Back to Server Setup
+                      </Text>
                     </Pressable>
-                  ))}
-                </View>
+                  </View>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {availableVaults.map((v) => (
+                      <Pressable
+                        key={v.name}
+                        style={[
+                          styles.vaultTile,
+                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                        ]}
+                        onPress={() =>
+                          finalizeServer(
+                            resolvedUrl,
+                            candidateUrls,
+                            probedMeta,
+                            authToken,
+                            signedInUser,
+                            availableVaults,
+                            v,
+                          )
+                        }
+                      >
+                        <IconDatabase size={16} color={theme.accent} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.vaultName, { color: theme.text }]}>
+                            {v.title || v.name}
+                          </Text>
+                          <Text style={[styles.vaultSlug, { color: theme.textMuted }]}>
+                            /v/{v.name}
+                            {v.role ? ` · ${v.role}` : ""}
+                          </Text>
+                        </View>
+                        <IconCheck size={15} color={theme.textDim} />
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
               </>
             )}
 

@@ -105,12 +105,21 @@ export function TableView(p: { ctx: CollectionCtx }) {
     const startX = e.clientX;
     const startWidth = th ? th.getBoundingClientRect().width : (activeView().colWidths?.[col] ?? 150);
     let latestWidth = Math.round(startWidth);
+    let rafId = 0;
 
     const onMove = (mv: PointerEvent) => {
       latestWidth = Math.max(84, Math.min(520, Math.round(startWidth + (mv.clientX - startX))));
-      setColWidthOverrides((prev) => ({ ...prev, [col]: latestWidth }));
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setColWidthOverrides((prev) => ({ ...prev, [col]: latestWidth }));
+      });
     };
     const detach = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);

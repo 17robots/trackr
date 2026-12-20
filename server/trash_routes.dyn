@@ -29,6 +29,10 @@ use core "../core"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
+struct TrashStampNodeRow {
+  id: i64,
+}
+
 fn ids_field(doc: *const json.Value, key: str) []i64 in region {
   out: [..]i64
   list := json.object_get(doc, key)
@@ -106,17 +110,10 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
     defer sq.checkin(&app.db_gate)
     caller_user := current_vault_username()
     if node_ids.len > 0 {
-      perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
-      // When no collection blocks exist (and moving_parent is false), skip per-node checks.
-      if perm_ctx.collection_blocks.len > 0 {
-        for nid in node_ids {
-          err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, nid, [], [], false, vault_access, caller_user, vault_is_admin)
-          if err.len > 0 {
-            err_status = 403
-            err_msg = err
-            break
-          }
-        }
+      err := core.check_subtree_trash_perms(app.engine, ws_id, node_ids, vault_access, caller_user, vault_is_admin)
+      if err.len > 0 {
+        err_status = 403
+        err_msg = err
       }
     }
     if err_status == 0 {
@@ -299,13 +296,11 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
-      perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
-      for nid in nids {
-        err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, nid, [], [], false, vault_access, caller_user, vault_is_admin)
+      if nids.len > 0 {
+        err := core.check_subtree_trash_perms(app.engine, ws_id, nids, vault_access, caller_user, vault_is_admin)
         if err.len > 0 {
           err_status = 403
           err_msg = err
-          break
         }
       }
       if err_status == 0 {
@@ -363,11 +358,28 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
       caller_user := current_vault_username()
       if stamp.len > 0 {
         if !is_vault_owner_caller() {
-          // Non-owners cannot bulk-restore a stamp that contains protected blocks or locked rows.
+          // Non-owners cannot bulk-restore a stamp that contains protected blocks or locked/restricted rows (SEC-09).
           tblocks := core.list_trashed_blocks(app.engine, ws_id) catch []
           for tb in tblocks {
             if tb.trashed == stamp {
               err := core.check_delete_block_perms(app.engine, ws_id, tb.id, vault_access, vault_is_admin)
+              if err.len > 0 {
+                err_status = 403
+                err_msg = err
+                break
+              }
+            }
+          }
+          if err_status == 0 {
+            perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
+            tnodes := orm.query_sql<TrashStampNodeRow>(
+              &app.engine.db,
+              "SELECT node_id AS id FROM node_props WHERE workspace_id = {} AND key = '_trashed_at' AND val_text = {}",
+              ws_id,
+              stamp,
+            ) catch []
+            for tn in tnodes {
+              err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, tn.id, [], [], false, vault_access, caller_user, vault_is_admin)
               if err.len > 0 {
                 err_status = 403
                 err_msg = err

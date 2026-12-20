@@ -37,6 +37,7 @@ struct SavedDesktopServer {
 }
 
 desktop_state_lock: sync.Mutex
+desktop_file_lock: sync.Mutex
 desktop_servers_count: usize
 desktop_servers: [MaxRemoteOrigins]SavedDesktopServer
 desktop_last_vault_buf: [512]u8
@@ -53,10 +54,41 @@ remote_tokens_lock: sync.Mutex
 remote_tokens_count: usize
 remote_tokens: [MaxRemoteOrigins]RemoteTokenEntry
 
-fn require_local_same_origin(res: *http.Response) bool !io.IoErr {
-  if exposed || foreign_origin {
-    try send_json(res, 403, "{\"error\":\"only available on this computer\"}")
+fn require_local_same_origin(res: *http.Response, req: *const http.Request) bool !io.IoErr {
+  // Enforce exact host:port same-origin (preventing cross-port localhost apps from
+  // reading saved bearer tokens via GET /api/v1/desktop/state, SEC-27).
+  if foreign_origin || !same_origin(req) {
+    try send_json(res, 403, "{\"error\":\"only available from this app's own origin\"}")
     return false
+  }
+  if exposed {
+    // When Desktop Sync & Sharing is enabled (exposed && desktop_mode), allow
+    // authenticated admin same-origin requests so desktop state persistence keeps working (BUG-16).
+    if !desktop_mode {
+      try send_json(res, 403, "{\"error\":\"only available on this computer\"}")
+      return false
+    }
+    region {
+      if accounts_active() {
+        u := request_user(req)
+        if u.id == 0 || u.is_admin == 0 {
+          try send_json(res, 403, "{\"error\":\"admin sign-in required when sharing is enabled\"}")
+          return false
+        }
+      }
+    }
+  }
+  return true
+}
+
+fn valid_listen_host(h: str) bool {
+  if h.len == 0 || h.len > 253 { return false }
+  if h[0] == '-' || h[h.len - 1] == '-' { return false }
+  if strings.contains(h, "..") { return false }
+  for b in h {
+    ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+      b == '.' || b == ':' || b == '-'
+    if !ok { return false }
   }
   return true
 }
@@ -128,7 +160,7 @@ fn remote_origin_registered(origin: str) bool {
 }
 
 fn handle_remote_register(res: *http.Response, req: *const http.Request) !io.IoErr in region {
-  if !try require_local_same_origin(res) { return }
+  if !try require_local_same_origin(res, req) { return }
   if req.method != "POST" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
@@ -169,7 +201,7 @@ fn safe_remote_blob_path(path: str) bool {
 }
 
 fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr in region {
-  if !try require_local_same_origin(res) { return }
+  if !try require_local_same_origin(res, req) { return }
   if req.method != "GET" && req.method != "HEAD" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
@@ -382,7 +414,7 @@ fn write_vault_summary_json(w: *json.Writer, slot: *VaultSlot) in region {
 }
 
 fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoErr in region {
-  if !try require_local_same_origin(res) { return }
+  if !try require_local_same_origin(res, req) { return }
   if req.method != "POST" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
@@ -454,7 +486,7 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
 }
 
 fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str) !io.IoErr in region {
-  if !try require_local_same_origin(res) { return }
+  if !try require_local_same_origin(res, req) { return }
   if req.method != "DELETE" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
@@ -469,10 +501,13 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str)
     try send_json(res, 400, "{\"error\":\"only external vaults can be unlinked\"}")
     return
   }
-  // Stop background workers, drain in-flight requests, and close SQLite cleanly (API-BUG-07).
+  // Stop background workers, drain in-flight requests, and close SQLite cleanly (API-BUG-07, BUG-13).
   _ = stop_sync_worker(&vault_host.slots[found].app)
   _ = stop_automation_worker(&vault_host.slots[found].app)
-  mark_and_drain_vault_slot(vault_host.slots[found], 1)
+  if !mark_and_drain_vault_slot(vault_host.slots[found], 1) {
+    try send_json(res, 503, "{\"error\":\"vault is busy with an active request; try again in a moment\"}")
+    return
+  }
   {
     sq.checkout(&vault_host.slots[found].app.db_gate)
     defer sq.checkin(&vault_host.slots[found].app.db_gate)
@@ -482,6 +517,7 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str)
     }
     #clear(&vault_host.slots[found].mem)
   }
+  mark_vault_slot_drained(vault_host.slots[found])
   sq.checkout(&vault_host.open_gate)
   save_linked_vaults()
   sq.checkin(&vault_host.open_gate)
@@ -536,7 +572,7 @@ fn pick_via_command(bin: str, argv: []const str) PickResult in region {
 }
 
 fn handle_desktop_pick(res: *http.Response, req: *const http.Request) !io.IoErr in region {
-  if !try require_local_same_origin(res) { return }
+  if !try require_local_same_origin(res, req) { return }
   if req.method != "POST" {
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
@@ -720,7 +756,7 @@ fn desktop_root_redirect(first_vault: str) str in region {
 }
 
 fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr in region {
-  if !try require_local_same_origin(res) { return }
+  if !try require_local_same_origin(res, req) { return }
   if req.method == "GET" {
     snap := #alloc(DesktopStateSnapshot)
     snapshot_desktop_state(snap)
@@ -794,18 +830,37 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
   sync.unlock(&desktop_state_lock)
 
   out := encode_desktop_state_snap(snap)
-  // Write .trackr-desktop.json with strict 0600 permissions so saved remote tokens
-  // are never readable by other local users (API-SEC-30).
+  // Write .trackr-desktop.json atomically under desktop_file_lock with a unique temp
+  // file and strict 0600 permissions so concurrent writers cannot race or drop state (BUG-16).
   state_path := desktop_state_path()
-  tmp_path := strings.format("{}.tmp", state_path)
-  f := fs.create_private(tmp_path) catch { break fs.File{} }
-  if fs.is_open(&f) {
-    fs.set_permissions(&f, 0o600) catch {}
-    fs.write(&f, #cast([]const u8, out)) catch {}
-    fs.close(&f)
-    fs.rename(tmp_path, state_path) catch {
-      fs.remove(tmp_path) catch {}
+  tok := core.random_token() catch "tmp"
+  tmp_path := strings.format("{}.{}.tmp", state_path, tok)
+  write_ok := false
+  {
+    sync.lock(&desktop_file_lock)
+    defer sync.unlock(&desktop_file_lock)
+    f := fs.create_private(tmp_path) catch { break fs.File{} }
+    if fs.is_open(&f) {
+      fs.set_permissions(&f, 0o600) catch {}
+      wrote := true
+      fs.write(&f, #cast([]const u8, out)) catch { wrote = false }
+      fs.close(&f)
+      if wrote {
+        renamed := true
+        fs.rename(tmp_path, state_path) catch { renamed = false }
+        if renamed {
+          write_ok = true
+        } else {
+          fs.remove(tmp_path) catch {}
+        }
+      } else {
+        fs.remove(tmp_path) catch {}
+      }
     }
+  }
+  if !write_ok {
+    try send_json(res, 500, "{\"error\":\"could not save desktop state to disk\"}")
+    return
   }
   try send_json(res, 200, out)
 }
@@ -982,7 +1037,13 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request) !io.IoE
   }
   cfg.port = port_in
   host_in := strings.trim(json.get<str>(doc, "host") catch "")
-  if host_in.len > 0 { cfg.host = host_in }
+  if host_in.len > 0 {
+    if !valid_listen_host(host_in) {
+      try send_json(res, 400, "{\"error\":\"host must be a valid IP address or hostname\"}")
+      return
+    }
+    cfg.host = host_in
+  }
   pub_v := json.object_get(doc, "public_url")
   if json.is_string(pub_v) {
     pub_s := strip_trailing_slashes(strings.trim(pub_v.text))

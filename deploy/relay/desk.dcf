@@ -18,12 +18,11 @@ workloads = [
       "./build/trackr",
       "relay",
       "serve",
-      "/tmp/trackr-relay-local/relay.db",
+      "./.local-data/trackr-relay/relay.db",
       "--host",
       "127.0.0.1",
       "--port",
       "7332",
-      "--allow-signup",
       "--quota-mb",
       "500"
     ]
@@ -34,6 +33,7 @@ workloads = [
     env {
       TRACKR_RELAY_HOST = "127.0.0.1"
       TRACKR_RELAY_PORT = "7332"
+      // Set TRACKR_ALLOW_SIGNUP = "1" to opt in to open self-registration.
       // Optional Cloudflare R2 / S3 encrypted blob storage:
       // TRACKR_RELAY_S3_ENDPOINT = "https://<account>.r2.cloudflarestorage.com"
       // TRACKR_RELAY_S3_BUCKET = "trackr-sync-blobs"
