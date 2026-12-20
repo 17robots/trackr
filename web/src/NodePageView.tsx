@@ -19,6 +19,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { runPageKey, type PageKeyActions } from "./pageKeys";
+import { canEdit, VIEW_ONLY_MESSAGE } from "./app/access";
 import { isTypingTarget } from "./shortcuts";
 import {
   downloadCanvasFile,
@@ -95,6 +96,7 @@ export interface NodePageViewProps {
   onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   collectionBadgeLabel?: string;
   onMoveToCollection?: (node: TrackrNode) => void;
+  onToast?: (msg: string) => void;
   blobBaseUrl?: string;
   onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
   /** Finishes an upload in a page this view no longer shows (or after it closed). */
@@ -671,7 +673,11 @@ export function NodePageView(props: NodePageViewProps) {
           }
         : undefined,
       addProperty: () => setStartAddTick((t) => t + 1),
-      togglePin: props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined,
+      togglePin: props.onTogglePin
+        ? () => props.onTogglePin?.(props.node)
+        : !canEdit()
+          ? () => props.onToast?.(VIEW_ONLY_MESSAGE)
+          : undefined,
       rename: () => {
         setFocusedSlot(0);
         titleInputEl?.focus();
@@ -887,10 +893,16 @@ export function NodePageView(props: NodePageViewProps) {
       return null;
     }
     const bodyStr = displayBody();
-    const isPlaced = (id: number) =>
-      bodyStr.includes(`:::trackr-block ${id}:::`) ||
-      bodyStr.includes(`:::trackr-embed ${id}:::`) ||
-      new RegExp(`:::trackr-row\\b[^\\n]*:${id}\\b`).test(bodyStr);
+    const placedIds = new Set<number>();
+    for (const m of bodyStr.matchAll(/:::trackr-(?:block|embed)\s+(\d+):::/g)) {
+      placedIds.add(Number(m[1]));
+    }
+    for (const m of bodyStr.matchAll(/:::trackr-row\b[^\n]*/g)) {
+      for (const idMatch of m[0].matchAll(/:(\d+)\b/g)) {
+        placedIds.add(Number(idMatch[1]));
+      }
+    }
+    const isPlaced = (id: number) => placedIds.has(id);
     const nodeBlocks = (props.allBlocks ?? []).filter((b) => b.container_id === props.node.id);
     const placedBlocks = nodeBlocks.filter((b) => isPlaced(b.id));
     if (placedBlocks.some((b) => b.kind === "collection")) return null;
@@ -1070,11 +1082,15 @@ export function NodePageView(props: NodePageViewProps) {
         titleRef={(el) => {
           titleInputEl = el;
           if (
+            props.paneActive !== false &&
+            canEdit() &&
             !isCanvasPageNode(props.node) &&
             (props.node.title.startsWith("Untitled") || props.node.title === "New Template") &&
             !props.node.body_md.trim()
           ) {
             queueMicrotask(() => {
+              if (!el.isConnected || props.paneActive === false) return;
+              if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
               el.focus();
               el.select();
             });

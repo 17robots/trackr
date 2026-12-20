@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   onCleanup,
   Show,
@@ -34,6 +35,7 @@ export interface AtlasViewProps {
   onChangeMapUrl?: (url: string) => void;
   onUploadFile?: (file: File) => Promise<{ url: string; filename: string } | null>;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
   onExitUp?: () => void;
   onExitDown?: () => void;
   onOpenNode: (node: TrackrNode) => void;
@@ -43,6 +45,7 @@ export interface AtlasViewProps {
 }
 
 export function AtlasView(props: AtlasViewProps) {
+  const atlasGridId = `trackr-atlas-grid-${createUniqueId()}`;
   const [selectedId, setSelectedId] = createSignal<number | null>(null);
   const [placingNodeId, setPlacingNodeId] = createSignal<number | null>(null);
   const [showUnplaced, setShowUnplaced] = createSignal(false);
@@ -99,18 +102,26 @@ export function AtlasView(props: AtlasViewProps) {
     return { xPct, yPct };
   }
 
+  function applyProps(node: TrackrNode, patch: Record<string, PropValue>) {
+    if (props.onQuickPropsChange) {
+      props.onQuickPropsChange(node, patch);
+    } else if (props.onQuickPropChange) {
+      for (const [k, v] of Object.entries(patch)) {
+        props.onQuickPropChange(node, k, v);
+      }
+    }
+  }
+
   function placeNodeAt(node: TrackrNode, xPct: number, yPct: number) {
-    if (!props.onQuickPropChange) return;
-    props.onQuickPropChange(node, props.xField, xPct);
-    props.onQuickPropChange(node, props.yField, yPct);
+    if (!props.onQuickPropsChange && !props.onQuickPropChange) return;
+    applyProps(node, { [props.xField]: xPct, [props.yField]: yPct });
     setSelectedId(node.id);
     setPlacingNodeId(null);
   }
 
   function unpinNode(node: TrackrNode) {
-    if (!props.onQuickPropChange) return;
-    props.onQuickPropChange(node, props.xField, "");
-    props.onQuickPropChange(node, props.yField, "");
+    if (!props.onQuickPropsChange && !props.onQuickPropChange) return;
+    applyProps(node, { [props.xField]: "", [props.yField]: "" });
     if (selectedId() === node.id) setSelectedId(null);
   }
 
@@ -380,7 +391,7 @@ export function AtlasView(props: AtlasViewProps) {
             fallback={
               <svg class="atlas-default-map" viewBox="0 0 800 440" preserveAspectRatio="xMidYMid slice">
                 <defs>
-                  <pattern id="trackr-atlas-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+                  <pattern id={atlasGridId} width="40" height="40" patternUnits="userSpaceOnUse">
                     <path
                       d="M 40 0 L 0 0 0 40"
                       fill="none"
@@ -390,7 +401,7 @@ export function AtlasView(props: AtlasViewProps) {
                     />
                   </pattern>
                 </defs>
-                <rect width="800" height="440" fill="url(#trackr-atlas-grid)" />
+                <rect width="800" height="440" fill={`url(#${atlasGridId})`} />
                 <g transform="translate(744, 48)" stroke="currentColor" stroke-opacity="0.28" fill="none">
                   <circle r="18" />
                   <path d="M0,-24 L0,24 M-24,0 L24,0" />

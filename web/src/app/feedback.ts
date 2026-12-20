@@ -26,7 +26,14 @@ export function createFeedback(deps: FeedbackDeps) {
   const [toastCanUndo, setToastCanUndo] = createSignal(false);
   let toastTimer: number | undefined;
 
-  const [confirmDialog, setConfirmDialog] = createSignal<ConfirmDialogState | null>(null);
+  const [confirmDialog, setConfirmDialogRaw] = createSignal<ConfirmDialogState | null>(null);
+  let activeConfirmResolve: ((ok: boolean) => void) | null = null;
+
+  const setConfirmDialog: Setter<ConfirmDialogState | null> = ((next: unknown) => {
+    const val = typeof next === "function" ? (next as (prev: ConfirmDialogState | null) => ConfirmDialogState | null)(confirmDialog()) : (next as ConfirmDialogState | null);
+    activeConfirmResolve = val ? val.resolve : null;
+    return setConfirmDialogRaw(val);
+  }) as Setter<ConfirmDialogState | null>;
 
   function askConfirm(opts: {
     title: string;
@@ -35,7 +42,13 @@ export function createFeedback(deps: FeedbackDeps) {
     danger?: boolean;
   }): Promise<boolean> {
     return new Promise((resolve) => {
-      setConfirmDialog({
+      const prevResolve = activeConfirmResolve ?? confirmDialog()?.resolve;
+      if (prevResolve) {
+        activeConfirmResolve = null;
+        prevResolve(false);
+      }
+      activeConfirmResolve = resolve;
+      setConfirmDialogRaw({
         title: opts.title,
         message: opts.message,
         confirmLabel: opts.confirmLabel ?? "Confirm",

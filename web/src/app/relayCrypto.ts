@@ -346,3 +346,50 @@ export async function openBlob(
 ): Promise<Uint8Array> {
   return openBytes(keys.blobKey, blobAad(vaultUid, plainHash), ciphertext);
 }
+
+/**
+ * Validates that a decrypted relay delta payload has valid replica structure
+ * and was not substituted from a snapshot envelope.
+ */
+export function validateDecryptedDeltaPayload(
+  plaintext: string,
+): { valid: boolean; batchSeq?: number; deviceId?: number } {
+  try {
+    const doc = JSON.parse(plaintext) as Record<string, unknown>;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { valid: false };
+    if (!Array.isArray(doc.changes)) return { valid: false };
+    if (doc.kind === "snapshot") return { valid: false };
+    const batchSeq = typeof doc.batch_seq === "number" && Number.isFinite(doc.batch_seq) ? doc.batch_seq : undefined;
+    const deviceId = typeof doc.device_id === "number" && Number.isFinite(doc.device_id) ? doc.device_id : undefined;
+    return { valid: true, batchSeq, deviceId };
+  } catch {
+    return { valid: false };
+  }
+}
+
+/**
+ * Validates that a decrypted relay snapshot payload has valid replica structure,
+ * was not substituted from a delta envelope, and matches `expectedThroughSeq` when tagged.
+ */
+export function validateDecryptedSnapshotPayload(
+  plaintext: string,
+  expectedThroughSeq?: number,
+): boolean {
+  try {
+    const doc = JSON.parse(plaintext) as Record<string, unknown>;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
+    if (!Array.isArray(doc.changes)) return false;
+    if (doc.kind === "delta") return false;
+    if (
+      expectedThroughSeq !== undefined &&
+      typeof doc.through_seq === "number" &&
+      Number.isFinite(doc.through_seq) &&
+      doc.through_seq !== expectedThroughSeq
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.22.2"
+pub const Version: str = "0.23.0"
 
 const MaxPresence: usize = 64
 
@@ -117,6 +117,10 @@ thread_local vault_user_buf: [128]u8
 thread_local vault_user_len: usize
 thread_local vault_name_buf: [64]u8
 thread_local vault_name_len: usize
+// Hook authentication state resolved by check_vault_access / check_login for /hooks/:id (SEC-02).
+thread_local hook_auth_resolved: bool
+thread_local hook_caller_authed: bool
+thread_local hook_caller_forbidden: bool
 
 fn set_vault_username(name: str) {
   n := name.len
@@ -141,6 +145,9 @@ fn reset_vault_caller() {
   vault_is_admin = false
   vault_user_len = 0
   vault_name_len = 0
+  hook_auth_resolved = false
+  hook_caller_authed = false
+  hook_caller_forbidden = false
 }
 
 // Hot paths sit at the front of the linear route table so polling and editor
@@ -297,18 +304,46 @@ fn extract_dcf_setting_text(settings_dcf: str, key: str) str in region {
   return strings.trim(dcf.text(dcf.get(root, key)))
 }
 
+fn origin_scheme(origin: str) str {
+  if origin.len >= 8 && ascii_equal_ci(origin[..8], "https://") { return "https" }
+  if origin.len >= 7 && ascii_equal_ci(origin[..7], "http://") { return "http" }
+  return ""
+}
+
+fn server_expects_https(req: *const http.Request) bool {
+  region {
+    pub_url := strings.trim(process.environment_or("TRACKR_PUBLIC_URL", ""))
+    if pub_url.len >= 8 && ascii_equal_ci(pub_url[..8], "https://") { return true }
+  }
+  if req != nil && trust_proxy_headers() {
+    head := req.raw[..req.header_length]
+    xfp := strings.trim(http.header(head, "X-Forwarded-Proto") catch "")
+    if ascii_equal_ci(xfp, "https") { return true }
+  }
+  return false
+}
+
 // Whether a browser page at origin may call this API: the server's own
-// origin (Host), an allowlisted origin, or (only for non-desktop local dev
-// servers) a loopback origin (API-SEC-18).
+// origin (Host + matching scheme), an allowlisted origin, or (only for
+// non-desktop local dev servers) a loopback origin (API-SEC-18, SEC-29).
 pub fn origin_allowed(origin: str, host: str) bool {
+  return origin_allowed_for_req(origin, host, nil)
+}
+
+fn origin_allowed_for_req(origin: str, host: str, req: *const http.Request) bool {
   if origin.len == 0 { return false }
   for i in 0..allowed_origins_count {
     a := #cast(str, allowed_origins_buf[i].buf[..allowed_origins_buf[i].len])
     if ascii_equal_ci(a, origin) { return true }
   }
+  scheme := origin_scheme(origin)
+  if scheme.len == 0 { return false }
   authority := strip_scheme(origin)
   if authority.len == 0 || strings.contains(authority, "/") { return false }
-  if host.len > 0 && ascii_equal_ci(authority, host) { return true }
+  if host.len > 0 && ascii_equal_ci(authority, host) {
+    if server_expects_https(req) && scheme != "https" { return false }
+    return true
+  }
   // Desktop mode pins CORS strictly to its own exact host:port; exposed servers
   // never trust arbitrary loopback origins unless explicitly allowlisted.
   if desktop_mode || server_is_exposed() { return false }
@@ -520,11 +555,24 @@ fn parse_id_param(req: *const http.Request, name: str) i64!io.IoErr {
   return val
 }
 
+fn is_valid_actor_header(hdr: str) bool {
+  if hdr.len == 0 || hdr.len > 48 { return false }
+  // Never allow client headers starting with "automation" (case-insensitive)
+  // so callers cannot suppress automations (SEC-03).
+  if hdr.len >= 10 && ascii_equal_ci(hdr[..10], "automation") { return false }
+  for b in hdr {
+    if b < 0x20 || b == 0x7F { return false }
+  }
+  return true
+}
+
 fn request_actor(req: *const http.Request) str {
-  hdr := strings.trim(http.header(req.raw[..req.header_length], "X-Trackr-Actor") catch "")
-  if hdr.len > 0 && hdr.len <= 48 { return hdr }
+  // Authenticated requests are always bound to the verified account username
+  // so callers cannot forge audit logs or impersonate owners (SEC-03).
   user := current_vault_username()
   if user.len > 0 { return user }
+  hdr := strings.trim(http.header(req.raw[..req.header_length], "X-Trackr-Actor") catch "")
+  if is_valid_actor_header(hdr) { return hdr }
   return "api"
 }
 
@@ -532,6 +580,33 @@ fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !
   if ui_enabled {
     region {
       if try try_serve_ui_path(res, req, "/index.html", false) { return }
+    }
+  }
+  // Under --no-ui, never leak workspace names or settings_dcf unauthenticated on
+  // exposed or account-protected servers (SEC-17).
+  region {
+    if require_login || exposed || accounts_active() {
+      authed := false
+      if require_login {
+        authed = request_owner(app, req).len > 0
+      } else {
+        bearer := bearer_token(req)
+        if bearer.len > 0 && request_owner(app, req).len > 0 {
+          authed = true
+        } else {
+          u := request_user(req)
+          if u.id != 0 {
+            vname := current_vault_name()
+            if vname.len == 0 || can_see_vault(u, vname) {
+              authed = true
+            }
+          }
+        }
+      }
+      if !authed {
+        try send_json(res, 200, "{\"name\":\"trackr\",\"ui\":false}")
+        return
+      }
     }
   }
   try handle_meta(res, req, app)
@@ -2134,21 +2209,31 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
     header_ct := http.header(req.raw[..req.header_length], "Content-Type") catch ""
 
     att: core.Attachment
+    err_status: u16 = 0
     err_msg: str = ""
-    ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "failed to save attachment" }
-        err_msg = #clone(msg)
-        break core.Attachment{}
+      if node_opt.valid {
+        caller_user := current_vault_username()
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, node_opt.value, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = #clone(perm_err)
+        }
+      }
+      if err_status == 0 {
+        att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
+          err_status = 400
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to save attachment" }
+          err_msg = #clone(msg)
+          break core.Attachment{}
+        }
       }
     }
-    if !ok {
-      try send_json(res, 400, encode_error(err_msg))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 201, encode_attachment(att))
@@ -2196,16 +2281,38 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid attachment id"))
       return
     }
-    ok := true
+    err_status: u16 = 0
+    err_msg: str = ""
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      core.delete_attachment(app.engine, ws_id, att_id) catch {
-        ok = false
+      att_row := orm.one_sql<core.Attachment>(
+        &app.engine.db,
+        "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND id = {}",
+        ws_id,
+        att_id,
+      ) catch {
+        err_status = 404
+        err_msg = "attachment not found"
+        break core.Attachment{}
+      }
+      if err_status == 0 && att_row.node_id.valid {
+        caller_user := current_vault_username()
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, att_row.node_id.value, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = #clone(perm_err)
+        }
+      }
+      if err_status == 0 {
+        core.delete_attachment(app.engine, ws_id, att_id) catch {
+          err_status = 404
+          err_msg = "attachment not found"
+        }
       }
     }
-    if !ok {
-      try send_json(res, 404, encode_error("attachment not found"))
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
       return
     }
     try send_json(res, 200, "{\"deleted\":true}")
@@ -2325,7 +2432,7 @@ fn accept_origin(req: *const http.Request, path: str, server_root: bool) bool {
   origin := strings.trim(http.header(head, "Origin") catch "")
   if origin.len == 0 { return true }
   host := strings.trim(http.header(head, "Host") catch "")
-  if !origin_allowed(origin, host) {
+  if !origin_allowed_for_req(origin, host, req) {
     asks := strings.trim(http.header(head, "Access-Control-Request-Headers") catch "")
     if !core.cors_allows_foreign(req.method, path, bearer_token(req).len > 0, asks, server_root) { return false }
     foreign_origin = true
@@ -2338,6 +2445,7 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
   defer cors_origin = ""
   defer req_accepts_gzip = false
   defer current_req = nil
+  defer reset_vault_caller()
   if !accept_origin(req, req.path, false) && req.method != "GET" && req.method != "HEAD" {
     try send_json(res, 403, "{\"error\":\"origin not allowed\"}")
     return
@@ -2460,8 +2568,8 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   router.fallback = handle_fallback
   config := server_config(&spawner)
 
-  workers: [4]evented.Worker
-  worker_count: usize = if desktop_mode { 2 } else { 4 }
+  workers: [8]evented.Worker
+  worker_count: usize = if desktop_mode { 4 } else { 8 }
   region {
     setup_origins(allow_origins)
 

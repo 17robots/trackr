@@ -43,7 +43,7 @@ fn test_cloud_plans_and_stripe_webhooks() {
     testing.expect(vp.plan == "team" && vp.max_members == 40, "vault inherits highest owner plan")
 
     // Stripe webhook upgrades bob to Enterprise (unlimited vaults & members) then downgrades on cancel.
-    ent_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"customer_email\":\"bob@acme.io\",\"customer\":\"cus_ent\",\"subscription\":\"sub_ent\",\"quantity\":100,\"metadata\":{\"plan\":\"enterprise\",\"seats\":\"100\"}}}}"
+    ent_body := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"paid\",\"customer_email\":\"bob@acme.io\",\"customer\":\"cus_ent\",\"subscription\":\"sub_ent\",\"quantity\":100,\"metadata\":{\"plan\":\"enterprise\",\"seats\":\"100\"}}}}"
     r1 := apply_cloud_stripe_webhook(acc, ent_body) catch {
       testing.expect(false, "stripe enterprise webhook")
       return

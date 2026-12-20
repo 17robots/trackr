@@ -52,10 +52,11 @@ struct VaultSlot {
   // Lives as long as the server: the engine and worker threads.
   mem: region,
   removed: bool,
+  drained: bool,
   // Active request/worker references acquired under vault_host.lock so archive/remove
-  // drains in-flight users before closing SQLite and clearing slot.mem (API-BUG-01).
+  // drains in-flight users before closing SQLite and clearing slot.mem (API-BUG-01, BUG-13).
   in_flight: i64,
-  last_used_at: i64,
+  last_used_at: atomic.AtomicU64,
   mirrors: [8]MirrorSlot,
   app: ServerApp,
   table: http.Router<ServerApp>,
@@ -103,18 +104,35 @@ fn release_vault_idx(idx: usize) {
   sync.unlock(&vault_host.lock)
 }
 
-fn mark_and_drain_vault_slot(slot: *VaultSlot, caller_holds: i64) {
+fn mark_and_drain_vault_slot(slot: *VaultSlot, caller_holds: i64) bool {
+  saved_title: [256]u8
+  saved_title_len: usize = 0
   sync.lock(&vault_host.lock)
+  saved_title_len = slice.copy(saved_title[..], slot.title_buf[..slot.title_len])
   slot.removed = true
+  slot.drained = false
   slot.title_len = 0
   sync.unlock(&vault_host.lock)
   for _ in 0..500 {
     sync.lock(&vault_host.lock)
     busy := slot.in_flight > caller_holds
     sync.unlock(&vault_host.lock)
-    if !busy { break }
+    if !busy { return true }
     time.sleep(10 * time.Millisecond)
   }
+  // Drain timed out with an active request still holding this slot; restore it
+  // instead of freeing SQLite/mem under an in-flight handler (BUG-13).
+  sync.lock(&vault_host.lock)
+  slot.removed = false
+  slot.title_len = slice.copy(slot.title_buf[..], saved_title[..saved_title_len])
+  sync.unlock(&vault_host.lock)
+  return false
+}
+
+fn mark_vault_slot_drained(slot: *VaultSlot) {
+  sync.lock(&vault_host.lock)
+  slot.drained = true
+  sync.unlock(&vault_host.lock)
 }
 
 fn set_vault_slot_title_locked(slot: *VaultSlot, title: str) {
@@ -152,9 +170,12 @@ fn open_vault_gated(name: str, file: str, title: str) usize!io.IoErr in region {
 }
 
 fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title: str, external: bool) !io.IoErr {
-  slot.removed = false
+  slot.removed = true
+  slot.drained = false
   slot.external = external
-  slot.last_used_at = time.realtime_now().seconds
+  now_s := time.realtime_now().seconds
+  if now_s < 0 { now_s = 0 }
+  atomic.store_u64(&slot.last_used_at, #cast(u64, now_s), atomic.Release)
   in slot.mem {
     path := #clone(full_path)
     eng := try core.open_sqlite(path)
@@ -187,17 +208,34 @@ fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title
   slot.table = http.router(routes[..], &slot.app)
   slot.table.fallback = handle_fallback
   if slot.table.failed {
+    core.close_engine(slot.app.engine)
+    slot.app.engine = nil
     #clear(&slot.mem)
+    slot.drained = true
     fail slot.table.failure
   }
 }
 
 fn open_vault_path_gated(name: str, file: str, full_path: str, title: str, external: bool) usize!io.IoErr {
-  sync.lock(&vault_host.lock)
-  idx := vault_host.count
-  sync.unlock(&vault_host.lock)
-  if idx >= MaxVaults { fail .Capacity }
   vh := &vault_host
+  idx := MaxVaults
+  reused := false
+  {
+    sync.lock(&vault_host.lock)
+    defer sync.unlock(&vault_host.lock)
+    // Reuse a previously removed & fully drained slot so MaxVaults (512) never exhausts (BUG-13).
+    for i in 0..vh.count {
+      if vh.slots[i] != nil && vh.slots[i].removed && vh.slots[i].drained && vh.slots[i].in_flight == 0 {
+        idx = i
+        reused = true
+        break
+      }
+    }
+    if !reused {
+      idx = vh.count
+    }
+  }
+  if idx >= MaxVaults { fail .Capacity }
   if vh.slots[idx] == nil {
     in vh.slot_mem {
       vh.slots[idx] = #alloc(VaultSlot)
@@ -205,7 +243,11 @@ fn open_vault_path_gated(name: str, file: str, full_path: str, title: str, exter
   }
   try init_vault_slot(vh.slots[idx], name, file, full_path, title, external)
   sync.lock(&vault_host.lock)
-  vh.count = idx + 1
+  vh.slots[idx].removed = false
+  vh.slots[idx].drained = false
+  if !reused && idx + 1 > vh.count {
+    vh.count = idx + 1
+  }
   sync.unlock(&vault_host.lock)
   return idx
 }
@@ -656,7 +698,10 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
   }
   slot_name := #clone(slot.name)
   slot_file := #clone(slot.file)
-  mark_and_drain_vault_slot(slot, 1)
+  if !mark_and_drain_vault_slot(slot, 1) {
+    try send_json(res, 503, "{\"error\":\"the vault is busy with an active request; try again in a moment\"}")
+    return
+  }
   {
     sq.checkout(&slot.app.db_gate)
     defer sq.checkin(&slot.app.db_gate)
@@ -664,6 +709,7 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
     slot.app.engine = nil
     #clear(&slot.mem)
   }
+  mark_vault_slot_drained(slot)
   moved := core.move_to_removed(vault_host.dir, slot_file) catch err {
     console.eprintln("trackr: archiving vault {}: {}", slot_name, err)
     try send_json(res, 500, "{\"error\":\"the vault was closed but its file could not be moved\"}")
@@ -671,10 +717,7 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
   }
   if accounts_holder.acc != nil {
     sq.checkout(&accounts_gate)
-    members := core.list_members(accounts_holder.acc, slot_name) catch []
-    for m in members {
-      core.remove_member(accounts_holder.acc, slot_name, m.user_id) catch {}
-    }
+    core.cleanup_vault_access_records(accounts_holder.acc, slot_name) catch {}
     sq.checkin(&accounts_gate)
   }
   console.println("trackr: archived vault {} (kept at {})", slot_name, moved)
@@ -786,7 +829,9 @@ fn find_copy_of(url: str) usize {
   n := snapshot_vault_indices(&idxs)
   for i in 0..n {
     idx := idxs[i]
-    if vault_host.slots[idx].removed || !core.is_device(vault_host.slots[idx].app.engine) { continue }
+    if !acquire_vault_idx_by_idx(idx) { continue }
+    defer release_vault_idx(idx)
+    if !core.is_device(vault_host.slots[idx].app.engine) { continue }
     matched := false
     region copy_of_scratch(block: 64 * 1024) {
       sq.checkout(&vault_host.slots[idx].app.db_gate)
@@ -982,7 +1027,13 @@ fn remove_copy_slot(res: *http.Response, req: *const http.Request, slot: *VaultS
   }
   slot_name := #clone(slot.name)
   slot_file := #clone(slot.file)
-  mark_and_drain_vault_slot(slot, 1)
+  if !mark_and_drain_vault_slot(slot, 1) {
+    in slot.mem {
+      start_sync_worker(&slot.app) catch {}
+    }
+    try send_json(res, 503, "{\"error\":\"the copy is busy with an active request; try again in a moment\"}")
+    return
+  }
   {
     sq.checkout(&slot.app.db_gate)
     defer sq.checkin(&slot.app.db_gate)
@@ -990,6 +1041,7 @@ fn remove_copy_slot(res: *http.Response, req: *const http.Request, slot: *VaultS
     slot.app.engine = nil
     #clear(&slot.mem)
   }
+  mark_vault_slot_drained(slot)
   moved := core.move_to_removed(vault_host.dir, slot_file) catch err {
     console.eprintln("trackr: moving the copy {} aside: {}", slot_name, err)
     try send_json(res, 500, "{\"error\":\"the copy stopped syncing but its file could not be moved\"}")
@@ -997,10 +1049,7 @@ fn remove_copy_slot(res: *http.Response, req: *const http.Request, slot: *VaultS
   }
   if accounts_holder.acc != nil {
     sq.checkout(&accounts_gate)
-    members := core.list_members(accounts_holder.acc, slot_name) catch []
-    for m in members {
-      core.remove_member(accounts_holder.acc, slot_name, m.user_id) catch {}
-    }
+    core.cleanup_vault_access_records(accounts_holder.acc, slot_name) catch {}
     sq.checkin(&accounts_gate)
   }
   console.println("trackr: removed the offline copy {} (kept at {})", slot_name, moved)
@@ -1051,7 +1100,9 @@ fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *Vau
       return
     }
     ok := try check_vault_access(res, req, slot, sub)
-    if ok && req.method == "POST" && strings.ends_with(sub, "/blobs") {
+    is_blob_upload := (req.method == "POST" && strings.ends_with(sub, "/blobs")) ||
+      (req.method == "PUT" && strings.starts_with(sub, "/api/v1/sync/blobs/"))
+    if ok && is_blob_upload {
       q_ok := false
       region {
         q_ok = try check_blob_storage_quota(res, slot, #cast(i64, req.body.len))
@@ -1065,7 +1116,10 @@ fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *Vau
     cors_origin = ""
     if !ok { return }
   }
-  slot.last_used_at = time.realtime_now().seconds
+  now_use := time.realtime_now().seconds
+  if now_use > 0 {
+    atomic.store_u64(&slot.last_used_at, #cast(u64, now_use), atomic.Release)
+  }
   vault_name_len = slice.copy(vault_name_buf[..], slot.name)
   // The vault's own routes see the path without /v/NAME.
   region {
@@ -1194,7 +1248,9 @@ fn offbox_backup_slot(slot: *VaultSlot, s3_cfg: *const core.RelayS3Config, day_s
   if slot.removed { return false }
   region {
     sq.checkout(&slot.app.db_gate)
-    snap := core.create_backup(slot.app.engine, BackupsKept) catch {
+    // Use redacted backup so off-box S3/R2 uploads never contain plaintext
+    // E2EE master keys, relay tokens, vault secrets, OAuth tokens, or share links (SEC-13).
+    snap := core.create_redacted_backup_kind(slot.app.engine, core.BackupKind.Daily, BackupsKept) catch {
       sq.checkin(&slot.app.db_gate)
       return false
     }
@@ -1262,7 +1318,8 @@ fn background_tick_slot(slot: *VaultSlot, tick_reg: *region, ticks: i64, match_e
       _ = step_app_automations(&slot.app, slot.mirrors[..], ticks, match_every, now)
     }
   }
-  if ticks > 0 && ticks % 300 == 0 && now - slot.last_used_at >= 300 {
+  last_used := #cast(i64, atomic.load_u64(&slot.last_used_at, atomic.Acquire))
+  if ticks > 0 && ticks % 300 == 0 && now - last_used >= 300 {
     sync.lock(&slot.app.lock)
     stopping := slot.app.auto_stop
     sync.unlock(&slot.app.lock)
@@ -1336,9 +1393,9 @@ fn startup_vault_slot(slot: *VaultSlot) !io.IoErr in region {
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   spawner := server_spawner()
   config := server_config(&spawner)
-  workers_buf: [4]evented.Worker
-  worker_count: usize = 4
-  if desktop_mode { worker_count = 2 }
+  workers_buf: [8]evented.Worker
+  worker_count: usize = 8
+  if desktop_mode { worker_count = 4 }
   workers := workers_buf[..worker_count]
   region {
     setup_origins(allow_origins)

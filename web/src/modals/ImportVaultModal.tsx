@@ -1,4 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { encodeFlatDcf, type TrackrClient, type TrackrNode } from "../api";
 import { PAGE_TILE } from "../pageTile";
 import { IconPaperclip } from "../Icons";
@@ -108,6 +109,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
       string,
       { url: string; filename: string; mime_type: string } | null
     >();
+    let failedAssets = 0;
 
     const uploadAsset = async (
       raw: RawImportFile,
@@ -131,6 +133,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         uploadedAssetCache.set(key, info);
         return info;
       } catch {
+        failedAssets += 1;
         uploadedAssetCache.set(key, null);
         return null;
       }
@@ -222,7 +225,11 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         }
       }
 
-      const summary = `Imported ${p.stats.docs + p.stats.items} pages and ${p.stats.collections} collections from ${p.source === "obsidian" ? "Obsidian" : "Notion"}`;
+      const failedNote =
+        failedAssets > 0
+          ? ` (${failedAssets} attachment${failedAssets === 1 ? "" : "s"} failed to upload)`
+          : "";
+      const summary = `Imported ${p.stats.docs + p.stats.items} pages and ${p.stats.collections} collections from ${p.source === "obsidian" ? "Obsidian" : "Notion"}${failedNote}`;
       await props.onCompleted(createdPageId, summary);
       props.onClose();
     } catch (e) {
@@ -239,20 +246,28 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
     }
   }
 
+  const titleId = createUniqueId();
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
   return (
     <div
       class="modal-backdrop"
-      onClick={() => {
+      {...backdropCloser(() => {
         if (!importing()) props.onClose();
-      }}
+      })}
     >
       <div
+        ref={dialogRef}
         class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         style="width: min(560px, 94vw)"
         onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-head">
-          <h2>Import from Obsidian or Notion</h2>
+          <h2 id={titleId}>Import from Obsidian or Notion</h2>
           <button
             type="button"
             class="icon-btn"

@@ -50,26 +50,43 @@ export interface IndexedNodeEntry {
   propsFlatLow: string;
 }
 
-const BODY_LOW_CACHE_MAX = 250;
+const BODY_LOW_CACHE_MAX = 2000;
+const BODY_LOW_CACHE_MAX_CHARS = 12 * 1024 * 1024;
+const BODY_LOW_SINGLE_MAX_CHARS = 256 * 1024;
 const bodyLowCache = new Map<string, string>();
+let bodyLowCacheChars = 0;
 
-/** Lazily lowercases a node's markdown body into a bounded LRU cache so memory stays capped after global searches. */
-function getBodyLow(node: TrackrNode): string {
+/** Lazily lowercases a node's markdown body into a true LRU cache (refreshed on hit, bounded by count and chars). */
+function getBodyLow(node: TrackrNode, populateCache = true): string {
   const body = node.body_md;
   if (!body) return "";
   const hit = bodyLowCache.get(body);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) {
+    // True LRU recency refresh
+    bodyLowCache.delete(body);
+    bodyLowCache.set(body, hit);
+    return hit;
+  }
   const low = body.toLowerCase();
-  if (bodyLowCache.size >= BODY_LOW_CACHE_MAX) {
-    const first = bodyLowCache.keys().next().value;
-    if (first !== undefined) bodyLowCache.delete(first);
+  if (!populateCache || body.length > BODY_LOW_SINGLE_MAX_CHARS) {
+    return low;
+  }
+  while (
+    bodyLowCache.size > 0 &&
+    (bodyLowCache.size >= BODY_LOW_CACHE_MAX || bodyLowCacheChars + low.length > BODY_LOW_CACHE_MAX_CHARS)
+  ) {
+    const oldest = bodyLowCache.entries().next().value as [string, string] | undefined;
+    if (!oldest) break;
+    bodyLowCache.delete(oldest[0]);
+    bodyLowCacheChars = Math.max(0, bodyLowCacheChars - oldest[1].length);
   }
   bodyLowCache.set(body, low);
+  bodyLowCacheChars += low.length;
   return low;
 }
 
 /** Fast field-by-field substring check without keeping a duplicate concatenated haystack in RAM. */
-export function entryContainsTerm(entry: IndexedNodeEntry, termLow: string): boolean {
+export function entryContainsTerm(entry: IndexedNodeEntry, termLow: string, populateCache = true): boolean {
   if (!termLow) return true;
   if (entry.titleLow.includes(termLow)) return true;
   if (entry.propsFlatLow.includes(termLow)) return true;
@@ -77,7 +94,23 @@ export function entryContainsTerm(entry: IndexedNodeEntry, termLow: string): boo
   for (let i = 0; i < entry.modelsLow.length; i++) {
     if (entry.modelsLow[i].includes(termLow)) return true;
   }
-  return getBodyLow(entry.node).includes(termLow);
+  return getBodyLow(entry.node, populateCache).includes(termLow);
+}
+
+/** Exact case-sensitive field-by-field substring check (zero lowercased body allocation). */
+function entryContainsTermCaseSensitive(entry: IndexedNodeEntry, term: string): boolean {
+  if (!term) return true;
+  if (entry.node.title.includes(term)) return true;
+  if (entry.breadcrumb.includes(term)) return true;
+  for (let i = 0; i < entry.propEntries.length; i++) {
+    const pe = entry.propEntries[i];
+    if (pe.val.includes(term) || pe.key.includes(term)) return true;
+  }
+  const models = entry.node.models ?? [];
+  for (let i = 0; i < models.length; i++) {
+    if (models[i].includes(term)) return true;
+  }
+  return (entry.node.body_md ?? "").includes(term);
 }
 
 export interface WorkspaceSearchIndex {
@@ -342,7 +375,9 @@ export function searchWorkspaceMatches(
   const primaryTerm = parsed.terms[0] ?? "";
   const index = getSearchIndex(nodes);
 
-  // Pass 1: ultra-fast pre-filter & score without splitting lines
+  // Pass 1: ultra-fast pre-filter & score without splitting lines.
+  // When the vault exceeds the LRU cache capacity, avoid evicting hot entries during full Pass 1 scans.
+  const populateCacheInScan = index.entries.length <= BODY_LOW_CACHE_MAX;
   const candidates: Array<{ entry: IndexedNodeEntry; score: number }> = [];
   for (let i = 0; i < index.entries.length; i++) {
     const entry = index.entries[i];
@@ -350,25 +385,49 @@ export function searchWorkspaceMatches(
     if (optModelFilter && !entry.modelsLow.some((m) => m === optModelFilter)) continue;
     if (!entryMatchesStructuredFilters(entry, parsed)) continue;
 
-    // Fast-reject via pre-lowercased fields (zero duplicate haystack allocation)
+    // Fast-reject (enforcing exact case during Pass 1 when `caseSensitive` is enabled
+    // so case-sensitive hits are never crowded out past the Pass 2 candidate cap).
     let allFound = true;
-    for (let t = 0; t < termsLow.length; t++) {
-      if (!entryContainsTerm(entry, termsLow[t])) {
-        allFound = false;
-        break;
+    if (caseSensitive) {
+      for (let t = 0; t < parsed.terms.length; t++) {
+        if (!entryContainsTermCaseSensitive(entry, parsed.terms[t])) {
+          allFound = false;
+          break;
+        }
+      }
+    } else {
+      for (let t = 0; t < termsLow.length; t++) {
+        if (!entryContainsTerm(entry, termsLow[t], populateCacheInScan)) {
+          allFound = false;
+          break;
+        }
       }
     }
     if (!allFound) continue;
 
     let score = 50;
-    const joined = termsLow.join(" ");
+    const activeTerms = caseSensitive ? parsed.terms : termsLow;
+    const joined = activeTerms.join(" ");
     if (joined) {
-      if (entry.titleLow === joined) score += 1000;
-      else if (entry.titleLow.startsWith(joined)) score += 650;
-      else if (termsLow.every((t) => entry.titleLow.includes(t))) score += 420;
-      else if (termsLow.some((t) => entry.titleLow.includes(t))) score += 220;
-      if (termsLow.some((t) => entry.propsFlatLow.includes(t))) score += 110;
-      if (termsLow.some((t) => getBodyLow(entry.node).includes(t))) score += 70;
+      const titleCmp = caseSensitive ? entry.node.title : entry.titleLow;
+      if (titleCmp === joined) score += 1000;
+      else if (titleCmp.startsWith(joined)) score += 650;
+      else if (activeTerms.every((t) => titleCmp.includes(t))) score += 420;
+      else if (activeTerms.some((t) => titleCmp.includes(t))) score += 220;
+      if (
+        caseSensitive
+          ? activeTerms.some((t) => entry.propEntries.some((pe) => pe.val.includes(t)))
+          : termsLow.some((t) => entry.propsFlatLow.includes(t))
+      ) {
+        score += 110;
+      }
+      if (
+        caseSensitive
+          ? activeTerms.some((t) => (entry.node.body_md ?? "").includes(t))
+          : termsLow.some((t) => getBodyLow(entry.node, populateCacheInScan).includes(t))
+      ) {
+        score += 70;
+      }
     } else {
       score += 200;
     }

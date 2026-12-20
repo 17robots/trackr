@@ -6,13 +6,15 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { BottomSheet } from "./BottomSheet";
-import { clearOfflineCache, clearServerOfflineData, getOfflineCacheStats } from "./cache";
+import { clearOfflineCache, getOfflineCacheStats } from "./cache";
 import { pickReachableServerUrl } from "./hosts";
+import { clearMutationQueue } from "./syncEngine";
 import {
   IconCheck,
   IconDatabase,
@@ -44,8 +46,11 @@ export interface SettingsModalProps {
   onAddServer: () => void;
   onRemoveServer: (serverId: string) => void;
   onServerUrlUpdated: (serverId: string, url: string) => void;
+  onToggleCleartextFallback?: (serverId: string, allow: boolean) => void;
   onOpenServerAdmin?: () => void;
   onCacheCleared: () => void;
+  pendingOfflineCount?: number;
+  onPendingEditsCleared?: () => void;
 }
 
 const UI_SCALES: { id: MobileUiScale; label: string }[] = [
@@ -71,8 +76,11 @@ export function SettingsModal({
   onAddServer,
   onRemoveServer,
   onServerUrlUpdated,
+  onToggleCleartextFallback,
   onOpenServerAdmin,
   onCacheCleared,
+  pendingOfflineCount = 0,
+  onPendingEditsCleared,
 }: SettingsModalProps) {
   const { theme, themeId, setThemeId, uiScale, setUiScale } = useTheme();
   const [pinging, setPinging] = useState(false);
@@ -95,7 +103,14 @@ export function SettingsModal({
     setPinging(true);
     setPingNote("");
     try {
-      const best = await pickReachableServerUrl(activeServer.urls, activeServer.token || undefined);
+      const best = await pickReachableServerUrl(
+        activeServer.urls,
+        activeServer.token || undefined,
+        {
+          currentUrl: activeServer.activeUrl,
+          allowHttpDowngrade: Boolean(activeServer.allowCleartextFallback),
+        },
+      );
       if (!best) {
         setPingNote("Unreachable on Tailscale or LAN.");
       } else {
@@ -107,16 +122,48 @@ export function SettingsModal({
     }
   };
 
+  // UX-07: Only clear read-only offline caches here; never wipe unsynced offline mutations!
   const handleClearCache = async () => {
-    let n = 0;
-    if (activeServer) {
-      n = await clearServerOfflineData(activeServer.id);
-    }
-    n += await clearOfflineCache();
+    const n = await clearOfflineCache();
     setCacheCount(getOfflineCacheStats().fileCount);
     onCacheCleared();
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert("Offline Cache Cleared", `Removed ${n} cached item${n === 1 ? "" : "s"}.`);
+    const preservedNote =
+      pendingOfflineCount > 0
+        ? `\n\nYour ${pendingOfflineCount} unsynced offline edit${pendingOfflineCount === 1 ? "" : "s"} were preserved.`
+        : "";
+    Alert.alert(
+      "Offline Cache Cleared",
+      `Removed ${n} cached file${n === 1 ? "" : "s"}.${preservedNote}`,
+    );
+  };
+
+  const handleDiscardPendingEdits = () => {
+    if (pendingOfflineCount <= 0) return;
+    Alert.alert(
+      `Discard ${pendingOfflineCount} Unsynced Edit${pendingOfflineCount === 1 ? "" : "s"}?`,
+      "These offline changes have not been synced to the server yet and will be permanently lost.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Discard Edits",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              const removed = await clearMutationQueue(
+                activeServer ? { serverId: activeServer.id } : undefined,
+              );
+              onPendingEditsCleared?.();
+              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+              Alert.alert(
+                "Unsynced Edits Discarded",
+                `Removed ${removed} pending offline edit${removed === 1 ? "" : "s"}.`,
+              );
+            })();
+          },
+        },
+      ],
+    );
   };
 
   const handleCreateWs = async () => {
@@ -414,6 +461,53 @@ export function SettingsModal({
                 <Text style={{ fontSize: 12, color: theme.textSoft }}>{pingNote}</Text>
               ) : null}
 
+              {onToggleCleartextFallback &&
+                activeServer.urls.some((u) => u.startsWith("https://")) &&
+                activeServer.urls.some((u) => u.startsWith("http://")) && (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      paddingTop: 6,
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: theme.rowSep,
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.rowTxt, { color: theme.text, fontSize: 13 }]}>
+                        Allow HTTP LAN Fallback
+                      </Text>
+                      <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                        Send token over cleartext http:// if HTTPS is unreachable
+                      </Text>
+                    </View>
+                    <Switch
+                      value={Boolean(activeServer.allowCleartextFallback)}
+                      onValueChange={(next) => {
+                        if (next) {
+                          Alert.alert(
+                            "Allow Unencrypted HTTP Fallback?",
+                            "Only enable this if your HTTP fallback URL is on a trusted private LAN or VPN. Your session token may be sent over HTTP when HTTPS is unreachable.",
+                            [
+                              { text: "Cancel", style: "cancel" },
+                              {
+                                text: "Allow HTTP",
+                                style: "destructive",
+                                onPress: () => onToggleCleartextFallback(activeServer.id, true),
+                              },
+                            ],
+                          );
+                        } else {
+                          onToggleCleartextFallback(activeServer.id, false);
+                        }
+                      }}
+                      trackColor={{ false: theme.borderStrong, true: theme.warn }}
+                    />
+                  </View>
+                )}
+
               {activeServer.mode === "vaults" && activeServer.vaults.length > 0 && (
                 <View style={{ gap: 6, marginTop: 2 }}>
                   <Text style={[styles.subLabel, { color: theme.textMuted }]}>VAULTS</Text>
@@ -551,18 +645,42 @@ export function SettingsModal({
               <View style={{ flex: 1 }}>
                 <Text style={[styles.rowTxt, { color: theme.text }]}>Clear Offline Cache</Text>
                 <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {cacheCount} cached file{cacheCount === 1 ? "" : "s"} on device
+                  {cacheCount} cached file{cacheCount === 1 ? "" : "s"} on device · keeps unsynced edits
                 </Text>
               </View>
             </Pressable>
+
+            {pendingOfflineCount > 0 && (
+              <Pressable
+                style={[
+                  styles.listRow,
+                  { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
+                ]}
+                onPress={handleDiscardPendingEdits}
+              >
+                <IconTrash size={15} color={theme.err} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTxt, { color: theme.err }]}>
+                    Discard Unsynced Offline Edits ({pendingOfflineCount})
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                    Permanently remove queued edits that have not synced yet
+                  </Text>
+                </View>
+              </Pressable>
+            )}
 
             {activeServer && (
               <Pressable
                 style={styles.listRow}
                 onPress={() => {
+                  const unsyncedWarning =
+                    pendingOfflineCount > 0
+                      ? `\n\nWarning: ${pendingOfflineCount} unsynced offline edit${pendingOfflineCount === 1 ? "" : "s"} will be permanently discarded.`
+                      : "";
                   Alert.alert(
                     "Sign Out & Remove Server",
-                    `Disconnect from ${activeServer.name} and clear its offline cache?`,
+                    `Disconnect from ${activeServer.name} and clear its offline cache?${unsyncedWarning}`,
                     [
                       { text: "Cancel", style: "cancel" },
                       {

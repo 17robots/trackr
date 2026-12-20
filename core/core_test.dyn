@@ -341,7 +341,14 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
     testing.expect(exp.models_synced == 2, "exported both task and sprint_task models")
     testing.expect(exp.nodes_exported >= 1, "exported node markdown file")
 
-    // Add a brand-new external Markdown file (as if written in Obsidian/VS Code)
+    // Edit the exported node markdown file and add a brand-new external Markdown file
+    _ = fs.write_all(
+      "/tmp/trackr_sync_test_dir/Implement DCF 0.5.md",
+      strings.format("---\nid: {}\ntitle: Implement DCF 0.5\nmodels: sprint_task\nstatus: doing\npoints: 3\ndue: 2026-12-15\nmood: hyped\n---\nUpdated from disk\n", node.id),
+    ) catch {
+      testing.expect(false, "edit exported md failed")
+      return
+    }
     _ = fs.write_all(
       "/tmp/trackr_sync_test_dir/External Note.md",
       "---\nkind: doc\n---\n# Written Outside Trackr\n",

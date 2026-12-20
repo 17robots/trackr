@@ -961,9 +961,15 @@ pub fn create_external_user(
   can_create: bool,
 ) User!io.IoErr in region {
   if !valid_provider_id(strings.trim(provider)) || strings.trim(subject).len == 0 { fail .InvalidInput }
-  // Ensure this external identity isn't already bound to someone.
-  existing_u := find_user_by_identity(acc, provider, subject) catch { break User{} }
+  // Ensure this external identity isn't already bound to someone (and propagate
+  // PermissionDenied for disabled accounts instead of creating an orphan user).
+  existing_u := find_user_by_identity(acc, provider, subject) catch err {
+    if err == .PermissionDenied { fail .PermissionDenied }
+    break User{}
+  }
   if existing_u.id > 0 { fail .AlreadyExists }
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
   username := suggest_unique_username(acc, preferred_username, email)
   first := user_count(acc) == 0
   admin := is_admin || first
@@ -982,5 +988,31 @@ pub fn create_external_user(
   )
   user := try user_by_name(acc, username)
   _ = try link_user_identity(acc, user.id, provider, subject, email, display_name)
+  try orm.commit(&tx)
   return user
+}
+
+// Removes all membership, organization ownership, and pending invite rows for
+// an archived/deleted vault in one transaction so reusing the vault name later
+// never grants stale cross-tenant access (SEC-11).
+pub fn cleanup_vault_access_records(acc: *Accounts, vault_name: str) !io.IoErr in region {
+  v := strings.trim(vault_name)
+  if v.len == 0 { return }
+  tx := try orm.begin(&acc.db)
+  defer orm.rollback_if_open(&tx)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM vault_members WHERE vault = {}", v)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM org_vaults WHERE vault = {}", v)
+  _ = try orm.exec_sql(&acc.db, "DELETE FROM invites WHERE vault = {}", v)
+  try orm.commit(&tx)
+}
+
+// Returns true when user_id belongs to any organization enforcing SSO-only login (SEC-16).
+pub fn user_has_sso_only_org(acc: *Accounts, user_id: i64) bool in region {
+  if user_id <= 0 { return false }
+  rows := orm.query_sql<AccountCountRow>(
+    &acc.db,
+    "SELECT COUNT(*) AS n FROM org_members m JOIN orgs o ON o.id = m.org_id WHERE m.user_id = {} AND o.sso_only = 1",
+    user_id,
+  ) catch []
+  return rows.len > 0 && rows[0].n > 0
 }

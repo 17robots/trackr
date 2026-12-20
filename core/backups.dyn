@@ -160,11 +160,48 @@ pub fn create_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) Backu
   if fs.exists(dest) {
     _ = fs.remove(dest) catch {}
   }
-  sql := strings.format("VACUUM INTO '{}'", sql_escape_single(dest))
-  _ = try orm.exec_sql(&eng.db, sql)
+  _ = try orm.exec_sql(&eng.db, "VACUUM INTO {}", dest)
   info := try fs.metadata(dest)
 
   // Prune this kind's snapshots beyond max_keep (the list is newest-first)
+  if max_keep > 0 {
+    kind_name := backup_kind_name(kind)
+    existing := list_backups(eng) catch []
+    kept: usize = 0
+    for b in existing {
+      if b.kind != kind_name { continue }
+      kept += 1
+      if kept > max_keep {
+        _ = fs.remove(b.path) catch {}
+      }
+    }
+  }
+
+  return BackupInfo{
+    filename: fname,
+    path: dest,
+    kind: backup_kind_name(kind),
+    size_bytes: #cast(i64, info.size),
+    created_at: now_iso(),
+  }
+}
+
+// Like create_backup_kind, but writes to a private 0600 temp file, strips all
+// home_only_tables (E2EE master keys, relay tokens, vault secrets, OAuth tokens,
+// access tokens, share links, device records, automation runs/state), vacuums,
+// and atomically renames into place — safe for off-box S3/R2 uploads (SEC-13).
+pub fn create_redacted_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) BackupInfo!io.IoErr in region {
+  bdir := backups_dir(eng)
+  if bdir.len == 0 {
+    set_last_error(eng, "backups unavailable for in-memory database")
+    fail io.IoErr.InvalidInput
+  }
+  try fs.make_directory_all(bdir)
+  fname := backup_timestamp_name(kind)
+  dest := strings.format("{}/{}", bdir, fname)
+  try write_snapshot(eng, dest)
+  info := try fs.metadata(dest)
+
   if max_keep > 0 {
     kind_name := backup_kind_name(kind)
     existing := list_backups(eng) catch []

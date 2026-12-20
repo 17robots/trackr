@@ -44,6 +44,7 @@ export interface CalendarViewProps {
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onAddNew?: (initialProps?: Record<string, PropValue>) => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
   onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
   onDeleteNode?: (node: TrackrNode) => void;
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
@@ -225,53 +226,64 @@ export function CalendarView(props: CalendarViewProps) {
     }
   }
 
-  function rescheduleNodeToDate(node: TrackrNode, targetIso: string) {
-    if (!canReschedule()) return;
+  function applyProps(node: TrackrNode, patch: Record<string, PropValue>) {
+    if (Object.keys(patch).length === 0) return;
+    if (props.onQuickPropsChange) {
+      props.onQuickPropsChange(node, patch);
+    } else if (props.onQuickPropChange) {
+      for (const [k, v] of Object.entries(patch)) {
+        props.onQuickPropChange(node, k, v);
+      }
+    }
+  }
+
+  function buildRescheduleDatePatch(node: TrackrNode, targetIso: string): Record<string, PropValue> {
     const endField =
       props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
     const inline = parseDateRange(node.props[props.dateField]);
     const oldStart = inline?.start ?? extractDateKey(node, props.dateField);
-    if (oldStart === targetIso) return;
+    if (oldStart === targetIso) return {};
     const deltaDays = oldStart ? diffIsoDays(targetIso, oldStart) : 0;
     if (inline?.end) {
       const nextEnd = shiftIsoDay(inline.end, deltaDays).iso;
-      props.onQuickPropChange?.(
-        node,
-        props.dateField,
-        formatDateRangeValue(targetIso, nextEnd, inline.startTime, inline.endTime),
-      );
-      return;
+      return {
+        [props.dateField]: formatDateRangeValue(targetIso, nextEnd, inline.startTime, inline.endTime),
+      };
     }
-    props.onQuickPropChange?.(
-      node,
-      props.dateField,
-      formatDateRangeValue(targetIso, "", inline?.startTime),
-    );
+    const patch: Record<string, PropValue> = {
+      [props.dateField]: formatDateRangeValue(targetIso, "", inline?.startTime),
+    };
     if (endField && deltaDays !== 0) {
       const sepEnd = extractDateKey(node, endField);
       if (sepEnd) {
-        const nextEnd = shiftIsoDay(sepEnd, deltaDays).iso;
-        props.onQuickPropChange?.(node, endField, nextEnd);
+        patch[endField] = shiftIsoDay(sepEnd, deltaDays).iso;
       }
     }
+    return patch;
+  }
+
+  function rescheduleNodeToDate(node: TrackrNode, targetIso: string) {
+    if (!canReschedule()) return;
+    applyProps(node, buildRescheduleDatePatch(node, targetIso));
   }
 
   const [dragOverSlot, setDragOverSlot] = createSignal<string | null>(null);
 
   function rescheduleNodeToSlot(node: TrackrNode, targetIso: string, targetHour: number | null) {
     if (!canReschedule()) return;
-    rescheduleNodeToDate(node, targetIso);
+    const patch = buildRescheduleDatePatch(node, targetIso);
     if (targetHour === null) {
       // Moving to all-day clears explicit Time if present
       if (node.props.Time !== undefined && String(node.props.Time).trim() !== "") {
-        props.onQuickPropChange?.(node, "Time", "");
+        patch.Time = "";
       } else if (node.props.time !== undefined && String(node.props.time).trim() !== "") {
-        props.onQuickPropChange?.(node, "time", "");
+        patch.time = "";
       }
-      return;
+    } else {
+      const timeKey = node.props.time !== undefined && node.props.Time === undefined ? "time" : "Time";
+      patch[timeKey] = formatMinutesLabel(targetHour * 60);
     }
-    const timeKey = node.props.time !== undefined && node.props.Time === undefined ? "time" : "Time";
-    props.onQuickPropChange?.(node, timeKey, formatMinutesLabel(targetHour * 60));
+    applyProps(node, patch);
   }
 
   // O(1) keyed selectors so arrowing across days or dragging updates 2 cells instead of all 42

@@ -2,10 +2,16 @@
 // retries, uploads that finish after their page closed, and body edits with undo.
 
 import type { Accessor, Setter } from "solid-js";
-import type { TrackrClient, TrackrNode, Workspace } from "../api";
+import { HttpError, isAuthError, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { swapUploadPlaceholder } from "../markdownHelpers";
-import { createBodySaveQueue } from "./bodySaveQueue";
-import { clearOfflineBodyEdit, isNetworkLikeError, queueOfflineBodyEdit } from "./offlineEdits";
+import { VIEW_ONLY_MESSAGE } from "./access";
+import { createBodySaveQueue, type BodySaveQueue } from "./bodySaveQueue";
+import {
+  clearOfflineBodyEdit,
+  isNetworkLikeError,
+  isPermanentClientRejectError,
+  queueOfflineBodyEdit,
+} from "./offlineEdits";
 import type { BodyChangeHow, HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
 
@@ -38,6 +44,66 @@ function parseBodySaveKey(key: string): { baseUrl: string; wsId: number; nodeId:
   return { baseUrl: "", wsId, nodeId };
 }
 
+function shouldPersistFailedSave(err: unknown): boolean {
+  if (isNetworkLikeError(err)) return true;
+  if (err instanceof Error && err.message === VIEW_ONLY_MESSAGE) return false;
+  if (isPermanentClientRejectError(err)) return false;
+  if (isAuthError(err)) return true;
+  const status =
+    err instanceof HttpError
+      ? err.status
+      : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+        ? (err as { status: number }).status
+        : null;
+  if (status !== null) {
+    return status === 408 || status === 429 || status >= 500;
+  }
+  return true;
+}
+
+const activeBodySaveQueues = new Set<BodySaveQueue<TrackrNode>>();
+
+export function isBodyDirtyFor(baseUrl: string, wsId: number, nodeId: number): boolean {
+  const key = bodySaveKey(baseUrl, wsId, nodeId);
+  for (const q of activeBodySaveQueues) {
+    if (q.isDirty(key)) return true;
+  }
+  return false;
+}
+
+export function latestDirtyBodyFor(baseUrl: string, wsId: number, nodeId: number): string | undefined {
+  const key = bodySaveKey(baseUrl, wsId, nodeId);
+  for (const q of activeBodySaveQueues) {
+    const body = q.latestBody(key);
+    if (body !== undefined) return body;
+  }
+  return undefined;
+}
+
+export function hasDirtyBodiesFor(baseUrl: string, wsId: number): boolean {
+  const prefix = `${normBaseUrl(baseUrl)}|${wsId}|`;
+  for (const q of activeBodySaveQueues) {
+    for (const entry of q.dirtyEntries()) {
+      if (entry.key.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+/** Synchronously persists every dirty draft across active body-save queues into `offlineEdits`. */
+export function persistAllDirtyDraftsToOffline(): number {
+  let count = 0;
+  for (const q of activeBodySaveQueues) {
+    for (const { key, body } of q.dirtyEntries()) {
+      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      if (!baseUrl || !Number.isFinite(wsId) || !Number.isFinite(nodeId)) continue;
+      queueOfflineBodyEdit(baseUrl, wsId, nodeId, body);
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function createPageBodyActions(deps: PageBodyDeps) {
   const {
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
@@ -64,7 +130,7 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     onError: (key, err, attempt) => {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
-      if (isNetworkLikeError(err)) {
+      if (shouldPersistFailedSave(err)) {
         const latest = bodySaves.latestBody(key);
         if (latest !== undefined) {
           queueOfflineBodyEdit(
@@ -88,7 +154,20 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       return isSameVaultWorkspace(baseUrl, wsId) && nodesById().has(nodeId);
     },
+    onDrop: (key, body, err) => {
+      if (!shouldPersistFailedSave(err)) return;
+      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+      queueOfflineBodyEdit(
+        baseUrl,
+        wsId,
+        nodeId,
+        body,
+        sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+      );
+    },
   });
+  activeBodySaveQueues.add(bodySaves);
 
   function saveBody(wsId: number, nodeId: number, body: string) {
     const c = client();
@@ -200,7 +279,55 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     return bodySaves.isDirty(bodySaveKey(client().baseUrl, ws.id, nodeId));
   }
 
+  /**
+   * Synchronously persists all dirty drafts (and an optional un-debounced active draft)
+   * into `offlineEdits` — safe to call from `beforeunload`/`pagehide` where async fetch is aborted.
+   */
+  function persistDirtyDraftsToOffline(extra?: { wsId?: number; nodeId: number; body: string }): number {
+    let persisted = 0;
+    const seen = new Set<string>();
+    for (const { key, body } of bodySaves.dirtyEntries()) {
+      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      if (!baseUrl || !Number.isFinite(wsId) || !Number.isFinite(nodeId)) continue;
+      const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+      queueOfflineBodyEdit(
+        baseUrl,
+        wsId,
+        nodeId,
+        body,
+        sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+      );
+      seen.add(key);
+      persisted += 1;
+    }
+    if (extra) {
+      const wsId = extra.wsId ?? workspace()?.id;
+      const baseUrl = normBaseUrl(client().baseUrl);
+      if (wsId && baseUrl) {
+        const key = bodySaveKey(baseUrl, wsId, extra.nodeId);
+        const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+        queueOfflineBodyEdit(
+          baseUrl,
+          wsId,
+          extra.nodeId,
+          extra.body,
+          sameTarget ? nodesById().get(extra.nodeId)?.updated_at : undefined,
+        );
+        if (!seen.has(key)) persisted += 1;
+      }
+    }
+    return persisted;
+  }
+
   return {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
+    bodySaves,
+    saveBody,
+    finishUploadInNode,
+    handleQuickBodyChange,
+    bodiesSettled,
+    isBodyDirty,
+    bodyOf,
+    restoreText,
+    persistDirtyDraftsToOffline,
   };
 }

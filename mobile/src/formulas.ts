@@ -66,65 +66,255 @@ export interface FormulaContext {
 const MAX_EXPR_DEPTH = 64;
 const MAX_REGEX_PATTERN_LEN = 200;
 const MAX_REGEX_INPUT_LEN = 4096;
+const MAX_REGEX_QUANTIFIERS = 16;
+const MAX_REGEX_BOUNDED_REPEAT = 64;
+
+const PLAIN_LITERAL_BRANCH_RE = /^[A-Za-z0-9 _.,:@/-]+$/;
+
+function areDisjointLiteralBranches(branches: string[]): boolean {
+  if (branches.length < 2) return true;
+  const lowered: string[] = [];
+  for (const b of branches) {
+    if (!b || !PLAIN_LITERAL_BRANCH_RE.test(b)) return false;
+    lowered.push(b.toLowerCase());
+  }
+  // Prefix-free code check: if no literal branch is a prefix of any other branch,
+  // at most one branch can match at any position (zero exponential backtracking).
+  lowered.sort();
+  for (let i = 0; i < lowered.length - 1; i++) {
+    if (lowered[i + 1].startsWith(lowered[i])) return false;
+  }
+  return true;
+}
 
 /**
- * ReDoS guard (MOB-SEC-07): rejects overly long patterns, backreferences, and
- * nested quantifiers (e.g. `(a+)+`, `(a*)*`, `(\w+)+`, `(a|aa)+`) before compiling RegExp.
+ * ReDoS guard (SEC-18 / MOB-SEC-07): rejects overly long patterns, backreferences,
+ * nested quantifiers (including `?` and `{m,n}` inside quantified groups), quantified groups
+ * with overlapping/ambiguous alternations (e.g. `(a|a)+`, `(a|ab)+`, `(?:a|ab)+`),
+ * adjacent quantifiers, huge bounded repeats, and excessive total quantifier counts.
  */
 export function isSafeRegexPattern(pat: string): boolean {
   if (!pat || pat.length > MAX_REGEX_PATTERN_LEN) return false;
-  // Reject backreferences like \1..\9
-  if (/\\[1-9]/.test(pat)) return false;
-  // Detect nested quantifiers inside a quantified group, e.g. (...+...)+ or (...*...){2,}
-  let depth = 0;
+
+  interface GroupFrame {
+    hasQuantifier: boolean;
+    hasUnsafeAlt: boolean;
+    hasAlternation: boolean;
+    currentBranch: string;
+    branches: string[];
+    branchOpaque: boolean;
+  }
+
+  const makeFrame = (): GroupFrame => ({
+    hasQuantifier: false,
+    hasUnsafeAlt: false,
+    hasAlternation: false,
+    currentBranch: "",
+    branches: [],
+    branchOpaque: false,
+  });
+
+  const stack: GroupFrame[] = [makeFrame()];
   let inClass = false;
-  let escaped = false;
-  const groupHasQuantifier: boolean[] = [];
+  let totalQuantifiers = 0;
+  let lastTokenWasQuantifier = false;
+  let lastTokenWasLazy = false;
+
+  const parseBraceQuantifier = (start: number): { end: number; maxRepeat: number } | null => {
+    const close = pat.indexOf("}", start + 1);
+    if (close <= start + 1) return null;
+    const inner = pat.slice(start + 1, close);
+    const m = /^(\d+)(?:,(\d*))?$/.exec(inner);
+    if (!m) return null;
+    const min = Number(m[1]);
+    const max = m[2] === undefined ? min : m[2] === "" ? Infinity : Number(m[2]);
+    if (!Number.isFinite(min) || min > MAX_REGEX_BOUNDED_REPEAT) return null;
+    if (Number.isFinite(max) && (max > MAX_REGEX_BOUNDED_REPEAT || max < min)) return null;
+    return { end: close, maxRepeat: max };
+  };
+
   for (let i = 0; i < pat.length; i++) {
     const ch = pat[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
+    const top = stack[stack.length - 1];
+
     if (ch === "\\") {
-      escaped = true;
+      if (i + 1 >= pat.length) return false;
+      const next = pat[i + 1];
+      // Reject backreferences \1..\9 outside character classes
+      if (!inClass && next >= "1" && next <= "9") return false;
+      if (!inClass) {
+        top.branchOpaque = true;
+        lastTokenWasQuantifier = false;
+        lastTokenWasLazy = false;
+      }
+      i++;
       continue;
     }
+
     if (inClass) {
-      if (ch === "]") inClass = false;
+      if (ch === "]") {
+        inClass = false;
+        lastTokenWasQuantifier = false;
+        lastTokenWasLazy = false;
+      }
       continue;
     }
+
     if (ch === "[") {
       inClass = true;
+      top.branchOpaque = true;
+      lastTokenWasQuantifier = false;
+      lastTokenWasLazy = false;
       continue;
     }
+
     if (ch === "(") {
-      depth++;
-      if (depth > 16) return false;
-      groupHasQuantifier.push(false);
+      if (stack.length > 16) return false;
+      top.branchOpaque = true;
+      stack.push(makeFrame());
+      lastTokenWasQuantifier = false;
+      lastTokenWasLazy = false;
+      // Skip non-capturing / lookaround / named-group prefix like (?:, (?=, (?!, (?<=, (?<!, (?<name>
+      if (pat[i + 1] === "?") {
+        const p2 = pat[i + 2];
+        if (p2 === ":" || p2 === "=" || p2 === "!") {
+          i += 2;
+        } else if (p2 === "<") {
+          const p3 = pat[i + 3];
+          if (p3 === "=" || p3 === "!") {
+            i += 3;
+          } else {
+            const gt = pat.indexOf(">", i + 3);
+            if (gt > i + 3) {
+              i = gt;
+            } else {
+              return false;
+            }
+          }
+        } else {
+          return false;
+        }
+      }
       continue;
     }
+
+    if (ch === "|") {
+      top.hasAlternation = true;
+      top.branches.push(top.branchOpaque ? "\0" : top.currentBranch);
+      top.currentBranch = "";
+      top.branchOpaque = false;
+      lastTokenWasQuantifier = false;
+      lastTokenWasLazy = false;
+      continue;
+    }
+
     if (ch === ")") {
-      const innerQuant = groupHasQuantifier.pop() ?? false;
-      depth = Math.max(0, depth - 1);
-      const next = pat[i + 1];
-      const quantified = next === "+" || next === "*" || next === "{";
-      if (quantified && innerQuant) return false;
-      if (quantified && groupHasQuantifier.length > 0) {
-        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      if (stack.length <= 1) return false;
+      const closed = stack.pop()!;
+      const parent = stack[stack.length - 1];
+
+      let closedHasUnsafeAlt = closed.hasUnsafeAlt;
+      if (closed.hasAlternation) {
+        closed.branches.push(closed.branchOpaque ? "\0" : closed.currentBranch);
+        if (!areDisjointLiteralBranches(closed.branches)) {
+          closedHasUnsafeAlt = true;
+        }
       }
+
+      const next = pat[i + 1];
+      let repeatingOuter = false;
+      let optionalOuter = false;
+
+      if (next === "+" || next === "*") {
+        repeatingOuter = true;
+      } else if (next === "?") {
+        optionalOuter = true;
+      } else if (next === "{") {
+        const close = pat.indexOf("}", i + 2);
+        if (close > i + 2 && /^\d+(?:,\d*)?$/.test(pat.slice(i + 2, close))) {
+          const parsed = parseBraceQuantifier(i + 1);
+          if (!parsed) return false;
+          if (parsed.maxRepeat > 1) repeatingOuter = true;
+          else optionalOuter = true;
+        }
+      }
+
+      if (repeatingOuter) {
+        if (closed.hasQuantifier || closedHasUnsafeAlt) return false;
+      }
+
+      if (closed.hasQuantifier || repeatingOuter || optionalOuter) {
+        parent.hasQuantifier = true;
+      }
+      if (closedHasUnsafeAlt) {
+        parent.hasUnsafeAlt = true;
+      }
+
+      lastTokenWasQuantifier = false;
+      lastTokenWasLazy = false;
       continue;
     }
-    if (ch === "+" || ch === "*" || ch === "{") {
-      if (groupHasQuantifier.length > 0) {
-        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
-      }
-      // Also reject adjacent unbounded quantifiers like `**`, `++`, `*+`, `+*`
-      const next = pat[i + 1];
-      if ((ch === "+" || ch === "*") && (next === "+" || next === "*")) return false;
+
+    if (ch === "+" || ch === "*") {
+      if (lastTokenWasQuantifier || lastTokenWasLazy) return false;
+      totalQuantifiers++;
+      if (totalQuantifiers > MAX_REGEX_QUANTIFIERS) return false;
+      top.hasQuantifier = true;
+      top.branchOpaque = true;
+      lastTokenWasQuantifier = true;
+      lastTokenWasLazy = false;
+      continue;
     }
+
+    if (ch === "?") {
+      if (lastTokenWasLazy) return false;
+      if (lastTokenWasQuantifier) {
+        // Lazy modifier after +, *, ?, or {...}
+        lastTokenWasQuantifier = false;
+        lastTokenWasLazy = true;
+        continue;
+      }
+      // Quantifier `?` (0 or 1) counts as a quantifier inside groups
+      totalQuantifiers++;
+      if (totalQuantifiers > MAX_REGEX_QUANTIFIERS) return false;
+      top.hasQuantifier = true;
+      top.branchOpaque = true;
+      lastTokenWasQuantifier = true;
+      lastTokenWasLazy = false;
+      continue;
+    }
+
+    if (ch === "{") {
+      const close = pat.indexOf("}", i + 1);
+      if (close > i + 1 && /^\d+(?:,\d*)?$/.test(pat.slice(i + 1, close))) {
+        if (lastTokenWasQuantifier || lastTokenWasLazy) return false;
+        const parsed = parseBraceQuantifier(i);
+        if (!parsed) return false;
+        totalQuantifiers++;
+        if (totalQuantifiers > MAX_REGEX_QUANTIFIERS) return false;
+        top.hasQuantifier = true;
+        top.branchOpaque = true;
+        lastTokenWasQuantifier = true;
+        lastTokenWasLazy = false;
+        i = parsed.end;
+        continue;
+      }
+      top.branchOpaque = true;
+      lastTokenWasQuantifier = false;
+      lastTokenWasLazy = false;
+      continue;
+    }
+
+    if (ch === "." || ch === "^" || ch === "$") {
+      top.branchOpaque = true;
+    } else if (!top.branchOpaque) {
+      top.currentBranch += ch;
+    }
+    lastTokenWasQuantifier = false;
+    lastTokenWasLazy = false;
   }
-  return true;
+
+  return !inClass && stack.length === 1;
 }
 
 function extractBalancedAnnotation(doc: string, tag: string): string | null {

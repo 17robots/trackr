@@ -1,5 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
-import { backdropCloser } from "./backdropCloser";
+import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   cleanFieldDoc,
   collectionFieldToFormField,
@@ -45,6 +45,7 @@ export function CreateNodeModal(props: {
   formsByModel: Record<string, ModelForm>;
   allNodes: TrackrNode[];
   error: string;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onClose: () => void;
   onSubmit: (
     data: {
@@ -60,10 +61,15 @@ export function CreateNodeModal(props: {
   ) => Promise<void>;
 }) {
   const boundModel = props.collectionModel ?? "";
+  const titleId = createUniqueId();
+  let dialogRef: HTMLFormElement | undefined;
   let titleEl: HTMLInputElement | undefined;
   const [title, setTitle] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
   const [view, setView] = createSignal<PageView | null>(props.initialView ?? null);
   const [createdCount, setCreatedCount] = createSignal(0);
+
+  useDialogA11y(() => dialogRef);
 
   const today = todayIso();
 
@@ -241,51 +247,91 @@ export function CreateNodeModal(props: {
     return `Fills ${parts.join(" · ")}`;
   };
 
+  const isDirty = () =>
+    title().trim().length > 0 ||
+    bodyDirty ||
+    dirtyKeys.size > 0 ||
+    customKey().trim().length > 0 ||
+    customVal().trim().length > 0;
+
+  async function requestClose() {
+    if (saving()) return;
+    if (isDirty() && props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Discard draft?",
+        message: "You have unsaved changes in this form. Discard them and close?",
+        confirmLabel: "Discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    props.onClose();
+  }
+
+  onSettled(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void requestClose();
+    };
+    window.addEventListener("keydown", onWinKey);
+    return () => window.removeEventListener("keydown", onWinKey);
+  });
+
   async function doSubmit(keepOpen: boolean) {
+    if (saving()) return;
     if (!title().trim()) {
       titleEl?.focus();
       return;
     }
-    const out: Record<string, PropValue> = { ...(props.initialProps ?? {}) };
-    const fieldMap = new Map(fields().map((f) => [f.name, f]));
-    for (const [k, raw] of Object.entries(propMap())) {
-      const f = fieldMap.get(k);
-      if (f) {
-        if (isComputedField(f)) continue;
-        const v = coerceFieldValue(f, raw);
-        if (v !== undefined) out[k] = v;
-      } else if (typeof raw === "boolean") {
-        out[k] = raw;
-      } else if (String(raw).trim() !== "") {
-        out[k] = raw;
+    setSaving(true);
+    try {
+      const out: Record<string, PropValue> = { ...(props.initialProps ?? {}) };
+      const fieldMap = new Map(fields().map((f) => [f.name, f]));
+      for (const [k, raw] of Object.entries(propMap())) {
+        const f = fieldMap.get(k);
+        if (f) {
+          if (isComputedField(f)) continue;
+          const v = coerceFieldValue(f, raw);
+          if (v !== undefined) out[k] = v;
+        } else if (typeof raw === "boolean") {
+          out[k] = raw;
+        } else if (String(raw).trim() !== "") {
+          out[k] = raw;
+        }
       }
-    }
-    if (customKey().trim() && customVal().trim()) {
-      out[customKey().trim()] = customVal().trim();
-    }
-    const selectedTpl = activeTpl();
-    await props.onSubmit(
-      {
-        title: title().trim(),
-        model: boundModel,
-        props: out,
-        // Unedited, the template's own text goes (its blocks' rows included); edited, core puts the rows the text lost at its end.
-        body_md: !bodyDirty && selectedTpl ? (selectedTpl.body_md ?? "") : body(),
-        template: selectedTpl,
-        view: view(),
-      },
-      { keepOpen },
-    );
-    if (keepOpen) {
-      dirtyKeys.clear();
-      bodyDirty = false;
-      setTitle("");
-      setCustomKey("");
-      setCustomVal("");
-      setPropMap(buildPropsForTemplate(selectedTpl));
-      setBody(shownBody(selectedTpl));
-      setCreatedCount((c) => c + 1);
-      queueMicrotask(() => titleEl?.focus());
+      if (customKey().trim() && customVal().trim()) {
+        out[customKey().trim()] = customVal().trim();
+      }
+      const selectedTpl = activeTpl();
+      await props.onSubmit(
+        {
+          title: title().trim(),
+          model: boundModel,
+          props: out,
+          // Unedited, the template's own text goes (its blocks' rows included); edited, core puts the rows the text lost at its end.
+          body_md: !bodyDirty && selectedTpl ? (selectedTpl.body_md ?? "") : body(),
+          template: selectedTpl,
+          view: view(),
+        },
+        { keepOpen },
+      );
+      if (keepOpen) {
+        dirtyKeys.clear();
+        bodyDirty = false;
+        setTitle("");
+        setCustomKey("");
+        setCustomVal("");
+        setPropMap(buildPropsForTemplate(selectedTpl));
+        setBody(shownBody(selectedTpl));
+        setCreatedCount((c) => c + 1);
+        queueMicrotask(() => titleEl?.focus());
+      }
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -295,9 +341,13 @@ export function CreateNodeModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+    <div class="modal-backdrop" {...backdropCloser(() => void requestClose())}>
       <form
+        ref={dialogRef}
         class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => void submit(e)}
         onKeyDown={(e) => {
@@ -306,7 +356,8 @@ export function CreateNodeModal(props: {
             e.stopPropagation();
           } else if (e.key === "Escape") {
             e.preventDefault();
-            props.onClose();
+            e.stopPropagation();
+            void requestClose();
           } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
             void doSubmit(e.shiftKey);
@@ -315,7 +366,7 @@ export function CreateNodeModal(props: {
       >
         <div class="modal-head">
           <div class="row">
-            <h3>New {boundModel || "Page"} in {props.parentLabel}</h3>
+            <h3 id={titleId}>New {boundModel || "Page"} in {props.parentLabel}</h3>
             <Show when={boundModel}>
               <span class="pill accent">model: {boundModel}</span>
             </Show>
@@ -323,7 +374,7 @@ export function CreateNodeModal(props: {
               <span class="subtle-tag">+{createdCount()} added</span>
             </Show>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}>×</button>
         </div>
         <Show when={props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
 
@@ -490,17 +541,18 @@ export function CreateNodeModal(props: {
         />
 
         <div class="row modal-footer mobile-sticky-footer" style="justify-content: flex-end; gap: 8px">
-          <button type="button" class="btn" onClick={props.onClose}>Cancel</button>
+          <button type="button" class="btn" disabled={saving()} onClick={() => void requestClose()}>Cancel</button>
           <button
             type="button"
             class="btn"
+            disabled={saving()}
             title="Create and keep adding (⌘⇧Enter)"
             onClick={() => void doSubmit(true)}
           >
-            Create &amp; add another
+            {saving() ? "Creating…" : "Create & add another"}
           </button>
-          <button type="submit" class="btn primary" title="Create (⌘Enter)">
-            Create
+          <button type="submit" class="btn primary" disabled={saving()} title="Create (⌘Enter)">
+            {saving() ? "Creating…" : "Create"}
           </button>
         </div>
       </form>

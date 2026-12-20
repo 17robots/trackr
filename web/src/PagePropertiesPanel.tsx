@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { MobileSheetPortal } from "./MobileSheetPortal";
 import { isNarrowViewport } from "./app/mobile";
+import { canEdit } from "./app/access";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -347,6 +348,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   }
 
   function activateFocusedSlot(slot: number) {
+    if (!canEdit()) return;
     const visibleCount = isCollapsed() ? 0 : totalPropCount();
     if (slot >= visibleCount) {
       startAdding();
@@ -395,24 +397,35 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
   function renderFieldControl(f: FormField) {
     if (isComputedField(f)) {
-      const res = evaluateComputedField(props.node, f, props.allNodes, props.formsByModel);
-      if (!res) return <span class="muted">—</span>;
-      if (res.percent !== undefined) {
-        const pct = Math.max(0, Math.min(100, res.percent));
-        return (
-          <span class="rollup-progress" style="min-width: 140px">
-            <span class="rollup-bar-track" style="width: 96px">
-              <span class="rollup-bar-fill" style={{ width: `${pct}%` }} />
-            </span>
-            <span class="rollup-pct">{pct}%</span>
-          </span>
-        );
-      }
+      const res = createMemo(() =>
+        evaluateComputedField(props.node, f, props.allNodes, props.formsByModel),
+      );
       return (
-        <span class="computed-pill">
-          <span class="computed-glyph">{res.kind === "formula" ? "ƒ" : "Σ"}</span>
-          <span>{res.display || "—"}</span>
-        </span>
+        <Show when={res()} fallback={<span class="muted">—</span>}>
+          {(r) => (
+            <Show
+              when={r().percent !== undefined}
+              fallback={
+                <span class="computed-pill">
+                  <span class="computed-glyph">{r().kind === "formula" ? "ƒ" : "Σ"}</span>
+                  <span>{r().display || "—"}</span>
+                </span>
+              }
+            >
+              {(() => {
+                const pct = () => Math.max(0, Math.min(100, r().percent ?? 0));
+                return (
+                  <span class="rollup-progress" style="min-width: 140px">
+                    <span class="rollup-bar-track" style="width: 96px">
+                      <span class="rollup-bar-fill" style={{ width: `${pct()}%` }} />
+                    </span>
+                    <span class="rollup-pct">{pct()}%</span>
+                  </span>
+                );
+              })()}
+            </Show>
+          )}
+        </Show>
       );
     }
 
@@ -435,9 +448,11 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               <button
                 type="button"
                 class="prop-picker-trigger"
+                disabled={!canEdit()}
                 aria-expanded={pickerOpen() ? "true" : "false"}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!canEdit()) return;
                   setRelPickerFilter("");
                   setOpenPropPicker(pickerOpen() ? null : f.name);
                 }}
@@ -585,8 +600,10 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               return (
                 <button
                   type="button"
-                  class={`npill npill-${color} clickable ${active() ? "multi-on" : "multi-off"}`}
+                  disabled={!canEdit()}
+                  class={`npill npill-${color} ${canEdit() ? "clickable" : ""} ${active() ? "multi-on" : "multi-off"}`}
                   onClick={() => {
+                    if (!canEdit()) return;
                     const cur = selected();
                     const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
                     props.onUpdateProp(props.node, f.name, formatMultiValue(next, f.dcf_type));
@@ -612,9 +629,11 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           <button
             type="button"
             class="prop-picker-trigger"
+            disabled={!canEdit()}
             aria-expanded={pickerOpen() ? "true" : "false"}
             onClick={(e) => {
               e.stopPropagation();
+              if (!canEdit()) return;
               setOpenPropPicker(pickerOpen() ? null : f.name);
             }}
           >
@@ -698,8 +717,12 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
         <label class="row" style="gap: 8px; cursor: pointer">
           <input
             type="checkbox"
+            disabled={!canEdit()}
             checked={isChecked()}
-            onChange={(e) => props.onUpdateProp(props.node, f.name, e.currentTarget.checked)}
+            onChange={(e) => {
+              if (!canEdit()) return;
+              props.onUpdateProp(props.node, f.name, e.currentTarget.checked);
+            }}
           />
           <span class="muted">{isChecked() ? "Checked" : "Unchecked"}</span>
         </label>
@@ -708,10 +731,15 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
     if (f.widget === "date") {
       return (
-        <DateRangeInput
-          value={String(raw() ?? "")}
-          onChange={(nextVal) => props.onUpdateProp(props.node, f.name, nextVal)}
-        />
+        <Show
+          when={canEdit()}
+          fallback={<span class="muted">{String(raw() ?? "") || "—"}</span>}
+        >
+          <DateRangeInput
+            value={String(raw() ?? "")}
+            onChange={(nextVal) => props.onUpdateProp(props.node, f.name, nextVal)}
+          />
+        </Show>
       );
     }
 
@@ -738,21 +766,34 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
     if (inputType === "url") {
       const parsedUrl = () => parseHttpUrl(String(raw() ?? ""));
+      let urlCancelled = false;
       return (
         <div class="row" style="gap: 6px; width: 100%; min-width: 0">
           <input
             class="page-prop-input"
             style="flex: 1; min-width: 0"
             type="url"
+            readonly={!canEdit()}
             value={String(raw() ?? "")}
             placeholder={f.default || f.format || "https://..."}
             onBlur={(e) => {
+              if (urlCancelled) {
+                urlCancelled = false;
+                return;
+              }
+              if (!canEdit()) return;
               const val = e.currentTarget.value.trim();
               if (val === String(raw() ?? "")) return;
               props.onUpdateProp(props.node, f.name, val);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === "Escape") {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                urlCancelled = true;
+                e.currentTarget.value = String(raw() ?? "");
+                e.currentTarget.blur();
+              } else if (e.key === "Enter") {
                 e.preventDefault();
                 e.stopPropagation();
                 e.currentTarget.blur();
@@ -777,13 +818,20 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       );
     }
 
+    let plainCancelled = false;
     return (
       <input
         class="page-prop-input"
         type={inputType}
+        readonly={!canEdit()}
         value={String(raw() ?? "")}
         placeholder={f.default || f.format || "Empty"}
         onBlur={(e) => {
+          if (plainCancelled) {
+            plainCancelled = false;
+            return;
+          }
+          if (!canEdit()) return;
           const val = e.currentTarget.value;
           if (val === String(raw() ?? "")) return;
           props.onUpdateProp(
@@ -793,7 +841,13 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           );
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === "Escape") {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            plainCancelled = true;
+            e.currentTarget.value = String(raw() ?? "");
+            e.currentTarget.blur();
+          } else if (e.key === "Enter") {
             e.preventDefault();
             e.stopPropagation();
             e.currentTarget.blur();
@@ -908,14 +962,17 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                         onCommit={(val) => props.onUpdateProp(props.node, k, val)}
                       />
                     </div>
-                    <button
-                      type="button"
-                      class="icon-btn danger-hover page-prop-del"
-                      title={`Delete "${k}" property`}
-                      onClick={() => props.onUpdateProp(props.node, k, "")}
-                    >
-                      ×
-                    </button>
+                    <Show when={canEdit()}>
+                      <button
+                        type="button"
+                        class="icon-btn danger-hover page-prop-del"
+                        title={`Delete "${k}" property`}
+                        aria-label={`Delete ${k} property`}
+                        onClick={() => props.onUpdateProp(props.node, k, "")}
+                      >
+                        ×
+                      </button>
+                    </Show>
                   </div>
                 </div>
               );
@@ -926,22 +983,24 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
       <Show when={!addingProp()}>
         <div class="page-props-footer">
-          <button
-            type="button"
-            data-prop-slot={footerSlot()}
-            data-item-slot={slotAttr(footerSlot())}
-            class={
-              props.focusedSlot === footerSlot() && !footerOnToggle()
-                ? "page-add-prop-quiet edit-only item-row-focused"
-                : "page-add-prop-quiet edit-only"
-            }
-            onClick={() => {
-              props.onFocusSlot(footerSlot());
-              startAdding();
-            }}
-          >
-            + Add property
-          </button>
+          <Show when={canEdit()}>
+            <button
+              type="button"
+              data-prop-slot={footerSlot()}
+              data-item-slot={slotAttr(footerSlot())}
+              class={
+                props.focusedSlot === footerSlot() && !footerOnToggle()
+                  ? "page-add-prop-quiet edit-only item-row-focused"
+                  : "page-add-prop-quiet edit-only"
+              }
+              onClick={() => {
+                props.onFocusSlot(footerSlot());
+                startAdding();
+              }}
+            >
+              + Add property
+            </button>
+          </Show>
           <Show when={totalPropCount() > 0}>
             <button
               type="button"

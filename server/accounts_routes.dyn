@@ -67,6 +67,7 @@ fn sso_only_effective() bool in region {
   if accounts_holder.acc == nil { return false }
   return core.sso_only_enabled(accounts_holder.acc)
 }
+setup_code_lock: sync.Mutex = sync.mutex()
 setup_code_buf: [16]u8
 setup_code_len: usize
 
@@ -117,15 +118,109 @@ fn make_setup_code() str in region {
   raw: [5]u8
   random.fill(raw[..]) catch {
     console.eprintln("trackr: CSPRNG failed while generating setup code")
+    sync.lock(&setup_code_lock)
     setup_code_len = 0
+    sync.unlock(&setup_code_lock)
     return ""
   }
   code := hex.encode_str(raw[..])
+  sync.lock(&setup_code_lock)
   setup_code_len = code.len
   for i in 0..code.len {
     setup_code_buf[i] = code[i]
   }
+  sync.unlock(&setup_code_lock)
   return code
+}
+
+// Resolves vault auth state for /hooks/:id without rejecting unauthenticated
+// external webhook callers yet; handle_inbound_hook enforces hook_requires_auth (SEC-02).
+fn resolve_hook_vault_access(req: *const http.Request, slot: *VaultSlot, sub: str) {
+  hook_auth_resolved = true
+  hook_caller_authed = false
+  hook_caller_forbidden = false
+  region {
+    name := #clone(slot.name)
+    bearer := bearer_token(req)
+    if bearer.len > 0 {
+      owner := request_owner(&slot.app, req)
+      if owner.len > 0 {
+        device := owner_device(owner)
+        if device == 0 || accounts_holder.acc == nil {
+          hook_caller_authed = true
+          return
+        }
+        account: i64 = 0
+        {
+          sq.checkout(&slot.app.db_gate)
+          defer sq.checkin(&slot.app.db_gate)
+          account = core.device_account(slot.app.engine, device)
+        }
+        if account == 0 {
+          hook_caller_authed = true
+          return
+        }
+        check: core.CopyCheck
+        dev_user := core.User{}
+        {
+          sq.checkout(&accounts_gate)
+          defer sq.checkin(&accounts_gate)
+          check = core.check_copy_account(accounts_holder.acc, name, account, req.method, sub)
+          dev_user = core.user_by_id(accounts_holder.acc, account) catch core.User{}
+        }
+        if check.problem.len > 0 {
+          hook_caller_forbidden = true
+          return
+        }
+        vault_account = account
+        vault_access = static_role(check.role)
+        vault_is_admin = dev_user.is_admin != 0
+        set_vault_username(dev_user.username)
+        hook_caller_authed = true
+        return
+      }
+    }
+    if accounts_holder.acc == nil {
+      if !exposed { hook_caller_authed = true }
+      return
+    }
+    tok := bearer
+    if tok.len == 0 && !foreign_origin { tok = http.cookie(req, SessionCookie) catch "" }
+    user := core.User{}
+    role: str = ""
+    active := false
+    {
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
+      if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
+        user = core.token_user(accounts_holder.acc, tok) catch core.User{}
+      }
+      if user.id != 0 {
+        active = true
+        role = core.vault_role(accounts_holder.acc, name, user.id)
+      } else {
+        active = core.user_count(accounts_holder.acc) > 0
+      }
+    }
+    if !active {
+      if !exposed { hook_caller_authed = true }
+      return
+    }
+    if user.id == 0 { return }
+    vault_account = user.id
+    vault_access = static_role(role)
+    vault_is_admin = user.is_admin != 0
+    set_vault_username(user.username)
+    if user.is_admin != 0 {
+      hook_caller_authed = true
+      return
+    }
+    if role.len == 0 || !core.role_allows(role, req.method, sub) {
+      hook_caller_forbidden = true
+      return
+    }
+    hook_caller_authed = true
+  }
 }
 
 // --- Vault access ---
@@ -136,8 +231,11 @@ fn make_setup_code() str in region {
 fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) bool !io.IoErr {
   reset_vault_caller()
   if req.method == "OPTIONS" { return true }
-  // Webhooks carry their own secret.
-  if is_hook_path(sub) { return true }
+  // Webhooks may carry their own secret, or require auth when secret-less / form (SEC-02).
+  if is_hook_path(sub) {
+    resolve_hook_vault_access(req, slot, sub)
+    return true
+  }
   region {
     name := #clone(slot.name)
     // The vault's own access tokens (trackr token new) and synced devices.
@@ -316,7 +414,13 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
     return
   }
   // On this computer alone, no code is needed. Use constant-time compare (API-SEC-29).
-  if exposed && (setup_code_len == 0 || !core.constant_time_equal(code, #cast(str, setup_code_buf[..setup_code_len]))) {
+  code_ok := true
+  if exposed {
+    sync.lock(&setup_code_lock)
+    code_ok = setup_code_len > 0 && core.constant_time_equal(code, #cast(str, setup_code_buf[..setup_code_len]))
+    sync.unlock(&setup_code_lock)
+  }
+  if exposed && !code_ok {
     if client_ip.len > 0 { _ = rate_limit_hit("setup_ip", client_ip, 300, 10, true) }
     try send_json(res, 403, "{\"error\":\"that setup code is not right; it is printed where the server runs\"}")
     return
@@ -366,7 +470,9 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
     try send_json(res, 500, "{\"error\":\"could not create the account\"}")
     return
   }
+  sync.lock(&setup_code_lock)
   setup_code_len = 0
+  sync.unlock(&setup_code_lock)
   console.println("trackr: {} is now this server's admin", user.username)
   try send_session(res, req, user, token)
 }
@@ -413,7 +519,7 @@ fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr
     u := core.user_by_name(accounts_holder.acc, username) catch core.User{}
     if u.id != 0 && u.disabled == 0 {
       user = u
-      if user.is_admin == 0 && sso_only_effective() {
+      if user.is_admin == 0 && (sso_only_effective() || core.user_has_sso_only_org(accounts_holder.acc, user.id)) {
         provs := core.list_enabled_auth_providers(accounts_holder.acc) catch []
         if provs.len > 0 {
           sso_blocked = true
@@ -482,7 +588,7 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     return
   }
 
-  // Pre-check invite / signup policy under lock before running Argon2id outside lock.
+  // Pre-check invite / signup / SSO-only / org-seat policy under lock before running Argon2id outside lock.
   user: core.User
   token: str = ""
   inv := core.Invite{}
@@ -490,21 +596,42 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
   bad_invite := false
   closed := false
   taken := false
+  sso_blocked := false
+  org_full := false
   {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
-    if code.len > 0 {
-      found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
-      if found.code.len == 0 {
-        bad_invite = true
-      } else {
-        inv = found
-        used_invite = true
-      }
-    } else if !allow_signup_flag && !core.open_signup_enabled(accounts_holder.acc) {
-      closed = true
+    if sso_only_effective() {
+      provs := core.list_enabled_auth_providers(accounts_holder.acc) catch []
+      if provs.len > 0 { sso_blocked = true }
     }
-    if !bad_invite && !closed {
+    if !sso_blocked {
+      if code.len > 0 {
+        found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
+        if found.code.len == 0 {
+          bad_invite = true
+        } else {
+          inv = found
+          used_invite = true
+          org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
+          if org_slug.len > 0 {
+            org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
+            if org.id > 0 {
+              if org.sso_only != 0 {
+                provs := core.list_enabled_auth_providers(accounts_holder.acc) catch []
+                if provs.len > 0 { sso_blocked = true }
+              }
+              if !sso_blocked && core.org_member_count(accounts_holder.acc, org.id) >= org.seats {
+                org_full = true
+              }
+            }
+          }
+        }
+      } else if !allow_signup_flag && !core.open_signup_enabled(accounts_holder.acc) {
+        closed = true
+      }
+    }
+    if !sso_blocked && !bad_invite && !closed && !org_full {
       if (core.user_by_name(accounts_holder.acc, username) catch core.User{}).id != 0 {
         taken = true
       }
@@ -518,8 +645,16 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
       return
     }
   }
+  if sso_blocked {
+    try send_json(res, 403, "{\"error\":\"password registration is disabled — please sign in with SSO\"}")
+    return
+  }
   if bad_invite {
     try send_json(res, 403, "{\"error\":\"that invite code is not valid or has already been used\"}")
+    return
+  }
+  if org_full {
+    try send_json(res, 402, "{\"error\":\"this team has reached its seat limit — ask the team admin to add seats\"}")
     return
   }
   if closed {
@@ -535,21 +670,45 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     try send_json(res, 500, "{\"error\":\"could not create the account\"}")
     return
   }
+  org_joined := false
+  org_landing_vault: str = ""
   {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
-    if code.len > 0 {
-      found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
-      if found.code.len == 0 {
-        bad_invite = true
-      } else {
-        inv = found
-        used_invite = true
-      }
-    } else if !allow_signup_flag && !core.open_signup_enabled(accounts_holder.acc) {
-      closed = true
+    if sso_only_effective() {
+      provs := core.list_enabled_auth_providers(accounts_holder.acc) catch []
+      if provs.len > 0 { sso_blocked = true }
     }
-    if !bad_invite && !closed {
+    inv_org := core.Org{}
+    if !sso_blocked {
+      if code.len > 0 {
+        found := core.find_active_invite(accounts_holder.acc, code) catch core.Invite{}
+        if found.code.len == 0 {
+          bad_invite = true
+        } else {
+          inv = found
+          used_invite = true
+          org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
+          if org_slug.len > 0 {
+            org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
+            if org.id > 0 {
+              if org.sso_only != 0 {
+                provs := core.list_enabled_auth_providers(accounts_holder.acc) catch []
+                if provs.len > 0 { sso_blocked = true }
+              }
+              if !sso_blocked && core.org_member_count(accounts_holder.acc, org.id) >= org.seats {
+                org_full = true
+              } else if !sso_blocked {
+                inv_org = org
+              }
+            }
+          }
+        }
+      } else if !allow_signup_flag && !core.open_signup_enabled(accounts_holder.acc) {
+        closed = true
+      }
+    }
+    if !sso_blocked && !bad_invite && !closed && !org_full {
       can_create := true
       if used_invite { can_create = inv.can_create_vaults != 0 }
       created := core.create_user_with_hash(accounts_holder.acc, username, pw_hash, false, can_create) catch err {
@@ -559,14 +718,33 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
       if created.id != 0 {
         if used_invite {
           _ = core.consume_invite(accounts_holder.acc, inv.code) catch core.Invite{}
+          if inv_org.id > 0 {
+            added := true
+            core.add_org_member_within_seats(accounts_holder.acc, inv_org.id, created.id, "member") catch {
+              added = false
+            }
+            if added {
+              org_joined = true
+              org_vs := core.list_org_vaults(accounts_holder.acc, inv_org.id)
+              if org_vs.len > 0 { org_landing_vault = #clone(org_vs[0]) }
+            }
+          }
         }
         user = created
         token = core.start_session(accounts_holder.acc, user.id) catch ""
       }
     }
   }
+  if sso_blocked {
+    try send_json(res, 403, "{\"error\":\"password registration is disabled — please sign in with SSO\"}")
+    return
+  }
   if bad_invite {
     try send_json(res, 403, "{\"error\":\"that invite code is not valid or has already been used\"}")
+    return
+  }
+  if org_full {
+    try send_json(res, 402, "{\"error\":\"this team has reached its seat limit — ask the team admin to add seats\"}")
     return
   }
   if closed {
@@ -596,20 +774,11 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     }
   }
   if used_invite {
-    sq.checkout(&accounts_gate)
-    org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
-    if org_slug.len > 0 {
-      org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch { break core.Org{} }
-      if org.id > 0 {
-        // Enforce org.seats atomically on invite redemption (API-SEC-15).
-        core.add_org_member_within_seats(accounts_holder.acc, org.id, user.id, "member") catch {}
-        org_vs := core.list_org_vaults(accounts_holder.acc, org.id)
-        if !assigned_vault && org_vs.len > 0 {
-          assigned_vault = true
-          landing_vault = org_vs[0]
-        }
-      }
+    if !assigned_vault && org_joined && org_landing_vault.len > 0 {
+      assigned_vault = true
+      landing_vault = org_landing_vault
     }
+    sq.checkout(&accounts_gate)
     core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, inv.code, client_ip)
     sq.checkin(&accounts_gate)
   } else {
@@ -617,7 +786,7 @@ fn handle_register(res: *http.Response, req: *const http.Request) !io.IoErr in r
     core.record_audit(accounts_holder.acc, user.id, user.username, "auth.register", user.username, "open signup", client_ip)
     sq.checkin(&accounts_gate)
   }
-  if !assigned_vault {
+  if !assigned_vault && user.can_create_vaults != 0 {
     slot_idx := create_personal_vault_for_user(user.username)
     if slot_idx != NoVault {
       slot_name := #clone(vault_host.slots[slot_idx].name)
@@ -678,6 +847,11 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
         try send_json(res, 404, "{\"error\":\"no such vault\"}")
         return
       }
+      pub_origin := email_link_public_origin(req)
+      if invite_email.len > 0 && email_delivery_enabled() && pub_origin.len == 0 {
+        try send_json(res, 503, "{\"error\":\"TRACKR_PUBLIC_URL must be configured on exposed servers before sending invite emails\"}")
+        return
+      }
       client_ip := request_client_ip_from(res, req)
       sq.checkout(&accounts_gate)
       inv := core.create_invite(accounts_holder.acc, user.id, vault, role, can_create, max_uses) catch {
@@ -690,7 +864,11 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
       }
       core.record_audit(accounts_holder.acc, user.id, user.username, "invite.created", inv.code, vault, client_ip)
       sq.checkin(&accounts_gate)
-      invite_url := strings.format("{}/?invite={}", request_public_origin(req), inv.code)
+      invite_url := if pub_origin.len > 0 {
+        strings.format("{}/?invite={}", pub_origin, inv.code)
+      } else {
+        strings.format("/?invite={}", inv.code)
+      }
       emailed := false
       if invite_email.len > 0 && email_delivery_enabled() {
         html := strings.format(
@@ -766,7 +944,7 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, user: c
   allow_val := body_bool(body, "allow_signup")
   enforce_val := body_bool(body, "enforce_plans")
   sso_val := body_bool(body, "sso_only")
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   sq.checkout(&accounts_gate)
   if has_allow {
     core.set_open_signup(accounts_holder.acc, allow_val) catch {
@@ -909,7 +1087,7 @@ fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request) !i
     try send_json(res, 400, "{\"error\":\"invalid stripe signature\"}")
     return
   }
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   sq.checkout(&accounts_gate)
   outcome := core.apply_cloud_stripe_webhook(accounts_holder.acc, body_str) catch {
     sq.checkin(&accounts_gate)
@@ -939,7 +1117,7 @@ fn handle_account_logout(res: *http.Response, req: *const http.Request) !io.IoEr
     core.end_session(accounts_holder.acc, t)
     sq.checkin(&accounts_gate)
   }
-  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, same_site: .Lax })
+  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{ name: SessionCookie, value: "", path: "/", max_age: -1, http_only: true, secure: cookie_is_secure(req), same_site: .Lax })
 }
 
 // The receiving end of the switcher's handoff: a page opened with
@@ -978,6 +1156,9 @@ fn same_origin(req: *const http.Request) bool {
   head := req.raw[..req.header_length]
   origin := strings.trim(http.header(head, "Origin") catch "")
   if origin.len == 0 { return true }
+  scheme := origin_scheme(origin)
+  if scheme.len == 0 { return false }
+  if server_expects_https(req) && scheme != "https" { return false }
   host := strings.trim(http.header(head, "Host") catch "")
   authority := strip_scheme(origin)
   return host.len > 0 && ascii_equal_ci(authority, host)
@@ -1032,6 +1213,19 @@ fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
 }
 
 fn handle_change_password(res: *http.Response, req: *const http.Request, user: core.User) !io.IoErr in region {
+  client_ip := request_client_ip_from(res, req)
+  if client_ip.len > 0 {
+    ra_ip := rate_limit_hit("pw_chg_ip", client_ip, 300, 15, false)
+    if ra_ip > 0 {
+      try send_rate_limited(res, ra_ip)
+      return
+    }
+  }
+  ra_u := rate_limit_hit("pw_chg_user", user.username, 300, 10, false)
+  if ra_u > 0 {
+    try send_rate_limited(res, ra_u)
+    return
+  }
   body := body_json(req)
   current := json.get<str>(body, "current") catch ""
   next := json.get<str>(body, "password") catch ""
@@ -1047,9 +1241,12 @@ fn handle_change_password(res: *http.Response, req: *const http.Request, user: c
   }
   // Verify current password and hash new password outside accounts_gate.
   if !core.verify_user_password(pw_hash, current) {
+    if client_ip.len > 0 { _ = rate_limit_hit("pw_chg_ip", client_ip, 300, 15, true) }
+    _ = rate_limit_hit("pw_chg_user", user.username, 300, 10, true)
     try send_json(res, 403, "{\"error\":\"the current password is wrong\"}")
     return
   }
+  rate_limit_reset("pw_chg_user", user.username)
   next_hash := core.hash_user_password(next) catch {
     try send_json(res, 400, "{\"error\":\"passwords need at least 8 characters\"}")
     return
@@ -1127,7 +1324,7 @@ fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !
     try send_json(res, 403, "{\"error\":\"this account may not use API keys; an admin can allow it\"}")
     return
   }
-  client_ip := request_client_ip(req)
+  client_ip := request_client_ip_from(res, req)
   if req.method == "POST" {
     name := strings.trim(json.get<str>(body_json(req), "name") catch "")
     key: str = ""
@@ -1206,7 +1403,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     created := core.User{}
     taken := false
     failed := false
-    client_ip := request_client_ip(req)
+    client_ip := request_client_ip_from(res, req)
     {
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)
@@ -1251,7 +1448,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
       }
       found := true
       ok := true
-      client_ip := request_client_ip(req)
+      client_ip := request_client_ip_from(res, req)
       {
         sq.checkout(&accounts_gate)
         defer sq.checkin(&accounts_gate)
@@ -1327,7 +1524,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     b_email := strings.trim(json.get<str>(body, "billing_email") catch "")
     updated: core.AccountPlan
     ok := true
-    client_ip := request_client_ip(req)
+    client_ip := request_client_ip_from(res, req)
     {
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)
@@ -1371,7 +1568,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
     disabled := json.get<bool>(body, "disabled") catch target.disabled != 0
     ok := true
     fresh := target
-    client_ip := request_client_ip(req)
+    client_ip := request_client_ip_from(res, req)
     {
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)
@@ -1392,7 +1589,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
   }
   if tail.len == 0 && req.method == "DELETE" {
     ok := true
-    client_ip := request_client_ip(req)
+    client_ip := request_client_ip_from(res, req)
     {
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)

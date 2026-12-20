@@ -19,12 +19,11 @@ workloads = [
       "./build/trackr",
       "serve",
       "--vaults",
-      "/tmp/trackr-cloud-local/vaults",
+      "./.local-data/trackr-cloud/vaults",
       "--host",
       "127.0.0.1",
       "--port",
-      "7331",
-      "--allow-signup"
+      "7331"
     ]
     replicas = 1
     ports {
@@ -32,6 +31,7 @@ workloads = [
     }
     env {
       TRACKR_ENFORCE_PLANS = "1"
+      // Set TRACKR_ALLOW_SIGNUP = "1" to opt in to open self-registration.
       // Optional Cloudflare R2 / S3 off-box vault snapshots:
       // TRACKR_BACKUP_S3_ENDPOINT = "https://<account>.r2.cloudflarestorage.com"
       // TRACKR_BACKUP_S3_BUCKET = "trackr-cloud-backups"

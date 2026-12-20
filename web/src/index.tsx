@@ -10,6 +10,13 @@ const LoginScreen = lazy(() =>
   import("./LoginScreen").then((m) => ({ default: m.LoginScreen })),
 );
 
+const LOGIN_AUTOCOMPLETE_TOKENS = new Set([
+  "username",
+  "current-password",
+  "new-password",
+  "one-time-code",
+]);
+
 function markNoPasswordManager(el: Element) {
   const tag = el.tagName;
   if (tag === "FORM") {
@@ -22,7 +29,17 @@ function markNoPasswordManager(el: Element) {
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
     if (tag === "INPUT") {
       const type = (el.getAttribute("type") || "").toLowerCase();
-      if (type === "checkbox" || type === "radio" || type === "hidden" || type === "file") {
+      if (
+        type === "checkbox" ||
+        type === "radio" ||
+        type === "hidden" ||
+        type === "file" ||
+        type === "password"
+      ) {
+        return;
+      }
+      const ac = (el.getAttribute("autocomplete") || "").trim().toLowerCase();
+      if (ac && ac.split(/\s+/).some((tok) => LOGIN_AUTOCOMPLETE_TOKENS.has(tok))) {
         return;
       }
     }
@@ -205,7 +222,6 @@ async function needsLogin(): Promise<LoginKind | null> {
 
 const root = document.getElementById("root");
 if (root) {
-  suppressPasswordManagers(root);
   if (
     import.meta.env.PROD &&
     typeof navigator !== "undefined" &&
@@ -220,6 +236,7 @@ if (root) {
   void adoptHandoff()
     .then(needsLogin)
     .then((login) => {
+      if (!login) suppressPasswordManagers(root);
       render(() => (login ? <LoginScreen kind={login} /> : <App />), root);
     });
 }

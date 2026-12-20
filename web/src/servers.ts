@@ -90,7 +90,11 @@ export function takeInviteFromHash(loc: { hash: string; pathname: string; search
   for (const part of parts) {
     const eq = part.indexOf("=");
     if (eq > 0 && part.slice(0, eq) === "invite") {
-      code = decodeURIComponent(part.slice(eq + 1)).trim();
+      try {
+        code = decodeURIComponent(part.slice(eq + 1)).trim();
+      } catch {
+        code = "";
+      }
     } else if (part) {
       kept.push(part);
     }
@@ -116,7 +120,12 @@ export function takeAuthFeedbackFromHash(
     const eq = part.indexOf("=");
     if (eq > 0) {
       const k = part.slice(0, eq);
-      const v = decodeURIComponent(part.slice(eq + 1)).trim();
+      let v = "";
+      try {
+        v = decodeURIComponent(part.slice(eq + 1)).trim();
+      } catch {
+        v = "";
+      }
       if (k === "auth-error") {
         error = v;
         continue;

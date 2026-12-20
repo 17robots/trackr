@@ -85,7 +85,15 @@ function stripSurroundingQuotes(s: string): string {
   return t;
 }
 
-/** Normalize Obsidian path-prefixed wikilinks: [[Folder/Sub/Page|Alias]] -> [[Page|Alias]] or [[Page]] */
+const FORBIDDEN_IMPORT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isSafeImportPropKey(key: string): boolean {
+  const k = key.trim();
+  if (!k || k.startsWith("_")) return false;
+  return !FORBIDDEN_IMPORT_KEYS.has(k.toLowerCase());
+}
+
+/** Normalize Obsidian path-prefixed wikilinks: [[Folder/Sub/Page#Heading|Alias]] -> [[Page#Heading|Alias]] */
 export function normalizeObsidianWikilinks(text: string): string {
   return text.replace(/\[\[([^\]\n]+)\]\]/g, (_full, inner: string) => {
     const pipeIdx = inner.indexOf("|");
@@ -93,12 +101,18 @@ export function normalizeObsidianWikilinks(text: string): string {
     const rawAlias = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : "";
     const hashIdx = rawTarget.indexOf("#");
     const pathPart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
+    const fragPart = hashIdx >= 0 ? rawTarget.slice(hashIdx).trim() : "";
     const slashIdx = pathPart.lastIndexOf("/");
-    const cleanTarget = (slashIdx >= 0 ? pathPart.slice(slashIdx + 1) : pathPart)
+    const cleanPage = (slashIdx >= 0 ? pathPart.slice(slashIdx + 1) : pathPart)
       .replace(/\.md$/i, "")
       .trim();
-    if (!cleanTarget) return _full;
-    if (rawAlias && rawAlias.toLowerCase() !== cleanTarget.toLowerCase()) {
+    if (!cleanPage && !fragPart) return _full;
+    const cleanTarget = `${cleanPage}${fragPart}`;
+    if (
+      rawAlias &&
+      rawAlias.toLowerCase() !== cleanTarget.toLowerCase() &&
+      (!cleanPage || rawAlias.toLowerCase() !== cleanPage.toLowerCase())
+    ) {
       return `[[${cleanTarget}|${rawAlias}]]`;
     }
     return `[[${cleanTarget}]]`;
@@ -120,6 +134,7 @@ function parseObsidianMarkdown(rawText: string, fallbackTitle: string): {
   if (fmMatch) {
     body = fmMatch[2];
     for (const entry of parseFrontmatterEntries(fmMatch[1])) {
+      if (!isSafeImportPropKey(entry.key)) continue;
       const v = yamlPropValue(entry);
       if (v === null) {
         if (entry.value.startsWith("[") && entry.value.endsWith("]")) props[entry.key] = "";
@@ -810,13 +825,16 @@ function parseNotionMarkdown(rawText: string, fallbackName: string): {
       if (propCount > 0) idx++;
       break;
     }
-    const kv = line.match(/^([A-Za-z][A-Za-z0-9 _-]{0,36}):\s+(.+)$/);
+    const kv = line.match(/^([A-Za-z_][A-Za-z0-9 _-]{0,36}):\s+(.+)$/);
     if (!kv || line.startsWith("http://") || line.startsWith("https://")) {
       // Not a Notion property header block — rewind if we didn't confirm a property block
       if (propCount === 0) idx = propStart;
       break;
     }
-    props[kv[1].trim()] = coerceNotionPropValue(kv[2]);
+    const propKey = kv[1].trim();
+    if (isSafeImportPropKey(propKey)) {
+      props[propKey] = coerceNotionPropValue(kv[2]);
+    }
     propCount++;
     idx++;
   }
@@ -890,6 +908,7 @@ export function planNotionImport(rawFiles: RawImportFile[]): ImportPlan {
     const items: PlannedDoc[] = parsedCsv.rows.map((row) => {
       const props: Record<string, PropValue> = {};
       for (const [k, v] of Object.entries(row.props)) {
+        if (!isSafeImportPropKey(k)) continue;
         props[k] = typeof v === "string" ? coerceNotionPropValue(v) : v;
       }
       const matchMd = mdByTitle.get(row.title.trim().toLowerCase());
@@ -1022,7 +1041,7 @@ export async function rewriteLocalAssetLinks(
     const replacement = isImageMime(uploaded.mime_type, uploaded.filename)
       ? `![${uploaded.filename}](${uploaded.url})`
       : `[${uploaded.filename}](${uploaded.url})`;
-    out = out.replace(m[0], replacement);
+    out = out.replace(m[0], () => replacement);
   }
 
   // 2. Standard markdown image / local file links: ![alt](relative/img.png) or [name](relative/doc.pdf)
@@ -1040,7 +1059,7 @@ export async function rewriteLocalAssetLinks(
       isImg || isImageMime(uploaded.mime_type, uploaded.filename)
         ? `![${label || uploaded.filename}](${uploaded.url})`
         : `[${label || uploaded.filename}](${uploaded.url})`;
-    out = out.replace(m[0], replacement);
+    out = out.replace(m[0], () => replacement);
   }
 
   return out;

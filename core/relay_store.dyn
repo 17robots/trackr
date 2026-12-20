@@ -63,6 +63,27 @@ pub struct RelayDevice {
   last_seen: str,
 }
 
+pub struct RelayDeviceAuth {
+  account: RelayAccount,
+  vault_uid: str,
+  device_id: i64,
+}
+
+struct RelayDeviceAuthRow {
+  id: i64,
+  email: str,
+  plan: str,
+  storage_limit_bytes: i64,
+  disabled: i64,
+  created_at: str,
+  vault_uid: str,
+  device_id: i64,
+}
+
+struct RelayTextRow {
+  v: str,
+}
+
 pub struct RelaySnapshot {
   vault_uid: str,
   through_seq: i64,
@@ -167,6 +188,7 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
     &db,
     "CREATE TABLE IF NOT EXISTS relay_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'free', storage_limit_bytes INTEGER NOT NULL DEFAULT 524288000, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
   )
+  _ = orm.exec_sql(&db, "ALTER TABLE relay_accounts ADD COLUMN stripe_sub_id TEXT NOT NULL DEFAULT ''") catch 0
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES relay_accounts(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
@@ -180,6 +202,8 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
     &db,
     "CREATE TABLE IF NOT EXISTS relay_devices (vault_uid TEXT NOT NULL REFERENCES relay_vaults(uid) ON DELETE CASCADE, device_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (vault_uid, device_id))",
   )
+  _ = orm.exec_sql(&db, "ALTER TABLE relay_devices ADD COLUMN device_token_hash TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_devices_token_hash ON relay_devices (device_token_hash)") catch 0
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_snapshots (vault_uid TEXT PRIMARY KEY REFERENCES relay_vaults(uid) ON DELETE CASCADE, through_seq INTEGER NOT NULL, device_id INTEGER NOT NULL, envelope_b64 TEXT NOT NULL, size_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL)",
@@ -217,12 +241,12 @@ pub fn relay_valid_email_addr(raw_email: str) bool in region {
 }
 
 pub fn relay_hash_user_password(pw: str) str!io.IoErr in region {
-  if pw.len < 6 { fail .InvalidInput }
+  if pw.len < MinPasswordLength || pw.len > MaxPasswordLength { fail .InvalidInput }
   return try relay_hash_password(pw)
 }
 
 pub fn relay_verify_user_password(encoded: str, pw: str) bool {
-  if encoded.len == 0 { return false }
+  if encoded.len == 0 || pw.len > MaxPasswordLength { return false }
   return relay_verify_password(encoded, pw)
 }
 
@@ -309,7 +333,7 @@ pub fn relay_create_account(
   plan: str,
   limit_bytes: i64,
 ) RelayAccount!io.IoErr in region {
-  if !relay_valid_email_addr(raw_email) || pw.len < 6 { fail .InvalidInput }
+  if !relay_valid_email_addr(raw_email) || pw.len < MinPasswordLength || pw.len > MaxPasswordLength { fail .InvalidInput }
   pw_hash := try relay_hash_password(pw)
   return try relay_create_account_with_hash(st, raw_email, pw_hash, plan, limit_bytes)
 }
@@ -319,7 +343,11 @@ pub fn relay_authenticate(
   raw_email: str,
   pw: str,
 ) RelaySessionResult!io.IoErr in region {
-  pw_hash := try relay_account_password_hash(st, raw_email)
+  if pw.len > MaxPasswordLength { fail .PermissionDenied }
+  pw_hash := relay_account_password_hash(st, raw_email) catch {
+    dummy_verify_password(pw)
+    fail .PermissionDenied
+  }
   if !relay_verify_password(pw_hash, pw) {
     fail .PermissionDenied
   }
@@ -365,6 +393,49 @@ pub fn relay_set_account_plan(
   )
 }
 
+pub fn relay_set_account_plan_with_sub(
+  st: *RelayStore,
+  raw_email: str,
+  plan: str,
+  limit_bytes: i64,
+  stripe_sub_id: str,
+) !io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(raw_email))
+  use_plan := strings.trim(plan)
+  if use_plan.len == 0 || limit_bytes <= 0 { fail .InvalidInput }
+  _ = try orm.exec_sql(
+    &st.db,
+    "UPDATE relay_accounts SET plan = {}, storage_limit_bytes = {}, stripe_sub_id = {} WHERE email = {}",
+    use_plan,
+    limit_bytes,
+    strings.trim(stripe_sub_id),
+    email,
+  )
+}
+
+pub fn relay_account_stripe_sub_id(st: *RelayStore, raw_email: str) str in region {
+  email := strings.ascii_lower(strings.trim(raw_email))
+  rows := orm.query_sql<RelayTextRow>(
+    &st.db,
+    "SELECT stripe_sub_id AS v FROM relay_accounts WHERE email = {} LIMIT 1",
+    email,
+  ) catch []
+  if rows.len == 0 { return "" }
+  return rows[0].v
+}
+
+pub fn relay_account_email_by_stripe_sub(st: *RelayStore, sub_id: str) str in region {
+  s := strings.trim(sub_id)
+  if s.len == 0 { return "" }
+  rows := orm.query_sql<RelayTextRow>(
+    &st.db,
+    "SELECT email AS v FROM relay_accounts WHERE stripe_sub_id = {} LIMIT 1",
+    s,
+  ) catch []
+  if rows.len == 0 { return "" }
+  return rows[0].v
+}
+
 pub fn relay_account_bytes_used(st: *RelayStore, account_id: i64) i64 in region {
   rows := orm.query_sql<RelayIntRow>(
     &st.db,
@@ -404,7 +475,9 @@ pub fn relay_change_password(
   current_pw: str,
   new_pw: str,
 ) str!io.IoErr in region {
-  if new_pw.len < 6 { fail .InvalidInput }
+  if new_pw.len < MinPasswordLength || new_pw.len > MaxPasswordLength || current_pw.len > MaxPasswordLength {
+    fail .InvalidInput
+  }
   cur_hash := try relay_account_password_hash_by_id(st, account_id)
   if !relay_verify_password(cur_hash, current_pw) {
     fail .PermissionDenied
@@ -539,14 +612,69 @@ pub fn relay_revoke_device(
   _ = try relay_get_owned_vault(st, account_id, uid)
   _ = try orm.exec_sql(
     &st.db,
-    "UPDATE relay_devices SET revoked = 1 WHERE vault_uid = {} AND device_id = {}",
+    "UPDATE relay_devices SET revoked = 1, device_token_hash = '' WHERE vault_uid = {} AND device_id = {}",
     uid,
     device_id,
   )
 }
 
-fn relay_check_device_active(st: *RelayStore, uid: str, device_id: i64) !io.IoErr in region {
-  // Require a registered, non-revoked device row (API-SEC-16).
+// Issues a per-device bearer token bound to (vault_uid, device_id) so a revoked
+// device cannot impersonate another device_id or continue reading/writing (SEC-07).
+pub fn relay_create_device_token(
+  st: *RelayStore,
+  account_id: i64,
+  uid: str,
+  device_id: i64,
+) str!io.IoErr in region {
+  if device_id <= 0 { fail .InvalidInput }
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  try relay_check_device_active(st, uid, device_id)
+  tok := strings.format("trd_{}", try relay_random_token())
+  _ = try orm.exec_sql(
+    &st.db,
+    "UPDATE relay_devices SET device_token_hash = {} WHERE vault_uid = {} AND device_id = {} AND revoked = 0",
+    relay_token_hash(tok),
+    uid,
+    device_id,
+  )
+  return tok
+}
+
+// Authenticates a per-device token (`trd_...`), enforcing both device revocation
+// and account disabled state, and returns the bound account + vault_uid + device_id.
+pub fn relay_auth_device_token(st: *RelayStore, token: str) RelayDeviceAuth!io.IoErr in region {
+  t := strings.trim(token)
+  if !strings.starts_with(t, "trd_") || t.len < 16 || t.len > 128 { fail .PermissionDenied }
+  rows := orm.query_sql<RelayDeviceAuthRow>(
+    &st.db,
+    "SELECT a.id, a.email, a.plan, a.storage_limit_bytes, a.disabled, a.created_at, d.vault_uid, d.device_id FROM relay_devices d JOIN relay_vaults v ON v.uid = d.vault_uid JOIN relay_accounts a ON a.id = v.owner_id WHERE d.device_token_hash = {} AND d.revoked = 0 AND a.disabled = 0 LIMIT 1",
+    relay_token_hash(t),
+  ) catch []
+  if rows.len == 0 { fail .PermissionDenied }
+  r := rows[0]
+  _ = orm.exec_sql(
+    &st.db,
+    "UPDATE relay_devices SET last_seen = {} WHERE vault_uid = {} AND device_id = {}",
+    now_iso(),
+    r.vault_uid,
+    r.device_id,
+  ) catch 0
+  return RelayDeviceAuth{
+    account: RelayAccount{
+      id: r.id,
+      email: r.email,
+      plan: r.plan,
+      storage_limit_bytes: r.storage_limit_bytes,
+      disabled: r.disabled,
+      created_at: r.created_at,
+    },
+    vault_uid: r.vault_uid,
+    device_id: r.device_id,
+  }
+}
+
+pub fn relay_check_device_active(st: *RelayStore, uid: str, device_id: i64) !io.IoErr in region {
+  // Require a registered, non-revoked device row (API-SEC-16 / SEC-07).
   if device_id <= 0 { fail .PermissionDenied }
   rows := orm.query_sql<RelayIntRow>(
     &st.db,
@@ -604,7 +732,34 @@ pub fn relay_put_snapshot(
   _ = try relay_get_owned_vault(st, account_id, uid)
   try relay_check_device_active(st, uid, device_id)
   sz := #cast(i64, env.len)
-  try check_account_quota(st, account_id, sz)
+  // Account for reclaimed bytes from the previous snapshot and pruned deltas so
+  // compaction near quota succeeds instead of deadlocking (BUG-14).
+  old_snap_rows := orm.query_sql<RelayIntRow>(
+    &st.db,
+    "SELECT COALESCE(size_bytes, 0) AS v FROM relay_snapshots WHERE vault_uid = {} LIMIT 1",
+    uid,
+  ) catch []
+  old_snap_bytes: i64 = 0
+  if old_snap_rows.len > 0 { old_snap_bytes = old_snap_rows[0].v }
+  pruned_bytes_rows := orm.query_sql<RelayIntRow>(
+    &st.db,
+    "SELECT COALESCE(SUM(size_bytes), 0) AS v FROM relay_deltas WHERE vault_uid = {} AND seq <= {}",
+    uid,
+    through_seq,
+  ) catch []
+  pruned_bytes: i64 = 0
+  if pruned_bytes_rows.len > 0 { pruned_bytes = pruned_bytes_rows[0].v }
+  net_add := sz - old_snap_bytes - pruned_bytes
+  if net_add > 0 {
+    try check_account_quota(st, account_id, net_add)
+  } else {
+    arows := orm.query_sql<RelayAccount>(
+      &st.db,
+      "SELECT id, email, plan, storage_limit_bytes, disabled, created_at FROM relay_accounts WHERE id = {} LIMIT 1",
+      account_id,
+    ) catch []
+    if arows.len == 0 || arows[0].disabled != 0 { fail .PermissionDenied }
+  }
   now := now_iso()
   tx := try orm.begin(&st.db)
   defer orm.rollback_if_open(&tx)
@@ -801,7 +956,14 @@ pub fn relay_put_blob(
   vdir := strings.format("{}/{}", st.blobs_dir, uid)
   try fs.make_directory_all(vdir)
   fpath := strings.format("{}/{}", vdir, blob_id)
-  try fs.write_all(fpath, ciphertext)
+  tmp_path := strings.format("{}/.{}.tmp-{}", vdir, blob_id, relay_random_token() catch "t")
+  moved := false
+  defer {
+    if !moved { _ = fs.remove(tmp_path) catch {} }
+  }
+  try fs.write_all(tmp_path, ciphertext)
+  try fs.rename(tmp_path, fpath)
+  moved = true
   tx := try orm.begin(&st.db)
   defer orm.rollback_if_open(&tx)
   _ = try orm.exec_sql(

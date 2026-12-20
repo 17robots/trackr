@@ -278,7 +278,7 @@ function numberOf(text: string): number | null {
   const t = text.trim().replace(/%$/, "");
   if (t === "") return null;
   const n = Number(t);
-  return Number.isNaN(n) ? null : n;
+  return Number.isFinite(n) ? n : null;
 }
 
 const DAY_PREFIX = /^\d{4}-\d{2}-\d{2}/;

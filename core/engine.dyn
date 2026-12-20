@@ -454,6 +454,18 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   view_mode := normalize_view(in.view_mode)
   kind_text := PageKind
 
+  if in.parent_id.valid {
+    _ = orm.one_sql<IdRow>(
+      &eng.db,
+      "SELECT id FROM nodes WHERE workspace_id = {} AND id = {}",
+      in.workspace_id,
+      in.parent_id.value,
+    ) catch {
+      set_last_error(eng, "parent node not found in workspace")
+      fail .InvalidInput
+    }
+  }
+
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
 
@@ -561,6 +573,7 @@ fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!i
   cur_id := pid
   hops: i64 = 0
   for hops < 128 {
+    done := false
     buf: [2048]u8
     region parent_check_scratch(buf[..]) {
       anc := orm.one_sql<ParentRow>(
@@ -576,10 +589,18 @@ fn next_parent_for(eng: *Engine, in: UpdateNode, existing: Node) orm.Null<i64>!i
         set_last_error(eng, "cannot move a node inside its own descendant")
         fail .InvalidInput
       }
-      if !anc.parent_id.valid { break }
-      cur_id = anc.parent_id.value
+      if !anc.parent_id.valid {
+        done = true
+      } else {
+        cur_id = anc.parent_id.value
+      }
     }
+    if done { break }
     hops += 1
+  }
+  if hops >= 128 {
+    set_last_error(eng, "parent chain too deep or cyclic")
+    fail .InvalidInput
   }
   return orm.some<i64>(pid)
 }
@@ -1165,6 +1186,7 @@ fn batch_delete_nodes(
   try drop_tiles_before_delete(eng, workspace_id, node_ids, actor)
 
   deleted: i64 = 0
+  removed_atts: i64 = 0
   for nid in node_ids {
     if nid <= 0 { continue }
     _ = try orm.exec_sql(
@@ -1173,6 +1195,12 @@ fn batch_delete_nodes(
       workspace_id,
       nid,
     )
+    removed_atts += orm.exec_sql(
+      &eng.db,
+      "DELETE FROM attachments WHERE workspace_id = {} AND node_id = {}",
+      workspace_id,
+      nid,
+    ) catch 0
     _ = try orm.exec_sql(&eng.db, "DELETE FROM node_props WHERE node_id = {}", nid)
     _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE node_id = {}", nid)
     _ = try orm.exec_sql(
@@ -1185,6 +1213,8 @@ fn batch_delete_nodes(
     deleted += 1
   }
   try orm.commit(&tx)
+  invalidate_model_form_cache(eng)
+  if removed_atts > 0 { eng.blobs_dirty = true }
   return deleted
 }
 

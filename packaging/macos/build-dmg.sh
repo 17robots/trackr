@@ -7,6 +7,11 @@ ARCH="$(uname -m)"
 DIST="$ROOT/build/dist"
 APP="$ROOT/build/Trackr.app"
 VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION#v}"
+if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "Invalid VERSION '$VERSION' (expected numeric dot-separated version like 0.22.2)" >&2
+  exit 1
+fi
 
 mkdir -p "$DIST"
 rm -rf "$APP"
@@ -72,6 +77,14 @@ cat >"$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+# Re-sign after install_name_tool so Apple Silicon does not SIGKILL modified Mach-O binaries.
+if command -v codesign >/dev/null 2>&1; then
+  for dylib in "$APP/Contents/MacOS/"*.dylib; do
+    [ -f "$dylib" ] && codesign --force --sign - "$dylib"
+  done
+  codesign --force --deep --sign - "$APP"
+fi
+
 DMG="$DIST/Trackr-macos-${ARCH}.dmg"
 rm -f "$DMG"
 hdiutil create -volname "Trackr" -srcfolder "$APP" -ov -format UDZO "$DMG"
@@ -89,6 +102,11 @@ fi
 if [ -n "${SQLITE_BASE:-}" ] && [ -f "$APP/Contents/MacOS/$SQLITE_BASE" ]; then
   install -m 755 "$APP/Contents/MacOS/$SQLITE_BASE" "$STAGE/trackr/bin/$SQLITE_BASE"
   install_name_tool -change "$SQLITE_DEP" "@executable_path/$SQLITE_BASE" "$STAGE/trackr/bin/trackr"
+fi
+if command -v codesign >/dev/null 2>&1; then
+  for bin in "$STAGE/trackr/bin/"*; do
+    [ -f "$bin" ] && codesign --force --sign - "$bin"
+  done
 fi
 TARBALL="$DIST/Trackr-macos-${ARCH}.tar.gz"
 tar -C "$STAGE" -czf "$TARBALL" trackr

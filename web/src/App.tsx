@@ -421,8 +421,8 @@ export function App() {
   }
 
   let flushingOffline = false;
-  async function flushOfflineCaptures() {
-    if (flushingOffline || !isOnline() || !connected() || !workspace()) return;
+  async function flushOfflineCaptures(opts?: { ignoreConnected?: boolean }) {
+    if (flushingOffline || !isOnline() || (!opts?.ignoreConnected && !connected()) || !workspace()) return;
     const ws = workspace()!;
     const pending = offlineQueue();
     const pendingEdits = countOfflineEditsFor(activeUrl(), ws.id);
@@ -508,6 +508,16 @@ export function App() {
     setSyncingPending(true);
     try {
       if (!connected()) {
+        // Verify connectivity and flush local offline edits BEFORE probeAndReconnect/connectTo
+        // replaces rawNodes with server state (prevents reconnect clobber).
+        if (workspace() && totalPendingOffline() > 0) {
+          const reachable = await client()
+            .meta()
+            .then(() => true)
+            .catch(() => false);
+          if (!reachable) return;
+          await flushOfflineCaptures({ ignoreConnected: true });
+        }
         const res = await probeAndReconnect({ silent: true });
         if (res !== "connected") return;
       }
@@ -519,6 +529,15 @@ export function App() {
 
   async function reconnectNow(manual = false) {
     const hadLoaded = workspace() !== null && nodes().length > 0;
+    if (!connected() && workspace() && totalPendingOffline() > 0) {
+      const reachable = await client()
+        .meta()
+        .then(() => true)
+        .catch(() => false);
+      if (reachable) {
+        await flushOfflineCaptures({ ignoreConnected: true });
+      }
+    }
     const res = await probeAndReconnect({ silent: !manual });
     if (res === "connected") {
       if (totalPendingOffline() > 0) {
@@ -633,6 +652,7 @@ export function App() {
     afterRun: () => void reloadWorkspaceData(),
     fileUrl: (url) => resolveBlobUrl(activeUrl(), url),
     deleteBlocks: (ids, label, toast) => deleteBlocks(ids, label, toast),
+    askConfirm,
   });
   const automations = autoActions.automations;
   const triggerAutomationById = (id: number, itemId?: number) => autoActions.runById(id, itemId);
@@ -1246,6 +1266,9 @@ export function App() {
   });
 
   const onKeyDown = createAppKeyHandler({
+    confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
+    accountsModal, setAccountsModal, importModalSource, setImportModalSource,
+    activityFeedOpen, setActivityFeedOpen,
     intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
@@ -1403,8 +1426,94 @@ export function App() {
         }
       },
       onHardwareBack: () => {
-        if (peekState()) {
-          setPeekState(null);
+        if (confirmDialog()) {
+          const cd = confirmDialog()!;
+          setConfirmDialog(null);
+          cd.resolve(false);
+          return true;
+        }
+        if (resolvingOfflineConflict()) {
+          setResolvingOfflineConflict(null);
+          return true;
+        }
+        if (accountsModal()) {
+          setAccountsModal(null);
+          return true;
+        }
+        if (importModalSource()) {
+          setImportModalSource(null);
+          return true;
+        }
+        if (activityFeedOpen()) {
+          setActivityFeedOpen(false);
+          return true;
+        }
+        if (pageMenu() !== null) {
+          setPageMenu(null);
+          return true;
+        }
+        if (moveParentTarget() !== null) {
+          setMoveParentTarget(null);
+          return true;
+        }
+        if (moveNodeTarget() !== null) {
+          setMoveNodeTarget(null);
+          return true;
+        }
+        if (shortcutsOpen()) {
+          setShortcutsOpen(false);
+          return true;
+        }
+        if (appSettingsOpen()) {
+          setAppSettingsOpen(false);
+          return true;
+        }
+        if (trashOpen()) {
+          setTrashOpen(false);
+          return true;
+        }
+        if (paletteOpen()) {
+          setPaletteOpen(false);
+          return true;
+        }
+        if (addBlockKind()) {
+          setAddBlockKind(null);
+          return true;
+        }
+        if (editBlockModal()) {
+          setEditBlockModal(null);
+          return true;
+        }
+        if (newPageModal()) {
+          setNewPageModal(null);
+          return true;
+        }
+        if (createModal()) {
+          setCreateModal(null);
+          return true;
+        }
+        if (modelModal()) {
+          setModelModal(null);
+          return true;
+        }
+        if (autoModal()) {
+          setAutoModal(null);
+          return true;
+        }
+        if (runAutoPrompt()) {
+          setRunAutoPrompt(null);
+          return true;
+        }
+        if (runReportModal()) {
+          setRunReportModal(null);
+          return true;
+        }
+        if (blueprintModal() !== null) {
+          setBlueprintModal(null);
+          return true;
+        }
+        if (vaultOpen()) {
+          setVaultOpen(false);
           return true;
         }
         if (quickCaptureOpen()) {
@@ -1413,6 +1522,10 @@ export function App() {
         }
         if (globalSearchOpen()) {
           setGlobalSearchOpen(false);
+          return true;
+        }
+        if (peekState()) {
+          setPeekState(null);
           return true;
         }
         if (!sidebarCollapsed()) {
@@ -1494,7 +1607,7 @@ export function App() {
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
     setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
-    setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
+    setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
     savedSearches, saveSearch, connectTo,
     addServer, removeServer,
@@ -1695,7 +1808,7 @@ export function App() {
         expandedBlockId={expandedBlockId()}
         sidebarRenameId={sidebarRenameId()}
         sidebarRenameDraft={sidebarRenameDraft()}
-        trashCount={trashedNodes().length + orphanedNodesList().length}
+        trashCount={trashedNodes().length + trashedBlocks().length + orphanedNodesList().length}
         trashOpen={trashOpen()}
         vaultOpen={vaultOpen()}
         vaults={vaults()}
@@ -1772,6 +1885,7 @@ export function App() {
           if (isMobile()) setSidebarCollapsed(true);
           void openAccounts(tab, vault, origin);
         }}
+        askConfirm={askConfirm}
         onVaultRenamed={(vaultUrl, newTitle) => {
           if (normalizeVaultUrl(activeUrl()) !== normalizeVaultUrl(vaultUrl)) return;
           setServerWorkspaces((prev) => {
@@ -1946,6 +2060,7 @@ export function App() {
             {(err) => (
               <div
                 class="error-banner"
+                role="alert"
                 style="margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px"
               >
                 <span>{err()}</span>
@@ -1953,6 +2068,7 @@ export function App() {
                   type="button"
                   class="icon-btn"
                   title="Dismiss error"
+                  aria-label="Dismiss error"
                   onClick={() => setGlobalError("")}
                 >
                   ×

@@ -72,6 +72,7 @@ export interface SavedServer {
   token: string;
   username: string;
   addedAt: number;
+  allowCleartextFallback?: boolean;
 }
 
 export interface Workspace {

@@ -101,6 +101,7 @@ pub struct DeltaPayloadResult {
   next_cursor: str,
   next_seen_json: str,
   seeded: bool,
+  truncated: bool,
   items: []str,
 }
 
@@ -378,7 +379,9 @@ pub fn resolve_connection_token(
     http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
     http.Header{ name: "Accept", value: "application/json" },
   ]
-  reply := safe_http_request(conn.token_url, "POST", hdrs[..], form, false) catch err {
+  // Never follow redirects on OAuth token refresh so client_secret/refresh_token
+  // can never be forwarded to a redirected host (SEC-12).
+  reply := safe_http_request_no_redirect(conn.token_url, "POST", hdrs[..], form, false) catch err {
     err_msg := if err == .PermissionDenied {
       strings.format("Blocked private or disallowed token URL host {}", host_of(conn.token_url))
     } else {
@@ -476,14 +479,17 @@ pub fn delta_poll_spec(trigger: *const json.Value) DeltaPollSpec {
 
 // Processes a JSON delta/poll response: extracts next cursor, deduplicates
 // against seen_ids_json (capped at 500 recent IDs), and seeds on the very first
-// poll unless run_existing is true. Returns JSON strings for each new item.
-pub fn process_delta_payload(
+// poll unless run_existing is true. When max_items > 0 and more items would be
+// emitted than max_items, stops early without marking remaining items as seen
+// and sets truncated = true so callers do not advance cursor_url (BUG-14).
+pub fn process_delta_payload_capped(
   body: []const u8,
   spec: DeltaPollSpec,
   prev_seen_json: str,
   is_first_poll: bool,
   run_existing: bool,
   has_delta_cursor: bool,
+  max_items: usize,
 ) DeltaPayloadResult!io.IoErr in region {
   doc := json.parse_borrowed_bytes(body) catch { fail .InvalidInput }
   next_cursor := ""
@@ -511,6 +517,7 @@ pub fn process_delta_payload(
   }
 
   emitted: [..]str
+  truncated := false
   n := json.count(items_val)
   for i in 0..n {
     rec := json.at(items_val, i)
@@ -523,9 +530,6 @@ pub fn process_delta_payload(
           break
         }
       }
-      if !already_seen {
-        #push(&seen_list, item_id)
-      }
     }
     // When using an incremental cursor (like Graph @odata.deltaLink), subsequent
     // delta responses only contain created/updated items, so emit them even if
@@ -537,6 +541,13 @@ pub fn process_delta_payload(
       should_emit = true
     } else {
       should_emit = !already_seen
+    }
+    if should_emit && max_items > 0 && emitted.len >= max_items {
+      truncated = true
+      break
+    }
+    if item_id.len > 0 && !already_seen {
+      #push(&seen_list, item_id)
     }
     if should_emit {
       #push(&emitted, json.encode(rec))
@@ -554,12 +565,26 @@ pub fn process_delta_payload(
   json.array_end(&w)
   next_seen := json.finish(&w) catch "[]"
 
+  if truncated { next_cursor = "" }
+
   return DeltaPayloadResult{
     next_cursor: next_cursor,
     next_seen_json: next_seen,
     seeded: is_first_poll && !run_existing,
+    truncated: truncated,
     items: emitted[..],
   }
+}
+
+pub fn process_delta_payload(
+  body: []const u8,
+  spec: DeltaPollSpec,
+  prev_seen_json: str,
+  is_first_poll: bool,
+  run_existing: bool,
+  has_delta_cursor: bool,
+) DeltaPayloadResult!io.IoErr in region {
+  return try process_delta_payload_capped(body, spec, prev_seen_json, is_first_poll, run_existing, has_delta_cursor, 0)
 }
 
 // Polls enabled connection_event automations that are due and fires one run per
@@ -632,7 +657,9 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
 
       is_first := st.last_poll == 0
       run_existing := json.get<bool>(def.trigger, "runExisting") catch false
-      parsed := process_delta_payload(resp.body, spec, st.seen_ids_json, is_first, run_existing, has_cursor) catch {
+      // Cap per-poll runs to 50 so a huge burst never freezes the worker,
+      // without advancing cursor_url or marking items 51..N as seen (BUG-14).
+      parsed := process_delta_payload_capped(resp.body, spec, st.seen_ids_json, is_first, run_existing, has_cursor, 50) catch {
         st.last_poll = now_unix
         st.last_error = "Unexpected JSON response from provider"
         sq.checkout(gate)
@@ -641,7 +668,7 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
         continue
       }
 
-      if parsed.next_cursor.len > 0 && same_url_origin(spec.url, parsed.next_cursor) {
+      if !parsed.truncated && parsed.next_cursor.len > 0 && same_url_origin(spec.url, parsed.next_cursor) {
         st.cursor_url = parsed.next_cursor
       }
       st.seen_ids_json = parsed.next_seen_json
@@ -651,10 +678,7 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       save_delta_state(eng, st)
       sq.checkin(gate)
 
-      // Cap per-poll runs to 50 so a huge burst never freezes the worker.
-      cap := parsed.items.len
-      if cap > 50 { cap = 50 }
-      for idx in 0..cap {
+      for idx in 0..parsed.items.len {
         item_doc := json.parse_borrowed(parsed.items[idx]) catch &json.Nil
         _ = run_automation(eng, gate, RunRequest{
           workspace_id: workspace_id,

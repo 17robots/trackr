@@ -1,7 +1,7 @@
 // Rich media embed detection (audio, video, PDF) for Reading View & Live Preview.
 
 import { resolveBlobUrl } from "./api";
-import { safeMediaUrl } from "./urlSafety";
+import { isTrackrBlobUrl, safeMediaUrl } from "./urlSafety";
 
 export type RichMediaKind = "audio" | "video" | "pdf";
 
@@ -15,7 +15,11 @@ export function classifyRichMediaUrl(url: string, label?: string): RichMediaKind
   const target = `${url} ${label ?? ""}`;
   if (AUDIO_EXT_RE.test(url) || (label && AUDIO_EXT_RE.test(label))) return "audio";
   if (VIDEO_EXT_RE.test(url) || (label && VIDEO_EXT_RE.test(label))) return "video";
-  if (PDF_EXT_RE.test(url) || (label && PDF_EXT_RE.test(label))) return "pdf";
+  // Do not promote arbitrary external URLs to embedded PDF iframes solely from alt text;
+  // require the URL path itself to end in `.pdf` or be a Trackr blob/proxy URL.
+  if (PDF_EXT_RE.test(url) || (label && PDF_EXT_RE.test(label) && isTrackrBlobUrl(url))) {
+    return "pdf";
+  }
   if (target.includes("audio/")) return "audio";
   return null;
 }

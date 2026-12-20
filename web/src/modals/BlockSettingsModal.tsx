@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import {
   encodeFlatDcf,
   parseCsvIds,
@@ -23,7 +23,7 @@ import {
   type CollectionPermMode,
 } from "../app/access";
 import { focusInput } from "./dcfFields";
-import { backdropCloser } from "./backdropCloser";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { IconLock, IconZap } from "../Icons";
 
 export function BlockSettingsModal(props: {
@@ -38,6 +38,7 @@ export function BlockSettingsModal(props: {
   otherCollections: { block: PageBlock; containerTitle: string; title: string }[];
   automations: Automation[];
   reports?: ReportDef[];
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onClose: () => void;
   onSave: (updated: PageBlock) => Promise<void>;
 }) {
@@ -143,8 +144,11 @@ export function BlockSettingsModal(props: {
     setSourceCollections(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
   }
 
-  async function submit(ev: SubmitEvent) {
-    ev.preventDefault();
+  const titleId = createUniqueId();
+  let dialogRef: HTMLFormElement | undefined;
+  useDialogA11y(() => dialogRef);
+
+  function buildNextConfigDcf(): string {
     const cfg: Record<string, string> = { ...initial };
     if (props.block.kind === "button") {
       cfg.label = title().trim() || "+ Action";
@@ -234,16 +238,53 @@ export function BlockSettingsModal(props: {
       cfg.limit = widgetLimit().trim() || "8";
     }
 
+    return encodeFlatDcf(cfg);
+  }
+
+  const baselineDcf = buildNextConfigDcf();
+
+  async function requestClose() {
+    if (buildNextConfigDcf() !== baselineDcf && props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Discard block changes?",
+        message: "You have unsaved block settings. Discard them and close?",
+        confirmLabel: "Discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    props.onClose();
+  }
+
+  onSettled(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void requestClose();
+    };
+    window.addEventListener("keydown", onWinKey);
+    return () => window.removeEventListener("keydown", onWinKey);
+  });
+
+  async function submit(ev: SubmitEvent) {
+    ev.preventDefault();
     await props.onSave({
       ...props.block,
-      config_dcf: encodeFlatDcf(cfg),
+      config_dcf: buildNextConfigDcf(),
     });
   }
 
   return (
-    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+    <div class="modal-backdrop" {...backdropCloser(() => void requestClose())}>
       <form
+        ref={dialogRef}
         class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -254,8 +295,8 @@ export function BlockSettingsModal(props: {
         onSubmit={(e) => void submit(e)}
       >
         <div class="modal-head">
-          <h3>Block Settings · {props.block.kind}</h3>
-          <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
+          <h3 id={titleId}>Block Settings · {props.block.kind}</h3>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}>×</button>
         </div>
 
         <div class="field">
@@ -969,7 +1010,7 @@ export function BlockSettingsModal(props: {
         </Show>
 
         <div class="modal-footer">
-          <button type="button" class="btn" onClick={props.onClose}>Cancel</button>
+          <button type="button" class="btn" onClick={() => void requestClose()}>Cancel</button>
           <button type="submit" class="btn primary">Save Options</button>
         </div>
       </form>

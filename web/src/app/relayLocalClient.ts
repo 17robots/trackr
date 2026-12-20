@@ -23,13 +23,15 @@ import type {
   RelaySyncStatus,
   TrackrNode,
   Workspace,
+  WorkspaceBootstrapResponse,
 } from "../api/types";
 import { DirectRelayClient } from "./relayDirectClient";
-import { bytesToHex, sealEnvelopeB64 } from "./relayCrypto";
+import { sealEnvelopeB64 } from "./relayCrypto";
 import {
   allocDeviceId,
   apiValueToPropRow,
   createEmptyLocalRelayState,
+  deleteLocalRelayVaultData,
   exportFullStateBatchJson,
   hydrateNode,
   hydrateNodes,
@@ -145,6 +147,36 @@ export class RelayLocalClient extends TrackrClient {
       protocol: "relay-e2ee-v1",
       auth: "none",
       workspaces: listWorkspacesFromState(state),
+    };
+  }
+
+  override async bootstrap(
+    wsId?: number,
+    _opts?: { includeBodies?: "1" | "0" | "auto" },
+  ): Promise<WorkspaceBootstrapResponse> {
+    const metaRes = await this.meta();
+    const state = await this.getState();
+    const targetWs =
+      (wsId !== undefined && wsId > 0
+        ? metaRes.workspaces.find((w) => w.id === wsId)
+        : undefined) ?? metaRes.workspaces[0];
+    const activeWsId = targetWs?.id ?? 0;
+    const models = activeWsId ? listModelsFromState(state, activeWsId) : [];
+    const nodes = activeWsId ? (await this.listNodes(activeWsId)).nodes : [];
+    const blocks = activeWsId ? listBlocksFromState(state, activeWsId) : [];
+    return {
+      name: metaRes.name,
+      version: metaRes.version,
+      protocol: metaRes.protocol,
+      auth: metaRes.auth,
+      workspace_id: activeWsId,
+      event_seq: state.eventSeq,
+      bodies_included: true,
+      workspaces: metaRes.workspaces,
+      models,
+      forms_by_model_id: {},
+      nodes,
+      blocks,
     };
   }
 
@@ -330,7 +362,21 @@ export class RelayLocalClient extends TrackrClient {
     const trashedNodes: TrackrNode[] = [];
     const trashedBlockIds: number[] = [];
 
+    const childrenByParent = new Map<number, RawNodeRow[]>();
+    for (const n of Object.values(state.nodes)) {
+      if (n.workspace_id !== wsId || n.parent_id === null) continue;
+      let list = childrenByParent.get(n.parent_id);
+      if (!list) {
+        list = [];
+        childrenByParent.set(n.parent_id, list);
+      }
+      list.push(n);
+    }
+    const visited = new Set<number>();
+
     const markNode = (nid: number) => {
+      if (visited.has(nid)) return;
+      visited.add(nid);
       const raw = state.nodes[String(nid)];
       if (!raw || raw.workspace_id !== wsId) return;
       for (const [key, val] of [
@@ -344,8 +390,9 @@ export class RelayLocalClient extends TrackrClient {
         recordPendingChange(state, "node_props", [nid, key], pr as unknown as Record<string, unknown>, prev as unknown as Record<string, unknown> | null, prev === null);
       }
       trashedNodes.push(hydrateNode(state, raw));
-      for (const child of Object.values(state.nodes)) {
-        if (child.parent_id === nid) markNode(child.id);
+      const children = childrenByParent.get(nid);
+      if (children) {
+        for (const child of children) markNode(child.id);
       }
     };
 
@@ -698,7 +745,7 @@ export class RelayLocalClient extends TrackrClient {
     const hash = await sha256Hex(bytes);
     const fname = filename || (file instanceof File && file.name ? file.name : "pasted-image.png");
     const mime = file.type || "application/octet-stream";
-    await putLocalRelayBlob(this.vaultUid, hash, bytes);
+    await putLocalRelayBlob(state.profile.vaultUid, hash, bytes);
     if (!state.pendingBlobHashes.includes(hash)) state.pendingBlobHashes.push(hash);
 
     const id = allocDeviceId(state);
@@ -746,7 +793,9 @@ export class RelayLocalClient extends TrackrClient {
 
   override async disconnectRelay(): Promise<RelaySyncStatus> {
     this.revokeObjectUrls();
+    this.statePromise = null;
     removeRelayProfile(this.vaultUid);
+    await deleteLocalRelayVaultData(this.vaultUid);
     return {
       enabled: false,
       relay_url: "",
@@ -844,6 +893,11 @@ export async function connectDirectRelayFromBrowser(input: {
       devName,
     );
     const persistedInIdb = await putLocalRelayKeys(created.uid, created.keys);
+    if (!persistedInIdb) {
+      console.warn(
+        "[Trackr Relay] IndexedDB key storage unavailable; E2EE keys kept in memory for this session only.",
+      );
+    }
     const profile = {
       vaultUid: created.uid,
       name: input.vault_name?.trim() || "Personal",
@@ -852,7 +906,7 @@ export async function connectDirectRelayFromBrowser(input: {
       deviceId: created.deviceId,
       saltHex: created.keys.saltHex,
       keyCheckHex: created.keys.keyCheckHex,
-      masterKeyHex: persistedInIdb ? "" : bytesToHex(created.keys.masterKeyBytes),
+      masterKeyHex: "",
     };
     saveRelayProfile(profile);
     const state = createEmptyLocalRelayState(profile);
@@ -866,6 +920,11 @@ export async function connectDirectRelayFromBrowser(input: {
   }
   const joined = await relay.joinEncryptedVault(input.vault_uid.trim(), input.passphrase, devName);
   const persistedInIdb = await putLocalRelayKeys(joined.uid, joined.keys);
+  if (!persistedInIdb) {
+    console.warn(
+      "[Trackr Relay] IndexedDB key storage unavailable; E2EE keys kept in memory for this session only.",
+    );
+  }
   const profile = {
     vaultUid: joined.uid,
     name: joined.name || joined.uid.slice(0, 10),
@@ -874,7 +933,7 @@ export async function connectDirectRelayFromBrowser(input: {
     deviceId: joined.deviceId,
     saltHex: joined.keys.saltHex,
     keyCheckHex: joined.keys.keyCheckHex,
-    masterKeyHex: persistedInIdb ? "" : bytesToHex(joined.keys.masterKeyBytes),
+    masterKeyHex: "",
   };
   saveRelayProfile(profile);
   const state = createEmptyLocalRelayState(profile);

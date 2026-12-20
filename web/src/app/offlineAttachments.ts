@@ -72,6 +72,41 @@ export function countOfflineAttachmentsFor(url: string, wsId?: number | null): n
   return listOfflineAttachmentMeta().filter((m) => m.url === u && (wsId == null || m.wsId === wsId)).length;
 }
 
+/**
+ * Immediately remaps persisted `OfflineAttachmentMeta` entries (and their IndexedDB records)
+ * from a negative offline `tempNodeId` to the server-assigned `realNodeId` so a reload
+ * mid-flush never orphans `trackr-offline://` links.
+ */
+export function remapOfflineAttachmentNodeId(
+  serverUrl: string,
+  tempNodeId: number,
+  realNodeId: number,
+): boolean {
+  const u = normUrl(serverUrl);
+  if (!u || tempNodeId === realNodeId) return false;
+  const metas = listOfflineAttachmentMeta();
+  const remappedIds: string[] = [];
+  const next = metas.map((m) => {
+    if (m.url === u && m.nodeId === tempNodeId) {
+      remappedIds.push(m.id);
+      return { ...m, nodeId: realNodeId };
+    }
+    return m;
+  });
+  if (remappedIds.length === 0) return false;
+  saveOfflineAttachmentMeta(next);
+  // Best-effort update of the corresponding IndexedDB records as well.
+  void (async () => {
+    for (const id of remappedIds) {
+      const rec = await getRecord(id);
+      if (rec && rec.nodeId === tempNodeId) {
+        await putRecord({ ...rec, nodeId: realNodeId });
+      }
+    }
+  })();
+  return true;
+}
+
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 function openAttachmentsDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);

@@ -56,13 +56,147 @@ extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"
 extern fn download_set_destination "webkit_download_set_destination"(download: rawptr, destination: rawptr)
 extern fn download_set_allow_overwrite "webkit_download_set_allow_overwrite"(download: rawptr, allowed: c.int)
 extern fn download_cancel "webkit_download_cancel"(download: rawptr)
+extern fn navigation_policy_decision_get_navigation_action "webkit_navigation_policy_decision_get_navigation_action"(decision: rawptr) rawptr
 extern fn navigation_action_get_request "webkit_navigation_action_get_request"(action: rawptr) rawptr
+extern fn navigation_action_get_navigation_type "webkit_navigation_action_get_navigation_type"(action: rawptr) c.int
+extern fn navigation_action_is_user_gesture "webkit_navigation_action_is_user_gesture"(action: rawptr) c.int
+extern fn policy_decision_use "webkit_policy_decision_use"(decision: rawptr)
+extern fn policy_decision_ignore "webkit_policy_decision_ignore"(decision: rawptr)
 extern fn uri_request_get_uri "webkit_uri_request_get_uri"(request: rawptr) cstr
 
-// GTK / GLib constants for native Save As dialog on WebKit downloads.
+// GTK / GLib / WebKitGTK constants.
 const GtkFileChooserActionSave: c.int = 1
 const GtkResponseAccept: c.int = -3
 const GUserDirectoryDownload: c.int = 2
+const WebKitPolicyDecisionTypeNavigationAction: c.int = 0
+const WebKitPolicyDecisionTypeNewWindowAction: c.int = 1
+const WebKitPolicyDecisionTypeResponse: c.int = 2
+const WebKitNavigationTypeLinkClicked: c.int = 0
+
+allowed_origin_buf: [512]u8
+allowed_origin_len: usize
+
+fn ascii_lower_byte(b: u8) u8 {
+  if b >= 'A' && b <= 'Z' { return b + 32 }
+  return b
+}
+
+fn eq_ascii_icase(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) { return false }
+  }
+  return true
+}
+
+fn starts_with_icase(s: str, prefix: str) bool {
+  if s.len < prefix.len { return false }
+  return eq_ascii_icase(s[..prefix.len], prefix)
+}
+
+fn extract_origin(url: str) str {
+  prefix_len: usize = 0
+  if starts_with_icase(url, "http://") {
+    prefix_len = 7
+  } else if starts_with_icase(url, "https://") {
+    prefix_len = 8
+  } else {
+    return ""
+  }
+  i := prefix_len
+  for i < url.len && url[i] != '/' && url[i] != '?' && url[i] != '#' {
+    i += 1
+  }
+  if i == prefix_len { return "" }
+  return url[..i]
+}
+
+fn set_allowed_origin(url: str) {
+  origin := extract_origin(url)
+  n := origin.len
+  if n > allowed_origin_buf.len { n = allowed_origin_buf.len }
+  for i in 0..n {
+    allowed_origin_buf[i] = ascii_lower_byte(origin[i])
+  }
+  allowed_origin_len = n
+}
+
+fn matches_origin(uri: str, origin: str) bool {
+  if origin.len == 0 || uri.len < origin.len { return false }
+  if !starts_with_icase(uri, origin) { return false }
+  if uri.len == origin.len { return true }
+  next := uri[origin.len]
+  return next == '/' || next == '?' || next == '#'
+}
+
+fn is_allowed_webview_uri(uri: str) bool {
+  if uri.len == 0 { return false }
+  if starts_with_icase(uri, "about:blank") {
+    if uri.len == 11 { return true }
+    next := uri[11]
+    return next == '#' || next == '?'
+  }
+  origin := #cast(str, allowed_origin_buf[..allowed_origin_len])
+  if origin.len == 0 { return false }
+  if matches_origin(uri, origin) { return true }
+  // Allow same-origin blob: URLs used for local exports/downloads.
+  if starts_with_icase(uri, "blob:") && matches_origin(uri[5..], origin) {
+    return true
+  }
+  // Treat 127.0.0.1 and localhost on the exact same port as equivalent local origins.
+  if starts_with_icase(origin, "http://127.0.0.1:") {
+    port_part := origin[17..]
+    if starts_with_icase(uri, "http://localhost:") && uri.len >= 17 + port_part.len {
+      if eq_ascii_icase(uri[17..17 + port_part.len], port_part) {
+        if uri.len == 17 + port_part.len { return true }
+        next := uri[17 + port_part.len]
+        if next == '/' || next == '?' || next == '#' { return true }
+      }
+    }
+  }
+  return false
+}
+
+fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_data: rawptr) c.int {
+  _ = view
+  if decision == nil { return 0 }
+  if decision_type == WebKitPolicyDecisionTypeResponse {
+    return 0
+  }
+  if decision_type == WebKitPolicyDecisionTypeNavigationAction ||
+    decision_type == WebKitPolicyDecisionTypeNewWindowAction {
+    action := navigation_policy_decision_get_navigation_action(decision)
+    if action == nil {
+      policy_decision_ignore(decision)
+      return 1
+    }
+    req := navigation_action_get_request(action)
+    if req == nil {
+      policy_decision_ignore(decision)
+      return 1
+    }
+    uri := uri_request_get_uri(req)
+    if uri == nil {
+      policy_decision_ignore(decision)
+      return 1
+    }
+    uri_str := c.str_from_cstr(uri, 8192) catch ""
+    if decision_type == WebKitPolicyDecisionTypeNavigationAction && is_allowed_webview_uri(uri_str) {
+      policy_decision_use(decision)
+      return 1
+    }
+    policy_decision_ignore(decision)
+    if is_safe_http_url(uri_str) {
+      if decision_type == WebKitPolicyDecisionTypeNewWindowAction ||
+        navigation_action_get_navigation_type(action) == WebKitNavigationTypeLinkClicked ||
+        navigation_action_is_user_gesture(action) != 0 {
+        _ = show_uri_on_window(user_data, uri, 0, nil)
+      }
+    }
+    return 1
+  }
+  return 0
+}
 
 fn on_decide_destination(download: rawptr, suggested_filename: cstr, user_data: rawptr) c.int {
   chooser := file_chooser_native_new("Save File", user_data, GtkFileChooserActionSave, "_Save", "_Cancel")
@@ -218,7 +352,10 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
       }
     }
   }
+  set_allowed_origin(url)
   view := web_view_new()
+  // Restrict in-WebView navigations to Trackr's own origin; open external http(s) links in the OS browser.
+  _ = signal_connect_data(view, "decide-policy", #cast(rawptr, on_decide_policy), window, nil, 0)
   // Open target="_blank" links (such as report "Open" links) in the system handler.
   _ = signal_connect_data(view, "create", #cast(rawptr, on_web_view_create), window, nil, 0)
   // Paint dark background immediately before HTML/CSS loads to eliminate startup white flash.

@@ -82,6 +82,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
       <button
         type="button"
         class="tabbar-sidebar-btn"
+        aria-label={props.sidebarCollapsed ? "Open Sidebar" : "Collapse Sidebar"}
         title={props.sidebarCollapsed ? "Open Sidebar (⌘\\)" : "Collapse Sidebar (⌘\\)"}
         onClick={() => props.onToggleSidebar()}
       >
@@ -100,7 +101,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </svg>
         </button>
       </Show>
-      <div class="tab-strip">
+      <div class="tab-strip" role="tablist" aria-label="Open tabs">
         <For each={props.tabs}>
           {(t, idx) => {
             const info = () => props.tabDisplayInfo(t);
@@ -109,6 +110,9 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
             const isDropTarget = () => dropTargetTabId() === t.id && dragTabId() !== t.id;
             return (
               <div
+                role="tab"
+                aria-selected={isAct() ? "true" : "false"}
+                tabindex={isAct() ? 0 : -1}
                 class={
                   [
                     "ws-tab",
@@ -119,6 +123,13 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                     .join(" ")
                 }
                 draggable={props.onReorderTab ? "true" : "false"}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    if (e.altKey) props.onToggleSplitView(t.id);
+                    else props.onActivateTab(t.id);
+                  }
+                }}
                 onDragStart={(e) => {
                   setDragTabId(t.id);
                   e.dataTransfer?.setData("text/x-trackr-tab", t.id);
@@ -178,6 +189,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                   type="button"
                   class="ws-tab-close"
                   title="Close tab (W / Alt+W)"
+                  aria-label={`Close tab ${info().title}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     props.onCloseTab(t.id);
@@ -299,6 +311,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <button
           type="button"
           class={props.newTabPickerOpen ? "tab-new-btn active" : "tab-new-btn"}
+          aria-label="New tab"
           title="New tab (T / Alt+T · Shift+click for quick picker)"
           onClick={(e) => {
             if (e.shiftKey) props.onToggleNewTabPicker();

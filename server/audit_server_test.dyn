@@ -1,0 +1,148 @@
+// Server-layer unit tests for security, concurrency, and bug fixes (v0.22.2 audit).
+
+use "std/net/http"
+use "std/testing"
+use "heap/strings"
+
+fn make_test_req(raw: str) http.Request {
+  return http.Request{
+    raw: raw,
+    header_length: raw.len,
+  }
+}
+
+fn test_server_sec03_request_actor_guards() {
+  region {
+    reset_vault_caller()
+    // Unauthenticated local request allows normal MCP actor header.
+    req_ai := make_test_req("POST /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1:7331\r\nX-Trackr-Actor: ai-test\r\n\r\n")
+    testing.expect(request_actor(&req_ai) == "ai-test", "unauthenticated MCP actor allowed")
+
+    // Reserved "automation*" actor prefixes are always rejected even unauthenticated.
+    req_auto := make_test_req("POST /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1:7331\r\nX-Trackr-Actor: automation:42\r\n\r\n")
+    testing.expect(request_actor(&req_auto) == "api", "automation prefix rejected")
+    req_auto_ci := make_test_req("POST /api/v1/nodes HTTP/1.1\r\nHost: 127.0.0.1:7331\r\nX-Trackr-Actor: AuToMaTiOn\r\n\r\n")
+    testing.expect(request_actor(&req_auto_ci) == "api", "case-insensitive automation prefix rejected")
+
+    // Authenticated requests ALWAYS bind to the verified account username.
+    set_vault_username("alice")
+    req_spoof := make_test_req("POST /api/v1/nodes HTTP/1.1\r\nHost: example.com\r\nX-Trackr-Actor: admin\r\n\r\n")
+    testing.expect(request_actor(&req_spoof) == "alice", "authenticated user cannot spoof X-Trackr-Actor")
+    reset_vault_caller()
+  }
+}
+
+fn test_server_sec06_email_link_public_origin() {
+  region {
+    prev_exposed := exposed
+    prev_req_login := require_login
+    defer {
+      exposed = prev_exposed
+      require_login = prev_req_login
+    }
+
+    req_evil := make_test_req("POST /api/v1/auth/forgot-password HTTP/1.1\r\nHost: attacker.example\r\n\r\n")
+
+    // Exposed server with no TRACKR_PUBLIC_URL and no allowlisted origin must refuse untrusted Host.
+    exposed = true
+    require_login = false
+    testing.expect(email_link_public_origin(&req_evil) == "", "exposed server refuses untrusted Host for email links")
+
+    // Local loopback server allows local Host cleanly.
+    exposed = false
+    req_local := make_test_req("POST /api/v1/auth/forgot-password HTTP/1.1\r\nHost: 127.0.0.1:7331\r\n\r\n")
+    testing.expect(email_link_public_origin(&req_local) == "http://127.0.0.1:7331", "loopback server allows local Host")
+  }
+}
+
+fn test_server_sec28_rate_limit_tombstones() {
+  // Verify resetting one rate-limit key never hides other keys and resets cleanly.
+  _ = rate_limit_hit("test_tomb", "user_a", 300, 2, true)
+  _ = rate_limit_hit("test_tomb", "user_a", 300, 2, true)
+  testing.expect(rate_limit_hit("test_tomb", "user_a", 300, 2, false) > 0, "user_a rate limited after 2 hits")
+
+  _ = rate_limit_hit("test_tomb", "user_b", 300, 2, true)
+  _ = rate_limit_hit("test_tomb", "user_b", 300, 2, true)
+  testing.expect(rate_limit_hit("test_tomb", "user_b", 300, 2, false) > 0, "user_b rate limited after 2 hits")
+
+  rate_limit_reset("test_tomb", "user_a")
+  testing.expect(rate_limit_hit("test_tomb", "user_a", 300, 2, false) == 0, "user_a reset clears its bucket")
+  testing.expect(rate_limit_hit("test_tomb", "user_b", 300, 2, false) > 0, "user_b remains rate limited after user_a reset")
+  rate_limit_reset("test_tomb", "user_b")
+}
+
+fn test_server_sec17_oauth_per_ip_cap() {
+  region {
+    // One IP creating 30 states should recycle its own 8 slots instead of exhausting the table.
+    for i in 0..30 {
+      st := strings.format("st_flood_{}", i)
+      ok := store_oauth_state(st, "n1", "google", "v1", "login", "", "/", "https://app.example/cb", 0, "203.0.113.9")
+      testing.expect(ok, "attacker IP recycles own slots")
+    }
+    // Another legitimate IP must still be able to allocate a state.
+    ok_legit := store_oauth_state("st_legit_user", "n2", "google", "v2", "login", "", "/", "https://app.example/cb", 0, "198.51.100.7")
+    testing.expect(ok_legit, "legitimate IP is not locked out")
+    taken := take_oauth_state("st_legit_user", "google")
+    testing.expect(taken.used && taken.nonce == "n2", "legitimate state preserved")
+    // Early flooded state from the attacker IP was recycled.
+    evicted := take_oauth_state("st_flood_0", "google")
+    testing.expect(!evicted.used, "oldest attacker IP state was evicted")
+  }
+}
+
+fn test_server_sec23_oidc_claims_and_https() {
+  region {
+    prev_exposed := exposed
+    defer { exposed = prev_exposed }
+
+    // Token missing exp must be rejected.
+    hdr := base64url_encode("{\"alg\":\"RS256\"}")
+    no_exp_pay := base64url_encode("{\"sub\":\"u1\",\"iss\":\"https://idp.example\",\"aud\":\"cid\",\"nonce\":\"abc\"}")
+    tok_no_exp := strings.format("{}.{}.sig", hdr, no_exp_pay)
+    c1 := parse_and_validate_id_token_claims(tok_no_exp, "https://idp.example", "cid", "abc")
+    testing.expect(!c1.valid_id_token, "ID token missing exp rejected")
+
+    // Token missing nonce when expected_nonce is set must be rejected.
+    no_nonce_pay := base64url_encode("{\"sub\":\"u1\",\"iss\":\"https://idp.example\",\"aud\":\"cid\",\"exp\":4102444800}")
+    tok_no_nonce := strings.format("{}.{}.sig", hdr, no_nonce_pay)
+    c2 := parse_and_validate_id_token_claims(tok_no_nonce, "https://idp.example", "cid", "abc")
+    testing.expect(!c2.valid_id_token, "ID token missing nonce rejected")
+
+    // Valid token with matching exp + nonce passes.
+    good_pay := base64url_encode("{\"sub\":\"u1\",\"iss\":\"https://idp.example\",\"aud\":\"cid\",\"exp\":4102444800,\"nonce\":\"abc\"}")
+    tok_good := strings.format("{}.{}.sig", hdr, good_pay)
+    c3 := parse_and_validate_id_token_claims(tok_good, "https://idp.example", "cid", "abc")
+    testing.expect(c3.valid_id_token && c3.subject == "u1", "valid ID token accepted")
+
+    // Exposed server requires https:// OIDC URLs.
+    exposed = true
+    testing.expect(!oidc_url_allowed("http://idp.example"), "http OIDC URL rejected when exposed")
+    testing.expect(oidc_url_allowed("https://idp.example"), "https OIDC URL accepted when exposed")
+    exposed = false
+    testing.expect(oidc_url_allowed("http://127.0.0.1:9000"), "http OIDC URL allowed on local dev")
+  }
+}
+
+fn test_server_bug16_valid_listen_host_and_oidc_cache() {
+  region {
+    testing.expect(valid_listen_host("127.0.0.1"), "IPv4 valid")
+    testing.expect(valid_listen_host("0.0.0.0"), "0.0.0.0 valid")
+    testing.expect(valid_listen_host("::1"), "IPv6 ::1 valid")
+    testing.expect(valid_listen_host("trackr.local"), "hostname valid")
+    testing.expect(!valid_listen_host("--port"), "leading flag rejected")
+    testing.expect(!valid_listen_host("0.0.0.0 --allow-signup"), "whitespace rejected")
+    testing.expect(!valid_listen_host("bad/host"), "slash rejected")
+    testing.expect(!valid_listen_host("a..b"), "double dot rejected")
+
+    // OIDC discovery cache round-trip and invalidation (PERF-01).
+    oidc_discovery_invalidate_all()
+    oidc_discovery_store("https://idp.example", "https://idp.example/auth", "https://idp.example/token", "https://idp.example/ui")
+    a := ""
+    t := ""
+    u := ""
+    testing.expect(oidc_discovery_lookup("https://idp.example", &a, &t, &u), "discovery cache hit")
+    testing.expect(a == "https://idp.example/auth" && t == "https://idp.example/token" && u == "https://idp.example/ui", "cached endpoints match")
+    oidc_discovery_invalidate_all()
+    testing.expect(!oidc_discovery_lookup("https://idp.example", &a, &t, &u), "discovery cache invalidated")
+  }
+}

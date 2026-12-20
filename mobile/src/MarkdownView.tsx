@@ -82,7 +82,10 @@ function stripObsidianComments(raw: string): string {
     let cur = line;
     if (inBlockComment) {
       const endIdx = cur.indexOf("%%");
-      if (endIdx < 0) continue;
+      if (endIdx < 0) {
+        out.push("");
+        continue;
+      }
       inBlockComment = false;
       cur = cur.slice(endIdx + 2);
     }

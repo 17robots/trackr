@@ -465,6 +465,28 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     );
   }
 
+  let hoverRafId = 0;
+  let pendingHoverEvent: MouseEvent | null = null;
+
+  function scheduleHoveredProse(e: MouseEvent) {
+    pendingHoverEvent = e;
+    if (hoverRafId) return;
+    hoverRafId = requestAnimationFrame(() => {
+      hoverRafId = 0;
+      const ev = pendingHoverEvent;
+      pendingHoverEvent = null;
+      if (ev) updateHoveredProse(ev);
+    });
+  }
+
+  onCleanup(() => {
+    if (hoverRafId) {
+      cancelAnimationFrame(hoverRafId);
+      hoverRafId = 0;
+    }
+    pendingHoverEvent = null;
+  });
+
   function updateHoveredProse(e: MouseEvent) {
     if (!canEdit() || props.mode !== "live" || props.compact || !props.onDropProseAtLine || !cmView || !hostEl) {
       if (hoveredProse() !== null) setHoveredProse(null);
@@ -1543,7 +1565,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     },
   );
 
+  const endsWithEmbedRow = createMemo(() => {
+    if (!props.renderEmbed) return false;
+    const lines = props.value.trimEnd().split("\n");
+    const valid = props.embedBlockIds ?? [];
+    return bodyRows(props.value, (id) => valid.includes(id)).some((r) => r.end === lines.length - 1);
+  });
+
   function toggleTaskCheckboxInPreview(lineIdx: number) {
+    if (!canEdit()) return;
     const next = toggleMarkdownTaskLine(props.value, lineIdx);
     if (next === props.value) return;
     lastEmittedValue = next;
@@ -1552,6 +1582,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   }
 
   function toggleCalloutFoldInPreview(lineIdx: number) {
+    if (!canEdit()) return;
     const lines = props.value.split(/\r?\n/);
     if (lineIdx < 0 || lineIdx >= lines.length) return;
     const nextLine = toggleCalloutFoldLine(lines[lineIdx]);
@@ -1607,6 +1638,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       <Show when={props.mode === "preview"}>
         <MarkdownPreview
           value={props.value}
+          readOnly={!canEdit()}
           expanded={props.expanded}
           allNodes={props.allNodes}
           blobBaseUrl={props.blobBaseUrl}
@@ -1634,8 +1666,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           ref={(el) => {
             hostEl = el;
           }}
-          onMouseMove={(e) => updateHoveredProse(e)}
+          onMouseMove={(e) => scheduleHoveredProse(e)}
           onMouseLeave={(e) => {
+            if (hoverRafId) {
+              cancelAnimationFrame(hoverRafId);
+              hoverRafId = 0;
+              pendingHoverEvent = null;
+            }
             if (activeProseDrag() !== null || activeLayoutDrag() !== null) return;
             if (!pointInProseGutterZone(e.clientX, e.clientY)) setHoveredProse(null);
           }}
@@ -1792,17 +1829,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               }
             }}
           >
-            <Show
-              when={
-                Boolean(props.renderEmbed) &&
-                (() => {
-                  // The text ends with a row.
-                  const lines = props.value.trimEnd().split("\n");
-                  const valid = props.embedBlockIds ?? [];
-                  return bodyRows(props.value, (id) => valid.includes(id)).some((r) => r.end === lines.length - 1);
-                })()
-              }
-            >
+            <Show when={endsWithEmbedRow()}>
               <span class="obsidian-tail-hint">Click here to continue writing below…</span>
             </Show>
           </div>

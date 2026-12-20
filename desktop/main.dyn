@@ -18,6 +18,7 @@ use json "heap/encoding/json"
 use "heap/strings"
 use "std/console"
 use "std/fs"
+use "std/net/http"
 use "std/net/socket"
 use "std/process"
 use "std/time"
@@ -216,9 +217,13 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
   try fs.make_directory_all(opening.folder)
 
   sharing := read_sharing_launch(opening.folder)
-  if sharing.enabled && accepts_connections(sharing.port) {
+  if sharing.enabled && is_trackr_server(sharing.port) {
     console.println("trackr-desktop: connecting to running Trackr server on port {}", sharing.port)
     return LocalServer{ running: false, url: strings.format("http://127.0.0.1:{}/{}", sharing.port, opening.page) }
+  }
+  if sharing.enabled && accepts_connections(sharing.port) {
+    tell(strings.format("port {} is already in use by another service (not Trackr)", sharing.port))
+    fail .AlreadyExists
   }
 
   self_exe := platform_self_exe(argv0)
@@ -384,7 +389,8 @@ fn optional_ui_directory(exe_dir: str) str in region {
   return ""
 }
 
-// The first port in this folder's run of the range that nothing listens on.
+// The first port in this folder's run of the range that nothing listens on,
+// with an ephemeral randomized fallback if the deterministic window is full.
 fn free_port(folder: str) u16!io.IoErr {
   // FNV-1a, kept to 32 bits.
   hash: u64 = 2166136261
@@ -394,6 +400,14 @@ fn free_port(folder: str) u16!io.IoErr {
   start := #cast(u16, hash % PortSpan)
   for t in 0..PortTries {
     port := PortBase + (start + t) % PortSpan
+    if port_is_free(port) { return port }
+  }
+  // Ephemeral fallback in 32768..60999 seeded by PID and wall clock.
+  now := time.realtime_now()
+  seed: u64 = (hash ^ #cast(u64, process.process_id()) ^ #cast(u64, now.nanoseconds) ^ ((#cast(u64, now.seconds) & 0xFFFFFFFF) << 16)) & 0x0000000FFFFFFFFF
+  for _ in 0..64 {
+    seed = (((seed & 0x0000000FFFFFFFFF) * 16777619) ^ (seed >> 28) ^ 0x9E3779B9) & 0x0000000FFFFFFFFF
+    port := #cast(u16, 32768 + ((seed >> 8) % 28232))
     if port_is_free(port) { return port }
   }
   fail .AlreadyExists
@@ -407,8 +421,8 @@ fn port_is_free(port: u16) bool {
   return true
 }
 
-// Waits up to 15 seconds for the server to accept connections; fails early
-// if it exits (a vault it can't open, say).
+// Waits up to 15 seconds for the Trackr server to answer /api/v1/meta; fails
+// early if it exits (a vault it can't open or a port race, say).
 fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
   for _ in 0..1500 {
     status := try process.wait(child, true)
@@ -418,10 +432,25 @@ fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
       }
       fail .Unsupported
     }
-    if accepts_connections(port) { return }
+    region scratch {
+      if is_trackr_server(port) { return }
+    }
     time.sleep(10 * time.Millisecond)
   }
   fail .WouldBlock
+}
+
+fn is_trackr_server(port: u16) bool in region {
+  if !accepts_connections(port) { return false }
+  hdrs: [0]http.Header
+  url := strings.format("http://127.0.0.1:{}/api/v1/meta", port)
+  reply := http.client_request(url, "GET", hdrs[..], "") catch { return false }
+  if reply.status != 200 { return false }
+  doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
+  if !json.is_object(doc) { return false }
+  name := json.get<str>(doc, "name") catch ""
+  proto := json.get<str>(doc, "protocol") catch ""
+  return name == "trackr" && proto == "v1"
 }
 
 fn accepts_connections(port: u16) bool {

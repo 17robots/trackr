@@ -23,6 +23,7 @@ use "std/console"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
+use "std/process"
 use "std/sync"
 use "std/thread"
 use "std/time"
@@ -72,8 +73,21 @@ fn is_hook_path(path: str) bool {
 
 // Whether this request may go on; answers 401 itself when it may not.
 fn check_login(res: *http.Response, req: *const http.Request, app: *ServerApp) bool !io.IoErr {
+  if is_hook_path(req.path) {
+    if !hook_auth_resolved {
+      hook_auth_resolved = true
+      if !require_login {
+        hook_caller_authed = true
+      } else {
+        region {
+          hook_caller_authed = request_owner(app, req).len > 0
+        }
+      }
+    }
+    return true
+  }
   if !require_login || !strings.starts_with(req.path, "/api/") { return true }
-  if req.method == "OPTIONS" || req.path == "/api/v1/login" || is_hook_path(req.path) { return true }
+  if req.method == "OPTIONS" || req.path == "/api/v1/login" { return true }
   region {
     if request_owner(app, req).len > 0 { return true }
     try send_json(res, 401, "{\"error\":\"log in with an access token\",\"login\":true}")
@@ -483,6 +497,27 @@ fn handle_sync_put_blob(res: *http.Response, req: *const http.Request, app: *Ser
 
 // --- Device: passing automation routes on to home ---
 
+// Whether outbound sync/copy calls to base_url may reach private/loopback IPs.
+// Exposed servers NEVER allow private targets (unless TRACKR_ALLOW_PRIVATE_WEBHOOKS=1);
+// local/CLI copies allow private targets ONLY when the configured home URL itself
+// is private/loopback (so a public remote cannot redirect onto loopback/IMDS, SEC-12).
+fn sync_allow_private(base_url: str) bool in region {
+  if server_is_exposed() { return false }
+  core.validate_outbound_url(base_url, false) catch { return true }
+  return false
+}
+
+fn max_copy_snapshot_bytes() i64 in region {
+  raw := strings.trim(process.environment_or("TRACKR_MAX_COPY_BYTES", ""))
+  if raw.len > 0 {
+    v := parse.value<i64>(raw) catch 0
+    if v >= 1024 * 1024 && v <= 8 * 1024 * 1024 * 1024 {
+      return v
+    }
+  }
+  return 512 * 1024 * 1024
+}
+
 // Sends this request on to home and answers with home's reply.
 fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region {
@@ -497,7 +532,8 @@ fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp)
       http.Header{ name: "Authorization", value: strings.format("Bearer {}", me.token) },
       http.Header{ name: "Content-Type", value: "application/json" },
     ]
-    reply := http.client_request(url, req.method, headers[..], req.body) catch err {
+    allow_priv := sync_allow_private(me.remote)
+    reply := core.safe_http_request_opts(url, req.method, headers[..], req.body, allow_priv, 3) catch err {
       try send_json(res, 503, encode_error(strings.format("automations run on the home server, and it can't be reached right now ({})", err)))
       return
     }
@@ -543,7 +579,8 @@ fn home_call(me: *const core.SyncSelf, method: str, path: str, body: []const u8)
     http.Header{ name: "Authorization", value: strings.format("Bearer {}", me.token) },
     http.Header{ name: "Content-Type", value: "application/json" },
   ]
-  return try http.client_request(strings.format("{}{}", me.remote, path), method, headers[..], body)
+  allow_priv := sync_allow_private(me.remote)
+  return try core.safe_http_request_opts(strings.format("{}{}", me.remote, path), method, headers[..], body, allow_priv, 3)
 }
 
 fn reply_error(what: str, reply: *const http.ClientResponse) str in region {
@@ -821,8 +858,10 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
     http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) },
     http.Header{ name: "Content-Type", value: "application/json" },
   ]
+  allow_priv := sync_allow_private(url)
+  max_bytes := max_copy_snapshot_bytes()
   body := strings.format("{{\"name\":{}}}", json.write_string(name))
-  reply := http.client_request(strings.format("{}/api/v1/sync/join", url), "POST", headers[..], body) catch err {
+  reply := core.safe_http_request_opts(strings.format("{}/api/v1/sync/join", url), "POST", headers[..], body, allow_priv, 3) catch err {
     return join_failed(strings.format("can't reach {}: {}", url, err))
   }
   if reply.status != 200 {
@@ -837,6 +876,9 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   if device == 0 || device_token.len == 0 || size <= 0 {
     return join_failed("home sent an answer this version does not understand")
   }
+  if size > max_bytes {
+    return join_failed(strings.format("vault snapshot size ({} bytes) exceeds maximum allowed ({} bytes)", size, max_bytes))
+  }
   dev_headers: [1]http.Header = [http.Header{ name: "Authorization", value: strings.format("Bearer {}", device_token) }]
   out_file := fs.create_private(db_path) catch err {
     return join_failed(strings.format("creating {}: {}", db_path, err))
@@ -846,7 +888,7 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   err_len: usize = 0
   for written < size {
     region {
-      part := http.client_request(strings.format("{}/api/v1/sync/snapshot?offset={}", url, written), "GET", dev_headers[..], "") catch err {
+      part := core.safe_http_request_opts(strings.format("{}/api/v1/sync/snapshot?offset={}", url, written), "GET", dev_headers[..], "", allow_priv, 3) catch err {
         err_len = slice.copy(err_buf[..], strings.format("copying the vault failed: {}", err))
         break
       }
@@ -854,11 +896,16 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
         err_len = slice.copy(err_buf[..], strings.format("copying the vault failed: {}", join_reply_message(&part)))
         break
       }
+      chunk_len := #cast(i64, part.body.len)
+      if written + chunk_len > size || written + chunk_len > max_bytes {
+        err_len = slice.copy(err_buf[..], "copying the vault failed: snapshot exceeded declared size limit")
+        break
+      }
       fs.write(&out_file, part.body) catch err {
         err_len = slice.copy(err_buf[..], strings.format("writing {}: {}", db_path, err))
         break
       }
-      written += #cast(i64, part.body.len)
+      written += chunk_len
     }
     if err_len > 0 { break }
   }

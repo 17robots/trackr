@@ -42,6 +42,8 @@ function renderTableCellInlineDom(
   }
 }
 
+const widgetCleanupMap = new WeakMap<HTMLElement, () => void>();
+
 export class MarkdownTableWidget extends WidgetType {
   constructor(
     readonly headers: string[],
@@ -107,10 +109,13 @@ export class MarkdownTableWidget extends WidgetType {
         openMenuEl = null;
       }
       if (menuDismissHandler) {
-        document.removeEventListener("mousedown", menuDismissHandler, true);
+        if (typeof document !== "undefined") {
+          document.removeEventListener("mousedown", menuDismissHandler, true);
+        }
         menuDismissHandler = null;
       }
     };
+    widgetCleanupMap.set(gap, closeMenu);
 
     const commitData = (
       next: MarkdownTableData,
@@ -587,6 +592,13 @@ export class MarkdownTableWidget extends WidgetType {
     }
 
     return gap;
+  }
+  override destroy(dom: HTMLElement) {
+    const cleanup = widgetCleanupMap.get(dom);
+    if (cleanup) {
+      cleanup();
+      widgetCleanupMap.delete(dom);
+    }
   }
   ignoreEvent() {
     return true;

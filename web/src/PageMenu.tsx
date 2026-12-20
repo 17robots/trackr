@@ -140,6 +140,10 @@ export function PageMenu(props: PageMenuProps) {
         setShareCopied(true);
         props.shareActions.onToast?.("Public read-only link copied");
       }
+    } catch (e) {
+      props.shareActions.onToast?.(
+        `Could not create share link: ${e instanceof Error ? e.message : String(e)}`,
+      );
     } finally {
       setShareLoading(false);
     }
@@ -153,6 +157,10 @@ export function PageMenu(props: PageMenuProps) {
       setShareUrl(null);
       setShareCopied(false);
       props.shareActions.onToast?.("Public share link revoked");
+    } catch (e) {
+      props.shareActions.onToast?.(
+        `Could not revoke share link: ${e instanceof Error ? e.message : String(e)}`,
+      );
     } finally {
       setShareLoading(false);
     }
@@ -205,6 +213,7 @@ export function PageMenu(props: PageMenuProps) {
         type="button"
         class={open() ? "ghost-tool active page-menu-btn" : "ghost-tool page-menu-btn"}
         title="Page options: view, settings, graph, history, export"
+        aria-label="Page options"
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         onClick={(e) => {
@@ -312,7 +321,7 @@ export function PageMenu(props: PageMenuProps) {
             </div>
           </Show>
           <Show when={!exportOpen() && !shareOpen()}>
-            <Show when={props.onChangeView && !isTemplate()}>
+            <Show when={props.onChangeView && !isTemplate() && canEdit()}>
               <div class="popover-label">View</div>
               <PageViewPicker
                 view={props.view}
@@ -345,7 +354,7 @@ export function PageMenu(props: PageMenuProps) {
                 <Show when={props.onOpenHistory}>
                   {item("page-menu-history", "◷", "Page History", run(() => props.onOpenHistory?.()))}
                 </Show>
-                <Show when={props.onAttach}>
+                <Show when={props.onAttach && canEdit()}>
                   {item("page-menu-attach", "+", <>{props.attachBusy ? "Uploading…" : "Attach image or file"}</>, run(() => props.onAttach?.()))}
                 </Show>
                 <Show when={props.onOpenCoverPicker && canEdit()}>
@@ -457,7 +466,7 @@ export function PageMenu(props: PageMenuProps) {
                   props.onBeforeAction?.();
                   setExportOpen(true);
                 })}
-                <Show when={props.onSaveAsTemplate}>
+                <Show when={props.onSaveAsTemplate && canEdit()}>
                   {item("page-menu-template", "✦", "Save as template", run(() => props.onSaveAsTemplate?.()))}
                 </Show>
               </div>

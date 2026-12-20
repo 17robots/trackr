@@ -133,7 +133,7 @@
     box-sizing: border-box;
     transform: translate3d(0, var(--vv-top, 0px), 0);
     will-change: transform;
-    z-index: 120;
+    z-index: 165;
     align-items: center;
     gap: 4px;
     padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
@@ -405,13 +405,17 @@
     display: block;
     position: fixed;
     inset: 0;
-    z-index: 115;
+    z-index: 168;
     background: rgba(0, 0, 0, 0.48);
     animation: mobileBackdropFadeIn 160ms ease-out;
   }
 
   .collection-toolbar-portal > .mobile-sheet-backdrop {
-    z-index: 125;
+    z-index: 170;
+  }
+
+  .collection-toolbar-portal > :not(.mobile-sheet-backdrop) {
+    z-index: 175 !important;
   }
 
   /* Portaled top-bar dropdowns (+ Embed, Live mode, View picker): stay anchored right
@@ -423,6 +427,7 @@
     overscroll-behavior: contain;
     border-radius: 12px !important;
     padding: 6px !important;
+    z-index: 175 !important;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
   }
 
@@ -466,7 +471,7 @@
     background: var(--surface) !important;
     border-radius: 16px !important;
     padding: 10px !important;
-    z-index: 130 !important;
+    z-index: 175 !important;
     box-shadow: 0 -4px 28px rgba(0, 0, 0, 0.55) !important;
   }
 
@@ -1098,7 +1103,7 @@
     box-sizing: border-box;
     transform: translate3d(0, var(--vv-top, 0px), 0);
     will-change: transform;
-    z-index: 120;
+    z-index: 165;
     align-items: center;
     gap: 4px;
     padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
@@ -1119,7 +1124,7 @@
     right: 8px !important;
     width: auto !important;
     max-width: none !important;
-    z-index: 121 !important;
+    z-index: 166 !important;
     border-radius: 12px !important;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;

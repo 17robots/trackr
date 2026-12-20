@@ -57,7 +57,7 @@ build-desktop-release: ensure-ui-bundle
 # (vault=FOLDER serves that folder; vault=FOLDER/NAME.trackr also opens that vault)
 # Open the desktop app on this computer's vaults (starts and stops its own --vaults server)
 desktop vault="": build-all build-desktop
-    ./build/trackr-desktop {{vault}}
+    ./build/trackr-desktop {{ if vault != "" { quote(vault) } else { "" } }}
 
 # (fresh folder + New vault, Keep offline copy from another server, a vault file; throwaway folders)
 # Headless smoke test of the desktop app (private gamescope display; skips without gamescope)
@@ -69,7 +69,7 @@ install-desktop prefix=(env('HOME') / ".local"): build-web release build-desktop
     mkdir -p "{{prefix}}/bin" "{{prefix}}/share/applications" "{{prefix}}/share/mime/packages" \
       "{{prefix}}/share/icons/hicolor/scalable/apps" "{{prefix}}/share/icons/hicolor/256x256/apps"
     install -m 755 build/trackr build/trackr-desktop packaging/trackr-quick-capture "{{prefix}}/bin/"
-    sed "s|^Exec=trackr-desktop|Exec={{prefix}}/bin/trackr-desktop|" desktop/trackr.desktop > "{{prefix}}/share/applications/trackr.desktop"
+    PREFIX="{{prefix}}" awk '{ if ($0 ~ /^Exec=trackr-desktop/) { sub(/^Exec=trackr-desktop/, ""); printf "Exec=\"%s/bin/trackr-desktop\"%s\n", ENVIRON["PREFIX"], $0 } else print }' desktop/trackr.desktop > "{{prefix}}/share/applications/trackr.desktop"
     chmod 644 "{{prefix}}/share/applications/trackr.desktop"
     install -m 644 desktop/trackr-mime.xml "{{prefix}}/share/mime/packages/trackr.xml"
     install -m 644 desktop/assets/trackr.svg "{{prefix}}/share/icons/hicolor/scalable/apps/trackr.svg"
@@ -94,13 +94,15 @@ mobile-check:
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).
 serve db="dev.trackr" port="7331" host="127.0.0.1": build-all
-    ./build/trackr serve {{db}} --port {{port}} --host {{host}}
+    ./build/trackr serve "{{db}}" --port "{{port}}" --host "{{host}}"
 
 # Open Trackr in the default browser (starts server if not already listening)
 open db="dev.trackr" port="7331":
     @if ! curl -sf "http://127.0.0.1:{{port}}/api/v1/meta" >/dev/null 2>&1; then \
       echo "Starting Trackr on http://127.0.0.1:{{port}} ..."; \
-      nohup ./build/trackr serve {{db}} --port {{port}} >/tmp/trackr-{{port}}.log 2>&1 & \
+      STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/trackr"; \
+      mkdir -p "$STATE_DIR"; \
+      nohup ./build/trackr serve "{{db}}" --port "{{port}}" >"$STATE_DIR/trackr-{{port}}.log" 2>&1 & \
       for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:{{port}}/api/v1/meta" >/dev/null 2>&1 && break; sleep 0.2; done; \
     fi
     @(xdg-open "http://127.0.0.1:{{port}}" >/dev/null 2>&1 || open "http://127.0.0.1:{{port}}" >/dev/null 2>&1 || echo "Open http://127.0.0.1:{{port}}")
@@ -108,7 +110,7 @@ open db="dev.trackr" port="7331":
 # Install a systemd --user service so Trackr stays running automatically on login
 install-service db="dev.trackr" port="7331": build-all
     mkdir -p "$HOME/.config/systemd/user"
-    printf '[Unit]\nDescription=Trackr Local Workspace Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory=%s\nExecStart=%s/build/trackr serve %s --port %s\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n' "$(pwd)" "$(pwd)" "{{db}}" "{{port}}" > "$HOME/.config/systemd/user/trackr.service"
+    printf '[Unit]\nDescription=Trackr Local Workspace Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory="%s"\nExecStart="%s/build/trackr" serve "%s" --port "%s"\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n' "$(pwd)" "$(pwd)" "{{db}}" "{{port}}" > "$HOME/.config/systemd/user/trackr.service"
     systemctl --user daemon-reload
     systemctl --user enable trackr.service
     @if systemctl --user is-active --quiet trackr.service; then \
@@ -123,7 +125,7 @@ install-service db="dev.trackr" port="7331": build-all
 
 # Run the Trackr MCP server (stdio) against a running Trackr server
 mcp url="http://127.0.0.1:7331":
-    TRACKR_URL={{url}} bun mcp/trackr-mcp.ts
+    TRACKR_URL="{{url}}" bun mcp/trackr-mcp.ts
 
 # Sync vendored dyn-orm from sibling ../dyn/dyn-orm
 sync-orm:

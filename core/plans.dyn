@@ -182,19 +182,61 @@ pub fn set_account_plan(
   if plan_in == "team" && members_override < 0 && seats > max_m {
     max_m = seats
   }
+  clean_email := strings.ascii_lower(strings.trim(billing_email))
+  if clean_email.len > 0 {
+    dup := orm.query_sql<IdRow>(
+      &acc.db,
+      "SELECT user_id AS id FROM account_plans WHERE LOWER(billing_email) = {} AND user_id != {} LIMIT 1",
+      clean_email,
+      user_id,
+    ) catch []
+    if dup.len > 0 { fail .AlreadyExists }
+  }
   now := now_iso()
   _ = try orm.exec_sql(
     &acc.db,
-    "INSERT INTO account_plans (user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, seats = excluded.seats, quota_bytes = excluded.quota_bytes, max_vaults = excluded.max_vaults, max_members = excluded.max_members, billing_email = CASE WHEN excluded.billing_email != '' THEN excluded.billing_email ELSE account_plans.billing_email END, stripe_customer_id = CASE WHEN excluded.stripe_customer_id != '' THEN excluded.stripe_customer_id ELSE account_plans.stripe_customer_id END, stripe_sub_id = CASE WHEN excluded.stripe_sub_id != '' THEN excluded.stripe_sub_id ELSE account_plans.stripe_sub_id END, updated_at = excluded.updated_at",
+    "INSERT INTO account_plans (user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(user_id) DO UPDATE SET plan = excluded.plan, seats = excluded.seats, quota_bytes = excluded.quota_bytes, max_vaults = excluded.max_vaults, max_members = excluded.max_members, billing_email = CASE WHEN account_plans.billing_email = '' AND excluded.billing_email != '' THEN excluded.billing_email ELSE account_plans.billing_email END, stripe_customer_id = CASE WHEN excluded.stripe_customer_id != '' THEN excluded.stripe_customer_id ELSE account_plans.stripe_customer_id END, stripe_sub_id = CASE WHEN excluded.stripe_sub_id != '' THEN excluded.stripe_sub_id ELSE account_plans.stripe_sub_id END, updated_at = excluded.updated_at",
     user_id,
     sp.id,
     seats,
     quota,
     max_v,
     max_m,
-    strings.trim(billing_email),
+    clean_email,
     strings.trim(stripe_customer_id),
     strings.trim(stripe_sub_id),
+    now,
+  )
+  return get_account_plan(acc, user_id)
+}
+
+// Explicitly sets (or clears) a user's billing_email, enforcing uniqueness on
+// non-empty LOWER(billing_email) so another account cannot hijack billing/reset lookups (SEC-04).
+pub fn set_billing_email(acc: *Accounts, user_id: i64, email_in: str) AccountPlan!io.IoErr in region {
+  clean_email := strings.ascii_lower(strings.trim(email_in))
+  if clean_email.len > 0 {
+    dup := orm.query_sql<IdRow>(
+      &acc.db,
+      "SELECT user_id AS id FROM account_plans WHERE LOWER(billing_email) = {} AND user_id != {} LIMIT 1",
+      clean_email,
+      user_id,
+    ) catch []
+    if dup.len > 0 { fail .AlreadyExists }
+  }
+  cur := get_account_plan(acc, user_id)
+  now := now_iso()
+  _ = try orm.exec_sql(
+    &acc.db,
+    "INSERT INTO account_plans (user_id, plan, seats, quota_bytes, max_vaults, max_members, billing_email, stripe_customer_id, stripe_sub_id, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(user_id) DO UPDATE SET billing_email = excluded.billing_email, updated_at = excluded.updated_at",
+    user_id,
+    cur.plan,
+    cur.seats,
+    cur.quota_bytes,
+    cur.max_vaults,
+    cur.max_members,
+    clean_email,
+    cur.stripe_customer_id,
+    cur.stripe_sub_id,
     now,
   )
   return get_account_plan(acc, user_id)
@@ -283,15 +325,6 @@ fn find_user_for_billing(acc: *Accounts, username: str, email: str, cust_id: str
       low,
     ) catch []
     if by_plan.len > 0 { return by_plan[0].id }
-    // Also match direct username == email or username == local-part of email.
-    u := user_by_name(acc, low) catch { break User{} }
-    if u.id > 0 { return u.id }
-    at: usize = 0
-    for at < low.len && low[at] != '@' { at += 1 }
-    if at >= 2 && at < low.len {
-      u2 := user_by_name(acc, low[..at]) catch { break User{} }
-      if u2.id > 0 { return u2.id }
-    }
   }
   return 0
 }
@@ -338,14 +371,29 @@ pub fn apply_cloud_stripe_webhook(
   seats: i64 = 1
   target_plan := extract_stripe_plan_and_seats(obj, &seats)
 
-  if ev_type == "checkout.session.completed" {
-    _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
+  if ev_type == "checkout.session.completed" || ev_type == "checkout.session.async_payment_succeeded" {
+    if ev_type == "checkout.session.completed" {
+      pay_status := strings.ascii_lower(strings.trim(json.get<str>(obj, "payment_status") catch ""))
+      if pay_status != "paid" && pay_status != "no_payment_required" {
+        return res
+      }
+    }
+    // Never overwrite an existing user's billing_email from a webhook checkout.
+    _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, "", cust_id, sub_id)
     res.plan = target_plan
     res.updated = true
     return res
   }
   if ev_type == "customer.subscription.deleted" {
-    _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
+    cur := get_account_plan(acc, uid)
+    if cur.stripe_sub_id.len > 0 && sub_id != cur.stripe_sub_id {
+      return res
+    }
+    tx := try orm.begin(&acc.db)
+    defer orm.rollback_if_open(&tx)
+    _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, "", cust_id, "")
+    _ = try orm.exec_sql(&acc.db, "UPDATE account_plans SET stripe_sub_id = '' WHERE user_id = {}", uid)
+    try orm.commit(&tx)
     res.plan = "free"
     res.updated = true
     return res
@@ -353,11 +401,19 @@ pub fn apply_cloud_stripe_webhook(
   if ev_type == "customer.subscription.updated" {
     status := strings.trim(json.get<str>(obj, "status") catch "")
     if status == "active" || status == "trialing" {
-      _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, email, cust_id, sub_id)
+      _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, "", cust_id, sub_id)
       res.plan = target_plan
       res.updated = true
     } else if status == "canceled" || status == "unpaid" || status == "past_due" {
-      _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, email, cust_id, "")
+      cur := get_account_plan(acc, uid)
+      if cur.stripe_sub_id.len > 0 && sub_id != cur.stripe_sub_id {
+        return res
+      }
+      tx := try orm.begin(&acc.db)
+      defer orm.rollback_if_open(&tx)
+      _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, "", cust_id, "")
+      _ = try orm.exec_sql(&acc.db, "UPDATE account_plans SET stripe_sub_id = '' WHERE user_id = {}", uid)
+      try orm.commit(&tx)
       res.plan = "free"
       res.updated = true
     }

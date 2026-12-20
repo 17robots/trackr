@@ -12,6 +12,8 @@ export interface BodySaveQueueOptions<T> {
   onRecovered?: (key: string) => void;
   /** Return false to drop a failed body instead of retrying (e.g. the page was deleted). */
   shouldRetry?: (key: string) => boolean;
+  /** Called right before a failed entry is dropped when `shouldRetry` returns false. */
+  onDrop?: (key: string, body: string, err: unknown) => void;
   retryDelaysMs?: number[];
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -37,6 +39,8 @@ export interface BodySaveQueue<T> {
   latestBody: (key: string) => string | undefined;
   /** Resolves once `key` is clean: nothing queued, in flight or waiting to retry. */
   settled: (key: string) => Promise<void>;
+  /** Synchronously returns all dirty entries (pending, in-flight, or waiting to retry). */
+  dirtyEntries: () => Array<{ key: string; body: string }>;
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
@@ -89,6 +93,8 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
       else job.resolve(null);
       opts.onError(key, err, e.failures);
       if (opts.shouldRetry && !opts.shouldRetry(key)) {
+        const droppedBody = e.pending ? e.pending.body : e.inflightBody;
+        opts.onDrop?.(key, droppedBody, err);
         e.pending?.resolve(null);
         forget(key);
         return;
@@ -138,6 +144,17 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
       if (!e) return undefined;
       if (e.pending) return e.pending.body;
       return e.inflight ? e.inflightBody : undefined;
+    },
+    dirtyEntries() {
+      const out: Array<{ key: string; body: string }> = [];
+      for (const [key, e] of entries.entries()) {
+        if (e.pending) {
+          out.push({ key, body: e.pending.body });
+        } else if (e.inflight) {
+          out.push({ key, body: e.inflightBody });
+        }
+      }
+      return out;
     },
   };
 }

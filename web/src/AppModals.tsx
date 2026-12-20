@@ -39,6 +39,7 @@ import type { Automation } from "./automations/model";
 import type { PaletteMode } from "./CommandPalette";
 import type { PageSettingsTab } from "./PageSettingsView";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
+import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import type { NewPageChoice } from "./modals/NewPageModal";
 import { BUILTIN_TEMPLATES, templatesInContext } from "./api";
@@ -50,7 +51,6 @@ import type { CaptureCollectionTarget } from "./paletteHelpers";
 import { isCollectionPage, type PageView } from "./pageView";
 import type { ReportDef } from "./reports";
 import {
-  makeTabId,
   THEMES,
   type ContainerTab,
   type ScaleId,
@@ -282,6 +282,7 @@ export interface AppModalsCtx {
   performUndo: () => Promise<void>;
   confirmDialog: Accessor<{ title: string; message: string; confirmLabel: string; danger?: boolean; resolve: (ok: boolean) => void; } | null>;
   setConfirmDialog: Setter<{ title: string; message: string; confirmLabel: string; danger?: boolean; resolve: (ok: boolean) => void; } | null>;
+  askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   appSettingsOpen: Accessor<boolean>;
   appSettingsSection: Accessor<"general" | "vaults">;
   vaults: Accessor<VaultConnection[]>;
@@ -356,13 +357,13 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
-    setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
+    setPageMenu, openInNewTab, togglePin, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
-    setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, appSettingsOpen,
+    setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
     savedSearches, saveSearch, connectTo,
     addServer, removeServer, openAdminPortal, handleCreateWorkspace, handleRenameWorkspace,
-    handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen, emptyTrash,
+    handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen,
     restoreTrashedNode, permanentlyDeleteNode, permanentlyDeleteNodes, trashedBlocks, refreshTrashedBlocks,
     restoreTrashedBlock, purgeTrashedBlock,
     runReportModal, formsForScope, setRunReportModal, blueprintModal, setBlueprintModal,
@@ -402,13 +403,21 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     <>
       {/* Center Peek (Trello Card Modal) & Side Peek (Notion Drawer) Overlay */}
       <Show when={peekState() && peekNode()}>
+        {(() => {
+          let peekPanelRef: HTMLDivElement | undefined;
+          useDialogA11y(() => peekPanelRef);
+          return (
         <div
           class={peekState()!.mode === "side" ? "peek-backdrop side" : "peek-backdrop center"}
-          onClick={() => setPeekState(null)}
+          {...backdropCloser(() => setPeekState(null))}
         >
           <div
             tabindex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={peekNode()?.title || "Page peek"}
             ref={(el) => {
+              peekPanelRef = el;
               queueMicrotask(() => {
                 if (el.isConnected && !el.contains(document.activeElement)) {
                   el.focus({ preventScroll: true });
@@ -472,6 +481,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             </Loading>
           </div>
         </div>
+          );
+        })()}
       </Show>
 
       {/* MODALS */}
@@ -529,6 +540,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             formsByModel={formsByModel()}
             allNodes={nodes()}
             error={modalError()}
+            askConfirm={askConfirm}
             onClose={() => setCreateModal(null)}
             onSubmit={(data, opts) => submitCreateNodeModal(cm, data, opts)}
           />
@@ -569,6 +581,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             otherCollections={workspaceCollections(blk().id)}
             automations={automations()}
             reports={hostReports()}
+            askConfirm={askConfirm}
             onClose={() => setEditBlockModal(null)}
             onSave={async (updated) => {
               setEditBlockModal(null);
@@ -598,6 +611,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             existingModels={models()}
             allNodes={nodes()}
             error={modalError()}
+            askConfirm={askConfirm}
             onClose={() => setModelModal(null)}
             onSave={(name, schemaDcf, scopeNodeId) => saveModelModal(mm, name, schemaDcf, scopeNodeId)}
             onDelete={handleDeleteModel}
@@ -835,6 +849,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             }
             initialTitle={capturePrefill()?.title}
             initialBody={capturePrefill()?.body}
+            askConfirm={askConfirm}
             onClose={() => {
               setCapturePrefill(null);
               setQuickCaptureOpen(false);
@@ -922,16 +937,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               }}
               onOpenSplitView={(p) => {
                 setPageMenu(null);
-                const id = makeTabId();
-                const next: WorkspaceTab = {
-                  id,
-                  containerId: p.id,
-                  containerTab: "page",
-                  expandedBlockId: null,
-                  openNodeId: null,
-                };
-                setTabs((prev) => [...prev, next]);
-                setSplitTabId(id);
+                openNodeInSplit(p);
               }}
               onTogglePin={(p) => {
                 setPageMenu(null);
@@ -976,7 +982,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
 
       <Show when={toastMsg()}>
         {(msg) => (
-          <div class="toast-pill">
+          <div class="toast-pill" role="status" aria-live="polite">
             <span>{msg()}</span>
             <Show when={toastCanUndo() && undoStack().length > 0}>
               <button
@@ -995,30 +1001,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         )}
       </Show>
 
-      <Show when={confirmDialog()}>
-        {(cd) => (
-          <ConfirmModal
-            title={cd().title}
-            message={cd().message}
-            confirmLabel={cd().confirmLabel}
-            danger={cd().danger}
-            onConfirm={() => {
-              const fn = cd().resolve;
-              setConfirmDialog(null);
-              fn(true);
-            }}
-            onCancel={() => {
-              const fn = cd().resolve;
-              setConfirmDialog(null);
-              fn(false);
-            }}
-          />
-        )}
-      </Show>
-
       <Show when={appSettingsOpen()}>
         <AppSettingsModal
           initialSection={appSettingsSection()}
+          askConfirm={askConfirm}
           theme={theme()}
           scale={scale()}
           vimMode={vimMode()}
@@ -1152,7 +1138,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           allNodes={nodes()}
           nodeIconOf={nodeIconOf}
           onClose={() => setTrashOpen(false)}
-          onEmptyTrash={() => void emptyTrash()}
+          onEmptyTrash={() => void confirmAndEmptyTrash()}
           onRestoreNode={(item) => void restoreTrashedNode(item)}
           onPermanentlyDeleteNode={(item) => void permanentlyDeleteNode(item)}
           onPermanentlyDeleteOrphans={(list) => void permanentlyDeleteNodes(list)}
@@ -1220,22 +1206,29 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             const cur = currentPage();
             if (!ws || !cur || notesToImport.length === 0) return;
             const createdAll: TrackrNode[] = [];
-            for (const note of notesToImport) {
-              const created = await client().createNode(ws.id, {
-                title: note.title,
-                parent_id: cur.id,
-                body_md: note.body_md,
-                models: note.models,
-                props: note.props,
-              });
-              createdAll.push(created);
-            }
-            if (createdAll.length > 0) {
-              setNodes((prev) => [...prev, ...createdAll]);
-              setBlueprintModal(null);
-              showToast(
-                `Imported ${createdAll.length} Markdown note${createdAll.length === 1 ? "" : "s"} into "${cur.title}"`,
-              );
+            try {
+              for (const note of notesToImport) {
+                const created = await client().createNode(ws.id, {
+                  title: note.title,
+                  parent_id: cur.id,
+                  body_md: note.body_md,
+                  models: note.models,
+                  props: note.props,
+                });
+                createdAll.push(created);
+              }
+              if (createdAll.length > 0) {
+                setNodes((prev) => [...prev, ...createdAll]);
+                setBlueprintModal(null);
+                showToast(
+                  `Imported ${createdAll.length} Markdown note${createdAll.length === 1 ? "" : "s"} into "${cur.title}"`,
+                );
+              }
+            } catch (e) {
+              if (createdAll.length > 0) {
+                setNodes((prev) => [...prev, ...createdAll]);
+              }
+              showToast(`Import failed: ${e instanceof Error ? e.message : String(e)}`, false, 5000);
             }
           }}
         />
@@ -1346,6 +1339,27 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               onClose={() => setActivityFeedOpen(false)}
             />
           </Loading>
+        )}
+      </Show>
+
+      <Show when={confirmDialog()}>
+        {(cd) => (
+          <ConfirmModal
+            title={cd().title}
+            message={cd().message}
+            confirmLabel={cd().confirmLabel}
+            danger={cd().danger}
+            onConfirm={() => {
+              const fn = cd().resolve;
+              setConfirmDialog(null);
+              fn(true);
+            }}
+            onCancel={() => {
+              const fn = cd().resolve;
+              setConfirmDialog(null);
+              fn(false);
+            }}
+          />
         )}
       </Show>
 

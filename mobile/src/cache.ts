@@ -4,6 +4,10 @@ import type { TrackrNode, WorkspaceBootstrapResponse } from "./types";
 
 const CACHE_DIR_NAME = "trackr-offline-cache";
 const HISTORY_DIR_NAME = "trackr-page-history";
+const TEMP_EXPORTS_DIR_NAME = "trackr-temp-exports";
+const MAX_CACHED_BODIES = 250;
+const MAX_PER_NODE_BODY_FILES = 150;
+const MAX_CACHED_BODY_BYTES = 512 * 1024;
 
 function cacheDir(): Directory {
   return new Directory(Paths.cache, CACHE_DIR_NAME);
@@ -19,6 +23,115 @@ function historyDir(): Directory {
 
 function legacyHistoryDir(): Directory {
   return new Directory(Paths.document, HISTORY_DIR_NAME);
+}
+
+export function tempExportsDir(): Directory {
+  return new Directory(Paths.cache, TEMP_EXPORTS_DIR_NAME);
+}
+
+function ensureTempExportsDir(): Directory {
+  const dir = tempExportsDir();
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function writeFileAtomicSync(dir: Directory, name: string, content: string): void {
+  const target = new File(dir, name);
+  const tmp = new File(
+    dir,
+    `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+  );
+  try {
+    tmp.writeSync(content);
+    tmp.moveSync(target, { overwrite: true });
+    return;
+  } catch {
+    try {
+      if (tmp.exists) tmp.delete();
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+  try {
+    target.writeSync(content);
+  } catch {
+    try {
+      void target.write(content);
+    } catch {
+      // non-fatal
+    }
+  }
+}
+
+export async function writeTempExportFile(
+  prefix: string,
+  rawFilename: string,
+  bytes: Uint8Array | string,
+): Promise<File> {
+  const dir = ensureTempExportsDir();
+  const safePrefix = safePart(prefix, 16);
+  const cleanName = (rawFilename || "export.bin")
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 96) || "export.bin";
+  const out = new File(dir, `${safePrefix}_${Date.now()}_${cleanName}`);
+  await out.write(bytes);
+  return out;
+}
+
+export function cleanupTempExportFile(file: File | null | undefined): void {
+  if (!file) return;
+  try {
+    if (file.exists) file.delete();
+  } catch {
+    // non-fatal
+  }
+}
+
+export function clearTempExports(): number {
+  let deleted = 0;
+  try {
+    const dir = tempExportsDir();
+    if (dir.exists) {
+      for (const item of dir.list()) {
+        try {
+          item.delete();
+          deleted += 1;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  // Sweep any legacy temp exports written directly into Paths.cache root
+  try {
+    const root = new Directory(Paths.cache);
+    if (root.exists) {
+      for (const item of root.list()) {
+        if (!(item instanceof File)) continue;
+        const name = item.name || "";
+        if (
+          name.startsWith("report_") ||
+          name.startsWith("studio_") ||
+          name.startsWith("run_")
+        ) {
+          try {
+            item.delete();
+            deleted += 1;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return deleted;
 }
 
 function safePart(raw: string, maxLen = 40): string {
@@ -171,13 +284,61 @@ export async function saveCachedSnapshot(
 ): Promise<void> {
   try {
     const effectiveWsId = wsId && wsId > 0 ? wsId : bootstrap.workspace_id || 0;
-    const file = snapshotFile(serverId, vaultName, effectiveWsId, username);
+    const dir = ensureCacheDir();
+    const sKey = scopeKey(serverId, vaultName, effectiveWsId, username);
+
+    const nodes = Array.isArray(bootstrap.nodes) ? bootstrap.nodes : [];
+    const liveNodeIds = new Set<string>(nodes.map((n) => String(n.id)));
+
+    // Sort live nodes by updated_at desc so if we hit MAX_CACHED_BODIES we retain the freshest pages
+    const sortedByRecency = [...nodes].sort((a, b) =>
+      (b.updated_at || "").localeCompare(a.updated_at || ""),
+    );
+    const dedupBodies: Record<string, string> = {};
+    let keptCount = 0;
+    for (const n of sortedByRecency) {
+      if (keptCount >= MAX_CACHED_BODIES) break;
+      const idStr = String(n.id);
+      const body =
+        bodiesById[idStr] !== undefined
+          ? bodiesById[idStr]
+          : !n.body_omitted && typeof n.body_md === "string"
+            ? n.body_md
+            : undefined;
+      if (body === undefined || body.length > MAX_CACHED_BODY_BYTES) continue;
+      dedupBodies[idStr] = body;
+      keptCount += 1;
+    }
+
+    // Store each body ONCE in bodiesById (strip body_md from bootstrap.nodes to eliminate 2x/3x duplication)
+    const strippedNodes = nodes.map((n) => ({
+      ...n,
+      body_md: "",
+      body_omitted: dedupBodies[String(n.id)] === undefined,
+    }));
+
     const payload: CachedSnapshot = {
       savedAt: Date.now(),
-      bootstrap,
-      bodiesById,
+      bootstrap: { ...bootstrap, nodes: strippedNodes },
+      bodiesById: dedupBodies,
     };
-    file.write(JSON.stringify(payload));
+    writeFileAtomicSync(dir, `snap_${sKey}.json`, JSON.stringify(payload));
+
+    // Prune orphaned or already-folded per-node body_*.txt files for this scope
+    const bodyPrefix = `body_${sKey}__`;
+    for (const entry of dir.list()) {
+      if (!(entry instanceof File)) continue;
+      const name = entry.name || "";
+      if (!name.startsWith(bodyPrefix) || !name.endsWith(".txt")) continue;
+      const idStr = name.slice(bodyPrefix.length, -".txt".length);
+      if (!liveNodeIds.has(idStr) || dedupBodies[idStr] !== undefined) {
+        try {
+          entry.delete();
+        } catch {
+          // ignore
+        }
+      }
+    }
   } catch {
     // Non-fatal: cache write failure should not block UX
   }
@@ -212,6 +373,7 @@ export function scheduleCachedSnapshotSave(
 /**
  * MOB-PERF-04: Writes ONLY the single per-node body file (`body_<scope>__<nodeId>.txt`)
  * instead of reading, parsing, stringifying, and rewriting the entire vault snapshot JSON.
+ * Enforces per-scope body file count and size caps to bound disk usage (PERF-06).
  */
 export async function updateCachedNodeBody(
   serverId: string,
@@ -221,18 +383,62 @@ export async function updateCachedNodeBody(
   username?: string,
 ): Promise<void> {
   try {
+    const content = node.body_md ?? "";
+    if (content.length > MAX_CACHED_BODY_BYTES) return;
     const file = bodyFile(serverId, vaultName, wsId, node.id, username);
-    file.write(node.body_md ?? "");
+    await file.write(content);
+
+    // Cap per-scope body_*.txt files so cache never grows unbounded
+    const dir = cacheDir();
+    if (!dir.exists) return;
+    const prefix = `body_${scopeKey(serverId, vaultName, wsId, username)}__`;
+    const bodyFiles: File[] = [];
+    for (const entry of dir.list()) {
+      if (entry instanceof File && (entry.name || "").startsWith(prefix) && (entry.name || "").endsWith(".txt")) {
+        bodyFiles.push(entry);
+      }
+    }
+    if (bodyFiles.length > MAX_PER_NODE_BODY_FILES) {
+      bodyFiles.sort((a, b) => (a.lastModified ?? 0) - (b.lastModified ?? 0));
+      const excess = bodyFiles.length - MAX_PER_NODE_BODY_FILES;
+      for (let i = 0; i < excess; i++) {
+        try {
+          bodyFiles[i].delete();
+        } catch {
+          // ignore
+        }
+      }
+    }
   } catch {
     // ignore cache update error
   }
 }
 
+export function deleteCachedNodeBody(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  nodeId: number,
+  username?: string,
+): void {
+  try {
+    const file = bodyFile(serverId, vaultName, wsId, nodeId, username);
+    if (file.exists) file.delete();
+  } catch {
+    // ignore
+  }
+}
+
 /**
- * MOB-SEC-04: Purges all offline cache snapshots, per-node body files, local page history,
- * and queued offline mutations belonging to a specific server (on sign-out / server removal).
+ * MOB-SEC-04: Purges offline cache snapshots, per-node body files, local page history,
+ * temp exports, and (optionally) queued offline mutations belonging to a specific server.
+ * Pass `{ includeMutations: false }` when clearing read cache without discarding unsynced edits.
  */
-export async function clearServerOfflineData(serverId: string): Promise<number> {
+export async function clearServerOfflineData(
+  serverId: string,
+  opts?: { includeMutations?: boolean },
+): Promise<number> {
+  const includeMutations = opts?.includeMutations ?? true;
   let deleted = 0;
   const safeSrv = safePart(serverId, 32);
 
@@ -289,16 +495,25 @@ export async function clearServerOfflineData(serverId: string): Promise<number> 
     }
   }
 
-  // Clear queued offline mutations for this server
-  try {
-    deleted += await clearMutationQueue({ serverId });
-  } catch {
-    // ignore
+  // Purge temp exported reports/attachments on sign-out / server removal
+  deleted += clearTempExports();
+
+  // Clear queued offline mutations for this server ONLY when explicitly requested (e.g. sign-out)
+  if (includeMutations) {
+    try {
+      deleted += await clearMutationQueue({ serverId });
+    } catch {
+      // ignore
+    }
   }
 
   return deleted;
 }
 
+/**
+ * Clears read-only offline caches (snapshots, per-node bodies, page history, temp exports).
+ * UX-07: Never clears pending unsynced offline mutations!
+ */
 export async function clearOfflineCache(): Promise<number> {
   for (const timer of debouncedSaveTimers.values()) {
     clearTimeout(timer);
@@ -321,6 +536,7 @@ export async function clearOfflineCache(): Promise<number> {
       // ignore
     }
   }
+  count += clearTempExports();
   return count;
 }
 

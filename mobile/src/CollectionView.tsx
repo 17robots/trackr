@@ -579,7 +579,7 @@ export function CollectionView({
     field: DerivedField;
   } | null>(null);
   const [cellTextDraft, setCellTextDraft] = useState("");
-  const [showAllRows, setShowAllRows] = useState(false);
+  const [renderedRowLimit, setRenderedRowLimit] = useState(() => (compact ? 50 : 100));
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeFilterVal, setActiveFilterVal] = useState<string | null>(null);
@@ -1252,19 +1252,25 @@ export function CollectionView({
     return orderedFields.filter((f) => !hiddenColsSet.has(f.name)).slice(0, 12);
   }, [orderedFields, hiddenColsSet]);
 
-  // MOB-PERF-02: Default limit 50 for inline embedded collections
-  const effectiveLimit =
+  // PERF-06: Cap initial rendered rows for BOTH inline (50) and full-page (100) collections
+  // so large vaults never render unbounded rows inside a ScrollView; expand incrementally via "Load more".
+  const basePageSize =
     extActiveView?.pageLimit && extActiveView.pageLimit > 0
       ? extActiveView.pageLimit
       : compact
         ? 50
-        : 0;
+        : 100;
+
+  useEffect(() => {
+    setRenderedRowLimit(basePageSize);
+  }, [basePageSize, block?.id, extActiveView?.id]);
+
   const displayedRows = useMemo(
     () =>
-      effectiveLimit > 0 && !showAllRows
-        ? filteredAndSortedRows.slice(0, effectiveLimit)
+      filteredAndSortedRows.length > renderedRowLimit
+        ? filteredAndSortedRows.slice(0, renderedRowLimit)
         : filteredAndSortedRows,
-    [filteredAndSortedRows, effectiveLimit, showAllRows],
+    [filteredAndSortedRows, renderedRowLimit],
   );
 
   // MOB-PERF-05: Memoized per-row highlight styles & column summaries
@@ -3200,19 +3206,22 @@ export function CollectionView({
         </View>
       )}
 
-      {/* Pagination Show More bar when pageLimit is set */}
-      {effectiveLimit > 0 && !showAllRows && filteredAndSortedRows.length > effectiveLimit && (
-        <Pressable
-          style={[
-            styles.emptyBox,
-            { paddingVertical: 10, borderColor: theme.border, backgroundColor: theme.bgCard },
-          ]}
-          onPress={() => setShowAllRows(true)}
-        >
-          <Text style={[styles.emptyTxt, { color: theme.accent, fontWeight: "600" }]}>
-            Show all {filteredAndSortedRows.length} items ({filteredAndSortedRows.length - effectiveLimit} more)
-          </Text>
-        </Pressable>
+      {/* Incremental pagination bar for large collections */}
+      {filteredAndSortedRows.length > displayedRows.length && (
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Pressable
+            style={[
+              styles.emptyBox,
+              { flex: 1, paddingVertical: 10, borderColor: theme.border, backgroundColor: theme.bgCard },
+            ]}
+            onPress={() => setRenderedRowLimit((prev) => prev + basePageSize)}
+          >
+            <Text style={[styles.emptyTxt, { color: theme.accent, fontWeight: "600" }]}>
+              Load {Math.min(basePageSize, filteredAndSortedRows.length - displayedRows.length)} more (
+              {displayedRows.length} of {filteredAndSortedRows.length})
+            </Text>
+          </Pressable>
+        </View>
       )}
 
       {/* Left View Button Sheet: Switch, Create, Rename, Reorder, Duplicate, Delete Views + Per-Layout Sub-Settings in Edit/New */}

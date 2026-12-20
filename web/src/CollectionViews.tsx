@@ -126,6 +126,7 @@ export interface CollectionProps {
   itemWidth?: "standard" | "full";
   onToggleItemWidth?: () => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
   onUpdateBody?: (node: TrackrNode, body: string) => void;
   onUploadFile?: (file: File) => Promise<{ url: string; filename: string } | null>;
   blobBaseUrl?: string;
@@ -443,6 +444,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             addLabel={props.addLabel}
             canQuickCreate={Boolean(props.onQuickCreate)}
             quickAddText={quickAddText()}
+            blobBaseUrl={props.blobBaseUrl}
             isRowFocused={isRowFocused}
             isCellFocused={isCellFocusedKey}
             onSetQuickAddInputRef={(el) => {
@@ -547,6 +549,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onAddNew={props.onAddNew}
               onQuickPropChange={props.onQuickPropChange}
+              onQuickPropsChange={props.onQuickPropsChange}
               onQuickCreate={props.onQuickCreate}
               onDeleteNode={props.onDeleteNode}
               onCopyNodes={props.onCopyNodes}
@@ -593,6 +596,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
               onQuickPropChange={props.onQuickPropChange}
+              onQuickPropsChange={props.onQuickPropsChange}
               onDeleteNode={props.onDeleteNode}
             />
           </Loading>
@@ -764,6 +768,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   onChangeMapUrl={(url) => patchActiveView({ atlasMapUrl: url })}
                   onUploadFile={props.onUploadFile}
                   onQuickPropChange={props.onQuickPropChange}
+                  onQuickPropsChange={props.onQuickPropsChange}
                   onExitUp={props.onExitUp}
                   onExitDown={props.onExitDown}
                   onOpenNode={props.onOpenNode}
@@ -815,6 +820,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   onExitDown={props.onExitDown}
                   onOpenNode={props.onOpenNode}
                   onQuickPropChange={props.onQuickPropChange}
+                  onQuickPropsChange={props.onQuickPropsChange}
                   onAddNew={props.onAddNew}
                 />
               );

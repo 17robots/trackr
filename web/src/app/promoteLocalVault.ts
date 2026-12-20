@@ -96,7 +96,7 @@ export async function promoteLocalVaultToServer(opts: {
   const createdVault = await serverCall<ServerVault>(origin, "POST", "/api/v1/vaults", {
     body: { name: cleanName },
   });
-  const targetUrl = vaultAddress(origin, createdVault.name);
+  const targetUrl = vaultAddress(origin, createdVault.path || `/v/${createdVault.name}`);
   const remote = new TrackrClient(targetUrl);
 
   const remoteBoot = await remote.bootstrap();

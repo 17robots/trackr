@@ -22,13 +22,47 @@ export interface VaultSnapshot {
 }
 
 let activeSnapshotUserScope = "";
+const userScopeByOrigin = new Map<string, string>();
 
-export function setSnapshotUserScope(username: string): void {
-  activeSnapshotUserScope = username.trim().toLowerCase();
+function extractUrlOrigin(url: string): string {
+  const clean = url.trim();
+  if (!clean) return "";
+  try {
+    return new URL(clean).origin.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
-export function snapshotKeyFor(url: string, workspaceId?: number, userScope = activeSnapshotUserScope): string {
-  const scopePart = userScope ? `u:${userScope}::` : "";
+export function setSnapshotUserScope(username: string): void;
+export function setSnapshotUserScope(origin: string, username: string): void;
+export function setSnapshotUserScope(first: string, second?: string): void {
+  if (second !== undefined) {
+    const origin = extractUrlOrigin(first) || first.trim().replace(/\/+$/, "").toLowerCase();
+    const user = second.trim().toLowerCase();
+    if (!origin) {
+      activeSnapshotUserScope = user;
+      return;
+    }
+    if (user) userScopeByOrigin.set(origin, user);
+    else userScopeByOrigin.delete(origin);
+    return;
+  }
+  activeSnapshotUserScope = first.trim().toLowerCase();
+}
+
+export function resolveSnapshotUserScope(url: string, explicitScope?: string): string {
+  if (explicitScope !== undefined) return explicitScope.trim().toLowerCase();
+  const origin = extractUrlOrigin(url);
+  if (origin && userScopeByOrigin.has(origin)) {
+    return userScopeByOrigin.get(origin)!;
+  }
+  return activeSnapshotUserScope;
+}
+
+export function snapshotKeyFor(url: string, workspaceId?: number, userScope?: string): string {
+  const effectiveScope = resolveSnapshotUserScope(url, userScope);
+  const scopePart = effectiveScope ? `u:${effectiveScope}::` : "";
   return `${url}::${scopePart}${workspaceId ?? "default"}`;
 }
 
@@ -114,7 +148,7 @@ function openCacheDb(): Promise<IDBDatabase | null> {
 export async function readVaultSnapshot(
   url: string,
   workspaceId?: number,
-  userScope = activeSnapshotUserScope,
+  userScope?: string,
 ): Promise<VaultSnapshot | null> {
   const db = await openCacheDb();
   if (!db) return null;
@@ -148,9 +182,70 @@ export async function readVaultSnapshot(
   });
 }
 
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: unknown }).name;
+  return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED";
+}
+
+function putSnapshotRecords(
+  db: IDBDatabase,
+  specific: VaultSnapshot,
+  fallbackPointer: VaultSnapshotPointer,
+): Promise<"ok" | "quota" | "error"> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      store.put(specific);
+      store.put(fallbackPointer);
+      tx.oncomplete = () => resolve("ok");
+      tx.onerror = () => resolve(isQuotaError(tx.error) ? "quota" : "error");
+      tx.onabort = () => resolve(isQuotaError(tx.error) ? "quota" : "error");
+    } catch (err) {
+      resolve(isQuotaError(err) ? "quota" : "error");
+    }
+  });
+}
+
+async function evictOldestSnapshot(db: IDBDatabase, protectKeys: Set<string>): Promise<boolean> {
+  const all = await new Promise<StoredRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve((req.result as StoredRecord[] | undefined) ?? []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+  const candidates = all
+    .filter((rec): rec is VaultSnapshot => !isPointer(rec) && !protectKeys.has(rec.key))
+    .sort((a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0));
+  if (candidates.length === 0) return false;
+  const victim = candidates[0]!;
+  const keysToDelete = new Set<string>([victim.key]);
+  for (const rec of all) {
+    if (isPointer(rec) && rec.pointerKey === victim.key && !protectKeys.has(rec.key)) {
+      keysToDelete.add(rec.key);
+    }
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      for (const k of keysToDelete) store.delete(k);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 export async function writeVaultSnapshot(
   snap: Omit<VaultSnapshot, "key" | "savedAt" | "approxBytes">,
-  userScope = activeSnapshotUserScope,
+  userScope?: string,
 ): Promise<void> {
   const db = await openCacheDb();
   if (!db) return;
@@ -163,23 +258,19 @@ export async function writeVaultSnapshot(
     approxBytes: estimateSnapshotBytes(snap),
   };
   // Store a tiny pointer for the default lookup instead of duplicating the full vault payload.
+  const fallbackKey = snapshotKeyFor(snap.url, undefined, userScope);
   const fallbackPointer: VaultSnapshotPointer = {
-    key: snapshotKeyFor(snap.url, undefined, userScope),
+    key: fallbackKey,
     pointerKey: specificKey,
     savedAt,
   };
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      store.put(specific);
-      store.put(fallbackPointer);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  const protectKeys = new Set([specificKey, fallbackKey]);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const res = await putSnapshotRecords(db, specific, fallbackPointer);
+    if (res !== "quota") return;
+    const evicted = await evictOldestSnapshot(db, protectKeys);
+    if (!evicted) return;
+  }
 }
 
 export interface VaultSnapshotSummary {
@@ -339,5 +430,6 @@ export async function purgeServiceWorkerDataCache(): Promise<void> {
 /** Purges both IndexedDB vault snapshots and the Service Worker DATA_CACHE (used on sign-out and 401). */
 export async function purgeAuthCaches(): Promise<void> {
   activeSnapshotUserScope = "";
+  userScopeByOrigin.clear();
   await Promise.all([clearAllVaultSnapshots(), purgeServiceWorkerDataCache()]);
 }

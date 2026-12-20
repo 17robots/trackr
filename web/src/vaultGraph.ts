@@ -1,4 +1,4 @@
-import { isTemplateNode, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
+import { isTemplateNode, isTrashedNode, parseMultiValue, type ModelForm, type TrackrNode } from "./api";
 import { isCollectionPage } from "./pageView";
 
 export interface GraphVertex {
@@ -77,7 +77,26 @@ function buildTitleIndex(nodes: TrackrNode[]): Map<string, TrackrNode> {
   return map;
 }
 
-export function buildWorkspaceGraph(allNodes: TrackrNode[]): WorkspaceGraph {
+function relationFieldsForNode(
+  node: TrackrNode,
+  formsByModel?: Record<string, ModelForm>,
+): Set<string> {
+  const fields = new Set<string>();
+  if (!formsByModel || !node.models || node.models.length === 0) return fields;
+  for (const modelName of node.models) {
+    const form = formsByModel[modelName];
+    if (!form?.fields) continue;
+    for (const f of form.fields) {
+      if (f.widget === "relation") fields.add(f.name);
+    }
+  }
+  return fields;
+}
+
+export function buildWorkspaceGraph(
+  allNodes: TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
+): WorkspaceGraph {
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
   const byId = new Map<number, GraphVertex>();
@@ -117,7 +136,8 @@ export function buildWorkspaceGraph(allNodes: TrackrNode[]): WorkspaceGraph {
         if (hit) pushEdge(n.id, hit.id, "wikilink");
       }
     }
-    // 2. Property wikilinks & numeric node ID relations
+    // 2. Property wikilinks & schema-typed relation IDs (never treat arbitrary numeric fields as node IDs)
+    const relationFields = relationFieldsForNode(n, formsByModel);
     for (const [k, v] of Object.entries(n.props || {})) {
       if (k.startsWith("_") || v === null || v === undefined || typeof v === "boolean") continue;
       if (typeof v === "string") {
@@ -125,7 +145,14 @@ export function buildWorkspaceGraph(allNodes: TrackrNode[]): WorkspaceGraph {
           const hit = titleIdx.get(target.toLowerCase());
           if (hit) pushEdge(n.id, hit.id, "prop");
         }
-      } else if (typeof v === "number" && Number.isInteger(v) && v > 0 && k !== "year" && k !== "end-year") {
+        if (relationFields.has(k)) {
+          for (const part of v.split(/[\s,]+/)) {
+            if (!/^\d+$/.test(part)) continue;
+            const id = Number(part);
+            if (byId.has(id)) pushEdge(n.id, id, "prop");
+          }
+        }
+      } else if (typeof v === "number" && Number.isInteger(v) && v > 0 && relationFields.has(k)) {
         if (byId.has(v)) pushEdge(n.id, v, "prop");
       }
     }
@@ -198,10 +225,13 @@ function makeLineSnippet(text: string, matchIndex: number): string {
   return line.length > 110 ? `${line.slice(0, 107)}…` : line;
 }
 
-export function analyzeVaultHealth(allNodes: TrackrNode[]): VaultHealthReport {
+export function analyzeVaultHealth(
+  allNodes: TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
+): VaultHealthReport {
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
-  const graph = buildWorkspaceGraph(active);
+  const graph = buildWorkspaceGraph(active, formsByModel);
 
   const unresolvedMap = new Map<
     string,

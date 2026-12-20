@@ -1,5 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
-import { backdropCloser } from "./backdropCloser";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   parseCsvStrings,
   parseMultiValue,
@@ -40,14 +40,20 @@ export function ModelEditorModal(props: {
   existingModels: Model[];
   allNodes?: TrackrNode[];
   error: string;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onClose: () => void;
   onSave: (name: string, schemaDcf: string, scopeNodeId: number | null) => Promise<void>;
   onDelete?: (m: Model) => Promise<void>;
 }) {
   let nextFieldId = 100;
+  let dialogRef: HTMLFormElement | undefined;
   let quickAddInputEl: HTMLInputElement | undefined;
   const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
   const [mode, setMode] = createSignal<"visual" | "code">("visual");
+  const [dcfDirty, setDcfDirty] = createSignal(false);
+  const [visualDirty, setVisualDirty] = createSignal(false);
+  useDialogA11y(() => dialogRef);
   const [scopeNodeId, setScopeNodeId] = createSignal<number | null>(
     props.initial
       ? (props.initial.scope_node_id ?? null)
@@ -100,19 +106,51 @@ export function ModelEditorModal(props: {
     queueMicrotask(() => quickAddInputEl?.focus());
   }
 
-  const [codeDcf, setCodeDcf] = createSignal(
-    props.initial?.schema_dcf ?? buildDcfSchema("", initialFields),
-  );
+  const initialNameVal = props.initial?.name ?? props.initialName ?? "";
+  const initialDcfVal = props.initial?.schema_dcf ?? buildDcfSchema("", initialFields);
+  const [codeDcf, setCodeDcf] = createSignal(initialDcfVal);
 
-  function switchMode(next: "visual" | "code") {
+  async function switchMode(next: "visual" | "code") {
+    if (next === mode()) return;
+    if (next === "visual" && mode() === "code" && dcfDirty()) {
+      if (props.askConfirm) {
+        const ok = await props.askConfirm({
+          title: "Switch to Visual builder?",
+          message:
+            "You edited the DCF code directly. Visual mode does not parse custom DCF edits — switching back will preserve your DCF code unless you edit fields in Visual mode.",
+          confirmLabel: "Switch to Visual",
+        });
+        if (!ok) return;
+      }
+    }
     if (next === "code" && mode() === "visual") {
-      setCodeDcf(buildDcfSchema(extendBase(), fields()));
+      // Preserve hand-edited DCF code unless the user actually modified fields in Visual mode.
+      if (!dcfDirty() || visualDirty()) {
+        if (dcfDirty() && visualDirty() && props.askConfirm) {
+          const overwrite = await props.askConfirm({
+            title: "Overwrite custom DCF code?",
+            message:
+              "You modified both Visual fields and DCF code. Replace DCF code with the Visual builder schema?",
+            confirmLabel: "Use Visual schema",
+            danger: true,
+          });
+          if (overwrite) {
+            setCodeDcf(buildDcfSchema(extendBase(), fields()));
+            setDcfDirty(false);
+            setVisualDirty(false);
+          }
+        } else if (!dcfDirty()) {
+          setCodeDcf(buildDcfSchema(extendBase(), fields()));
+          setVisualDirty(false);
+        }
+      }
     }
     setMode(next);
   }
 
   function updateField(id: number, patch: Partial<BuilderField>) {
     if (!fieldMap()[id]) return;
+    setVisualDirty(true);
     setFieldMap((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], ...patch } } : prev));
   }
 
@@ -190,6 +228,7 @@ export function ModelEditorModal(props: {
       },
     }));
     setFieldOrder((prev) => [...prev, id]);
+    setVisualDirty(true);
     setQuickName("");
     setQuickKind("text");
     setQuickKindPinned(false);
@@ -201,6 +240,7 @@ export function ModelEditorModal(props: {
   }
 
   function moveField(id: number, dir: -1 | 1) {
+    setVisualDirty(true);
     setFieldOrder((prev) => {
       const list = [...prev];
       const idx = list.indexOf(id);
@@ -213,6 +253,7 @@ export function ModelEditorModal(props: {
   }
 
   function removeField(id: number) {
+    setVisualDirty(true);
     setFieldOrder((prev) => prev.filter((fid) => fid !== id));
     setFieldMap((prev) => {
       const next = { ...prev };
@@ -224,11 +265,51 @@ export function ModelEditorModal(props: {
 
   const generatedDcf = () => buildDcfSchema(extendBase(), fields());
 
+  const isDirty = () =>
+    name().trim() !== initialNameVal.trim() ||
+    dcfDirty() ||
+    visualDirty() ||
+    quickName().trim().length > 0;
+
+  async function requestClose() {
+    if (saving()) return;
+    if (isDirty() && props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Discard model changes?",
+        message: "You have unsaved changes to this model. Discard them and close?",
+        confirmLabel: "Discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    props.onClose();
+  }
+
+  onSettled(() => {
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void requestClose();
+    };
+    window.addEventListener("keydown", onWinKey);
+    return () => window.removeEventListener("keydown", onWinKey);
+  });
+
   async function doSave() {
+    if (saving()) return;
     if (quickName().trim()) commitQuickAddField();
     if (!name().trim()) return;
-    const finalDcf = mode() === "visual" ? generatedDcf() : codeDcf();
-    await props.onSave(name().trim(), finalDcf, scopeNodeId());
+    setSaving(true);
+    try {
+      const finalDcf =
+        mode() === "code" || (dcfDirty() && !visualDirty()) ? codeDcf() : generatedDcf();
+      await props.onSave(name().trim(), finalDcf, scopeNodeId());
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function submit(ev: SubmitEvent) {
@@ -237,9 +318,13 @@ export function ModelEditorModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+    <div class="modal-backdrop" {...backdropCloser(() => void requestClose())}>
       <form
+        ref={dialogRef}
         class="modal model-editor-modal streamlined"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.initial ? `Edit model ${props.initial.name}` : "New model"}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -320,19 +405,19 @@ export function ModelEditorModal(props: {
               <button
                 type="button"
                 class={mode() === "visual" ? "active" : ""}
-                onClick={() => switchMode("visual")}
+                onClick={() => void switchMode("visual")}
               >
                 Visual
               </button>
               <button
                 type="button"
                 class={mode() === "code" ? "active" : ""}
-                onClick={() => switchMode("code")}
+                onClick={() => void switchMode("code")}
               >
                 DCF
               </button>
             </div>
-            <button type="button" class="icon-btn" onClick={props.onClose}>
+            <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}>
               ×
             </button>
           </div>
@@ -832,7 +917,10 @@ export function ModelEditorModal(props: {
               ref={(el) => focusInput(el)}
               style="min-height: 240px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.6"
               value={codeDcf()}
-              onInput={(e) => setCodeDcf(e.currentTarget.value)}
+              onInput={(e) => {
+                setCodeDcf(e.currentTarget.value);
+                setDcfDirty(true);
+              }}
             />
           </div>
         </Show>
@@ -876,16 +964,16 @@ export function ModelEditorModal(props: {
             </span>
           </div>
           <div class="row" style="gap: 8px">
-            <button type="button" class="btn" onClick={props.onClose}>
+            <button type="button" class="btn" disabled={saving()} onClick={() => void requestClose()}>
               Cancel
             </button>
             <button
               type="submit"
               class="btn primary"
-              disabled={!name().trim()}
+              disabled={!name().trim() || saving()}
               title="Save Model (⌘↵)"
             >
-              {props.initial ? "Save Model" : "Create Model"}
+              {saving() ? "Saving…" : props.initial ? "Save Model" : "Create Model"}
             </button>
           </div>
         </div>

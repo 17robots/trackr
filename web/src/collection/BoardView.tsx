@@ -1,4 +1,7 @@
-import { createMemo, createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { Portal } from "@solidjs/web";
+import { computeAnchoredPopoverStyle } from "../anchoredPopover";
+import { isNarrowViewport } from "../app/mobile";
 import { MobileSheetPortal } from "../MobileSheetPortal";
 import {
   isMultiSelectField,
@@ -61,7 +64,34 @@ export function BoardView(props: BoardViewProps) {
   const [draggingNodeId, setDraggingNodeId] = createSignal<number | null>(null);
   const [dragOverCol, setDragOverCol] = createSignal<string | null>(null);
   const [moveMenuNodeId, setMoveMenuNodeId] = createSignal<number | null>(null);
+  const [moveMenuAnchorEl, setMoveMenuAnchorEl] = createSignal<HTMLElement | null>(null);
   const isMoveMenuOpen = createKeySelector(moveMenuNodeId);
+
+  const closeMoveMenu = () => {
+    setMoveMenuNodeId(null);
+    setMoveMenuAnchorEl(null);
+  };
+
+  onSettled(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (moveMenuNodeId() === null) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest(".board-card-move-popover, .board-card-move-anchor")) return;
+      closeMoveMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || moveMenuNodeId() === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeMoveMenu();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  });
   const [quickAddColText, setQuickAddColText] = createSignal("");
   const [addingBoardGroup, setAddingBoardGroup] = createSignal(false);
   const [newBoardGroupText, setNewBoardGroupText] = createSignal("");
@@ -267,52 +297,74 @@ export function BoardView(props: BoardViewProps) {
                               class="board-card-move-btn"
                               title="Move card to another column"
                               aria-label="Move card to another column"
+                              aria-haspopup="menu"
+                              aria-expanded={isMoveMenuOpen(n.id) ? "true" : "false"}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setMoveMenuNodeId(moveMenuNodeId() === n.id ? null : n.id);
+                                if (moveMenuNodeId() === n.id) {
+                                  closeMoveMenu();
+                                } else {
+                                  setMoveMenuAnchorEl(e.currentTarget);
+                                  setMoveMenuNodeId(n.id);
+                                }
                               }}
                             >
                               ⇄
                             </button>
                             <Show when={isMoveMenuOpen(n.id)}>
-                              <MobileSheetPortal onClose={() => setMoveMenuNodeId(null)}>
-                                <div
-                                  class="base-popover board-card-move-popover"
-                                  style="right: 0; top: calc(100% + 4px); min-width: 170px; z-index: 40"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div class="popover-label">Move to column</div>
-                                  <div class="popover-list">
-                                    <For each={props.colNames}>
-                                      {(targetCol) => {
-                                        const isCurrent = () => targetCol === colName;
-                                        const tColor = () => notionColorForValue(targetCol, props.groupColors);
-                                        return (
-                                          <button
-                                            type="button"
-                                            class={isCurrent() ? "popover-item active" : "popover-item"}
-                                            onClick={() => {
-                                              setMoveMenuNodeId(null);
-                                              if (isCurrent()) return;
-                                              props.onQuickPropChange?.(
-                                                n,
-                                                props.groupKey,
-                                                groupValueForColumn(targetCol),
-                                              );
-                                            }}
-                                          >
-                                            <span class={`status-mini-dot ndot-${tColor()}`} />
-                                            <span class="popover-item-label">{targetCol}</span>
-                                            <Show when={isCurrent()}>
-                                              <span class="popover-check">✓</span>
-                                            </Show>
-                                          </button>
-                                        );
-                                      }}
-                                    </For>
+                              {(() => {
+                                const menuBody = (
+                                  <div
+                                    class="base-popover board-card-move-popover"
+                                    style={
+                                      isNarrowViewport()
+                                        ? undefined
+                                        : computeAnchoredPopoverStyle(moveMenuAnchorEl() ?? undefined, {
+                                            minWidth: 170,
+                                            maxHeight: 280,
+                                            align: "right",
+                                          })
+                                    }
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div class="popover-label">Move to column</div>
+                                    <div class="popover-list">
+                                      <For each={props.colNames}>
+                                        {(targetCol) => {
+                                          const isCurrent = () => targetCol === colName;
+                                          const tColor = () => notionColorForValue(targetCol, props.groupColors);
+                                          return (
+                                            <button
+                                              type="button"
+                                              class={isCurrent() ? "popover-item active" : "popover-item"}
+                                              onClick={() => {
+                                                closeMoveMenu();
+                                                if (isCurrent()) return;
+                                                props.onQuickPropChange?.(
+                                                  n,
+                                                  props.groupKey,
+                                                  groupValueForColumn(targetCol),
+                                                );
+                                              }}
+                                            >
+                                              <span class={`status-mini-dot ndot-${tColor()}`} />
+                                              <span class="popover-item-label">{targetCol}</span>
+                                              <Show when={isCurrent()}>
+                                                <span class="popover-check">✓</span>
+                                              </Show>
+                                            </button>
+                                          );
+                                        }}
+                                      </For>
+                                    </div>
                                   </div>
-                                </div>
-                              </MobileSheetPortal>
+                                );
+                                return isNarrowViewport() ? (
+                                  <MobileSheetPortal onClose={closeMoveMenu}>{menuBody}</MobileSheetPortal>
+                                ) : (
+                                  <Portal>{menuBody}</Portal>
+                                );
+                              })()}
                             </Show>
                           </div>
                         </Show>

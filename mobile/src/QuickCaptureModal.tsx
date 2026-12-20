@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -74,9 +74,14 @@ export function QuickCaptureModal({
   const [propValues, setPropValues] = useState<Record<string, PropValue>>({});
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
+  const wasVisibleRef = useRef(false);
 
+  // UX-10: Only reset capture form on false -> true visibility transitions so background
+  // live-sync refreshes of `blocks` never erase text the user is actively typing.
   useEffect(() => {
-    if (!visible) return;
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!justOpened) return;
     setTitle("");
     setBody("");
     setErr("");

@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   onCleanup,
   Show,
@@ -130,6 +131,7 @@ export function GraphView(props: GraphViewProps) {
     setZoom(Math.max(0.4, Math.min(3, +next.toFixed(2))));
   }
 
+  const arrowMarkerId = `cgraph-arrow-${createUniqueId()}`;
   let cleanupPointerDrag: (() => void) | null = null;
   onCleanup(() => {
     cleanupPointerDrag?.();
@@ -147,12 +149,23 @@ export function GraphView(props: GraphViewProps) {
     const start = posOf(id, baseX, baseY);
     const sx = e.clientX;
     const sy = e.clientY;
+    let rafId = 0;
+    let latestNx = start.x;
+    let latestNy = start.y;
     const onMove = (ev: PointerEvent) => {
-      const nx = Math.max(40, Math.min(graph().width - 40, start.x + (ev.clientX - sx) * scaleX));
-      const ny = Math.max(40, Math.min(graph().height - 40, start.y + (ev.clientY - sy) * scaleY));
-      setOffsets((prev) => ({ ...prev, [id]: { x: nx, y: ny } }));
+      latestNx = Math.max(40, Math.min(graph().width - 40, start.x + (ev.clientX - sx) * scaleX));
+      latestNy = Math.max(40, Math.min(graph().height - 40, start.y + (ev.clientY - sy) * scaleY));
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setOffsets((prev) => ({ ...prev, [id]: { x: latestNx, y: latestNy } }));
+      });
     };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
@@ -303,7 +316,7 @@ export function GraphView(props: GraphViewProps) {
           >
             <defs>
               <marker
-                id="cgraph-arrow"
+                id={arrowMarkerId}
                 viewBox="0 0 8 8"
                 refX="7"
                 refY="4"
@@ -350,7 +363,7 @@ export function GraphView(props: GraphViewProps) {
                             stroke="currentColor"
                             stroke-opacity={dimmed() ? "0.08" : "0.32"}
                             stroke-width="1.6"
-                            marker-end="url(#cgraph-arrow)"
+                            marker-end={`url(#${arrowMarkerId})`}
                           />
                           <Show when={edge.label && edge.label !== "links"}>
                             <text

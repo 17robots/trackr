@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import type { PropValue, TrackrNode } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";
 import { isTypingTarget } from "./shortcuts";
@@ -163,14 +163,15 @@ export function TrackerView(props: TrackerViewProps) {
     return () => window.removeEventListener("keydown", handleTrackerKey);
   });
 
-  const today = () => {
+  const today = createMemo(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  };
-  const todayIso = () => isoDate(today());
+  });
+  const todayIso = createMemo(() => isoDate(today()));
 
-  const days = () => {
+  const days = createMemo(() => {
     const end = addDays(today(), weekOffset() * 7);
+    const tIso = todayIso();
     const out: { iso: string; weekday: string; dayNum: number; isToday: boolean }[] = [];
     for (let i = -6; i <= 0; i++) {
       const d = addDays(end, i);
@@ -179,11 +180,11 @@ export function TrackerView(props: TrackerViewProps) {
         iso,
         weekday: WEEKDAY_SHORT[d.getDay()],
         dayNum: d.getDate(),
-        isToday: iso === todayIso(),
+        isToday: iso === tIso,
       });
     }
     return out;
-  };
+  });
 
   function toggleDate(node: TrackrNode, iso: string) {
     if (!props.onQuickPropChange) return;
@@ -230,6 +231,8 @@ export function TrackerView(props: TrackerViewProps) {
           <button
             type="button"
             class="ghost-tool"
+            aria-label="Previous 7 days"
+            title="Previous 7 days"
             onClick={() => setWeekOffset(weekOffset() - 1)}
           >
             ←
@@ -244,6 +247,8 @@ export function TrackerView(props: TrackerViewProps) {
           <button
             type="button"
             class="ghost-tool"
+            aria-label="Next 7 days"
+            title="Next 7 days"
             disabled={weekOffset() >= 0}
             onClick={() => setWeekOffset(Math.min(0, weekOffset() + 1))}
           >
@@ -283,11 +288,11 @@ export function TrackerView(props: TrackerViewProps) {
           <tbody>
             <For each={props.nodes}>
               {(node, rIdx) => {
-                const doneSet = () => parseCompletedDates(node);
-                const doneToday = () => doneSet().has(todayIso());
-                const streak = () => computeStreak(doneSet(), today());
-                const weekHits = () => days().filter((d) => doneSet().has(d.iso)).length;
-                const weekPct = () => Math.round((weekHits() / 7) * 100);
+                const doneSet = createMemo(() => parseCompletedDates(node));
+                const doneToday = createMemo(() => doneSet().has(todayIso()));
+                const streak = createMemo(() => computeStreak(doneSet(), today()));
+                const weekHits = createMemo(() => days().filter((d) => doneSet().has(d.iso)).length);
+                const weekPct = createMemo(() => Math.round((weekHits() / 7) * 100));
                 const icon = () =>
                   typeof node.props.icon === "string" && node.props.icon.trim()
                     ? node.props.icon.trim()
@@ -311,6 +316,8 @@ export function TrackerView(props: TrackerViewProps) {
                         type="button"
                         class={doneToday() ? "tracker-today-btn done" : "tracker-today-btn"}
                         title={doneToday() ? "Completed today — click to undo" : "Check off for today"}
+                        aria-label={doneToday() ? `Uncheck ${node.title} for today` : `Check off ${node.title} for today`}
+                        aria-pressed={doneToday() ? "true" : "false"}
                         onClick={(e) => {
                           e.stopPropagation();
                           toggleDate(node, todayIso());
@@ -333,6 +340,7 @@ export function TrackerView(props: TrackerViewProps) {
                           type="button"
                           class="inline-rename-btn danger-hover"
                           title="Delete page"
+                          aria-label={`Delete ${node.title}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             props.onDeleteNode?.(node);

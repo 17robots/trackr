@@ -3,9 +3,11 @@
 const SCHEME_CONTROL_RE = /[\u0000-\u0020\u007f]/g;
 const PROTOCOL_RELATIVE_RE = /^(?:\/\/|\/\\|\\)/;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpe?g|gif|webp|avif|bmp);/i;
-const SAFE_BLOB_PATH_RE = /^\/(?:v\/[^/?#]+\/)?api\/v1\/blobs\/[^?#]+(?:[?#].*)?$/;
-const SAFE_REMOTE_BLOB_PATH_RE = /^\/api\/v1\/remote\/blob\?/;
+const SAFE_BLOB_PATH_RE = /^\/(?:v\/[^/?#]+\/)?api\/v1\/blobs\/[^?#]+$/;
+const SAFE_REMOTE_BLOB_PATHNAME = "/api/v1/remote/blob";
 const LOOPBACK_HTTP_RE = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
+const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)|%2e/i;
+const PDF_PATH_RE = /\.pdf$/i;
 
 function normalizeProbe(raw: string): string {
   return raw.trim().replace(SCHEME_CONTROL_RE, "");
@@ -14,6 +16,62 @@ function normalizeProbe(raw: string): string {
 function extractScheme(probe: string): string | null {
   const m = probe.match(/^([a-z][a-z0-9+.-]*):/i);
   return m ? m[1].toLowerCase() : null;
+}
+
+function hasPathTraversal(rawPath: string): boolean {
+  return PATH_TRAVERSAL_RE.test(rawPath);
+}
+
+function isSafeBlobPathname(pathname: string, search: string, rawPathPart: string): boolean {
+  if (hasPathTraversal(rawPathPart) || hasPathTraversal(pathname)) return false;
+  if (SAFE_BLOB_PATH_RE.test(pathname)) return true;
+  if (pathname === SAFE_REMOTE_BLOB_PATHNAME && search.length > 1) {
+    try {
+      const params = new URLSearchParams(search);
+      const innerPath = params.get("path");
+      if (innerPath !== null) {
+        if (hasPathTraversal(innerPath)) return false;
+        const innerNorm = new URL(innerPath, "https://trackr.invalid").pathname;
+        if (!SAFE_BLOB_PATH_RE.test(innerNorm)) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if `raw` points to a Trackr-hosted blob/proxy endpoint (relative or http(s))
+ * or an in-memory `blob:` URL, without any `..` or `%2e` path traversal segments.
+ */
+export function isTrackrBlobUrl(raw: string): boolean {
+  const url = (raw || "").trim();
+  if (!url) return false;
+  const probe = normalizeProbe(url);
+  if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return false;
+  const scheme = extractScheme(probe);
+  if (scheme === "blob") return true;
+  if (!scheme) {
+    const rawPathPart = url.split(/[?#]/)[0] ?? "";
+    try {
+      const parsed = new URL(url, "https://trackr.invalid");
+      return isSafeBlobPathname(parsed.pathname, parsed.search, rawPathPart);
+    } catch {
+      return false;
+    }
+  }
+  if (scheme === "https" || (scheme === "http" && LOOPBACK_HTTP_RE.test(probe))) {
+    try {
+      const parsed = new URL(url);
+      const afterOrigin = url.slice(parsed.origin.length).split(/[?#]/)[0] ?? "";
+      return isSafeBlobPathname(parsed.pathname, parsed.search, afterOrigin);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /**
@@ -56,7 +114,9 @@ export function safeMediaUrl(raw: string, kind: SafeMediaKind = "image"): string
 /**
  * Strict check for embedding a PDF inside an `<iframe>`.
  * Allows only same-origin Trackr blob URLs (`/api/v1/blobs/...`, `/v/<vault>/api/v1/blobs/...`,
- * `/api/v1/remote/blob?...`), `blob:` URLs, `https:` URLs, or loopback `http:` URLs.
+ * `/api/v1/remote/blob?...` — normalized and checked against `..`/`%2e` traversal),
+ * `blob:` URLs, `https:` URLs whose path ends in `.pdf` or points to a Trackr blob/proxy,
+ * or loopback `http:` URLs matching the same rules.
  */
 export function isSafeEmbedPdfUrl(raw: string): boolean {
   const url = (raw || "").trim();
@@ -65,9 +125,24 @@ export function isSafeEmbedPdfUrl(raw: string): boolean {
   if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return false;
   const scheme = extractScheme(probe);
   if (!scheme) {
-    return SAFE_BLOB_PATH_RE.test(url) || SAFE_REMOTE_BLOB_PATH_RE.test(url);
+    const rawPathPart = url.split(/[?#]/)[0] ?? "";
+    try {
+      const parsed = new URL(url, "https://trackr.invalid");
+      return isSafeBlobPathname(parsed.pathname, parsed.search, rawPathPart);
+    } catch {
+      return false;
+    }
   }
-  if (scheme === "blob" || scheme === "https") return true;
-  if (scheme === "http" && LOOPBACK_HTTP_RE.test(probe)) return true;
+  if (scheme === "blob") return true;
+  if (scheme === "https" || (scheme === "http" && LOOPBACK_HTTP_RE.test(probe))) {
+    try {
+      const parsed = new URL(url);
+      const afterOrigin = url.slice(parsed.origin.length).split(/[?#]/)[0] ?? "";
+      if (isSafeBlobPathname(parsed.pathname, parsed.search, afterOrigin)) return true;
+      return !hasPathTraversal(afterOrigin) && PDF_PATH_RE.test(parsed.pathname);
+    } catch {
+      return false;
+    }
+  }
   return false;
 }

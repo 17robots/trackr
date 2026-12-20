@@ -18,6 +18,7 @@ import { AutomationInputsSheet } from "./BlockWidgets";
 import { BottomSheet } from "./BottomSheet";
 import {
   clearServerOfflineData,
+  deleteCachedNodeBody,
   loadCachedSnapshot,
   saveCachedSnapshot,
   scheduleCachedSnapshotSave,
@@ -61,6 +62,7 @@ import { DRAWER_WIDTH, SidebarDrawer } from "./SidebarDrawer";
 import {
   enqueueMutation,
   removeMutation,
+  requeueConflictMutations,
   useLiveDeltaSync,
   type QueuedMutation,
   type SyncConflict,
@@ -100,6 +102,10 @@ import {
   type WorkspaceBootstrapResponse,
 } from "./types";
 import { VaultSwitcherSheet } from "./VaultSwitcherSheet";
+
+function metaScopeKey(serverId: string, vault: string): string {
+  return `${serverId}::${vault}`;
+}
 
 function isNetworkOrTransientError(err: unknown): boolean {
   if (err instanceof TrackrHttpError) {
@@ -166,10 +172,10 @@ function TrackrMobileInner() {
   const [workspaceAutomationsOpen, setWorkspaceAutomationsOpen] = useState(false);
   const [runReportBlock, setRunReportBlock] = useState<PageBlock | null>(null);
   const [serverAdminOpen, setServerAdminOpen] = useState(false);
-  const [activeConflict, setActiveConflict] = useState<{
-    conflict: SyncConflict;
-    mutation: QueuedMutation;
-  } | null>(null);
+  const [conflictQueue, setConflictQueue] = useState<
+    Array<{ conflict: SyncConflict; mutation: QueuedMutation }>
+  >([]);
+  const activeConflict = conflictQueue[0] ?? null;
   const [initialEventSeq, setInitialEventSeq] = useState<number>(0);
   const [connectSheetOpen, setConnectSheetOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -305,7 +311,7 @@ function TrackrMobileInner() {
     (nodeId: number) => {
       const srv = activeServerRef.current;
       if (!srv) return;
-      const scopeKey = `${srv.id}:${srv.activeVault}`;
+      const scopeKey = metaScopeKey(srv.id, srv.activeVault);
       setRecentIds((prev) => {
         const next = [nodeId, ...prev.filter((id) => id !== nodeId)].slice(0, 12);
         void saveRecentIds(scopeKey, next);
@@ -318,7 +324,7 @@ function TrackrMobileInner() {
   const dismissRecent = useCallback((nodeId: number) => {
     const srv = activeServerRef.current;
     if (!srv) return;
-    const scopeKey = `${srv.id}:${srv.activeVault}`;
+    const scopeKey = metaScopeKey(srv.id, srv.activeVault);
     setRecentIds((prev) => {
       const next = prev.filter((id) => id !== nodeId);
       void saveRecentIds(scopeKey, next);
@@ -507,7 +513,7 @@ function TrackrMobileInner() {
 
       if (!opts?.silent) setRefreshing(true);
 
-      const scopeKey = `${server.id}:${server.activeVault}`;
+      const scopeKey = metaScopeKey(server.id, server.activeVault);
       void loadFavoriteIds(scopeKey).then((ids) => {
         if (!isStale()) setFavoriteIds(ids);
       });
@@ -562,6 +568,10 @@ function TrackrMobileInner() {
             const best = await pickReachableServerUrl(
               currentServer.urls,
               currentServer.token || undefined,
+              {
+                currentUrl: currentServer.activeUrl,
+                allowHttpDowngrade: Boolean(currentServer.allowCleartextFallback),
+              },
             );
             if (isStale()) return;
             if (best && best.url !== currentServer.activeUrl) {
@@ -1301,32 +1311,53 @@ function TrackrMobileInner() {
   const handleCreatePage = useCallback(
     async (input: NewPageInput): Promise<TrackrNode | null> => {
       if (!activeServer || activeWsId <= 0) return null;
-      const made = await trackrApi.createPage(activeServer, activeWsId, input);
-      const newNodes = [made.node, ...made.pages];
-      for (const n of newNodes) {
-        bodiesCacheRef.current[String(n.id)] = n.body_md;
+      try {
+        const made = await trackrApi.createPage(activeServer, activeWsId, input);
+        const newNodes = [made.node, ...made.pages];
+        for (const n of newNodes) {
+          bodiesCacheRef.current[String(n.id)] = n.body_md;
+        }
+        setNodes((prev) => {
+          const ids = new Set(newNodes.map((x) => x.id));
+          return [...prev.filter((x) => !ids.has(x.id)), ...newNodes];
+        });
+        if (made.blocks.length > 0) {
+          setBlocks((prev) => [...prev, ...made.blocks]);
+        }
+        if (input.collection_block) {
+          handleLoadCollectionRows(input.collection_block);
+        } else {
+          openNodeInCurrentTab(made.node.id);
+        }
+        void updateCachedNodeBody(
+          activeServer.id,
+          activeServer.activeVault,
+          activeWsId,
+          made.node,
+          activeServer.username,
+        );
+        showToast(`Created "${made.node.title || "Untitled"}"`, "ok");
+        return made.node;
+      } catch (err) {
+        if (isNetworkOrTransientError(err)) {
+          await enqueueMutation({
+            type: "createPage",
+            serverId: activeServer.id,
+            vault: activeServer.activeVault,
+            wsId: activeWsId,
+            payload: input as unknown as Record<string, unknown>,
+          });
+          void refreshPendingCountRef.current?.();
+          setConnected(false);
+          setCaptureOpen(false);
+          showToast(
+            `Saved "${input.title || "Untitled"}" offline — will sync when online`,
+            "info",
+          );
+          return null;
+        }
+        throw err;
       }
-      setNodes((prev) => {
-        const ids = new Set(newNodes.map((x) => x.id));
-        return [...prev.filter((x) => !ids.has(x.id)), ...newNodes];
-      });
-      if (made.blocks.length > 0) {
-        setBlocks((prev) => [...prev, ...made.blocks]);
-      }
-      if (input.collection_block) {
-        handleLoadCollectionRows(input.collection_block);
-      } else {
-        openNodeInCurrentTab(made.node.id);
-      }
-      void updateCachedNodeBody(
-        activeServer.id,
-        activeServer.activeVault,
-        activeWsId,
-        made.node,
-        activeServer.username,
-      );
-      showToast(`Created "${made.node.title || "Untitled"}"`, "ok");
-      return made.node;
     },
     [activeServer, activeWsId, handleLoadCollectionRows, openNodeInCurrentTab, showToast],
   );
@@ -1503,13 +1534,11 @@ function TrackrMobileInner() {
   const handleTrashNode = useCallback(
     async (node: TrackrNode) => {
       if (!activeServer || activeWsId <= 0) return;
-      try {
-        const step = await trackrApi.trashNode(activeServer, activeWsId, node.id);
-        const updatedMap = new Map(step.nodes.map((n) => [n.id, n]));
+      const applyLocalTrash = (updatedMap?: Map<number, TrackrNode>) => {
         setNodes((prev) =>
           prev.map(
             (n) =>
-              updatedMap.get(n.id) ??
+              updatedMap?.get(n.id) ??
               (n.id === node.id ? { ...n, props: { ...n.props, _trashed: true } } : n),
           ),
         );
@@ -1520,7 +1549,6 @@ function TrackrMobileInner() {
           }
           return next;
         });
-        // Update any tab showing the trashed node
         const fallback = nodes.find(
           (n) => n.id !== node.id && !isTrashedNode(n) && !isTemplateNode(n),
         );
@@ -1529,9 +1557,31 @@ function TrackrMobileInner() {
             t.nodeId === node.id ? { ...t, nodeId: fallback?.id ?? null } : t,
           ),
         );
+      };
+
+      try {
+        const step = await trackrApi.trashNode(activeServer, activeWsId, node.id);
+        const updatedMap = new Map(step.nodes.map((n) => [n.id, n]));
+        applyLocalTrash(updatedMap);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         showToast(`Moved "${node.title || "Untitled"}" to Trash`, "info");
       } catch (err) {
+        if (isNetworkOrTransientError(err)) {
+          applyLocalTrash();
+          await enqueueMutation({
+            type: "trashNode",
+            serverId: activeServer.id,
+            vault: activeServer.activeVault,
+            wsId: activeWsId,
+            nodeId: node.id,
+            payload: { nodeId: node.id },
+          });
+          void refreshPendingCountRef.current?.();
+          setConnected(false);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          showToast(`Queued "${node.title || "Untitled"}" for Trash (offline)`, "info");
+          return;
+        }
         Alert.alert("Trash failed", err instanceof Error ? err.message : "Could not trash page");
       }
     },
@@ -1558,6 +1608,14 @@ function TrackrMobileInner() {
       if (!activeServer || activeWsId <= 0) return;
       try {
         await trackrApi.purgeNode(activeServer, activeWsId, node.id);
+        delete bodiesCacheRef.current[String(node.id)];
+        deleteCachedNodeBody(
+          activeServer.id,
+          activeServer.activeVault,
+          activeWsId,
+          node.id,
+          activeServer.username,
+        );
         setNodes((prev) => prev.filter((n) => n.id !== node.id));
       } catch (err) {
         Alert.alert("Delete failed", err instanceof Error ? err.message : "Error");
@@ -1570,7 +1628,21 @@ function TrackrMobileInner() {
     if (!activeServer || activeWsId <= 0) return;
     try {
       await trackrApi.emptyTrash(activeServer, activeWsId);
-      setNodes((prev) => prev.filter((n) => !isTrashedNode(n)));
+      setNodes((prev) => {
+        for (const n of prev) {
+          if (isTrashedNode(n)) {
+            delete bodiesCacheRef.current[String(n.id)];
+            deleteCachedNodeBody(
+              activeServer.id,
+              activeServer.activeVault,
+              activeWsId,
+              n.id,
+              activeServer.username,
+            );
+          }
+        }
+        return prev.filter((n) => !isTrashedNode(n));
+      });
     } catch (err) {
       Alert.alert("Empty trash failed", err instanceof Error ? err.message : "Error");
     }
@@ -1579,7 +1651,7 @@ function TrackrMobileInner() {
   const handleToggleFavorite = useCallback(
     (nodeId: number) => {
       if (!activeServer) return;
-      const favKey = `${activeServer.id}:${activeServer.activeVault}`;
+      const favKey = metaScopeKey(activeServer.id, activeServer.activeVault);
       setFavoriteIds((prev) => {
         const removing = prev.includes(nodeId);
         const next = removing ? prev.filter((id) => id !== nodeId) : [nodeId, ...prev];
@@ -1593,6 +1665,12 @@ function TrackrMobileInner() {
 
   // Server & Vault management handlers
   const handleServerSaved = (srv: SavedServer) => {
+    // PERF-06: Purge offline cache & metadata for any replaced server ID sharing activeUrl
+    const replaced = servers.filter((s) => s.activeUrl === srv.activeUrl && s.id !== srv.id);
+    for (const old of replaced) {
+      void clearServerOfflineData(old.id);
+      void clearServerMetaRecords(old.id);
+    }
     const filtered = servers.filter((s) => s.activeUrl !== srv.activeUrl);
     persistServers([srv, ...filtered], srv.id);
     setConnectSheetOpen(false);
@@ -1626,6 +1704,13 @@ function TrackrMobileInner() {
 
   const handleServerUrlUpdated = (serverId: string, url: string) => {
     const next = servers.map((s) => (s.id === serverId ? { ...s, activeUrl: url } : s));
+    persistServers(next, activeServerId);
+  };
+
+  const handleToggleCleartextFallback = (serverId: string, allow: boolean) => {
+    const next = servers.map((s) =>
+      s.id === serverId ? { ...s, allowCleartextFallback: allow } : s,
+    );
     persistServers(next, activeServerId);
   };
 
@@ -1667,6 +1752,15 @@ function TrackrMobileInner() {
       // MOB-BUG-09: Reconcile bodiesCacheRef, collectionRowsByBlockId, and debounced cache persistence
       for (const id of deletedIds) {
         delete bodiesCacheRef.current[String(id)];
+        if (activeServerRef.current && activeWsIdRef.current > 0) {
+          deleteCachedNodeBody(
+            activeServerRef.current.id,
+            activeServerRef.current.activeVault,
+            activeWsIdRef.current,
+            id,
+            activeServerRef.current.username,
+          );
+        }
       }
       for (const upd of changedNodes) {
         if (!upd.body_omitted) {
@@ -1765,9 +1859,25 @@ function TrackrMobileInner() {
     },
     onNodeSynced: (synced) => {
       bodiesCacheRef.current[String(synced.id)] = synced.body_md;
-      setNodes((prev) =>
-        prev.map((n) => (n.id === synced.id ? { ...synced, body_omitted: false } : n)),
-      );
+      setNodes((prev) => {
+        const exists = prev.some((n) => n.id === synced.id);
+        const next = exists
+          ? prev.map((n) => (n.id === synced.id ? { ...synced, body_omitted: false } : n))
+          : [...prev, { ...synced, body_omitted: false }];
+        const srv = activeServerRef.current;
+        const ws = activeWsIdRef.current;
+        if (srv && ws > 0 && lastBootstrapRef.current) {
+          scheduleCachedSnapshotSave(
+            srv.id,
+            srv.activeVault,
+            { ...lastBootstrapRef.current, nodes: next, blocks: blocksRef.current },
+            bodiesCacheRef.current,
+            ws,
+            srv.username,
+          );
+        }
+        return next;
+      });
       if (activeServerRef.current && activeWsIdRef.current > 0) {
         void updateCachedNodeBody(
           activeServerRef.current.id,
@@ -1780,7 +1890,10 @@ function TrackrMobileInner() {
     },
     onBlockSynced: (saved) => {
       setBlocks((prev) => {
-        const nextBlocks = prev.map((b) => (b.id === saved.id ? saved : b));
+        const exists = prev.some((b) => b.id === saved.id);
+        const nextBlocks = exists
+          ? prev.map((b) => (b.id === saved.id ? saved : b))
+          : [...prev, saved];
         const srv = activeServerRef.current;
         const ws = activeWsIdRef.current;
         if (srv && ws > 0 && lastBootstrapRef.current) {
@@ -1797,7 +1910,23 @@ function TrackrMobileInner() {
       });
     },
     onConflict: (conflict, mutation) => {
-      setActiveConflict({ conflict, mutation });
+      setConflictQueue((prev) => {
+        if (prev.some((item) => item.mutation.id === mutation.id)) return prev;
+        return [...prev, { conflict, mutation }];
+      });
+    },
+    onMutationDropped: (mut, err) => {
+      const label =
+        mut.type === "createPage"
+          ? "Offline page creation"
+          : mut.type === "trashNode"
+            ? "Offline page deletion"
+            : mut.type === "upsertBlock"
+              ? "Offline block edit"
+              : "Offline page edit";
+      const msg = `${label} was rejected by the server (${err.status}): ${err.message}`;
+      showToast(msg, "error");
+      Alert.alert("Offline Change Rejected", msg);
     },
     onOnlineChange: (online) => {
       setConnected(online);
@@ -2281,8 +2410,19 @@ function TrackrMobileInner() {
           setVaultSheetOpen(true);
         }}
         onRetrySync={() => {
-          void liveSync.syncNow();
-          if (!connected) void loadVault(activeServer, activeWsId || undefined);
+          void (async () => {
+            if (activeServer && activeWsId > 0) {
+              await requeueConflictMutations({
+                serverId: activeServer.id,
+                vault: activeServer.activeVault,
+                wsId: activeWsId,
+              });
+            }
+            await liveSync.syncNow();
+            if (!connected && activeServer) {
+              void loadVault(activeServer, activeWsId || undefined);
+            }
+          })();
         }}
       />
 
@@ -2547,35 +2687,157 @@ function TrackrMobileInner() {
       {activeConflict !== null && (
         <ConflictDiffModal
           visible={activeConflict !== null}
-          conflict={activeConflict?.conflict ?? null}
-          onClose={() => setActiveConflict(null)}
+          conflict={activeConflict.conflict}
+          queueCount={conflictQueue.length}
+          onClose={() =>
+            setConflictQueue((prev) =>
+              prev.filter((item) => item.mutation.id !== activeConflict.mutation.id),
+            )
+          }
           onResolve={async (choice, c) => {
-            if (activeConflict) {
-              await removeMutation(activeConflict.mutation.id);
-            }
+            const targetMutation = activeConflict.mutation;
+            const rawPatch = (c.localPatch ?? {}) as {
+              title?: string;
+              body_md?: string;
+              view_mode?: string;
+              parent_id?: number | null;
+              models?: string[];
+              props?: Record<string, PropValue | null>;
+            };
+
             if (choice === "local") {
-              await handleSavePatch(c.nodeId, { body_md: c.localBody });
+              const fullLocalPatch: {
+                title?: string;
+                body_md?: string;
+                view_mode?: string;
+                parent_id?: number | null;
+                models?: string[];
+                props?: Record<string, PropValue | null>;
+              } = {};
+              if (rawPatch.title !== undefined) fullLocalPatch.title = rawPatch.title;
+              if (rawPatch.body_md !== undefined) fullLocalPatch.body_md = rawPatch.body_md;
+              if (rawPatch.view_mode !== undefined) fullLocalPatch.view_mode = rawPatch.view_mode;
+              if (rawPatch.parent_id !== undefined) fullLocalPatch.parent_id = rawPatch.parent_id;
+              if (rawPatch.models !== undefined) fullLocalPatch.models = rawPatch.models;
+              if (rawPatch.props !== undefined) fullLocalPatch.props = rawPatch.props;
+              if (Object.keys(fullLocalPatch).length === 0) {
+                fullLocalPatch.body_md = c.localBody;
+              }
+              await handleSavePatch(c.nodeId, fullLocalPatch);
+              await removeMutation(targetMutation.id, targetMutation.rev);
               showToast("Kept your version", "ok");
             } else if (choice === "remote") {
-              setNodes((prev) =>
-                prev.map((n) =>
-                  n.id === c.nodeId
-                    ? {
-                        ...n,
-                        body_md: c.remoteBody,
-                        updated_at: c.remoteUpdatedAt,
-                        body_omitted: false,
-                      }
-                    : n,
-                ),
-              );
+              const resolvedRemote: TrackrNode | null = c.remoteNode
+                ? { ...c.remoteNode, body_omitted: false }
+                : null;
+              const nextBody = resolvedRemote ? resolvedRemote.body_md : c.remoteBody;
+              bodiesCacheRef.current[String(c.nodeId)] = nextBody;
+              setNodes((prev) => {
+                const next = prev.map((n) => {
+                  if (n.id !== c.nodeId) return n;
+                  if (resolvedRemote) return resolvedRemote;
+                  return {
+                    ...n,
+                    body_md: c.remoteBody,
+                    updated_at: c.remoteUpdatedAt,
+                    body_omitted: false,
+                  };
+                });
+                if (activeServer && activeWsId > 0 && lastBootstrapRef.current) {
+                  scheduleCachedSnapshotSave(
+                    activeServer.id,
+                    activeServer.activeVault,
+                    { ...lastBootstrapRef.current, nodes: next, blocks: blocksRef.current },
+                    bodiesCacheRef.current,
+                    activeWsId,
+                    activeServer.username,
+                  );
+                }
+                return next;
+              });
+              if (resolvedRemote) {
+                setCollectionRowsByBlockId((prev) => {
+                  const next = { ...prev };
+                  let mutated = false;
+                  for (const [bid, list] of Object.entries(next)) {
+                    if (list.some((r) => r.id === c.nodeId)) {
+                      next[Number(bid)] = list.map((r) =>
+                        r.id === c.nodeId ? resolvedRemote : r,
+                      );
+                      mutated = true;
+                    }
+                  }
+                  return mutated ? next : prev;
+                });
+                if (activeServer && activeWsId > 0) {
+                  await updateCachedNodeBody(
+                    activeServer.id,
+                    activeServer.activeVault,
+                    activeWsId,
+                    resolvedRemote,
+                    activeServer.username,
+                  );
+                }
+              }
+              await removeMutation(targetMutation.id, targetMutation.rev);
               showToast("Kept server version", "info");
             } else {
-              const merged = `${c.remoteBody}\n\n---\n\n${c.localBody}`;
-              await handleSavePatch(c.nodeId, { body_md: merged });
+              // Merge: only combine body_md if local body actually changed vs remote body,
+              // and cleanly merge non-body localPatch fields onto the remote node.
+              const mergedPatch: {
+                title?: string;
+                body_md?: string;
+                view_mode?: string;
+                parent_id?: number | null;
+                models?: string[];
+                props?: Record<string, PropValue | null>;
+              } = {};
+              if (rawPatch.title !== undefined && rawPatch.title !== c.remoteNode?.title) {
+                mergedPatch.title = rawPatch.title;
+              }
+              if (
+                rawPatch.view_mode !== undefined &&
+                rawPatch.view_mode !== c.remoteNode?.view_mode
+              ) {
+                mergedPatch.view_mode = rawPatch.view_mode;
+              }
+              if (
+                rawPatch.parent_id !== undefined &&
+                rawPatch.parent_id !== c.remoteNode?.parent_id
+              ) {
+                mergedPatch.parent_id = rawPatch.parent_id;
+              }
+              if (Array.isArray(rawPatch.models)) {
+                mergedPatch.models = Array.from(
+                  new Set([...(c.remoteNode?.models ?? []), ...rawPatch.models]),
+                );
+              }
+              if (rawPatch.props && Object.keys(rawPatch.props).length > 0) {
+                mergedPatch.props = rawPatch.props;
+              }
+              const localBodyChanged =
+                typeof rawPatch.body_md === "string" && rawPatch.body_md !== c.remoteBody;
+              if (localBodyChanged) {
+                const remoteTrim = c.remoteBody.trim();
+                const localTrim = rawPatch.body_md!.trim();
+                if (!remoteTrim) {
+                  mergedPatch.body_md = rawPatch.body_md!;
+                } else if (!localTrim) {
+                  mergedPatch.body_md = c.remoteBody;
+                } else {
+                  mergedPatch.body_md = `${c.remoteBody}\n\n---\n\n${rawPatch.body_md!}`;
+                }
+              }
+              if (Object.keys(mergedPatch).length > 0) {
+                await handleSavePatch(c.nodeId, mergedPatch);
+              }
+              await removeMutation(targetMutation.id, targetMutation.rev);
               showToast("Saved merged version", "ok");
             }
-            setActiveConflict(null);
+
+            setConflictQueue((prev) =>
+              prev.filter((item) => item.mutation.id !== targetMutation.id),
+            );
             void liveSync.refreshPendingCount();
           }}
         />
@@ -2618,9 +2880,15 @@ function TrackrMobileInner() {
           onAddServer={() => setConnectSheetOpen(true)}
           onRemoveServer={handleRemoveServer}
           onServerUrlUpdated={handleServerUrlUpdated}
+          onToggleCleartextFallback={handleToggleCleartextFallback}
           onOpenServerAdmin={() => setServerAdminOpen(true)}
           onCacheCleared={() => {
             bodiesCacheRef.current = {};
+          }}
+          pendingOfflineCount={pendingOfflineCount}
+          onPendingEditsCleared={() => {
+            setConflictQueue([]);
+            void liveSync.refreshPendingCount();
           }}
         />
       )}
@@ -2646,22 +2914,24 @@ function TrackrMobileInner() {
         />
       )}
 
-      <BottomSheet
-        visible={connectSheetOpen}
-        onClose={() => setConnectSheetOpen(false)}
-        heightFraction={0.9}
-      >
-        <ConnectScreen
-          servers={servers}
-          activeServerId={activeServerId}
-          connected={connected}
-          onSelectServer={handleSelectServer}
-          onServerSaved={handleServerSaved}
-          onRemoveServer={handleRemoveServer}
-          onServerUrlUpdated={handleServerUrlUpdated}
+      {connectSheetOpen && (
+        <BottomSheet
+          visible={connectSheetOpen}
           onClose={() => setConnectSheetOpen(false)}
-        />
-      </BottomSheet>
+          heightFraction={0.9}
+        >
+          <ConnectScreen
+            servers={servers}
+            activeServerId={activeServerId}
+            connected={connected}
+            onSelectServer={handleSelectServer}
+            onServerSaved={handleServerSaved}
+            onRemoveServer={handleRemoveServer}
+            onServerUrlUpdated={handleServerUrlUpdated}
+            onClose={() => setConnectSheetOpen(false)}
+          />
+        </BottomSheet>
+      )}
     </SafeAreaView>
   );
 }

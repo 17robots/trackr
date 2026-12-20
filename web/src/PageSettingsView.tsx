@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   parseFlatDcf,
@@ -11,7 +11,7 @@ import { PageAutomations, type AutomationsPageProps } from "./AutomationsView";
 import { PagePermissionsPanel } from "./PagePermissionsPanel";
 import { IconLock } from "./Icons";
 import { ReportsPanel } from "./ReportsPanel";
-import { parsePagePolicy } from "./app/access";
+import { canEdit, parsePagePolicy } from "./app/access";
 import {
   parseBulkImportText,
   type ReportDef,
@@ -87,6 +87,12 @@ export interface PageSettingsViewProps {
 
 export function PageSettingsView(props: PageSettingsViewProps) {
   const [titleDraft, setTitleDraft] = createSignal(props.page.title);
+  createEffect(
+    () => [props.page.id, props.page.title] as const,
+    ([, nextTitle]) => {
+      setTitleDraft(nextTitle);
+    },
+  );
   const blockCount = () => `${props.canvasBlocks.length} ${props.canvasBlocks.length === 1 ? "block" : "blocks"}`;
 
   // Local collection blocks inside this container (for targeting Inputs & Integrations!)
@@ -250,26 +256,32 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                   <input
                     class="input"
                     style="flex: 1"
+                    readonly={!canEdit()}
                     value={titleDraft()}
                     onInput={(e) => setTitleDraft(e.currentTarget.value)}
                   />
-                  <button
-                    type="button"
-                    class="btn primary"
-                    onClick={() => {
-                      if (titleDraft().trim()) void props.onRenamePage(titleDraft().trim());
-                    }}
-                  >
-                    Save Name
-                  </button>
+                  <Show when={canEdit()}>
+                    <button
+                      type="button"
+                      class="btn primary"
+                      onClick={() => {
+                        if (titleDraft().trim()) void props.onRenamePage(titleDraft().trim());
+                      }}
+                    >
+                      Save Name
+                    </button>
+                  </Show>
                 </div>
               </div>
 
               <label class="popover-check-row" style="padding: 4px 0">
                 <input
                   type="checkbox"
+                  disabled={!canEdit()}
                   checked={isFullWidth()}
-                  onChange={(e) => props.onToggleFullWidth(e.currentTarget.checked)}
+                  onChange={(e) => {
+                    if (canEdit()) props.onToggleFullWidth(e.currentTarget.checked);
+                  }}
                 />
                 <span>Full-width page</span>
               </label>
@@ -279,7 +291,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 style="justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap; gap: 8px"
               >
                 <div class="row" style="gap: 8px">
-                  <Show when={props.onMovePage}>
+                  <Show when={props.onMovePage && canEdit()}>
                     <button type="button" class="btn" onClick={() => props.onMovePage?.()}>
                       ⇄ Move to parent…
                     </button>
@@ -288,9 +300,11 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                     Export workspace.dcf
                   </button>
                 </div>
-                <button type="button" class="btn danger" onClick={() => void props.onDeletePage()}>
-                  Delete page
-                </button>
+                <Show when={canEdit()}>
+                  <button type="button" class="btn danger" onClick={() => void props.onDeletePage()}>
+                    Delete page
+                  </button>
+                </Show>
               </div>
             </div>
 
@@ -301,15 +315,17 @@ export function PageSettingsView(props: PageSettingsViewProps) {
               <div class="muted" style="font-size: 12.5px">
                 {`Save this page, its text, its view and its ${blockCount()}, as a template for new pages.`}
               </div>
-              <div class="row">
-                <button
-                  type="button"
-                  class="btn primary page-settings-save-template"
-                  onClick={() => void props.onSaveAsTemplate()}
-                >
-                  ⊞ Save as template
-                </button>
-              </div>
+              <Show when={canEdit()}>
+                <div class="row">
+                  <button
+                    type="button"
+                    class="btn primary page-settings-save-template"
+                    onClick={() => void props.onSaveAsTemplate()}
+                  >
+                    ⊞ Save as template
+                  </button>
+                </div>
+              </Show>
               <Show when={props.templates.length > 0}>
                 <div class="muted" style="font-size: 12px; margin-top: 6px">
                   Templates ({props.templates.length}) — one-time starter outlines (how a page starts).
@@ -322,16 +338,18 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                           {typeof tpl.props.icon === "string" && tpl.props.icon.trim() ? tpl.props.icon.trim() : "⊞"}
                         </span>
                         <strong style="flex: 1">{tpl.title}</strong>
-                        <button type="button" class="popover-ghost" onClick={() => props.onOpenTemplate(tpl)}>
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          class="popover-ghost danger"
-                          onClick={() => void props.onDeleteTemplate(tpl)}
-                        >
-                          Delete
-                        </button>
+                        <Show when={canEdit()}>
+                          <button type="button" class="popover-ghost" onClick={() => props.onOpenTemplate(tpl)}>
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            class="popover-ghost danger"
+                            onClick={() => void props.onDeleteTemplate(tpl)}
+                          >
+                            Delete
+                          </button>
+                        </Show>
                       </div>
                     )}
                   </For>
@@ -349,9 +367,11 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 Live, shared fields across pages (<em>what a page is</em>) — edit a Model once and every page with it updates.
                 Scoped to <strong>{props.page.title}</strong> or shared workspace-wide.
               </div>
-              <button type="button" class="btn primary" onClick={props.onNewModel}>
-                + New Model
-              </button>
+              <Show when={canEdit()}>
+                <button type="button" class="btn primary" onClick={props.onNewModel}>
+                  + New Model
+                </button>
+              </Show>
             </div>
 
             <Show
@@ -359,9 +379,11 @@ export function PageSettingsView(props: PageSettingsViewProps) {
               fallback={
                 <div class="empty-state">
                   <div>No models defined for {props.page.title} yet.</div>
-                  <button type="button" class="btn primary" onClick={props.onNewModel}>
-                    + Create Scoped Model
-                  </button>
+                  <Show when={canEdit()}>
+                    <button type="button" class="btn primary" onClick={props.onNewModel}>
+                      + Create Scoped Model
+                    </button>
+                  </Show>
                 </div>
               }
             >
@@ -424,43 +446,45 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                           >
                             Browse All
                           </button>
-                          <button
-                            type="button"
-                            class="btn compact"
-                            onClick={() => props.onEditModel(m)}
-                          >
-                            Edit Schema
-                          </button>
-                          <Show when={props.onDeleteModel}>
-                            <Show
-                              when={confirmDeleteModelId() === m.id}
-                              fallback={
+                          <Show when={canEdit()}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => props.onEditModel(m)}
+                            >
+                              Edit Schema
+                            </button>
+                            <Show when={props.onDeleteModel}>
+                              <Show
+                                when={confirmDeleteModelId() === m.id}
+                                fallback={
+                                  <button
+                                    type="button"
+                                    class="btn compact danger-outline-btn"
+                                    onClick={() => setConfirmDeleteModelId(m.id)}
+                                  >
+                                    Delete
+                                  </button>
+                                }
+                              >
                                 <button
                                   type="button"
-                                  class="btn compact danger-outline-btn"
-                                  onClick={() => setConfirmDeleteModelId(m.id)}
+                                  class="btn compact"
+                                  onClick={() => setConfirmDeleteModelId(null)}
                                 >
-                                  Delete
+                                  Cancel
                                 </button>
-                              }
-                            >
-                              <button
-                                type="button"
-                                class="btn compact"
-                                onClick={() => setConfirmDeleteModelId(null)}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                class="btn compact danger"
-                                onClick={async () => {
-                                  setConfirmDeleteModelId(null);
-                                  await props.onDeleteModel?.(m);
-                                }}
-                              >
-                                Confirm Delete
-                              </button>
+                                <button
+                                  type="button"
+                                  class="btn compact danger"
+                                  onClick={async () => {
+                                    setConfirmDeleteModelId(null);
+                                    await props.onDeleteModel?.(m);
+                                  }}
+                                >
+                                  Confirm Delete
+                                </button>
+                              </Show>
                             </Show>
                           </Show>
                         </div>
@@ -532,7 +556,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 <button
                   type="button"
                   class="btn primary"
-                  disabled={!bulkText().trim()}
+                  disabled={!canEdit() || !bulkText().trim()}
                   onClick={() => void runBulkImport()}
                 >
                   ⇥ Import into page

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, type Setter } from "solid-js";
+import { createEffect, createSignal, onCleanup, type Setter } from "solid-js";
 import {
   makeTabId,
   normalizeTab,
@@ -377,33 +377,53 @@ export function createTabManager(deps: UseTabManagerDeps) {
     setActivePane("split");
   }
 
+  let activeResizeCleanup: (() => void) | null = null;
+  onCleanup(() => {
+    activeResizeCleanup?.();
+    activeResizeCleanup = null;
+  });
+
   function startSplitResize(e: PointerEvent) {
     e.preventDefault();
     const host = (e.currentTarget as HTMLElement | null)?.closest(".canvas-split-host");
     if (!(host instanceof HTMLElement)) return;
     const rect = host.getBoundingClientRect();
     if (rect.width <= 0) return;
+    activeResizeCleanup?.();
     setSplitResizing(true);
     const prevCursor = document.body.style.cursor;
     const prevSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
 
+    let rafId = 0;
+    let latestClientX = e.clientX;
     const onMove = (ev: PointerEvent) => {
-      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-      setSplitRatio(Math.round(Math.max(25, Math.min(75, pct)) * 10) / 10);
+      latestClientX = ev.clientX;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const pct = ((latestClientX - rect.left) / rect.width) * 100;
+        setSplitRatio(Math.round(Math.max(25, Math.min(75, pct)) * 10) / 10);
+      });
     };
-    const onUp = () => {
+    const cleanup = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       setSplitResizing(false);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevSelect;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (activeResizeCleanup === cleanup) activeResizeCleanup = null;
     };
+    activeResizeCleanup = cleanup;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
   }
 
   function openGraphView(

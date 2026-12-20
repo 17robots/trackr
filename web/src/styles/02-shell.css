@@ -120,6 +120,9 @@
   opacity: 0;
   font-size: 13px;
   color: var(--muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
   padding: 1px 5px;
   border-radius: 4px;
   display: inline-flex;
@@ -128,7 +131,8 @@
   transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
 }
 
-.tree-item:hover .tree-action {
+.tree-item:hover .tree-action,
+.tree-item:focus-within .tree-action {
   opacity: 1;
 }
 
@@ -858,7 +862,7 @@
   font-size: 12px;
   font-weight: 500;
   box-shadow: 0 12px 32px var(--shadow);
-  z-index: 95;
+  z-index: 210;
   pointer-events: auto;
   animation: fadeUp 80ms ease;
 }

@@ -25,8 +25,18 @@ import type {
 import { isCollectionPage } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 import { isCanvasPageNode } from "../canvasDiagram";
+import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 
 export interface AppKeyDeps {
+  confirmDialog?: Accessor<unknown>;
+  resolvingOfflineConflict?: Accessor<unknown>;
+  setResolvingOfflineConflict?: (v: null) => void;
+  accountsModal?: Accessor<unknown>;
+  setAccountsModal?: (v: null) => void;
+  importModalSource?: Accessor<unknown>;
+  setImportModalSource?: (v: null) => void;
+  activityFeedOpen?: Accessor<boolean>;
+  setActivityFeedOpen?: (v: boolean) => void;
   intakeFormId: Accessor<number | null>;
   sidebarCollapsed: Accessor<boolean>;
   setSidebarCollapsed: (next: boolean) => void;
@@ -124,6 +134,9 @@ export { exLine };
 
 export function createAppKeyHandler(deps: AppKeyDeps) {
   const {
+    confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
+    accountsModal, setAccountsModal, importModalSource, setImportModalSource,
+    activityFeedOpen, setActivityFeedOpen,
     intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
@@ -139,7 +152,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
-    setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
+    modelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
     performRedo, hasOpenModal, openNode, newChildPageOnScreen, peekNode, handleDeletePageNode,
   } = deps;
@@ -513,12 +526,20 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     const inDiagram = e.target instanceof HTMLElement && Boolean(e.target.closest(".cd-viewport"));
     if (mod && low === "z" && !isTypingTarget(e.target) && !inDiagram) {
       e.preventDefault();
+      if (!canEdit()) {
+        showToast(VIEW_ONLY_MESSAGE);
+        return;
+      }
       if (e.shiftKey) void performRedo();
       else void performUndo();
       return;
     }
     if (mod && low === "y" && !isTypingTarget(e.target) && !inDiagram) {
       e.preventDefault();
+      if (!canEdit()) {
+        showToast(VIEW_ONLY_MESSAGE);
+        return;
+      }
       void performRedo();
       return;
     }
@@ -526,6 +547,28 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     // Layered Escape: closes topmost overlay / modal / expanded block / edit mode
     if (e.key === "Escape") {
       if (e.defaultPrevented) return;
+      // Topmost stacked overlays always take precedence over underlying modals.
+      if (confirmDialog?.()) return;
+      if (resolvingOfflineConflict?.()) {
+        e.preventDefault();
+        setResolvingOfflineConflict?.(null);
+        return;
+      }
+      if (accountsModal?.()) {
+        e.preventDefault();
+        setAccountsModal?.(null);
+        return;
+      }
+      if (importModalSource?.()) {
+        e.preventDefault();
+        setImportModalSource?.(null);
+        return;
+      }
+      if (activityFeedOpen?.()) {
+        e.preventDefault();
+        setActivityFeedOpen?.(false);
+        return;
+      }
       // A row's text cell is an editor of its own: its Escape leaves Insert, then
       // selects the cell like a block (PageBody).
       if (e.target instanceof HTMLElement && e.target.closest(".row-text-cell .cm-editor")) return;
@@ -542,7 +585,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (globalSearchOpen()) setGlobalSearchOpen(false);
       else if (moveParentTarget() !== null) setMoveParentTarget(null);
       else if (moveNodeTarget() !== null) setMoveNodeTarget(null);
-      else if (quickCaptureOpen()) setQuickCaptureOpen(false);
+      else if (quickCaptureOpen()) return;
       else if (splitPickerOpen()) setSplitPickerOpen(false);
       else if (newTabPickerOpen()) setNewTabPickerOpen(false);
       else if (shortcutsOpen()) setShortcutsOpen(false);
@@ -550,10 +593,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (trashOpen()) setTrashOpen(false);
       else if (paletteOpen()) setPaletteOpen(false);
       else if (addBlockKind()) setAddBlockKind(null);
-      else if (editBlockModal()) setEditBlockModal(null);
+      else if (editBlockModal()) return;
       else if (newPageModal()) setNewPageModal(null);
-      else if (createModal()) setCreateModal(null);
-      else if (modelModal()) setModelModal(null);
+      else if (createModal()) return;
+      else if (modelModal()) return;
       else if (autoModal()) return;
       else if (runAutoPrompt()) setRunAutoPrompt(null);
       else if (runReportModal()) setRunReportModal(null);
@@ -634,16 +677,28 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (e.altKey && !mod && !isTypingTarget(e.target)) {
       if (low === "n") {
         e.preventDefault();
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return;
+        }
         newChildPageOnScreen();
         return;
       }
       if (low === "q") {
         e.preventDefault();
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return;
+        }
         setQuickCaptureOpen(!quickCaptureOpen());
         return;
       }
       if (low === "d") {
         e.preventDefault();
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return;
+        }
         void openDailyNote();
         return;
       }
@@ -658,9 +713,14 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
     }
 
-    // Sidebar arrow-key navigation when focus is inside the sidebar tree
+    // Sidebar arrow-key navigation strictly scoped to .tree-item nodes inside .sidebar (WAI-ARIA TreeView)
     const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (activeEl && activeEl.closest(".sidebar") && !isTypingTarget(activeEl)) {
+    if (
+      activeEl &&
+      activeEl.classList.contains("tree-item") &&
+      activeEl.closest(".sidebar") &&
+      !isTypingTarget(activeEl)
+    ) {
       const items = Array.from(document.querySelectorAll(".sidebar .tree-item")).filter(
         (el): el is HTMLElement => el instanceof HTMLElement && el.offsetParent !== null,
       );
@@ -681,22 +741,45 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         return;
       }
       if (e.key === "ArrowRight") {
-        const chev = activeEl.querySelector(".tree-chevron");
-        if (chev instanceof HTMLElement) {
-          e.preventDefault();
-          chev.click();
+        const expandedState = activeEl.getAttribute("aria-expanded");
+        if (expandedState === "false") {
+          const chev = activeEl.querySelector(".tree-chevron");
+          if (chev instanceof HTMLElement) {
+            e.preventDefault();
+            chev.click();
+          }
+        } else if (expandedState === "true") {
+          const nextItem = items[curIdx + 1];
+          if (nextItem && nextItem.dataset.parentId === activeEl.dataset.sidebarNodeId) {
+            e.preventDefault();
+            nextItem.focus();
+          }
         }
         return;
       }
       if (e.key === "ArrowLeft") {
-        const chev = activeEl.querySelector(".tree-chevron");
-        if (chev instanceof HTMLElement) {
-          e.preventDefault();
-          chev.click();
+        const expandedState = activeEl.getAttribute("aria-expanded");
+        if (expandedState === "true") {
+          const chev = activeEl.querySelector(".tree-chevron");
+          if (chev instanceof HTMLElement) {
+            e.preventDefault();
+            chev.click();
+          }
+        } else if (activeEl.dataset.parentId) {
+          const parentEl = items.find((el) => el.dataset.sidebarNodeId === activeEl.dataset.parentId);
+          if (parentEl) {
+            e.preventDefault();
+            parentEl.focus();
+          }
         }
         return;
       }
       if (e.key === "Delete") {
+        if (!canEdit()) {
+          e.preventDefault();
+          showToast(VIEW_ONLY_MESSAGE);
+          return;
+        }
         const nid = Number(activeEl.dataset.sidebarNodeId || 0);
         if (nid > 0) {
           const target = nodes().find((n) => n.id === nid);
@@ -794,6 +877,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     const ADD_KIND: Record<string, AddBlockKind> = { c: "collection", d: "page", b: "button", o: "page", h: "collection" };
     if (e.shiftKey && ADD_KIND[low]) {
       e.preventDefault();
+      if (!canEdit()) {
+        showToast(VIEW_ONLY_MESSAGE);
+        return;
+      }
       openAddBlock(ADD_KIND[low], { hostId: activeSurfaceNode.id, ...(low === "h" ? { scope: "subtree" as const } : {}) });
     }
   };

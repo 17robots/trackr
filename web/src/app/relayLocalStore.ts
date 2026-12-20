@@ -138,10 +138,12 @@ export interface LocalRelayVaultState {
   pendingChanges: PendingChange[];
   pendingBlobHashes: string[];
   blobs: Record<string, Uint8Array>;
+  lastDeviceBatchSeq?: Record<string, number>;
 }
 
 const memFallback = new Map<string, LocalRelayVaultState>();
 const memKeyFallback = new Map<string, StoredWebVaultKeys>();
+const syncPromises = new Map<string, Promise<void>>();
 
 // Bounded in-memory LRU cache for binary blobs (capped at 32 MB) so attachments
 // never bloat the monolithic vault state or memFallback.
@@ -230,7 +232,7 @@ export function removeRelayProfile(vaultUid: string): void {
   } catch {
     // ignore
   }
-  void deleteLocalRelayKeys(vaultUid);
+  void deleteLocalRelayVaultData(vaultUid);
 }
 
 let cachedRelayDbPromise: Promise<IDBDatabase | null> | null = null;
@@ -356,6 +358,63 @@ export async function deleteLocalRelayKeys(vaultUid: string): Promise<void> {
       tx.objectStore(IDB_KEY_STORE).delete(vaultUid);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Purges a vault's decrypted state (`vaults`), cached binary blobs (`relay_blobs`),
+ * E2EE subkeys (`relay_keys`), and in-memory caches for `vaultUid` (or `local:<id>`).
+ */
+export async function deleteLocalRelayVaultData(vaultUid: string): Promise<void> {
+  memFallback.delete(vaultUid);
+  memKeyFallback.delete(vaultUid);
+  const blobPrefix = `${vaultUid}:`;
+  for (const [k, bytes] of Array.from(blobLru.entries())) {
+    if (k.startsWith(blobPrefix)) {
+      blobLru.delete(k);
+      blobLruBytes = Math.max(0, blobLruBytes - bytes.byteLength);
+    }
+  }
+  const db = await openRelayIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const storeNames = [IDB_STORE, IDB_BLOB_STORE, IDB_KEY_STORE].filter((name) =>
+        db.objectStoreNames.contains(name),
+      );
+      if (storeNames.length === 0) {
+        resolve();
+        return;
+      }
+      const tx = db.transaction(storeNames, "readwrite");
+      if (db.objectStoreNames.contains(IDB_STORE)) {
+        tx.objectStore(IDB_STORE).delete(vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_KEY_STORE)) {
+        tx.objectStore(IDB_KEY_STORE).delete(vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+        const blobStore = tx.objectStore(IDB_BLOB_STORE);
+        const range =
+          typeof IDBKeyRange !== "undefined"
+            ? IDBKeyRange.bound(blobPrefix, `${blobPrefix}\uffff`)
+            : undefined;
+        const cursorReq = range ? blobStore.openCursor(range) : blobStore.openCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor) return;
+          if (String(cursor.key).startsWith(blobPrefix)) {
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -591,19 +650,231 @@ function asStr(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : v === null || v === undefined ? fallback : String(v);
 }
 
+function normalizeTableRow(
+  tbl: string,
+  pk: (number | string)[],
+  row: Record<string, unknown>,
+): Record<string, unknown> | null {
+  switch (tbl) {
+    case "workspaces":
+      return {
+        id: asNum(row.id, Number(pk[0])),
+        slug: asStr(row.slug, "default"),
+        name: asStr(row.name, "Vault"),
+        settings_dcf: asStr(row.settings_dcf, ""),
+        created_at: asStr(row.created_at, new Date().toISOString()),
+      } satisfies RawWorkspaceRow as unknown as Record<string, unknown>;
+    case "nodes":
+      return {
+        id: asNum(row.id, Number(pk[0])),
+        workspace_id: asNum(row.workspace_id, 1),
+        parent_id: asNullableNum(row.parent_id),
+        kind: asStr(row.kind, "page"),
+        title: asStr(row.title, "Untitled"),
+        body_md: asStr(row.body_md, ""),
+        view_mode: asStr(row.view_mode, "text"),
+        updated_at: asStr(row.updated_at, new Date().toISOString()),
+      } satisfies RawNodeRow as unknown as Record<string, unknown>;
+    case "models":
+      return {
+        id: asNum(row.id, Number(pk[0])),
+        workspace_id: asNum(row.workspace_id, 1),
+        scope_node_id: asNullableNum(row.scope_node_id),
+        name: asStr(row.name, "model"),
+        schema_dcf: asStr(row.schema_dcf, ""),
+        version: asNum(row.version, 1),
+        updated_at: asStr(row.updated_at, new Date().toISOString()),
+      } satisfies RawModelRow as unknown as Record<string, unknown>;
+    case "node_models":
+      return {
+        node_id: asNum(row.node_id, Number(pk[0])),
+        model_id: asNum(row.model_id, Number(pk[1])),
+      } satisfies RawNodeModelRow as unknown as Record<string, unknown>;
+    case "node_props":
+      return {
+        node_id: asNum(row.node_id, Number(pk[0])),
+        workspace_id: asNum(row.workspace_id, 1),
+        key: asStr(row.key, String(pk[1])),
+        val_type: asStr(row.val_type, "string"),
+        val_text: asStr(row.val_text, ""),
+        val_num: asNullableNum(row.val_num),
+        val_bool: asNullableNum(row.val_bool),
+        val_dcf: asStr(row.val_dcf, ""),
+      } satisfies RawNodePropRow as unknown as Record<string, unknown>;
+    case "container_blocks":
+      return {
+        id: asNum(row.id, Number(pk[0])),
+        workspace_id: asNum(row.workspace_id, 1),
+        container_id: asNum(row.container_id, 0),
+        kind: asStr(row.kind, "collection"),
+        config_dcf: asStr(row.config_dcf, ""),
+        x: asNum(row.x, 0),
+        y: asNum(row.y, 0),
+        w: asNum(row.w, 6),
+        h: asNum(row.h, 4),
+        trashed: asStr(row.trashed, ""),
+        trash_before: asStr(row.trash_before, ""),
+        trash_after: asStr(row.trash_after, ""),
+      } satisfies RawBlockRow as unknown as Record<string, unknown>;
+    case "attachments":
+      return {
+        id: asNum(row.id, Number(pk[0])),
+        workspace_id: asNum(row.workspace_id, 1),
+        node_id: asNullableNum(row.node_id),
+        hash: asStr(row.hash, ""),
+        filename: asStr(row.filename, "file"),
+        mime_type: asStr(row.mime_type, "application/octet-stream"),
+        size_bytes: asNum(row.size_bytes, 0),
+        created_at: asStr(row.created_at, new Date().toISOString()),
+      } satisfies RawAttachmentRow as unknown as Record<string, unknown>;
+    default:
+      return null;
+  }
+}
+
+function getTableRow(
+  state: LocalRelayVaultState,
+  tbl: string,
+  pk: (number | string)[],
+): Record<string, unknown> | undefined {
+  switch (tbl) {
+    case "workspaces":
+      return state.workspaces[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+    case "nodes":
+      return state.nodes[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+    case "models":
+      return state.models[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+    case "node_models":
+      return state.node_models[`${pk[0]}:${pk[1]}`] as unknown as Record<string, unknown> | undefined;
+    case "node_props":
+      return state.node_props[`${pk[0]}:${pk[1]}`] as unknown as Record<string, unknown> | undefined;
+    case "container_blocks":
+      return state.container_blocks[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+    case "attachments":
+      return state.attachments[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+    default:
+      return undefined;
+  }
+}
+
+function setTableRow(
+  state: LocalRelayVaultState,
+  tbl: string,
+  pk: (number | string)[],
+  row: Record<string, unknown> | null,
+): boolean {
+  switch (tbl) {
+    case "workspaces": {
+      const id = String(pk[0]);
+      if (!row) delete state.workspaces[id];
+      else state.workspaces[id] = row as unknown as RawWorkspaceRow;
+      return true;
+    }
+    case "nodes": {
+      const id = String(pk[0]);
+      if (!row) delete state.nodes[id];
+      else state.nodes[id] = row as unknown as RawNodeRow;
+      return true;
+    }
+    case "models": {
+      const id = String(pk[0]);
+      if (!row) delete state.models[id];
+      else state.models[id] = row as unknown as RawModelRow;
+      return true;
+    }
+    case "node_models": {
+      const k = `${pk[0]}:${pk[1]}`;
+      if (!row) delete state.node_models[k];
+      else state.node_models[k] = row as unknown as RawNodeModelRow;
+      return true;
+    }
+    case "node_props": {
+      const k = `${pk[0]}:${pk[1]}`;
+      if (!row) delete state.node_props[k];
+      else state.node_props[k] = row as unknown as RawNodePropRow;
+      return true;
+    }
+    case "container_blocks": {
+      const id = String(pk[0]);
+      if (!row) delete state.container_blocks[id];
+      else state.container_blocks[id] = row as unknown as RawBlockRow;
+      return true;
+    }
+    case "attachments": {
+      const id = String(pk[0]);
+      if (!row) delete state.attachments[id];
+      else state.attachments[id] = row as unknown as RawAttachmentRow;
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+function mergeRowThreeWay(
+  base: Record<string, unknown> | null,
+  local: Record<string, unknown>,
+  remote: Record<string, unknown>,
+): { merged: Record<string, unknown>; changed: boolean } {
+  const merged: Record<string, unknown> = { ...local };
+  let changed = false;
+  if (!base) return { merged, changed };
+  for (const [k, remoteVal] of Object.entries(remote)) {
+    const baseVal = base[k];
+    const localVal = local[k];
+    const remoteChanged = !Object.is(remoteVal, baseVal);
+    const localChanged = !Object.is(localVal, baseVal);
+    if (remoteChanged && !localChanged) {
+      merged[k] = remoteVal;
+      if (!Object.is(localVal, remoteVal)) changed = true;
+    }
+  }
+  return { merged, changed };
+}
+
 /**
  * Applies a decrypted `replica.dyn` delta batch (`{"changes":[...],"events":[...]}`)
  * or compacted checkpoint snapshot directly into the local IndexedDB state.
  */
 export function applyDecryptedBatch(state: LocalRelayVaultState, plaintextJson: string): number {
-  let doc: { changes?: Array<{ tbl: string; pk: (number | string)[]; row: Record<string, unknown> | null }> };
+  let doc: {
+    kind?: string;
+    device_id?: number;
+    batch_seq?: number;
+    changes?: Array<{ tbl: string; pk: (number | string)[]; row: Record<string, unknown> | null }>;
+  };
   try {
     doc = JSON.parse(plaintextJson);
   } catch {
     return 0;
   }
+  if (!doc || typeof doc !== "object") return 0;
+
+  // Enforce monotonic per-device batch counters when present to block delta replay.
+  if (
+    doc.kind !== "snapshot" &&
+    typeof doc.device_id === "number" &&
+    Number.isFinite(doc.device_id) &&
+    typeof doc.batch_seq === "number" &&
+    Number.isFinite(doc.batch_seq)
+  ) {
+    if (!state.lastDeviceBatchSeq) state.lastDeviceBatchSeq = {};
+    const devKey = String(doc.device_id);
+    const prevBatchSeq = state.lastDeviceBatchSeq[devKey] ?? 0;
+    if (doc.batch_seq <= prevBatchSeq) {
+      return 0;
+    }
+    state.lastDeviceBatchSeq[devKey] = doc.batch_seq;
+  }
+
   const changes = Array.isArray(doc.changes) ? doc.changes : [];
   let applied = 0;
+
+  // Pre-index pending changes in O(P) to avoid O(C * P) scans and repeated JSON.stringify.
+  const pendingByKey = new Map<string, PendingChange>();
+  for (const p of state.pendingChanges) {
+    pendingByKey.set(`${p.tbl}:${pkKey(p.pk)}`, p);
+  }
 
   for (const ch of changes) {
     const tbl = ch.tbl;
@@ -611,133 +882,41 @@ export function applyDecryptedBatch(state: LocalRelayVaultState, plaintextJson: 
     const row = ch.row;
     if (!tbl || pk.length === 0) continue;
 
-    // Never clobber an unpushed local edit on the same row; local push will merge it next.
-    const key = pkKey(pk);
-    if (state.pendingChanges.some((p) => p.tbl === tbl && pkKey(p.pk) === key)) {
+    const pendingKey = `${tbl}:${pkKey(pk)}`;
+    const pending = pendingByKey.get(pendingKey);
+    if (pending) {
+      if (!row) {
+        // Remote deleted the row while we have a local pending change.
+        if (pending.row !== null) {
+          // Preserve unpushed local edit; update base so push re-inserts cleanly.
+          pending.base = null;
+          pending.new = true;
+        }
+        continue;
+      }
+      const remoteNorm = normalizeTableRow(tbl, pk, row);
+      if (!remoteNorm) continue;
+      if (pending.row === null) {
+        // Local deletion is pending; update base to latest remote row.
+        pending.base = remoteNorm;
+        continue;
+      }
+      const localCurrent = getTableRow(state, tbl, pk) ?? pending.row;
+      const { merged, changed } = mergeRowThreeWay(pending.base, localCurrent, remoteNorm);
+      pending.base = remoteNorm;
+      if (changed) {
+        setTableRow(state, tbl, pk, merged);
+        pending.row = merged;
+        applied++;
+      }
       continue;
     }
 
-    switch (tbl) {
-      case "workspaces": {
-        const id = String(pk[0]);
-        if (!row) delete state.workspaces[id];
-        else {
-          state.workspaces[id] = {
-            id: asNum(row.id, Number(pk[0])),
-            slug: asStr(row.slug, "default"),
-            name: asStr(row.name, "Vault"),
-            settings_dcf: asStr(row.settings_dcf, ""),
-            created_at: asStr(row.created_at, new Date().toISOString()),
-          };
-        }
-        applied++;
-        break;
-      }
-      case "nodes": {
-        const id = String(pk[0]);
-        if (!row) delete state.nodes[id];
-        else {
-          state.nodes[id] = {
-            id: asNum(row.id, Number(pk[0])),
-            workspace_id: asNum(row.workspace_id, 1),
-            parent_id: asNullableNum(row.parent_id),
-            kind: asStr(row.kind, "page"),
-            title: asStr(row.title, "Untitled"),
-            body_md: asStr(row.body_md, ""),
-            view_mode: asStr(row.view_mode, "text"),
-            updated_at: asStr(row.updated_at, new Date().toISOString()),
-          };
-        }
-        applied++;
-        break;
-      }
-      case "models": {
-        const id = String(pk[0]);
-        if (!row) delete state.models[id];
-        else {
-          state.models[id] = {
-            id: asNum(row.id, Number(pk[0])),
-            workspace_id: asNum(row.workspace_id, 1),
-            scope_node_id: asNullableNum(row.scope_node_id),
-            name: asStr(row.name, "model"),
-            schema_dcf: asStr(row.schema_dcf, ""),
-            version: asNum(row.version, 1),
-            updated_at: asStr(row.updated_at, new Date().toISOString()),
-          };
-        }
-        applied++;
-        break;
-      }
-      case "node_models": {
-        const k = `${pk[0]}:${pk[1]}`;
-        if (!row) delete state.node_models[k];
-        else {
-          state.node_models[k] = {
-            node_id: asNum(row.node_id, Number(pk[0])),
-            model_id: asNum(row.model_id, Number(pk[1])),
-          };
-        }
-        applied++;
-        break;
-      }
-      case "node_props": {
-        const k = `${pk[0]}:${pk[1]}`;
-        if (!row) delete state.node_props[k];
-        else {
-          state.node_props[k] = {
-            node_id: asNum(row.node_id, Number(pk[0])),
-            workspace_id: asNum(row.workspace_id, 1),
-            key: asStr(row.key, String(pk[1])),
-            val_type: asStr(row.val_type, "string"),
-            val_text: asStr(row.val_text, ""),
-            val_num: asNullableNum(row.val_num),
-            val_bool: asNullableNum(row.val_bool),
-            val_dcf: asStr(row.val_dcf, ""),
-          };
-        }
-        applied++;
-        break;
-      }
-      case "container_blocks": {
-        const id = String(pk[0]);
-        if (!row) delete state.container_blocks[id];
-        else {
-          state.container_blocks[id] = {
-            id: asNum(row.id, Number(pk[0])),
-            workspace_id: asNum(row.workspace_id, 1),
-            container_id: asNum(row.container_id, 0),
-            kind: asStr(row.kind, "collection"),
-            config_dcf: asStr(row.config_dcf, ""),
-            x: asNum(row.x, 0),
-            y: asNum(row.y, 0),
-            w: asNum(row.w, 6),
-            h: asNum(row.h, 4),
-            trashed: asStr(row.trashed, ""),
-            trash_before: asStr(row.trash_before, ""),
-            trash_after: asStr(row.trash_after, ""),
-          };
-        }
-        applied++;
-        break;
-      }
-      case "attachments": {
-        const id = String(pk[0]);
-        if (!row) delete state.attachments[id];
-        else {
-          state.attachments[id] = {
-            id: asNum(row.id, Number(pk[0])),
-            workspace_id: asNum(row.workspace_id, 1),
-            node_id: asNullableNum(row.node_id),
-            hash: asStr(row.hash, ""),
-            filename: asStr(row.filename, "file"),
-            mime_type: asStr(row.mime_type, "application/octet-stream"),
-            size_bytes: asNum(row.size_bytes, 0),
-            created_at: asStr(row.created_at, new Date().toISOString()),
-          };
-        }
-        applied++;
-        break;
-      }
+    if (!row) {
+      if (setTableRow(state, tbl, pk, null)) applied++;
+    } else {
+      const norm = normalizeTableRow(tbl, pk, row);
+      if (norm && setTableRow(state, tbl, pk, norm)) applied++;
     }
   }
 
@@ -766,7 +945,7 @@ export function exportFullStateBatchJson(state: LocalRelayVaultState): string {
   for (const p of Object.values(state.node_props)) pushRow("node_props", [p.node_id, p.key], p);
   for (const b of Object.values(state.container_blocks)) pushRow("container_blocks", [b.id], b);
   for (const a of Object.values(state.attachments)) pushRow("attachments", [a.id], a);
-  return JSON.stringify({ changes, events: [] });
+  return JSON.stringify({ kind: "snapshot", through_seq: state.pulledSeq, changes, events: [] });
 }
 
 export function propRowToApiValue(p: RawNodePropRow): PropValue {
@@ -943,8 +1122,30 @@ export function listAttachmentsFromState(
     }));
 }
 
+async function pullRemoteDeltas(
+  relay: DirectRelayClient,
+  state: LocalRelayVaultState,
+  keys: WebVaultKeys,
+): Promise<void> {
+  const { profile } = state;
+  for (let page = 0; page < 200; page++) {
+    const pulled = await relay.pullDeltas(profile.vaultUid, keys, state.pulledSeq, profile.deviceId);
+    for (const d of pulled.deltas) {
+      applyDecryptedBatch(state, d.plaintext);
+      if (d.seq > state.pulledSeq) state.pulledSeq = d.seq;
+    }
+    if (pulled.lastSeq > state.pulledSeq) {
+      state.pulledSeq = pulled.lastSeq;
+    }
+    if (pulled.rawCount < 50 || state.pulledSeq >= pulled.head) {
+      break;
+    }
+  }
+}
+
 /**
- * Runs one bidirectional E2EE sync round directly from browser/mobile to Relay:
+ * Runs one bidirectional E2EE sync round directly from browser/mobile to Relay,
+ * serialized per vault via `syncPromises` so concurrent callers never race:
  * 1) Fast /head check
  * 2) Snapshot hydration if pulledSeq === 0
  * 3) Pull & decrypt deltas -> apply locally
@@ -952,6 +1153,26 @@ export function listAttachmentsFromState(
  * 5) Upload pending encrypted blobs & push encrypted local pendingChanges
  */
 export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<void> {
+  const uid = state.profile.vaultUid;
+  const prev = syncPromises.get(uid);
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = (prev ?? Promise.resolve()).then(() => current);
+  syncPromises.set(uid, chained);
+  try {
+    if (prev) await prev;
+    await runSyncLocalRelayState(state);
+  } finally {
+    release();
+    if (syncPromises.get(uid) === chained) {
+      syncPromises.delete(uid);
+    }
+  }
+}
+
+async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const { profile } = state;
   const relay = new DirectRelayClient(profile.relayUrl, profile.token);
@@ -989,19 +1210,8 @@ export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<
       }
     }
 
-    // 2. Pull any deltas newer than pulledSeq.
-    for (let page = 0; page < 20; page++) {
-      const pulled = await relay.pullDeltas(profile.vaultUid, keys, state.pulledSeq, profile.deviceId);
-      for (const d of pulled.deltas) {
-        applyDecryptedBatch(state, d.plaintext);
-        if (d.seq > state.pulledSeq) state.pulledSeq = d.seq;
-      }
-      if (pulled.head > state.pulledSeq && pulled.deltas.length === 0) {
-        state.pulledSeq = pulled.head;
-        break;
-      }
-      if (pulled.deltas.length < 50) break;
-    }
+    // 2. Pull any deltas newer than pulledSeq using unfiltered rawCount / lastSeq.
+    await pullRemoteDeltas(relay, state, keys);
 
     // 3. Download any missing attachments referenced by pulled rows.
     for (const h of Object.values(state.attachments).map((a) => a.hash)) {
@@ -1033,10 +1243,27 @@ export async function syncLocalRelayState(state: LocalRelayVaultState): Promise<
     if (state.pendingChanges.length > 0) {
       const batch = state.pendingChanges.slice();
       const maxSeq = batch[batch.length - 1]!.seq;
-      const plaintext = JSON.stringify({ changes: batch, events: [] });
+      const plaintext = JSON.stringify({
+        kind: "delta",
+        device_id: profile.deviceId,
+        batch_seq: maxSeq,
+        changes: batch,
+        events: [],
+      });
+      const prevPulledSeq = state.pulledSeq;
       const seq = await relay.pushDelta(profile.vaultUid, keys, profile.deviceId, plaintext);
-      if (seq > state.pulledSeq) state.pulledSeq = seq;
-      state.pendingChanges = state.pendingChanges.filter((c) => c.seq > maxSeq);
+      if (seq === prevPulledSeq + 1) {
+        state.pulledSeq = seq;
+        state.pendingChanges = state.pendingChanges.filter((c) => c.seq > maxSeq);
+      } else {
+        // Another device committed delta(s) between our pull and push: keep `pulledSeq`
+        // unchanged and pull immediately while `batch` stays visible for 3-way merge.
+        try {
+          await pullRemoteDeltas(relay, state, keys);
+        } finally {
+          state.pendingChanges = state.pendingChanges.filter((c) => c.seq > maxSeq);
+        }
+      }
     }
 
     // Ensure at least one default workspace exists on a brand-new empty vault.

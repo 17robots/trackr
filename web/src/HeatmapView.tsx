@@ -182,6 +182,7 @@ export function HeatmapView(props: HeatmapViewProps) {
             class="ghost-tool"
             onClick={() => setYear(year() - 1)}
             title="Previous year"
+            aria-label="Previous year"
           >
             ‹
           </button>
@@ -193,6 +194,7 @@ export function HeatmapView(props: HeatmapViewProps) {
             class="ghost-tool"
             onClick={() => setYear(year() + 1)}
             title="Next year"
+            aria-label="Next year"
           >
             ›
           </button>
@@ -232,6 +234,7 @@ export function HeatmapView(props: HeatmapViewProps) {
                       disabled={!cell.inYear}
                       class={`hm-cell${cell.inYear ? ` lvl-${cell.level}` : " out"}${isSel() ? " selected" : ""}`}
                       title={cell.inYear ? label() : ""}
+                      aria-label={cell.inYear ? label() : undefined}
                       onMouseEnter={() => {
                         if (cell.inYear) setHoverInfo(label());
                       }}
