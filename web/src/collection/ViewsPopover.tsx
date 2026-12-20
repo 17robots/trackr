@@ -259,8 +259,17 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     const type = newViewType();
     const fallbackName = viewTypeLabel(type);
     const name = newViewName().trim() || fallbackName;
+    const patch: Partial<SavedBaseView> = { ...newViewPatch() };
+    if (type === "chart") {
+      if (!patch.chartGroupBy && props.defaultChartGroupBy) {
+        patch.chartGroupBy = props.defaultChartGroupBy;
+      }
+      if ((patch.chartMetric ?? "count") !== "count" && !patch.chartValueField) {
+        patch.chartValueField = props.numericColumns[0] || props.allColumns[0] || "";
+      }
+    }
     const created: SavedBaseView = {
-      ...newViewPatch(),
+      ...patch,
       id: makeViewId(),
       name,
       type,
@@ -1040,7 +1049,18 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   <select
                     class="input vs-select"
                     value={ev().chartMetric ?? "count"}
-                    onChange={(e) => patchDraft({ chartMetric: e.currentTarget.value as ChartMetric })}
+                    onChange={(e) => {
+                      const nextMetric = e.currentTarget.value as ChartMetric;
+                      const patch: Partial<SavedBaseView> = { chartMetric: nextMetric };
+                      if (!ev().chartGroupBy && props.defaultChartGroupBy) {
+                        patch.chartGroupBy = props.defaultChartGroupBy;
+                      }
+                      if (nextMetric !== "count" && !ev().chartValueField) {
+                        const fallbackVal = props.numericColumns[0] || props.allColumns[0];
+                        if (fallbackVal) patch.chartValueField = fallbackVal;
+                      }
+                      patchDraft(patch);
+                    }}
                   >
                     <option value="count">Count</option>
                     <option value="sum">Sum</option>
@@ -1503,6 +1523,41 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                         <option value="view">view</option>
                       </select>
                     </SettingRow>
+                    <SettingRow label="Metric">
+                      <select
+                        class="input vs-select"
+                        value={newViewPatch().chartMetric ?? "count"}
+                        onChange={(e) => {
+                          const nextMetric = e.currentTarget.value as ChartMetric;
+                          setNewViewPatch((p) => ({
+                            ...p,
+                            chartMetric: nextMetric,
+                            ...(nextMetric !== "count" && !p.chartValueField
+                              ? { chartValueField: props.numericColumns[0] || props.allColumns[0] || "" }
+                              : {}),
+                          }));
+                        }}
+                      >
+                        <option value="count">Count</option>
+                        <option value="sum">Sum</option>
+                        <option value="avg">Average</option>
+                        <option value="min">Min</option>
+                        <option value="max">Max</option>
+                      </select>
+                    </SettingRow>
+                    <Show when={(newViewPatch().chartMetric ?? "count") !== "count"}>
+                      <SettingRow label="Value">
+                        <select
+                          class="input vs-select"
+                          value={newViewPatch().chartValueField || props.numericColumns[0] || ""}
+                          onChange={(e) => setNewViewPatch((p) => ({ ...p, chartValueField: e.currentTarget.value }))}
+                        >
+                          <For each={props.numericColumns.length > 0 ? props.numericColumns : props.allColumns}>
+                            {(c) => <option value={c}>{c}</option>}
+                          </For>
+                        </select>
+                      </SettingRow>
+                    </Show>
                   </Show>
                   <Show when={newViewType() === "lightbox"}>
                     <SettingRow label="Image field">

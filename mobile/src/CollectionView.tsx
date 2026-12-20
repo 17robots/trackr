@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -532,17 +532,15 @@ export function CollectionView({
   const savedViews = optimisticViews ?? parsedSavedViews;
   const effectiveFieldSpecs = optimisticFieldSpecs ?? parsedFieldSpecs;
 
-  useEffect(() => {
-    setOptimisticViews(null);
-    setOptimisticFieldSpecs(null);
-    setLocalViewOverrides({});
-  }, [block?.config_dcf]);
-
   const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(() => {
     if (savedViews.length === 0) return null;
     const matched = savedViews.find((v) => v.id === blockCfg.active_view);
     return (matched ?? savedViews[0]).id;
   });
+  const activeSavedViewIdRef = useRef<string | null>(activeSavedViewId);
+  activeSavedViewIdRef.current = activeSavedViewId;
+  const lastBlockIdRef = useRef<number | undefined>(block?.id);
+  const lastRemoteActiveViewRef = useRef<string | undefined>(blockCfg.active_view);
 
   const [localViewOverrides, setLocalViewOverrides] = useState<Partial<SavedBaseView>>({});
 
@@ -600,24 +598,41 @@ export function CollectionView({
     return () => clearTimeout(t);
   }, [query]);
 
-  // Sync saved view & default layout when switching to a different block
+  // Sync saved view & layout both when switching blocks and when block.config_dcf updates from sync
   useEffect(() => {
+    const blockChanged = lastBlockIdRef.current !== block?.id;
+    const remoteActiveChanged = blockCfg.active_view !== lastRemoteActiveViewRef.current;
+    lastBlockIdRef.current = block?.id;
+    lastRemoteActiveViewRef.current = blockCfg.active_view;
+
     setOptimisticViews(null);
+    setOptimisticFieldSpecs(null);
+    setLocalViewOverrides({});
+
     if (parsedSavedViews.length > 0) {
-      const target =
-        parsedSavedViews.find((v) => v.id === blockCfg.active_view) ?? parsedSavedViews[0];
+      const curId = activeSavedViewIdRef.current;
+      const keepCurrent =
+        !blockChanged &&
+        !remoteActiveChanged &&
+        curId !== null &&
+        parsedSavedViews.some((v) => v.id === curId);
+      const target = keepCurrent
+        ? parsedSavedViews.find((v) => v.id === curId)!
+        : parsedSavedViews.find((v) => v.id === blockCfg.active_view) ?? parsedSavedViews[0];
       setActiveSavedViewId(target.id);
       setViewMode(mapDesktopViewType(target.type));
       setSort(sortFromSavedView(target));
-    } else {
+    } else if (blockChanged) {
       setActiveSavedViewId(null);
       setViewMode(resolveDefaultView(block));
       setSort({ field: "__updated__", dir: "desc" });
     }
-    setLocalViewOverrides({});
-    setActiveFilterVal(null);
-    setActiveBoardTab("");
-  }, [block?.id]);
+
+    if (blockChanged) {
+      setActiveFilterVal(null);
+      setActiveBoardTab("");
+    }
+  }, [block?.id, block?.config_dcf]);
 
   // Calendar state
   const today = todayIso();
@@ -1513,6 +1528,7 @@ export function CollectionView({
       }
     }
     if (block && onUpdateBlock) {
+      lastRemoteActiveViewRef.current = nextActiveId;
       const nextCfg = {
         ...blockCfg,
         views_json: JSON.stringify(nextViews),
@@ -1540,6 +1556,7 @@ export function CollectionView({
         ...localViewOverrides,
         ...patch,
       };
+      lastRemoteActiveViewRef.current = nextId;
       const nextCfg = {
         ...blockCfg,
         views_json: JSON.stringify([created]),
@@ -1555,6 +1572,7 @@ export function CollectionView({
     const nextViews = savedViews.map((v) =>
       v.id === baseActiveSavedView.id ? { ...v, type: viewMode, ...patch } : v,
     );
+    lastRemoteActiveViewRef.current = baseActiveSavedView.id;
     const nextCfg = {
       ...blockCfg,
       views_json: JSON.stringify(nextViews),

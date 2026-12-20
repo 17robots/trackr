@@ -2549,9 +2549,13 @@ function ChartCollectionView({
   fields,
   activeSavedView,
   primarySelectField,
+  onPatchActiveView,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const [chartKind, setChartKind] = useState<ChartKind>(activeSavedView?.chartKind || "bar");
+  useEffect(() => {
+    setChartKind(activeSavedView?.chartKind || "bar");
+  }, [activeSavedView?.chartKind]);
   const groupField =
     activeSavedView?.chartGroupBy ||
     primarySelectField?.name ||
@@ -2562,7 +2566,10 @@ function ChartCollectionView({
   const stackMode: "stacked" | "grouped" =
     activeSavedView?.chartStackMode === "grouped" ? "grouped" : "stacked";
   const metric = activeSavedView?.chartMetric || "count";
-  const valField = activeSavedView?.chartValueField || "";
+  const valField =
+    activeSavedView?.chartValueField ||
+    fields.find((f) => f.kind === "number")?.name ||
+    "";
 
   const nodesById = useMemo(() => {
     const m = new Map<number, TrackrNode>();
@@ -2598,6 +2605,18 @@ function ChartCollectionView({
     return Math.round(value * 100) / 100;
   };
 
+  const readChartNumeric = (r: TrackrNode): number | null => {
+    if (metric === "count") return 1;
+    if (!valField) return null;
+    const raw = r.props?.[valField];
+    if (raw === undefined || raw === null || typeof raw === "boolean") return null;
+    if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+    const trimmed = String(raw).trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed.replace(/[$,%\s]/g, ""));
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
   const hasSplit = Boolean(splitField && splitField !== groupField && chartKind !== "donut");
 
   const { series, splitKeys, splitSeries } = useMemo(() => {
@@ -2608,9 +2627,8 @@ function ChartCollectionView({
     for (const r of rows) {
       const key = readChartDim(r, groupField);
       const arr = buckets.get(key) ?? [];
-      const num = valField ? Number(r.props?.[valField]) : 1;
-      const safeNum = Number.isFinite(num) ? num : 0;
-      arr.push(safeNum);
+      const num = readChartNumeric(r);
+      if (num !== null) arr.push(num);
       buckets.set(key, arr);
 
       if (hasSplit) {
@@ -2622,7 +2640,7 @@ function ChartCollectionView({
           splitMap.set(key, inner);
         }
         const sArr = inner.get(sk) ?? [];
-        sArr.push(safeNum);
+        if (num !== null) sArr.push(num);
         inner.set(sk, sArr);
       }
     }
@@ -2694,6 +2712,7 @@ function ChartCollectionView({
                 onPress={() => {
                   void Haptics.selectionAsync();
                   setChartKind(k.id);
+                  onPatchActiveView?.({ chartKind: k.id });
                 }}
               >
                 <Text style={[styles.segTxt, { color: active ? theme.accent : theme.textSoft }]}>

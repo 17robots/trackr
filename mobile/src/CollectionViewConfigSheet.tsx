@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Pressable,
@@ -780,7 +780,14 @@ function LayoutSubSettingsPanel({
             "Metric",
             CHART_METRIC_DEFS.map((m) => ({ value: m.metric, label: m.label })),
             view.chartMetric ?? "count",
-            (val) => onPatch({ chartMetric: val }),
+            (val) => {
+              const patch: Partial<ExtendedSavedBaseView> = { chartMetric: val };
+              if (val !== "count" && !view.chartValueField) {
+                const fallback = derivedNumericCols[0] || nonPageCols[0];
+                if (fallback) patch.chartValueField = fallback;
+              }
+              onPatch(patch);
+            },
           )}
           {(view.chartMetric ?? "count") !== "count" &&
             renderSelectButton(
@@ -1180,9 +1187,16 @@ export function CollectionViewsSheet({
     selectedValue: string;
     onSelect: (value: string) => void;
   } | null>(null);
+  const editingViewRef = useRef<ExtendedSavedBaseView | null>(null);
+  editingViewRef.current = editingView;
+  const editSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!visible) return;
+    if (editSaveTimerRef.current) {
+      clearTimeout(editSaveTimerRef.current);
+      editSaveTimerRef.current = null;
+    }
     setCreatingNew(false);
     setEditingView(null);
     setEditLayoutGridOpen(false);
@@ -1190,6 +1204,15 @@ export function CollectionViewsSheet({
     setNewViewType("table");
     setNewViewDraft({});
   }, [visible]);
+
+  useEffect(() => {
+    return () => {
+      if (editSaveTimerRef.current) {
+        clearTimeout(editSaveTimerRef.current);
+        editSaveTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const effectiveViews = useMemo<ExtendedSavedBaseView[]>(() => {
     if (views.length > 0) return views.map(cloneView);
@@ -1240,10 +1263,78 @@ export function CollectionViewsSheet({
     onSaveViews(next, currentId);
   };
 
+  const effectiveViewsRef = useRef(effectiveViews);
+  effectiveViewsRef.current = effectiveViews;
+  const currentIdRef = useRef(currentId);
+  currentIdRef.current = currentId;
+
+  const commitEditedView = useCallback(
+    (target: ExtendedSavedBaseView) => {
+      if (!canManageViews) {
+        const { id: _id, ...rest } = target;
+        onPatchActiveView?.(rest);
+        return;
+      }
+      const typeMeta = VIEW_TYPE_DEFS.find((d) => d.type === target.type);
+      const cleaned: ExtendedSavedBaseView = {
+        ...target,
+        name: target.name.trim() || typeMeta?.label || "View",
+      };
+      const next = effectiveViewsRef.current.map((v) => (v.id === cleaned.id ? cleaned : v));
+      effectiveViewsRef.current = next;
+      onSaveViews(next, currentIdRef.current);
+    },
+    [canManageViews, onPatchActiveView, onSaveViews],
+  );
+
+  const flushPendingEditSave = useCallback(() => {
+    if (editSaveTimerRef.current) {
+      clearTimeout(editSaveTimerRef.current);
+      editSaveTimerRef.current = null;
+      if (editingViewRef.current) {
+        commitEditedView(editingViewRef.current);
+      }
+    }
+  }, [commitEditedView]);
+
+  const patchEditingView = useCallback(
+    (patch: Partial<ExtendedSavedBaseView>, debounce = false) => {
+      const cur = editingViewRef.current;
+      if (!cur) return;
+      const next: ExtendedSavedBaseView = { ...cur, ...patch };
+      editingViewRef.current = next;
+      setEditingView(next);
+      if (debounce) {
+        if (editSaveTimerRef.current) clearTimeout(editSaveTimerRef.current);
+        editSaveTimerRef.current = setTimeout(() => {
+          editSaveTimerRef.current = null;
+          if (editingViewRef.current) commitEditedView(editingViewRef.current);
+        }, 300);
+      } else {
+        if (editSaveTimerRef.current) {
+          clearTimeout(editSaveTimerRef.current);
+          editSaveTimerRef.current = null;
+        }
+        commitEditedView(next);
+      }
+    },
+    [commitEditedView],
+  );
+
+  const handleCloseSheet = () => {
+    flushPendingEditSave();
+    onClose();
+  };
+
   const handleCreateView = () => {
     const typeMeta = VIEW_TYPE_DEFS.find((d) => d.type === newViewType);
+    const draft: Partial<ExtendedSavedBaseView> = { ...newViewDraft };
+    if (newViewType === "chart" && (draft.chartMetric ?? "count") !== "count" && !draft.chartValueField) {
+      const fallback = numericColumns?.[0] || allColumns.find((c) => c !== "page");
+      if (fallback) draft.chartValueField = fallback;
+    }
     const created: ExtendedSavedBaseView = {
-      ...newViewDraft,
+      ...draft,
       id: makeId("view"),
       name: newViewName.trim() || typeMeta?.label || "View",
       type: newViewType,
@@ -1261,23 +1352,13 @@ export function CollectionViewsSheet({
   };
 
   const handleSaveEditedView = () => {
-    if (!editingView) return;
-    if (!canManageViews) {
-      const { id: _id, ...rest } = editingView;
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      onPatchActiveView?.(rest);
-      setEditingView(null);
-      setEditLayoutGridOpen(false);
-      return;
+    if (!editingViewRef.current) return;
+    if (editSaveTimerRef.current) {
+      clearTimeout(editSaveTimerRef.current);
+      editSaveTimerRef.current = null;
     }
-    const typeMeta = VIEW_TYPE_DEFS.find((d) => d.type === editingView.type);
-    const cleaned: ExtendedSavedBaseView = {
-      ...editingView,
-      name: editingView.name.trim() || typeMeta?.label || "View",
-    };
-    const next = effectiveViews.map((v) => (v.id === cleaned.id ? cleaned : v));
+    commitEditedView(editingViewRef.current);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    onSaveViews(next, currentId);
     setEditingView(null);
     setEditLayoutGridOpen(false);
   };
@@ -1326,7 +1407,7 @@ export function CollectionViewsSheet({
     <>
       <BottomSheet
         visible={visible}
-        onClose={onClose}
+        onClose={handleCloseSheet}
         title={
           editingView
             ? `Edit View`
@@ -1342,6 +1423,7 @@ export function CollectionViewsSheet({
               style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 6 }}
               onPress={() => {
                 void Haptics.selectionAsync();
+                flushPendingEditSave();
                 setCreatingNew(false);
                 setEditingView(null);
                 setEditLayoutGridOpen(false);
@@ -1375,10 +1457,10 @@ export function CollectionViewsSheet({
                 onPress={handleSaveEditedView}
               >
                 <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
-                <Text style={[styles.saveBtnText, { color: theme.accentText }]}>Save</Text>
+                <Text style={[styles.saveBtnText, { color: theme.accentText }]}>Done</Text>
               </Pressable>
             )}
-            <Pressable style={styles.iconCloseBtn} onPress={onClose} hitSlop={8}>
+            <Pressable style={styles.iconCloseBtn} onPress={handleCloseSheet} hitSlop={8}>
               <IconX size={18} color={theme.textMuted} />
             </Pressable>
           </View>
@@ -1402,9 +1484,8 @@ export function CollectionViewsSheet({
                           { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
                         ]}
                         value={editingView.name}
-                        onChangeText={(txt) =>
-                          setEditingView((cur) => (cur ? { ...cur, name: txt } : cur))
-                        }
+                        onChangeText={(txt) => patchEditingView({ name: txt }, true)}
+                        onBlur={flushPendingEditSave}
                         placeholder="View name"
                         placeholderTextColor={theme.textDim}
                       />
@@ -1461,7 +1542,7 @@ export function CollectionViewsSheet({
                           ]}
                           onPress={() => {
                             void Haptics.selectionAsync();
-                            setEditingView((cur) => (cur ? { ...cur, type } : cur));
+                            patchEditingView({ type });
                             setEditLayoutGridOpen(false);
                           }}
                         >
@@ -1502,9 +1583,7 @@ export function CollectionViewsSheet({
                     numericColumns={numericColumns}
                     fieldSpecs={fieldSpecs}
                     defaultChronicleAxis={defaultChronicleAxis}
-                    onPatch={(patch) =>
-                      setEditingView((cur) => (cur ? { ...cur, ...patch } : cur))
-                    }
+                    onPatch={(patch) => patchEditingView(patch)}
                     openPicker={openPicker}
                   />
                 </View>
@@ -1936,6 +2015,12 @@ export function CollectionViewConfigSheet({
   const [tab, setTab] = useState<ConfigTabId>(initialTab);
   const [draftViews, setDraftViews] = useState<ExtendedSavedBaseView[]>([]);
   const [draftActiveId, setDraftActiveId] = useState<string>("");
+  const draftViewsRef = useRef<ExtendedSavedBaseView[]>([]);
+  draftViewsRef.current = draftViews;
+  const draftActiveIdRef = useRef<string>("");
+  draftActiveIdRef.current = draftActiveId;
+  const wasVisibleRef = useRef(false);
+  const configSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [pickerState, setPickerState] = useState<{
     title: string;
@@ -1945,7 +2030,13 @@ export function CollectionViewConfigSheet({
   } | null>(null);
 
   useEffect(() => {
-    if (!visible) return;
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!justOpened) return;
+    if (configSaveTimerRef.current) {
+      clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+    }
     const baseViews: ExtendedSavedBaseView[] =
       views.length > 0
         ? views.map(cloneView)
@@ -1959,11 +2050,23 @@ export function CollectionViewConfigSheet({
               sortDir: "asc",
             },
           ];
+    draftViewsRef.current = baseViews;
     setDraftViews(baseViews);
     const hasActive = baseViews.some((v) => v.id === activeViewId);
-    setDraftActiveId(hasActive ? activeViewId : baseViews[0].id);
+    const nextActive = hasActive ? activeViewId : baseViews[0].id;
+    draftActiveIdRef.current = nextActive;
+    setDraftActiveId(nextActive);
     setTab(initialTab);
   }, [visible, views, activeViewId, initialTab]);
+
+  useEffect(() => {
+    return () => {
+      if (configSaveTimerRef.current) {
+        clearTimeout(configSaveTimerRef.current);
+        configSaveTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const activeView = useMemo<ExtendedSavedBaseView>(() => {
     return (
@@ -2042,10 +2145,36 @@ export function CollectionViewConfigSheet({
     return out;
   }, [activeView.colOrder, cleanCols]);
 
-  const patchActiveView = (patch: Partial<ExtendedSavedBaseView>) => {
-    setDraftViews((prev) =>
-      prev.map((v) => (v.id === activeView.id ? { ...v, ...patch } : v)),
+  const flushConfigSave = useCallback(() => {
+    if (configSaveTimerRef.current) {
+      clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+      if (draftViewsRef.current.length > 0) {
+        onSaveViews(draftViewsRef.current, draftActiveIdRef.current || draftViewsRef.current[0].id);
+      }
+    }
+  }, [onSaveViews]);
+
+  const patchActiveView = (patch: Partial<ExtendedSavedBaseView>, debounce = false) => {
+    const targetId = draftActiveIdRef.current || activeView.id;
+    const nextViews = draftViewsRef.current.map((v) =>
+      v.id === targetId ? { ...v, ...patch } : v,
     );
+    draftViewsRef.current = nextViews;
+    setDraftViews(nextViews);
+    if (debounce) {
+      if (configSaveTimerRef.current) clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = setTimeout(() => {
+        configSaveTimerRef.current = null;
+        onSaveViews(draftViewsRef.current, draftActiveIdRef.current || targetId);
+      }, 300);
+    } else {
+      if (configSaveTimerRef.current) {
+        clearTimeout(configSaveTimerRef.current);
+        configSaveTimerRef.current = null;
+      }
+      onSaveViews(nextViews, targetId);
+    }
   };
 
   const openPicker = (
@@ -2077,9 +2206,9 @@ export function CollectionViewConfigSheet({
     void Haptics.selectionAsync();
   };
 
-  const handleUpdateFilter = (idx: number, patch: Partial<BaseFilter>) => {
+  const handleUpdateFilter = (idx: number, patch: Partial<BaseFilter>, debounce = false) => {
     const next = filters.map((f, i) => (i === idx ? { ...f, ...patch } : f));
-    patchActiveView({ filters: next });
+    patchActiveView({ filters: next }, debounce);
   };
 
   const handleRemoveFilter = (idx: number) => {
@@ -2167,10 +2296,13 @@ export function CollectionViewConfigSheet({
     void Haptics.selectionAsync();
   };
 
-  const handleUpdateHighlight = (id: string, patch: Partial<ViewHighlightRule>) => {
-    patchActiveView({
-      highlightRules: highlightRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-    });
+  const handleUpdateHighlight = (id: string, patch: Partial<ViewHighlightRule>, debounce = false) => {
+    patchActiveView(
+      {
+        highlightRules: highlightRules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+      },
+      debounce,
+    );
   };
 
   const handleDeleteHighlight = (id: string) => {
@@ -2179,11 +2311,22 @@ export function CollectionViewConfigSheet({
     void Haptics.selectionAsync();
   };
 
-  /* ---- Save ---- */
+  /* ---- Close / Done ---- */
+
+  const handleCloseConfig = () => {
+    flushConfigSave();
+    onClose();
+  };
 
   const handleSave = () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    onSaveViews(draftViews, draftActiveId);
+    if (configSaveTimerRef.current) {
+      clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+    }
+    if (draftViewsRef.current.length > 0) {
+      onSaveViews(draftViewsRef.current, draftActiveIdRef.current || draftViewsRef.current[0].id);
+    }
     onClose();
   };
 
@@ -2288,7 +2431,7 @@ export function CollectionViewConfigSheet({
     <>
       <BottomSheet
         visible={visible}
-        onClose={onClose}
+        onClose={handleCloseConfig}
         title={`View Settings: ${activeView.name}`}
         heightFraction={0.9}
         headerRight={
@@ -2298,9 +2441,9 @@ export function CollectionViewConfigSheet({
               onPress={handleSave}
             >
               <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
-              <Text style={[styles.saveBtnText, { color: theme.accentText }]}>Save</Text>
+              <Text style={[styles.saveBtnText, { color: theme.accentText }]}>Done</Text>
             </Pressable>
-            <Pressable style={styles.iconCloseBtn} onPress={onClose} hitSlop={8}>
+            <Pressable style={styles.iconCloseBtn} onPress={handleCloseConfig} hitSlop={8}>
               <IconX size={18} color={theme.textMuted} />
             </Pressable>
           </View>
@@ -2475,7 +2618,7 @@ export function CollectionViewConfigSheet({
                               { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
                             ]}
                             value={f.value}
-                            onChangeText={(val) => handleUpdateFilter(idx, { value: val })}
+                            onChangeText={(val) => handleUpdateFilter(idx, { value: val }, true)}
                             placeholder={isAmount ? "7d" : "Value, {{user}}, me(), or today"}
                             placeholderTextColor={theme.textDim}
                           />
@@ -2537,7 +2680,7 @@ export function CollectionViewConfigSheet({
                   multiline
                   value={activeView.filterScript ?? ""}
                   onChangeText={(txt) =>
-                    patchActiveView({ filterScript: txt.trim() ? txt : undefined })
+                    patchActiveView({ filterScript: txt.trim() ? txt : undefined }, true)
                   }
                   placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
                   placeholderTextColor={theme.textDim}
@@ -2937,7 +3080,7 @@ export function CollectionViewConfigSheet({
                   multiline
                   value={activeView.filterScript ?? ""}
                   onChangeText={(txt) =>
-                    patchActiveView({ filterScript: txt.trim() ? txt : undefined })
+                    patchActiveView({ filterScript: txt.trim() ? txt : undefined }, true)
                   }
                   placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
                   placeholderTextColor={theme.textDim}
@@ -3078,7 +3221,7 @@ export function CollectionViewConfigSheet({
                               { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
                             ]}
                             value={rule.value}
-                            onChangeText={(val) => handleUpdateHighlight(rule.id, { value: val })}
+                            onChangeText={(val) => handleUpdateHighlight(rule.id, { value: val }, true)}
                             placeholder="e.g. High, Blocked, {{user}}"
                             placeholderTextColor={theme.textDim}
                           />
@@ -3123,7 +3266,7 @@ export function CollectionViewConfigSheet({
                   multiline
                   value={activeView.filterScript ?? ""}
                   onChangeText={(txt) =>
-                    patchActiveView({ filterScript: txt.trim() ? txt : undefined })
+                    patchActiveView({ filterScript: txt.trim() ? txt : undefined }, true)
                   }
                   placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
                   placeholderTextColor={theme.textDim}
