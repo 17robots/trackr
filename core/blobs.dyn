@@ -93,9 +93,7 @@ pub fn normalize_mime_type(raw: str) str in region {
     if c == '/' {
       slashes += 1
       slash_at = i
-    } else if !is_mime_token_char(c) {
-      return ""
-    }
+    } else if !is_mime_token_char(c) { return "" }
     out[i] = c
   }
   if slashes != 1 || slash_at == 0 || slash_at + 1 == clean.len { return "" }
@@ -126,9 +124,7 @@ pub fn blob_active(mime: str) bool {
 
 pub fn infer_mime_type(filename: str, header_ct: str) str in region {
   clean_ct := normalize_mime_type(header_ct)
-  if clean_ct.len > 0 && clean_ct != "application/octet-stream" {
-    return clean_ct
-  }
+  if clean_ct.len > 0 && clean_ct != "application/octet-stream" { return clean_ct }
   if ends_with_ci(filename, ".png") { return "image/png" }
   if ends_with_ci(filename, ".jpg") || ends_with_ci(filename, ".jpeg") { return "image/jpeg" }
   if ends_with_ci(filename, ".gif") { return "image/gif" }
@@ -180,7 +176,9 @@ pub fn save_blob(
     tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash_hex, random_token() catch "t")
     moved := false
     defer {
-      if !moved { _ = fs.remove(tmp_path) catch {} }
+      if !moved {
+        _ = fs.remove(tmp_path) catch {}
+      }
     }
     try fs.write_all(tmp_path, data)
     try fs.rename(tmp_path, fpath)
@@ -343,9 +341,11 @@ pub fn gc_unreferenced_blobs(eng: *Engine) i64!io.IoErr in region {
   for e in entries {
     if !is_valid_blob_hash(e.name) { continue }
     if e.name in live { continue }
-    fpath := strings.format("{}/{}", bdir, e.name)
-    _ = fs.remove(fpath) catch { continue }
-    removed += 1
+    region scratch(label: "core.blob_gc_iter", limit: 64 * 1024) {
+      fpath := strings.format("{}/{}", bdir, e.name)
+      _ = fs.remove(fpath) catch { continue }
+      removed += 1
+    }
   }
   return removed
 }

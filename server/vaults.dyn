@@ -50,7 +50,7 @@ struct VaultSlot {
   title_buf: [256]u8,
   title_len: usize,
   // Lives as long as the server: the engine and worker threads.
-  mem: region,
+  mem: region = region(label: "server.vault_slot", limit: 32 * 1024 * 1024),
   removed: bool,
   drained: bool,
   // Active request/worker references acquired under vault_host.lock so archive/remove
@@ -184,7 +184,7 @@ fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title
     // Run workspace lookup/creation in a temporary region so query scratch does not leak into slot.mem.
     title_buf: [256]u8
     title_len: usize = 0
-    region {
+    region boot_ws(label: "server.vault_init_ws", limit: 4 * 1024 * 1024) {
       // A synced copy takes its home's workspaces as they are: making one here
       // would send it home.
       if core.is_device(eng) {
@@ -385,7 +385,7 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
     json.field(&w, "mode", "vaults")
     json.field(&w, "desktop", desktop_mode)
     json.field(&w, "accounts", active)
-    json.field(&w, "setup_needed", !active && exposed)
+    json.field(&w, "setup_needed", !active && is_exposed())
     json.field(&w, "registration", reg_mode)
     json.field(&w, "sso_only", sso_only)
     json.field(&w, "email_enabled", email_delivery_enabled())
@@ -407,7 +407,7 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
     json.field(&w, "path", strings.format("/v/{}", snap.name))
     json.field(&w, "role", snap.role)
     json.field(&w, "shared", snap.shared)
-    if !exposed && !foreign_origin {
+    if !is_exposed() && !foreign_origin {
       if snap.external {
         json.field(&w, "external", true)
         json.field(&w, "file_path", snap.full_path)
@@ -434,7 +434,7 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
 }
 
 fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr {
-  region {
+  region req_reg(label: "server.create_vault", limit: 16 * 1024 * 1024) {
     creator := core.User{}
     if accounts_active() {
       creator = request_user(req)
@@ -468,7 +468,7 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
           return
         }
       }
-    } else if exposed {
+    } else if is_exposed() {
       try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
       return
     }
@@ -564,7 +564,7 @@ fn handle_rename_vault_slot(res: *http.Response, req: *const http.Request, slot:
       try send_json(res, 403, "{\"error\":\"only a vault owner or admin can rename a vault\"}")
       return
     }
-  } else if exposed {
+  } else if is_exposed() {
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
     return
   }
@@ -670,7 +670,7 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
       try send_json(res, 403, "{\"error\":\"only a vault owner or admin can archive a vault\"}")
       return
     }
-  } else if exposed {
+  } else if is_exposed() {
     try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
     return
   }
@@ -756,11 +756,11 @@ fn handle_download_vault_slot(res: *http.Response, req: *const http.Request, slo
       try send_json(res, 403, "{\"error\":\"only a vault owner or admin can download this vault\"}")
       return
     }
-  } else if exposed || foreign_origin {
+  } else if is_exposed() || foreign_origin {
     try send_json(res, 401, "{\"error\":\"sign in first\"}")
     return
   }
-  region {
+  region dl_reg(label: "server.download_vault", limit: 32 * 1024 * 1024) {
     incoming := strings.format("{}/.incoming", vault_host.dir)
     fs.make_directory_all(incoming) catch {}
     temp := strings.format("{}/dl-{}.trackr", incoming, core.random_token() catch "snap")
@@ -867,7 +867,7 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
     try send_json(res, 400, "{\"error\":\"give the vault's address, like https://host/v/name\"}")
     return
   }
-  core.validate_copy_vault_url(url, !exposed) catch {
+  core.validate_copy_vault_url(url, !is_exposed()) catch {
     try send_json(res, 403, "{\"error\":\"disallowed or private copy source URL\"}")
     return
   }
@@ -1060,7 +1060,7 @@ fn handle_copies(res: *http.Response, req: *const http.Request) !io.IoErr in reg
   active := accounts_active()
   user := core.User{}
   if active { user = request_user(req) }
-  refusal := core.copies_refusal(foreign_origin, active, exposed, user.id != 0, user.is_admin != 0 || user.can_create_vaults != 0)
+  refusal := core.copies_refusal(foreign_origin, active, is_exposed(), user.id != 0, user.is_admin != 0 || user.can_create_vaults != 0)
   if refusal.len > 0 {
     status: u16 = 403
     if active && user.id == 0 { status = 401 }
@@ -1088,7 +1088,7 @@ fn send_redirect(res: *http.Response, location: str) !io.IoErr {
 
 fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) !io.IoErr {
   if sub.len == 0 {
-    region {
+    region redir_reg(label: "server.vault_redirect", limit: 64 * 1024) {
       try send_redirect(res, strings.format("/v/{}/", slot.name))
       return
     }
@@ -1104,7 +1104,7 @@ fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *Vau
       (req.method == "PUT" && strings.starts_with(sub, "/api/v1/sync/blobs/"))
     if ok && is_blob_upload {
       q_ok := false
-      region {
+      region quota_reg(label: "server.blob_quota", limit: 4 * 1024 * 1024) {
         q_ok = try check_blob_storage_quota(res, slot, #cast(i64, req.body.len))
       }
       if !q_ok {
@@ -1122,7 +1122,7 @@ fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *Vau
   }
   vault_name_len = slice.copy(vault_name_buf[..], slot.name)
   // The vault's own routes see the path without /v/NAME.
-  region {
+  region dispatch_reg(label: "server.vault_dispatch", limit: 4 * 1024 * 1024) {
     inner := req.*
     inner.path = sub
     inner.target = sub
@@ -1144,7 +1144,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     idx := acquire_vault_idx(rest[..end])
     if idx == NoVault {
       // /v/Personal/ is the vault personal: pages go to its address.
-      region {
+      region canon_reg(label: "server.vault_canonical", limit: 64 * 1024) {
         same := acquire_vault_idx(vaultname.canonical(rest[..end]))
         if same != NoVault {
           defer release_vault_idx(same)
@@ -1176,7 +1176,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
     try send_json(res, 204, "")
     return
   }
-  region {
+  region root_req(label: "server.vaults_root", limit: 64 * 1024 * 1024) {
     if path == "/api/v1/meta" {
       try send_json(res, 200, encode_vaults(req, true))
       return
@@ -1246,7 +1246,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *VaultHo
 
 fn offbox_backup_slot(slot: *VaultSlot, s3_cfg: *const core.RelayS3Config, day_str: []const u8) bool {
   if slot.removed { return false }
-  region {
+  region backup_reg(label: "server.offbox_backup", limit: 320 * 1024 * 1024) {
     sq.checkout(&slot.app.db_gate)
     // Use redacted backup so off-box S3/R2 uploads never contain plaintext
     // E2EE master keys, relay tokens, vault secrets, OAuth tokens, or share links (SEC-13).
@@ -1358,8 +1358,8 @@ fn vaults_background_worker(arg: *BgWorkerArg) {
   shard := arg.shard
   shards := arg.shards
   ticks: i64 = 0
-  tick_reg := region(block: 64 * 1024, label: "vault_bg_tick")
-  roots_reg := region(block: 64 * 1024, label: "vault_bg_roots")
+  tick_reg := region(block: 64 * 1024, limit: 64 * 1024 * 1024, label: "server.vault_bg_tick")
+  roots_reg := region(block: 64 * 1024, limit: 8 * 1024 * 1024, label: "server.vault_bg_roots")
   relay_pool := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
   defer core.safe_pool_close(&relay_pool)
   in roots_reg {
@@ -1410,12 +1410,14 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   worker_count: usize = 8
   if desktop_mode { worker_count = 4 }
   workers := workers_buf[..worker_count]
-  region {
+  address: socket.Ipv4Address
+  // T0 boot region: startup directory scan, config, and initial vault loading; exits before serve().
+  region boot(label: "trackr.boot", limit: 16 * 1024 * 1024) {
     setup_origins(allow_origins)
-    address := try listen_address(host, port)
+    address = try listen_address(host, port)
     // Accounts guard the vaults here, not each vault's own access tokens.
-    exposed = require_login
-    require_login = false
+    set_exposed(is_require_login())
+    set_require_login(false)
     ep_env := strings.trim(process.environment_or("TRACKR_ENFORCE_PLANS", ""))
     if ep_env == "1" || ep_env == "true" {
       enforce_plans_flag = true
@@ -1424,10 +1426,12 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     try fs.make_directory_all(dir)
     accounts_path := strings.format("{}/.trackr-server.db", dir)
     ah := &accounts_holder
+    ah.mem = region(label: "server.accounts_db", limit: 8 * 1024 * 1024)
     in ah.mem {
       ah.acc = try core.open_accounts(accounts_path)
     }
     vh := &vault_host
+    vh.slot_mem = region(label: "server.vault_host", limit: 8 * 1024 * 1024)
     in vh.slot_mem {
       vh.dir = #clone(dir)
     }
@@ -1470,20 +1474,23 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     for i in 0..vault_host.count {
       try startup_vault_slot(vault_host.slots[i])
     }
-    bg_workers: usize = if desktop_mode { 1 } else { 4 }
-    for s in 0..bg_workers {
-      bg_worker_args[s] = BgWorkerArg{ host: &vault_host, shard: s, shards: bg_workers }
-      _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, &bg_worker_args[s], thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
-    }
-    try start_parent_watch(&vault_host.slots[0].app)
     users := core.user_count(accounts_holder.acc)
-    if users == 0 && exposed {
+    if users == 0 && is_exposed() {
       console.println("trackr: this server has no accounts yet. Open it in a browser and create the admin with setup code {}", make_setup_code())
       console.println("trackr: (or run trackr user add {} NAME --admin)", dir)
     } else if users > 0 {
       console.println("trackr: {} accounts; vaults need a signed-in member", users)
     }
     console.println("trackr server listening on http://{}:{} ({} vaults in {})", host_label(host), port, vault_host.count, dir)
+  }
+  // T1 process region: long-lived background workers and evented server loop.
+  region serve_reg(label: "trackr.serve") {
+    bg_workers: usize = if desktop_mode { 1 } else { 4 }
+    for s in 0..bg_workers {
+      bg_worker_args[s] = BgWorkerArg{ host: &vault_host, shard: s, shards: bg_workers }
+      _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, &bg_worker_args[s], thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
+    }
+    try start_parent_watch(&vault_host.slots[0].app)
     try evented.serve(workers[..], address, config, vaults_dispatch, &vault_host)
   }
 }

@@ -457,9 +457,11 @@ fn break_node_parent_cycles(db: *const orm.Db) !io.IoErr in region {
   state: map[i64]i64
   #reserve(&state, edges.len)
   defer #clear(&state)
+  path: [..]i64
+  defer #clear(&path)
   for e in edges {
     if (state[e.id] catch 0) != 0 { continue }
-    path: [..]i64
+    #clear(&path)
     cur := e.id
     for cur > 0 {
       st := state[cur] catch 0
@@ -659,54 +661,58 @@ pub struct PullPage {
   more: bool,
 }
 
-fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []const str, pks: []const str) map[str]str in region {
-  out: map[str]str
-  #reserve(&out, tbls.len)
-  if tbls.len == 0 { return #take(&out) }
+fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []const str, pks: []const str) map[str]str in region out {
+  result: map[str]str
+  #reserve(&result, tbls.len)
+  if tbls.len == 0 { return #take(&result) }
   for u in 0..synced_tables.len {
     tname := synced_tables[u].name
-    // Build a JSON array of requested pk arrays for this table.
-    pk_buf := strings.make_builder(128)
-    strings.push(&pk_buf, "[")
-    count: usize = 0
-    for i in 0..tbls.len {
-      if tbls[i] != tname { continue }
-      if count > 0 { strings.push(&pk_buf, ",") }
-      strings.push(&pk_buf, pks[i])
-      count += 1
-    }
-    if count == 0 { continue }
-    strings.push(&pk_buf, "]")
-    ensure_table_schema(db, cache, u)
-    keys := strings.split(synced_tables[u].keys, ",")
-    pk_expr := json_args(tname, keys)
-    row_expr := json_row(tname, cache.cols[u])
-    sql := if keys.len == 1 {
-      strings.format(
-        "SELECT {} AS pk, {} AS t FROM {} WHERE {} IN (SELECT json_extract(value, '$[0]') FROM json_each({{}}))",
-        pk_expr,
-        row_expr,
-        tname,
-        keys[0],
-      )
-    } else {
-      strings.format(
-        "SELECT {} AS pk, {} AS t FROM {} JOIN json_each({{}}) AS _k ON {}.{} = json_extract(_k.value, '$[0]') AND {}.{} = json_extract(_k.value, '$[1]')",
-        pk_expr,
-        row_expr,
-        tname,
-        tname,
-        keys[0],
-        tname,
-        keys[1],
-      )
-    }
-    fetched := orm.query_sql<PkJsonRow>(db, sql, strings.text(&pk_buf)) catch []
-    for f in fetched {
-      out[strings.format("{}:{}", tname, f.pk)] = f.t
+    region scratch(from: &out) {
+      // Build a JSON array of requested pk arrays for this table.
+      pk_buf := strings.make_builder(128)
+      strings.push(&pk_buf, "[")
+      count: usize = 0
+      for i in 0..tbls.len {
+        if tbls[i] != tname { continue }
+        if count > 0 { strings.push(&pk_buf, ",") }
+        strings.push(&pk_buf, pks[i])
+        count += 1
+      }
+      if count == 0 { continue }
+      strings.push(&pk_buf, "]")
+      in out { ensure_table_schema(db, cache, u) }
+      keys := strings.split(synced_tables[u].keys, ",")
+      pk_expr := json_args(tname, keys)
+      row_expr := json_row(tname, cache.cols[u])
+      sql := if keys.len == 1 {
+        strings.format(
+          "SELECT {} AS pk, {} AS t FROM {} WHERE {} IN (SELECT json_extract(value, '$[0]') FROM json_each({{}}))",
+          pk_expr,
+          row_expr,
+          tname,
+          keys[0],
+        )
+      } else {
+        strings.format(
+          "SELECT {} AS pk, {} AS t FROM {} JOIN json_each({{}}) AS _k ON {}.{} = json_extract(_k.value, '$[0]') AND {}.{} = json_extract(_k.value, '$[1]')",
+          pk_expr,
+          row_expr,
+          tname,
+          tname,
+          keys[0],
+          tname,
+          keys[1],
+        )
+      }
+      fetched := orm.query_sql<PkJsonRow>(db, sql, strings.text(&pk_buf)) catch []
+      in out {
+        for f in fetched {
+          result[strings.format("{}:{}", tname, f.pk)] = #clone(f.t)
+        }
+      }
     }
   }
-  return #take(&out)
+  return #take(&result)
 }
 
 // Home's changes after seq since, at most limit of them, as
@@ -954,7 +960,7 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
   return conflicted
 }
 
-fn prop_input_from_row(key: str, theirs: *const json.Value) PropInput in region {
+fn prop_input_from_row(key: str, theirs: *const json.Value) PropInput {
   vt := json.get<str>(theirs, "val_text") catch ""
   vd := json.get<str>(theirs, "val_dcf") catch vt
   vb_val := json.object_get(theirs, "val_bool")
@@ -971,6 +977,7 @@ fn prop_input_from_row(key: str, theirs: *const json.Value) PropInput in region 
 
 fn collect_batch_props_for_node(changes: *const json.Value, n_changes: usize, target_nid: i64) []PropInput in region {
   out: [..]PropInput
+  #reserve(&out, if n_changes < 16 { n_changes } else { 16 })
   for i in 0..n_changes {
     ch := json.at(changes, i)
     tbl := json.get<str>(ch, "tbl") catch ""
@@ -996,9 +1003,7 @@ fn batch_node_workspace(changes: *const json.Value, n_changes: usize, target_nid
     if json.kind(theirs) != .Object { continue }
     pk := json.object_get(ch, "pk")
     nid := json.as<i64>(json.at(pk, 0)) catch 0
-    if nid == target_nid {
-      return json.get<i64>(theirs, "workspace_id") catch 0
-    }
+    if nid == target_nid { return json.get<i64>(theirs, "workspace_id") catch 0 }
   }
   return 0
 }
@@ -1014,9 +1019,7 @@ fn batch_node_parent(changes: *const json.Value, n_changes: usize, target_nid: i
     nid := json.as<i64>(json.at(pk, 0)) catch 0
     if nid == target_nid {
       p_val := json.object_get(theirs, "parent_id")
-      if json.kind(p_val) == .Number {
-        return orm.some<i64>(json.as<i64>(p_val) catch 0)
-      }
+      if json.kind(p_val) == .Number { return orm.some<i64>(json.as<i64>(p_val) catch 0) }
       return orm.none<i64>()
     }
   }
@@ -1271,9 +1274,7 @@ fn sanitize_sync_event_actor(raw: str, fallback: str) str in region {
   if strings.starts_with(low, "automation") {
     fb := strings.trim(fallback)
     fb_low := strings.ascii_lower(fb)
-    if fb.len > 0 && !strings.starts_with(fb_low, "automation") {
-      return fb
-    }
+    if fb.len > 0 && !strings.starts_with(fb_low, "automation") { return fb }
     return strings.format("device:{}", s)
   }
   return s
@@ -1297,7 +1298,9 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   defer #clear(&authorized_nodes)
   for i in 0..n_changes {
     ch := json.at(changes, i)
-    try check_push_change_perms(eng, changes, n_changes, ch, role, username, is_admin)
+    region perm_scratch(label: "core.replica_push_perm", limit: 1 * 1024 * 1024) {
+      try check_push_change_perms(eng, changes, n_changes, ch, role, username, is_admin)
+    }
     tbl := json.get<str>(ch, "tbl") catch ""
     pk := json.object_get(ch, "pk")
     row := json.object_get(ch, "row")
@@ -1330,43 +1333,45 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   // events against unauthorized nodes or spoofing automation:* actors (SEC-03).
   clean_user := strings.trim(username)
   for i in 0..json.count(events) {
-    ev := json.at(events, i)
-    node_id := json.get<i64>(ev, "node_id") catch 0
-    ws := json.get<i64>(ev, "workspace_id") catch 0
-    if !is_privileged {
-      if node_id <= 0 || !(node_id in authorized_nodes) { continue }
-      nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", node_id) catch []
-      if nws.len > 0 && ws != nws[0].seq { ws = nws[0].seq }
-    }
-    actor: str = ""
-    if clean_user.len > 0 {
-      actor = sanitize_sync_event_actor(clean_user, label)
-    } else if !is_privileged {
-      actor = sanitize_sync_event_actor(label, "sync")
-    } else {
-      actor = sanitize_sync_event_actor(json.get<str>(ev, "actor") catch label, label)
-    }
-    if node_id > 0 {
-      _ = try orm.exec_sql(
-        &eng.db,
-        "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, {}, {}, {}, {})",
-        ws,
-        json.get<str>(ev, "event_type") catch "",
-        node_id,
-        actor,
-        json.get<str>(ev, "payload_json") catch "{}",
-        json.get<str>(ev, "created_at") catch now_iso(),
-      )
-    } else {
-      _ = try orm.exec_sql(
-        &eng.db,
-        "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
-        ws,
-        json.get<str>(ev, "event_type") catch "",
-        actor,
-        json.get<str>(ev, "payload_json") catch "{}",
-        json.get<str>(ev, "created_at") catch now_iso(),
-      )
+    region ev_scratch(label: "core.replica_push_ev", limit: 256 * 1024) {
+      ev := json.at(events, i)
+      node_id := json.get<i64>(ev, "node_id") catch 0
+      ws := json.get<i64>(ev, "workspace_id") catch 0
+      if !is_privileged {
+        if node_id <= 0 || !(node_id in authorized_nodes) { continue }
+        nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", node_id) catch []
+        if nws.len > 0 && ws != nws[0].seq { ws = nws[0].seq }
+      }
+      actor: str = ""
+      if clean_user.len > 0 {
+        actor = sanitize_sync_event_actor(clean_user, label)
+      } else if !is_privileged {
+        actor = sanitize_sync_event_actor(label, "sync")
+      } else {
+        actor = sanitize_sync_event_actor(json.get<str>(ev, "actor") catch label, label)
+      }
+      if node_id > 0 {
+        _ = try orm.exec_sql(
+          &eng.db,
+          "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, {}, {}, {}, {})",
+          ws,
+          json.get<str>(ev, "event_type") catch "",
+          node_id,
+          actor,
+          json.get<str>(ev, "payload_json") catch "{}",
+          json.get<str>(ev, "created_at") catch now_iso(),
+        )
+      } else {
+        _ = try orm.exec_sql(
+          &eng.db,
+          "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
+          ws,
+          json.get<str>(ev, "event_type") catch "",
+          actor,
+          json.get<str>(ev, "payload_json") catch "{}",
+          json.get<str>(ev, "created_at") catch now_iso(),
+        )
+      }
     }
   }
   try repair_foreign_keys(&eng.db)
@@ -1642,7 +1647,9 @@ pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoE
   tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash, random_token() catch "t")
   moved := false
   defer {
-    if !moved { _ = fs.remove(tmp_path) catch {} }
+    if !moved {
+      _ = fs.remove(tmp_path) catch {}
+    }
   }
   try fs.write_all(tmp_path, data)
   try fs.rename(tmp_path, path)

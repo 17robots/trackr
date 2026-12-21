@@ -46,7 +46,7 @@ fn page_befores_json(pages: []const core.PageBefore) str in region {
 }
 
 fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.move_pages", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return

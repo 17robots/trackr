@@ -51,6 +51,7 @@ struct ServerApp {
   backup_day: i64,
   // A synced copy's worker state, under lock (see core/copies.dyn).
   sync: core.SyncState,
+  sync_thread: *thread.Thread,
   // Background automation worker stop coordination, under lock.
   auto_stop: bool,
   auto_busy: bool,
@@ -283,7 +284,7 @@ fn is_loopback_authority(authority: str) bool {
 }
 
 fn server_is_exposed() bool {
-  return require_login || exposed
+  return is_require_login() || is_exposed()
 }
 
 fn is_vault_owner_caller() bool {
@@ -313,7 +314,7 @@ fn origin_scheme(origin: str) str {
 }
 
 fn server_expects_https(req: *const http.Request) bool {
-  region {
+  region req_reg(label: "server.server_expects_https", limit: 256 * 1024) {
     pub_url := strings.trim(process.environment_or("TRACKR_PUBLIC_URL", ""))
     if pub_url.len >= 8 && ascii_equal_ci(pub_url[..8], "https://") { return true }
   }
@@ -444,7 +445,7 @@ fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: s
   max_bytes: usize = 16 * (1024 * 1024)
   fsize := #cast(usize, info.size)
   if fsize > max_bytes { return false }
-  region {
+  region req_reg(label: "server.try_serve_static_file", limit: 64 * 1024 * 1024) {
     etag := strings.format("\"{}-{}-{}\"", info.size, info.modified_seconds, info.modified_nanoseconds)
     cache: str = "no-cache"
     if immutable { cache = "public, max-age=31536000, immutable" }
@@ -505,7 +506,7 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
     try send_json(res, 204, "")
     return
   }
-  region {
+  region req_reg(label: "server.fallback", limit: 64 * 1024 * 1024) {
     _ = app
     // Serve the built web UI for non-API GET requests, unless started with --no-ui.
     if ui_enabled && req.method == "GET" && !strings.starts_with(req.path, "/api/") {
@@ -580,16 +581,16 @@ fn request_actor(req: *const http.Request) str {
 
 fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if ui_enabled {
-    region {
+    region req_reg(label: "server.root", limit: 16 * 1024 * 1024) {
       if try try_serve_ui_path(res, req, "/index.html", false) { return }
     }
   }
   // Under --no-ui, never leak workspace names or settings_dcf unauthenticated on
   // exposed or account-protected servers (SEC-17).
-  region {
-    if require_login || exposed || accounts_active() {
+  region req_reg(label: "server.root", limit: 16 * 1024 * 1024) {
+    if is_require_login() || is_exposed() || accounts_active() {
       authed := false
-      if require_login {
+      if is_require_login() {
         authed = request_owner(app, req).len > 0
       } else {
         bearer := bearer_token(req)
@@ -616,7 +617,7 @@ fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 
 fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  region {
+  region req_reg(label: "server.meta", limit: 16 * 1024 * 1024) {
     workspaces: []core.Workspace
     {
       sq.checkout(&app.db_gate)
@@ -630,7 +631,7 @@ fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !
 fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.list_backups", limit: 16 * 1024 * 1024) {
     list: []core.BackupInfo
     bdir: str = ""
     {
@@ -659,7 +660,7 @@ fn is_safe_backup_filename(name: str) bool {
 
 fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.download_backup", limit: 128 * 1024 * 1024) {
     name := http.param(req, "name") catch {
       try send_json(res, 400, encode_error("missing backup name"))
       return
@@ -698,7 +699,7 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
 fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.create_backup", limit: 64 * 1024 * 1024) {
     info: core.BackupInfo
     err_msg: str = ""
     ok := true
@@ -723,7 +724,7 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
 
 fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  region {
+  region req_reg(label: "server.list_workspaces", limit: 16 * 1024 * 1024) {
     workspaces: []core.Workspace
     ok := true
     {
@@ -743,7 +744,7 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
 }
 
 fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.create_workspace", limit: 16 * 1024 * 1024) {
     doc := json.parse_borrowed_bytes(req.body) catch {
       try send_json(res, 400, encode_error("invalid JSON body"))
       return
@@ -777,7 +778,7 @@ fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.rename_workspace", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -881,7 +882,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
 
 fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.delete_workspace", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -907,7 +908,7 @@ fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_list_models(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_models", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -931,7 +932,7 @@ fn handle_list_models(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.upsert_model", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -990,7 +991,7 @@ fn parse_scope_query(req: *const http.Request) orm.Null<i64> in region {
 }
 
 fn handle_model_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.model_form", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1025,7 +1026,7 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
 }
 
 fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.delete_model_by_id", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1055,7 +1056,7 @@ fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.delete_model", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1097,7 +1098,7 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.blueprint", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1152,7 +1153,7 @@ fn canonical_bootstrap_body_mode(mode: str) str {
 }
 
 fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp, preferred_ws_id: i64) !io.IoErr {
-  region {
+  region req_reg(label: "server.send_bootstrap_for_workspace", limit: 64 * 1024 * 1024) {
     body_mode := query_include_bodies_mode(req)
     mode_tag := canonical_bootstrap_body_mode(body_mode)
     workspaces: []const core.Workspace
@@ -1293,7 +1294,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
 }
 
 fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.bootstrap", limit: 64 * 1024 * 1024) {
     buf := #alloc([]u8, 64)
     raw_ws := http.query_or(req, "ws", buf, "0") catch "0"
     ws_id := parse.value<i64>(raw_ws) catch 0
@@ -1302,7 +1303,7 @@ fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerA
 }
 
 fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.workspace_bootstrap", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1312,7 +1313,7 @@ fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app
 }
 
 fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_nodes", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1358,7 +1359,7 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
 }
 
 fn handle_create_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.create_node", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1505,7 +1506,7 @@ fn encode_made_page(eng: *const core.Engine, made: core.MadePage) str in region 
 }
 
 fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.get_node", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1539,7 +1540,7 @@ fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerAp
 }
 
 fn handle_update_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.update_node", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1664,7 +1665,7 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.query", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1736,7 +1737,7 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
 }
 
 fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_all_blocks", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1760,7 +1761,7 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
 }
 
 fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_blocks", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1794,7 +1795,7 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
 // text (the editor's cursor), else at the end. A new block answers with
 // "page": its page as it is now.
 fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.upsert_block", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1880,7 +1881,7 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
 // collection_rows): its tag, scope, models and linked collections, never
 // pages in Trash or templates.
 fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.collection_rows", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1917,7 +1918,7 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
 // insert_template): {"template":n, "at_offset":n (-1 or none: the end)};
 // answers the page with the blocks and pages made in "made".
 fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.insert_template", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1978,7 +1979,7 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
 // Turns a collection block into its own collection page (see core/pages.dyn)
 // and answers with the new page.
 fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.promote_block", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2030,7 +2031,7 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
 }
 
 fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.search_nodes", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2065,7 +2066,7 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn handle_list_events(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_events", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2106,7 +2107,7 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.presence", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2202,7 +2203,7 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
 }
 
 fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.upload_blob", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2258,7 +2259,7 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_attachments", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2289,7 +2290,7 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.delete_attachment", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -2337,7 +2338,7 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
 }
 
 fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.get_blob", limit: 64 * 1024 * 1024) {
     hash := http.param(req, "hash") catch {
       try send_json(res, 400, encode_error("missing hash"))
       return
@@ -2423,7 +2424,7 @@ fn ensure_daily_backup_today(app: *ServerApp) {
   }
   app.backup_day = day
   sync.unlock(&app.lock)
-  region {
+  region req_reg(label: "server.ensure_daily_backup_today", limit: 128 * 1024 * 1024) {
     created := false
     {
       sq.checkout(&app.db_gate)
@@ -2503,7 +2504,7 @@ fn push_origins(out: *[..]str, list: str) in region {
 fn parent_watch(app: *ServerApp) {
   _ = app
   pid := atomic.load_u64(&parent_pid_watched, atomic.Acquire)
-  region {
+  region req_reg(label: "server.parent_watch", limit: 256 * 1024) {
     path := strings.format("/proc/{}", pid)
     if !fs.exists("/proc/self") { return }
     for {
@@ -2560,7 +2561,7 @@ fn setup_origins(allow_origins: []const str) in region {
 fn listen_address(host: str, port: u16) socket.Ipv4Address!io.IoErr in region {
   bind_host := host
   if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
-  require_login = !strings.starts_with(bind_host, "127.")
+  set_require_login(!strings.starts_with(bind_host, "127."))
   return try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
 }
 
@@ -2586,29 +2587,40 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
 
   workers: [8]evented.Worker
   worker_count: usize = if desktop_mode { 4 } else { 8 }
-  region {
+  address: socket.Ipv4Address
+  is_dev := false
+  runs_auto := false
+  // T0 boot region: startup config, origins, initial backup check; exits before serve().
+  region boot(label: "trackr.boot", limit: 8 * 1024 * 1024) {
     setup_origins(allow_origins)
 
     // Daily snapshot now, then again on the first request of each new day
     // (keeps the latest 7 daily snapshots in <db>.backups/)
     ensure_daily_backup_today(&app)
-    address := try listen_address(host, port)
+    address = try listen_address(host, port)
 
-    // A synced device syncs with home; only home runs automations.
-    if core.is_device(engine) {
+    is_dev = core.is_device(engine)
+    if is_dev {
       me := core.sync_self(engine)
       console.println("trackr: synced device {} of {}", me.name, me.remote)
+    }
+    runs_auto = core.runs_automations(engine)
+    console.println("trackr server listening on http://{}:{}", host_label(host), port)
+    if is_require_login() {
+      console.println("trackr: listening beyond this computer, so the API needs an access token (trackr token new)")
+    }
+  }
+  if router.failed { fail router.failure }
+  // T1 process region: long-lived worker threads and evented server loop.
+  region serve_reg(label: "trackr.serve") {
+    // A synced device syncs with home; only home runs automations.
+    if is_dev {
       try start_sync_worker(&app)
     }
-    if core.runs_automations(engine) {
+    if runs_auto {
       try start_automation_worker(&app)
     }
     try start_parent_watch(&app)
-    console.println("trackr server listening on http://{}:{}", host_label(host), port)
-    if require_login {
-      console.println("trackr: listening beyond this computer, so the API needs an access token (trackr token new)")
-    }
-    if router.failed { fail router.failure }
     try evented.serve(workers[..worker_count], address, config, cors_dispatch, &router)
   }
 }

@@ -190,7 +190,7 @@ fn handle_list_connections(res: *http.Response, req: *const http.Request, app: *
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.list_connections", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -219,7 +219,7 @@ fn handle_upsert_connection(res: *http.Response, req: *const http.Request, app: 
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.upsert_connection", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -268,7 +268,7 @@ fn handle_delete_connection(res: *http.Response, req: *const http.Request, app: 
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.delete_connection", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -296,7 +296,7 @@ fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app:
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.refresh_connection", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -354,9 +354,7 @@ fn prepare_connection_oauth_start(
       break core.Connection{}
     }
   }
-  if !found {
-    return ConnOAuthStartResult{ status: 404, error: "connection not found" }
-  }
+  if !found { return ConnOAuthStartResult{ status: 404, error: "connection not found" } }
   if conn.authorize_url.len == 0 || conn.client_id.len == 0 {
     return ConnOAuthStartResult{ status: 400, error: "set client_id and authorize_url before connecting with OAuth" }
   }
@@ -419,7 +417,7 @@ fn handle_connection_oauth_start(res: *http.Response, req: *const http.Request, 
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.connection_oauth_start", limit: 16 * 1024 * 1024) {
     rbuf := #alloc([]u8, 256)
     return_to := http.query_or(req, "return_to", rbuf, "") catch ""
     started := prepare_connection_oauth_start(req, app, return_to)
@@ -440,7 +438,7 @@ fn handle_connection_oauth_start_post(res: *http.Response, req: *const http.Requ
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.connection_oauth_start_post", limit: 16 * 1024 * 1024) {
     body := json.parse_borrowed_bytes(req.body) catch &json.Nil
     return_to := json.get<str>(body, "return_to") catch ""
     started := prepare_connection_oauth_start(req, app, return_to)
@@ -564,7 +562,7 @@ fn complete_connection_oauth_callback(
 
 fn handle_connection_oauth_callback(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.connection_oauth_callback", limit: 16 * 1024 * 1024) {
     sbuf := #alloc([]u8, 256)
     state := http.query_or(req, "state", sbuf, "") catch ""
     pending := take_conn_oauth_state(state, current_vault_name(), vault_account, true)

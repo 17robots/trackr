@@ -76,7 +76,7 @@ fn sanitize_ip_header(raw: str) str {
 }
 
 fn trust_cf_ip_header() bool {
-  region {
+  region req_reg(label: "server.trust_cf_ip_header", limit: 256 * 1024) {
     v := strings.trim(process.environment_or("TRACKR_TRUST_CF_IP", ""))
     return v == "1" || strings.equal_ascii_fold(v, "true") || strings.equal_ascii_fold(v, "yes")
   }
@@ -106,9 +106,7 @@ fn request_client_ip_from(res: *http.Response, req: *const http.Request) str in 
       }
     }
   }
-  if res != nil {
-    return format_socket_ip(evented.client_ip(res))
-  }
+  if res != nil { return format_socket_ip(evented.client_ip(res)) }
   return ""
 }
 
@@ -157,7 +155,7 @@ rate_limit_buckets: [1024]RateLimitBucket
 fn rl_hash(purpose: str, key: str) u64 {
   h: u64 = 2166136261
   for b in purpose {
-    h ^= #cast(u64, b)
+    h ^= b
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   h ^= 0xFF
@@ -165,7 +163,7 @@ fn rl_hash(purpose: str, key: str) u64 {
   for b in key {
     c := b
     if c >= 'A' && c <= 'Z' { c += 32 }
-    h ^= #cast(u64, c)
+    h ^= c
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   if h < 2 { return 2 }
@@ -181,7 +179,7 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
   sync.lock(&rate_limit_lock)
   defer sync.unlock(&rate_limit_lock)
 
-  start := #cast(usize, h % #cast(u64, RateLimitSlots))
+  start := #cast(usize, h % RateLimitSlots)
   chosen: usize = start
   found := false
   expired_slot: usize = RateLimitSlots
@@ -235,7 +233,7 @@ fn rate_limit_reset(purpose: str, key: str) {
   h := rl_hash(purpose, key)
   sync.lock(&rate_limit_lock)
   defer sync.unlock(&rate_limit_lock)
-  start := #cast(usize, h % #cast(u64, RateLimitSlots))
+  start := #cast(usize, h % RateLimitSlots)
   for probe in 0..16 {
     idx := (start + probe) % RateLimitSlots
     if rate_limit_buckets[idx].hash == h {
@@ -295,14 +293,12 @@ fn send_resend_email(to_email: str, subject: str, html_body: str) bool in region
 }
 
 fn dir_bytes_shallow(dir_path: str) i64 {
-  region {
+  region dir_reg(label: "server.dir_bytes", limit: 2 * 1024 * 1024) {
     entries := fs.list(dir_path) catch { return 0 }
     total: i64 = 0
-    scratch := region(block: 8 * 1024)
     for e in entries {
       if e.name.len == 0 || e.name[0] == '.' { continue }
-      #clear(&scratch)
-      in scratch {
+      region scratch(from: &dir_reg) {
         full := strings.format("{}/{}", dir_path, e.name)
         meta := fs.metadata(full) catch { continue }
         total += #cast(i64, meta.size)
@@ -349,10 +345,8 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
   }
 
   total: i64 = 0
-  scratch := region(block: 8 * 1024)
   for i in 0..path_n {
-    #clear(&scratch)
-    in scratch {
+    region scratch(label: "server.user_storage_iter", limit: 256 * 1024) {
       meta := fs.metadata(paths[i]) catch { continue }
       total += #cast(i64, meta.size)
       blobs := strings.format("{}.blobs", paths[i])

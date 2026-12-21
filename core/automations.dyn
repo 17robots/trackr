@@ -1306,35 +1306,39 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
       } else {
         // Identify the specific field that caused validation failure without
         // opening a nested transaction inside a SAVEPOINT (BUG-06).
-        mnames := list_node_models(r.eng, id) catch []
-        existing_props := list_props(r.eng, id) catch []
-        if mnames.len > 0 {
-          for p in props {
-            combined: [..]PropInput
-            #reserve(&combined, existing_props.len + 1)
-            replaced := false
-            for ep in existing_props {
-              if ep.key == p.key {
-                if p.val_text.len > 0 {
-                  #push(&combined, p)
-                  replaced = true
+        region diag_scratch(label: "core.auto_patch_diag", limit: 512 * 1024) {
+          mnames := list_node_models(r.eng, id) catch []
+          existing_props := list_props(r.eng, id) catch []
+          if mnames.len > 0 {
+            for p in props {
+              region prop_scratch(from: &diag_scratch) {
+                combined: [..]PropInput
+                #reserve(&combined, existing_props.len + 1)
+                replaced := false
+                for ep in existing_props {
+                  if ep.key == p.key {
+                    if p.val_text.len > 0 {
+                      #push(&combined, p)
+                      replaced = true
+                    }
+                  } else {
+                    #push(&combined, stored_prop_to_input(ep))
+                  }
                 }
-              } else {
-                #push(&combined, stored_prop_to_input(ep))
+                if !replaced && p.val_text.len > 0 {
+                  #push(&combined, p)
+                }
+                ok := true
+                _ = validate_props_for_scope(r.eng, r.req.workspace_id, orm.some<i64>(id), mnames, combined[..]) catch {
+                  ok = false
+                  break []
+                }
+                if !ok {
+                  failed_what = p.key
+                  err_len = slice.copy(err_buf[..], last_error(r.eng))
+                  break
+                }
               }
-            }
-            if !replaced && p.val_text.len > 0 {
-              #push(&combined, p)
-            }
-            ok := true
-            _ = validate_props_for_scope(r.eng, r.req.workspace_id, orm.some<i64>(id), mnames, combined[..]) catch {
-              ok = false
-              break []
-            }
-            if !ok {
-              failed_what = p.key
-              err_len = slice.copy(err_buf[..], last_error(r.eng))
-              break
             }
           }
         }

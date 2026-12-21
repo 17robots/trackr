@@ -101,11 +101,9 @@ fn upload_encrypted_blobs_for(
   keys: *const core.VaultKeys,
   hashes: []const str,
 ) !io.IoErr {
-  scratch := region(block: 64 * 1024)
   for h in hashes {
     if h.len != 64 { continue }
-    #clear(&scratch)
-    in scratch {
+    region scratch(label: "server.relay_upload_blob", limit: 40 * 1024 * 1024) {
       fpath: str = ""
       {
         sq.checkout(&app.db_gate)
@@ -135,10 +133,8 @@ fn download_missing_encrypted_blobs(
     defer sq.checkin(&app.db_gate)
     miss = core.missing_blobs(app.engine, 20)
   }
-  scratch := region(block: 64 * 1024)
   for h in miss {
-    #clear(&scratch)
-    in scratch {
+    region scratch(label: "server.relay_download_blob", limit: 40 * 1024 * 1024) {
       bid := core.blind_blob_id(keys, h)
       path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
       resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", path, "application/octet-stream", "") catch { continue }
@@ -200,12 +196,9 @@ fn relay_pull_deltas(
   keys: *const core.VaultKeys,
   pulled: *i64,
 ) str in region dst {
-  page_scratch := region(block: 64 * 1024)
-  delta_scratch := region(block: 64 * 1024)
   for _ in 0..20 {
     done := false
-    #clear(&page_scratch)
-    in page_scratch {
+    region page_scratch(label: "server.relay_pull_page", limit: 32 * 1024 * 1024) {
       pull_path := strings.format("/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled.*)
       resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
         in dst { return record_relay_sync_err(app, cfg, pulled.*, strings.format("relay unreachable ({})", err)) }
@@ -220,8 +213,7 @@ fn relay_pull_deltas(
         done = true
       } else {
         for i in 0..count {
-          #clear(&delta_scratch)
-          in delta_scratch {
+          region delta_scratch(label: "server.relay_pull_delta", limit: 16 * 1024 * 1024) {
             d := json.at(deltas, i)
             seq := json.get<i64>(d, "seq") catch 0
             sender_dev := json.get<i64>(d, "device_id") catch 0
@@ -417,7 +409,7 @@ fn write_relay_status_json(app: *ServerApp) str in region {
 
 fn handle_vault_relay_status(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  region {
+  region req_reg(label: "server.vault_relay_status", limit: 16 * 1024 * 1024) {
     try send_json(res, 200, write_relay_status_json(app))
   }
 }
@@ -644,7 +636,7 @@ fn handle_vault_relay_create(
 
 fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_connect", limit: 64 * 1024 * 1024) {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
     email := strings.trim(json.get<str>(doc, "email") catch "")
@@ -694,7 +686,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
 fn handle_vault_relay_sync_now(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_sync_now", limit: 64 * 1024 * 1024) {
     relay_note_sync_success(app)
     _ = run_relay_sync_round(app)
     try send_json(res, 200, write_relay_status_json(app))
@@ -704,7 +696,7 @@ fn handle_vault_relay_sync_now(res: *http.Response, req: *const http.Request, ap
 fn handle_vault_relay_disconnect(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_disconnect", limit: 16 * 1024 * 1024) {
     {
       sq.checkout(&app.db_gate)
       _ = core.disconnect_relay_sync(app.engine) catch {}
@@ -725,7 +717,7 @@ fn handle_vault_relay_disconnect(res: *http.Response, req: *const http.Request, 
 fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = app
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_list_vaults", limit: 16 * 1024 * 1024) {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
     email := strings.trim(json.get<str>(doc, "email") catch "")
@@ -803,7 +795,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
 fn handle_vault_relay_devices(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_devices", limit: 16 * 1024 * 1024) {
     cfg: core.RelaySyncConfig
     {
       sq.checkout(&app.db_gate)
@@ -825,7 +817,7 @@ fn handle_vault_relay_devices(res: *http.Response, req: *const http.Request, app
 
 fn handle_vault_relay_revoke_device(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_revoke_device", limit: 16 * 1024 * 1024) {
     dev_id := http.param(req, "device_id") catch ""
     cfg: core.RelaySyncConfig
     {
@@ -850,7 +842,7 @@ fn handle_vault_relay_revoke_device(res: *http.Response, req: *const http.Reques
 fn handle_vault_relay_compact(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.vault_relay_compact", limit: 64 * 1024 * 1024) {
     // First sync so we are completely up to date before compacting.
     sync_err := run_relay_sync_round(app)
     if sync_err.len > 0 {

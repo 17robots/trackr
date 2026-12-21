@@ -34,22 +34,22 @@ fn test_server_sec03_request_actor_guards() {
 
 fn test_server_sec06_email_link_public_origin() {
   region {
-    prev_exposed := exposed
-    prev_req_login := require_login
+    prev_exposed := is_exposed()
+    prev_req_login := is_require_login()
     defer {
-      exposed = prev_exposed
-      require_login = prev_req_login
+      set_exposed(prev_exposed)
+      set_require_login(prev_req_login)
     }
 
     req_evil := make_test_req("POST /api/v1/auth/forgot-password HTTP/1.1\r\nHost: attacker.example\r\n\r\n")
 
     // Exposed server with no TRACKR_PUBLIC_URL and no allowlisted origin must refuse untrusted Host.
-    exposed = true
-    require_login = false
+    set_exposed(true)
+    set_require_login(false)
     testing.expect(email_link_public_origin(&req_evil) == "", "exposed server refuses untrusted Host for email links")
 
     // Local loopback server allows local Host cleanly.
-    exposed = false
+    set_exposed(false)
     req_local := make_test_req("POST /api/v1/auth/forgot-password HTTP/1.1\r\nHost: 127.0.0.1:7331\r\n\r\n")
     testing.expect(email_link_public_origin(&req_local) == "http://127.0.0.1:7331", "loopback server allows local Host")
   }
@@ -75,9 +75,11 @@ fn test_server_sec17_oauth_per_ip_cap() {
   region {
     // One IP creating 30 states should recycle its own 8 slots instead of exhausting the table.
     for i in 0..30 {
-      st := strings.format("st_flood_{}", i)
-      ok := store_oauth_state(st, "n1", "google", "v1", "login", "", "/", "https://app.example/cb", 0, "203.0.113.9")
-      testing.expect(ok, "attacker IP recycles own slots")
+      region scratch(label: "test.oauth_flood", limit: 64 * 1024) {
+        st := strings.format("st_flood_{}", i)
+        ok := store_oauth_state(st, "n1", "google", "v1", "login", "", "/", "https://app.example/cb", 0, "203.0.113.9")
+        testing.expect(ok, "attacker IP recycles own slots")
+      }
     }
     // Another legitimate IP must still be able to allocate a state.
     ok_legit := store_oauth_state("st_legit_user", "n2", "google", "v2", "login", "", "/", "https://app.example/cb", 0, "198.51.100.7")
@@ -92,8 +94,8 @@ fn test_server_sec17_oauth_per_ip_cap() {
 
 fn test_server_sec23_oidc_claims_and_https() {
   region {
-    prev_exposed := exposed
-    defer { exposed = prev_exposed }
+    prev_exposed := is_exposed()
+    defer { set_exposed(prev_exposed) }
 
     // Token missing exp must be rejected.
     hdr := base64url_encode("{\"alg\":\"RS256\"}")
@@ -115,10 +117,10 @@ fn test_server_sec23_oidc_claims_and_https() {
     testing.expect(c3.valid_id_token && c3.subject == "u1", "valid ID token accepted")
 
     // Exposed server requires https:// OIDC URLs.
-    exposed = true
+    set_exposed(true)
     testing.expect(!oidc_url_allowed("http://idp.example"), "http OIDC URL rejected when exposed")
     testing.expect(oidc_url_allowed("https://idp.example"), "https OIDC URL accepted when exposed")
-    exposed = false
+    set_exposed(false)
     testing.expect(oidc_url_allowed("http://127.0.0.1:9000"), "http OIDC URL allowed on local dev")
   }
 }

@@ -276,7 +276,7 @@ fn write_relay_vault(w: *json.Writer, v: *const core.RelayVault) {
 
 fn handle_relay_meta(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
   _ = req
-  region {
+  region req_reg(label: "server.relay_meta", limit: 16 * 1024 * 1024) {
     w := json.writer(#alloc([]u8, 512))
     json.object_begin(&w)
     json.field(&w, "name", "trackr-relay")
@@ -292,7 +292,7 @@ fn handle_relay_meta(res: *http.Response, req: *const http.Request, app: *RelayA
 }
 
 fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_register", limit: 256 * 1024, zero_on_exit: true) {
     if !app.allow_signup {
       try relay_send_json(res, 403, "{\"error\":\"relay signup is closed; ask the admin or start with --allow-signup\"}")
       return
@@ -357,7 +357,7 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
 }
 
 fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_login", limit: 256 * 1024, zero_on_exit: true) {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     email := strings.trim(json.get<str>(doc, "email") catch "")
     pw := json.get<str>(doc, "password") catch ""
@@ -424,7 +424,7 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
 }
 
 fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_account", limit: 16 * 1024 * 1024) {
     acc := relay_require_account(res, req, app) catch { return }
     used: i64 = 0
     {
@@ -439,7 +439,7 @@ fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *Rel
 }
 
 fn handle_relay_change_password(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_change_password", limit: 256 * 1024, zero_on_exit: true) {
     acc := relay_require_account(res, req, app) catch { return }
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     cur_pw := json.get<str>(doc, "current_password") catch ""
@@ -486,7 +486,7 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
 }
 
 fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_create_vault", limit: 16 * 1024 * 1024) {
     acc := relay_require_account(res, req, app) catch { return }
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     uid := strings.trim(json.get<str>(doc, "uid") catch "")
@@ -531,7 +531,7 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_list_vaults", limit: 16 * 1024 * 1024) {
     acc := relay_require_account(res, req, app) catch { return }
     vaults: []core.RelayVault
     {
@@ -555,7 +555,7 @@ fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: 
 }
 
 fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_join_device", limit: 16 * 1024 * 1024) {
     acc := relay_require_account(res, req, app) catch { return }
     uid := http.param(req, "uid") catch ""
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
@@ -592,7 +592,7 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
 }
 
 fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_list_devices", limit: 16 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -630,7 +630,7 @@ fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_relay_revoke_device(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_revoke_device", limit: 16 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -657,7 +657,7 @@ fn handle_relay_revoke_device(res: *http.Response, req: *const http.Request, app
 }
 
 fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_head", limit: 16 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -685,7 +685,7 @@ fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayA
 }
 
 fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_put_snapshot", limit: 64 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -728,7 +728,7 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_get_snapshot", limit: 64 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -759,7 +759,7 @@ fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app:
 }
 
 fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_push_delta", limit: 64 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -800,7 +800,7 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
 }
 
 fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_pull_deltas", limit: 64 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -844,7 +844,7 @@ fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: 
 }
 
 fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_put_blob", limit: 64 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -941,7 +941,7 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
 }
 
 fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_get_blob", limit: 64 * 1024 * 1024) {
     uid := http.param(req, "uid") catch ""
     caller := relay_require_vault_auth(res, req, app, uid) catch { return }
     acc := caller.account
@@ -1004,7 +1004,7 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
 }
 
 fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.relay_stripe_webhook", limit: 16 * 1024 * 1024) {
     if app.stripe_secret.len == 0 {
       try relay_send_json(res, 503, "{\"error\":\"stripe webhook secret is not configured\"}")
       return
@@ -1048,7 +1048,7 @@ fn handle_relay_fallback(res: *http.Response, req: *const http.Request, _app: *R
   }
   // Serve the embedded Trackr PWA right from the Relay origin so mobile/browser
   // users can open https://sync.yourdomain.com directly without separate static hosting.
-  region {
+  region req_reg(label: "server.relay_fallback", limit: 16 * 1024 * 1024) {
     path := req.path
     if path.len == 0 || path == "/" { path = "/index.html" }
     immutable := strings.starts_with(path, "/assets/")
@@ -1099,7 +1099,15 @@ pub fn serve_relay_http(
   spawner := server_spawner()
   config := server_config(&spawner)
   workers: [4]evented.Worker
-  region {
+  address: socket.Ipv4Address
+  bind_host := host
+  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
+  // T0 boot region: parse listen address before entering long-lived T1 serve region.
+  region boot(label: "relay.boot", limit: 256 * 1024) {
+    address = try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
+  }
+  // T1 process region: immutable relay config and evented server loop.
+  region serve_reg(label: "relay.serve") {
     s3 := core.load_relay_s3_config()
     stripe_sec := strings.trim(process.environment_or("TRACKR_STRIPE_WEBHOOK_SECRET", ""))
 
@@ -1113,9 +1121,6 @@ pub fn serve_relay_http(
     router := http.router(relay_routes[..], &app)
     router.fallback = handle_relay_fallback
 
-    bind_host := host
-    if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
-    address := try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
     console.println("trackr-relay (E2EE zero-knowledge) listening on http://{}:{}", bind_host, port)
     if core.relay_s3_enabled(&app.s3) {
       console.println("trackr-relay: S3/R2 encrypted blob storage active (bucket={})", app.s3.bucket)

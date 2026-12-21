@@ -346,17 +346,19 @@ fn cmd_serve(args: []const str) i32 in region {
   }
   defer core.close_engine(eng)
 
-  ws := core.ensure_workspace(eng, "default", "Personal") catch err {
-    console.eprintln("trackr: workspace bootstrap failed: {}", err)
-    return 1
-  }
-  seed_if_empty(eng, ws.id)
+  region seed_boot(label: "trackr.seed_boot", limit: 8 * 1024 * 1024) {
+    ws := core.ensure_workspace(eng, "default", "Personal") catch err {
+      console.eprintln("trackr: workspace bootstrap failed: {}", err)
+      return 1
+    }
+    seed_if_empty(eng, ws.id)
 
-  loopback := strings.starts_with(host, "127.") || host == "localhost"
-  if !loopback && !core.has_access_tokens(eng) {
-    console.eprintln("trackr: --host {} lets other computers in, so it needs an access token first:", host)
-    console.eprintln("  trackr token new {} --name browser", db_path)
-    return 1
+    loopback := strings.starts_with(host, "127.") || host == "localhost"
+    if !loopback && !core.has_access_tokens(eng) {
+      console.eprintln("trackr: --host {} lets other computers in, so it needs an access token first:", host)
+      console.eprintln("  trackr token new {} --name browser", db_path)
+      return 1
+    }
   }
 
   srv.serve_http(eng, host, port, flag_values(args, "--allow-origin")) catch err {
@@ -458,6 +460,7 @@ fn cmd_model(args: []const str) i32 in region {
   // Collect positional arguments (skipping flags like --workspace W, --json)
   // BEFORE opening SQLite so `trackr model add NAME` never creates `./NAME`.
   pos: [..]str
+  #reserve(&pos, rest.len)
   pi: usize = 0
   for pi < rest.len {
     a := rest[pi]
@@ -880,7 +883,7 @@ fn cmd_sync(args: []const str) i32 in region {
     )
     for {
       time.sleep(iv_ms * time.Millisecond)
-      region {
+      region sync_tick(label: "cli.sync_watch_tick", limit: 32 * 1024 * 1024) {
         step := core.sync_watch_step(eng, ws.id, dir_path, &last_seq, &last_fp) catch err {
           console.eprintln("trackr sync watch: {}", err)
           continue

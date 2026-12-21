@@ -67,25 +67,35 @@ pub fn derive_vault_keys_with_iters(
   passphrase: str,
   salt_hex: str,
   iterations: u32,
-) VaultKeys!io.IoErr in region {
+) VaultKeys!io.IoErr in region out {
   if strings.trim(passphrase).len == 0 || iterations == 0 { fail .InvalidInput }
-  salt_bytes := hex.decode(strings.trim(salt_hex)) catch { fail .InvalidInput }
-  if salt_bytes.len < 8 { fail .InvalidInput }
-  master: [32]u8
-  scratch := #alloc([]u8, salt_bytes.len + 4)
-  password.pbkdf2_sha256(master[..], passphrase, salt_bytes, iterations, scratch) catch { fail .InvalidInput }
-  return try expand_subkeys(master[..], salt_bytes, strings.trim(salt_hex))
+  sec_buf: [4096]u8
+  region sec(sec_buf[..], label: "core.e2ee_kdf", zero_on_exit: true) {
+    salt_bytes := hex.decode(strings.trim(salt_hex)) catch { fail .InvalidInput }
+    if salt_bytes.len < 8 || salt_bytes.len > 256 { fail .InvalidInput }
+    master: [32]u8
+    scratch := #try_alloc([]u8, salt_bytes.len + 4) catch { fail .InvalidInput }
+    password.pbkdf2_sha256(master[..], passphrase, salt_bytes, iterations, scratch) catch { fail .InvalidInput }
+    in out {
+      return try expand_subkeys(master[..], salt_bytes, strings.trim(salt_hex))
+    }
+  }
 }
 
 pub fn derive_vault_keys(passphrase: str, salt_hex: str) VaultKeys!io.IoErr in region {
   return try derive_vault_keys_with_iters(passphrase, salt_hex, E2eeKdfIterations)
 }
 
-pub fn vault_keys_from_master_hex(master_hex: str, salt_hex: str) VaultKeys!io.IoErr in region {
-  master_bytes := hex.decode(strings.trim(master_hex)) catch { fail .InvalidInput }
-  salt_bytes := hex.decode(strings.trim(salt_hex)) catch { fail .InvalidInput }
-  if master_bytes.len != 32 || salt_bytes.len < 8 { fail .InvalidInput }
-  return try expand_subkeys(master_bytes, salt_bytes, strings.trim(salt_hex))
+pub fn vault_keys_from_master_hex(master_hex: str, salt_hex: str) VaultKeys!io.IoErr in region out {
+  sec_buf: [4096]u8
+  region sec(sec_buf[..], label: "core.e2ee_master", zero_on_exit: true) {
+    master_bytes := hex.decode(strings.trim(master_hex)) catch { fail .InvalidInput }
+    salt_bytes := hex.decode(strings.trim(salt_hex)) catch { fail .InvalidInput }
+    if master_bytes.len != 32 || salt_bytes.len < 8 { fail .InvalidInput }
+    in out {
+      return try expand_subkeys(master_bytes, salt_bytes, strings.trim(salt_hex))
+    }
+  }
 }
 
 pub fn master_key_hex(keys: *const VaultKeys) str in region {
@@ -125,7 +135,7 @@ pub fn seal_bytes_with_nonce(
   plaintext: []const u8,
 ) []u8!io.IoErr in region {
   if key.len != 32 || nonce_in.len != NonceBytes { fail .InvalidInput }
-  out := #alloc([]u8, HeaderBytes + plaintext.len)
+  out := #try_alloc([]u8, HeaderBytes + plaintext.len) catch { fail .Capacity }
   out[0] = E2eeEnvelopeVersion
   nonce := out[1..1 + NonceBytes]
   tag := out[1 + NonceBytes..HeaderBytes]
@@ -148,7 +158,7 @@ pub fn open_bytes(key: []const u8, aad: []const u8, envelope: []const u8) []u8!i
   nonce := envelope[1..1 + NonceBytes]
   tag := envelope[1 + NonceBytes..HeaderBytes]
   ct := envelope[HeaderBytes..]
-  plain := #alloc([]u8, ct.len)
+  plain := #try_alloc([]u8, ct.len) catch { fail .Capacity }
   aesgcm.open(plain, ct, tag, aad, key, nonce) catch { fail .PermissionDenied }
   return plain
 }

@@ -9,6 +9,7 @@
 // exposed or called from a foreign origin).
 
 use "core/io"
+use "core/sync/atomic"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/console"
@@ -37,7 +38,7 @@ struct SavedDesktopServer {
 }
 
 desktop_state_lock: sync.Mutex
-desktop_file_lock: sync.Mutex
+desktop_state_gen: atomic.AtomicU64
 desktop_servers_count: usize
 desktop_servers: [MaxRemoteOrigins]SavedDesktopServer
 desktop_last_vault_buf: [512]u8
@@ -61,14 +62,14 @@ fn require_local_same_origin(res: *http.Response, req: *const http.Request) bool
     try send_json(res, 403, "{\"error\":\"only available from this app's own origin\"}")
     return false
   }
-  if exposed {
+  if is_exposed() {
     // When Desktop Sync & Sharing is enabled (exposed && desktop_mode), allow
     // authenticated admin same-origin requests so desktop state persistence keeps working (BUG-16).
     if !desktop_mode {
       try send_json(res, 403, "{\"error\":\"only available on this computer\"}")
       return false
     }
-    region {
+    region req_reg(label: "server.require_local_same_origin", limit: 4 * 1024 * 1024) {
       if accounts_active() {
         u := request_user(req)
         if u.id == 0 || u.is_admin == 0 {
@@ -216,7 +217,7 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
   }
   token := lookup_remote_token(origin)
   url := strings.format("{}{}", origin, rpath)
-  region {
+  region req_reg(label: "server.remote_blob", limit: 64 * 1024 * 1024) {
     hdrs: [1]http.Header
     hdr_count: usize = 0
     if token.len > 0 {
@@ -333,7 +334,7 @@ fn finish_open_external_slot(slot: *VaultSlot, full_path: str) {
       start_sync_worker(&slot.app) catch {}
     }
   }
-  region {
+  region req_reg(label: "server.finish_open_external_slot", limit: 4 * 1024 * 1024) {
     console.println("trackr: opened external vault {} at /v/{}/ ({})", vault_slot_title(slot), slot.name, full_path)
   }
 }
@@ -656,14 +657,20 @@ struct DesktopStateSnapshot {
   last_vault_len: usize,
 }
 
-fn snapshot_desktop_state(out: *DesktopStateSnapshot) {
+fn snapshot_desktop_state_with_gen(out: *DesktopStateSnapshot) u64 {
   sync.lock(&desktop_state_lock)
   out.servers_count = desktop_servers_count
   for i in 0..desktop_servers_count {
     out.servers[i] = desktop_servers[i]
   }
   out.last_vault_len = slice.copy(out.last_vault_buf[..], desktop_last_vault_buf[..desktop_last_vault_len])
+  gen := atomic.load_u64(&desktop_state_gen, atomic.Acquire)
   sync.unlock(&desktop_state_lock)
+  return gen
+}
+
+fn snapshot_desktop_state(out: *DesktopStateSnapshot) {
+  _ = snapshot_desktop_state_with_gen(out)
 }
 
 fn encode_desktop_state_snap(snap: *const DesktopStateSnapshot) str in region {
@@ -822,6 +829,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
       desktop_last_vault_len = 0
     }
   }
+  my_gen := atomic.fetch_add_u64(&desktop_state_gen, 1, atomic.AcqRel) + 1
   snap.servers_count = desktop_servers_count
   for i in 0..desktop_servers_count {
     snap.servers[i] = desktop_servers[i]
@@ -830,32 +838,49 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
   sync.unlock(&desktop_state_lock)
 
   out := encode_desktop_state_snap(snap)
-  // Write .trackr-desktop.json atomically under desktop_file_lock with a unique temp
-  // file and strict 0600 permissions so concurrent writers cannot race or drop state (BUG-16).
+  // Write .trackr-desktop.json atomically outside locks with a unique temp file
+  // and strict 0600 permissions, verifying the state generation so concurrent
+  // writers converge on the newest state without blocking inside a mutex.
   state_path := desktop_state_path()
-  tok := core.random_token() catch "tmp"
-  tmp_path := strings.format("{}.{}.tmp", state_path, tok)
   write_ok := false
-  {
-    sync.lock(&desktop_file_lock)
-    defer sync.unlock(&desktop_file_lock)
-    f := fs.create_private(tmp_path) catch { break fs.File{} }
-    if fs.is_open(&f) {
+  write_gen := my_gen
+  for attempt in 0..4 {
+    region write_scratch(label: "server.desktop_state_write", limit: 512 * 1024) {
+      payload := out
+      if attempt > 0 {
+        latest := #alloc(DesktopStateSnapshot)
+        write_gen = snapshot_desktop_state_with_gen(latest)
+        payload = encode_desktop_state_snap(latest)
+      }
+      tok := core.random_token() catch "tmp"
+      tmp_path := strings.format("{}.{}.tmp", state_path, tok)
+      f := fs.create_private(tmp_path) catch fs.File{}
+      if !fs.is_open(&f) {
+        write_ok = false
+        break
+      }
       fs.set_permissions(&f, 0o600) catch {}
       wrote := true
-      fs.write(&f, #cast([]const u8, out)) catch { wrote = false }
+      fs.write(&f, #cast([]const u8, payload)) catch { wrote = false }
       fs.close(&f)
-      if wrote {
-        renamed := true
-        fs.rename(tmp_path, state_path) catch { renamed = false }
-        if renamed {
-          write_ok = true
-        } else {
-          fs.remove(tmp_path) catch {}
-        }
-      } else {
+      if !wrote {
         fs.remove(tmp_path) catch {}
+        write_ok = false
+        break
       }
+      if attempt < 3 && atomic.load_u64(&desktop_state_gen, atomic.Acquire) != write_gen {
+        fs.remove(tmp_path) catch {}
+        continue
+      }
+      renamed := true
+      fs.rename(tmp_path, state_path) catch { renamed = false }
+      if !renamed {
+        fs.remove(tmp_path) catch {}
+        write_ok = false
+        break
+      }
+      write_ok = true
+      if atomic.load_u64(&desktop_state_gen, atomic.Acquire) == write_gen { break }
     }
   }
   if !write_ok {
@@ -891,7 +916,7 @@ fn count_local_host_vaults() usize {
 }
 
 fn load_sharing_config() DesktopSharingConfig in region {
-  cfg := DesktopSharingConfig{ enabled: exposed, host: "0.0.0.0", port: 8080, public_url: "" }
+  cfg := DesktopSharingConfig{ enabled: is_exposed(), host: "0.0.0.0", port: 8080, public_url: "" }
   raw := fs.read_text_bounded(sharing_config_path(), 65536) catch { return cfg }
   doc := json.parse_borrowed(raw) catch &json.Nil
   if !json.is_object(doc) { return cfg }
@@ -967,7 +992,7 @@ fn detect_tailscale_url() str in region {
 
 fn can_manage_desktop_sharing(req: *const http.Request) bool in region {
   if foreign_origin { return false }
-  if !exposed { return true }
+  if !is_exposed() { return true }
   u := request_user(req)
   return u.id > 0 && u.is_admin != 0
 }
@@ -984,13 +1009,13 @@ fn encode_sharing_status(cfg: DesktopSharingConfig, new_token: str) str in regio
     pairing = strings.format("http://127.0.0.1:{}", cfg.port)
   }
   active := accounts_active()
-  needs_restart := cfg.enabled != exposed
+  needs_restart := cfg.enabled != is_exposed()
   local_vaults := count_local_host_vaults()
 
   w := json.writer(#alloc([]u8, 4096))
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled)
-  json.field(&w, "exposed", exposed)
+  json.field(&w, "exposed", is_exposed())
   json.field(&w, "desktop", desktop_mode)
   json.field(&w, "host", cfg.host)
   json.field(&w, "port", cfg.port)

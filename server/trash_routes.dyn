@@ -59,7 +59,7 @@ fn ids_json(ids: []const i64) str in region {
 
 fn push_nodes(eng: *const core.Engine, ws_id: i64, ids: []const i64, seen: *map[i64]bool, out: *[..]core.Node) in region {
   for id in ids {
-    if (id in seen) { continue }
+    if id in seen { continue }
     seen[id] = true
     n := core.get_node(eng, ws_id, id) catch { continue }
     #push(out, n)
@@ -155,7 +155,7 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
 }
 
 fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.trash", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -170,7 +170,7 @@ fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) 
 
 // DELETE on a page: to Trash, as the app's delete.
 fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.delete_node", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -199,7 +199,7 @@ fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *Serve
 
 // Several pages at once: to Trash as one step.
 fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.batch_delete_nodes", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -218,7 +218,7 @@ fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app:
 
 // DELETE on a block: to Trash, as the app's delete.
 fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.delete_block", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -234,7 +234,7 @@ fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *Serv
 
 // The blocks in Trash that come back on their own, each with its host page.
 fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.list_trash", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -277,7 +277,7 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
 
 // Deletes for good pages and blocks that are in Trash (nothing else).
 fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.purge_trash", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -330,7 +330,7 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.restore_trash", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -445,7 +445,7 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
 
 fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.empty_trash", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -470,7 +470,7 @@ fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_place_back(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.place_back", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -540,7 +540,7 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
 // `from` to `to` made on the page's text as it is now, when that merges
 // cleanly; else nothing changes (409).
 fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.text_back", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return

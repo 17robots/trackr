@@ -146,7 +146,7 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.run_automation", limit: 128 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -185,7 +185,7 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
 // POST /workspaces/:ws/reports/:id/render  {"params": {...}, "filename": "..."}
 // Renders a saved report (including headless-Chrome PDFs) and streams the file back directly.
 fn handle_render_report(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.render_report", limit: 128 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -248,7 +248,7 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.inbound_hook", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -334,7 +334,7 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.list_automation_runs", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -371,7 +371,7 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.list_secrets", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -414,7 +414,7 @@ fn handle_set_secret(res: *http.Response, req: *const http.Request, app: *Server
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.set_secret", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -453,7 +453,7 @@ fn handle_delete_secret(res: *http.Response, req: *const http.Request, app: *Ser
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.delete_secret", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -489,7 +489,7 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     try proxy_to_home(res, req, app)
     return
   }
-  region {
+  region req_reg(label: "server.preview_matches", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return

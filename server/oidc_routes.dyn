@@ -13,6 +13,7 @@
 
 use "core/crypto/sha256"
 use "core/io"
+use "core/slice"
 use "heap/encoding/base64"
 use "heap/encoding/hex"
 use json "heap/encoding/json"
@@ -104,6 +105,7 @@ oauth_store: OAuthStateStore
 fn ensure_oauth_store() {
   if sync.once_begin(&oauth_store_once) {
     os := &oauth_store
+    os.mem = region(label: "server.oauth_states", limit: 768 * 1024, zero_on_exit: true)
     in os.mem {
       os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
     }
@@ -165,7 +167,7 @@ fn url_encode_component(raw: str) str in region {
 }
 
 fn trust_proxy_headers() bool {
-  region {
+  region req_reg(label: "server.trust_proxy_headers", limit: 256 * 1024) {
     v := strings.trim(process.environment_or("TRACKR_TRUST_PROXY", ""))
     return v == "1" || strings.equal_ascii_fold(v, "true") || strings.equal_ascii_fold(v, "yes")
   }
@@ -182,7 +184,7 @@ fn valid_http_host_header(host: str) bool {
 }
 
 fn cookie_is_secure(req: *const http.Request) bool {
-  region {
+  region req_reg(label: "server.cookie_is_secure", limit: 256 * 1024) {
     pub_url := strings.trim(process.environment_or("TRACKR_PUBLIC_URL", ""))
     if pub_url.len >= 8 && strings.equal_ascii_fold(pub_url[..8], "https://") { return true }
     sc := strings.trim(process.environment_or("TRACKR_SECURE_COOKIES", ""))
@@ -205,9 +207,7 @@ fn request_public_origin(req: *const http.Request) str in region {
   for configured.len > 0 && configured[configured.len - 1] == '/' {
     configured = configured[..configured.len - 1]
   }
-  if configured.len > 0 && core.parse_url_origin(configured).valid {
-    return configured
-  }
+  if configured.len > 0 && core.parse_url_origin(configured).valid { return configured }
   head := req.raw[..req.header_length]
   proto := "http"
   host := ""
@@ -244,12 +244,8 @@ fn email_link_public_origin(req: *const http.Request) str in region {
   for configured.len > 0 && configured[configured.len - 1] == '/' {
     configured = configured[..configured.len - 1]
   }
-  if configured.len > 0 && core.parse_url_origin(configured).valid {
-    return configured
-  }
-  if !server_is_exposed() {
-    return request_public_origin(req)
-  }
+  if configured.len > 0 && core.parse_url_origin(configured).valid { return configured }
+  if !server_is_exposed() { return request_public_origin(req) }
   cand := request_public_origin(req)
   for i in 0..allowed_origins_count {
     a := #cast(str, allowed_origins_buf[i].buf[..allowed_origins_buf[i].len])
@@ -276,8 +272,14 @@ fn oidc_discovery_invalidate_all() {
 
 fn oidc_discovery_lookup(issuer: str, auth_out: *str, tok_out: *str, ui_out: *str) bool in region {
   now := time.realtime_now().seconds
+  auth_buf: [512]u8
+  tok_buf: [512]u8
+  ui_buf: [512]u8
+  auth_len: usize = 0
+  tok_len: usize = 0
+  ui_len: usize = 0
+  found := false
   sync.lock(&oidc_disc_lock)
-  defer sync.unlock(&oidc_disc_lock)
   for i in 0..MaxOidcDiscoveryCache {
     e := &oidc_disc_cache[i]
     if !e.used { continue }
@@ -286,13 +288,19 @@ fn oidc_discovery_lookup(issuer: str, auth_out: *str, tok_out: *str, ui_out: *st
       continue
     }
     if #cast(str, e.issuer_buf[..e.issuer_len]) == issuer {
-      if e.authorize_len > 0 { auth_out.* = #clone(#cast(str, e.authorize_buf[..e.authorize_len])) }
-      if e.token_len > 0 { tok_out.* = #clone(#cast(str, e.token_buf[..e.token_len])) }
-      if e.userinfo_len > 0 { ui_out.* = #clone(#cast(str, e.userinfo_buf[..e.userinfo_len])) }
-      return true
+      auth_len = slice.copy(auth_buf[..], e.authorize_buf[..e.authorize_len])
+      tok_len = slice.copy(tok_buf[..], e.token_buf[..e.token_len])
+      ui_len = slice.copy(ui_buf[..], e.userinfo_buf[..e.userinfo_len])
+      found = true
+      break
     }
   }
-  return false
+  sync.unlock(&oidc_disc_lock)
+  if !found { return false }
+  if auth_len > 0 { auth_out.* = #clone(#cast(str, auth_buf[..auth_len])) }
+  if tok_len > 0 { tok_out.* = #clone(#cast(str, tok_buf[..tok_len])) }
+  if ui_len > 0 { ui_out.* = #clone(#cast(str, ui_buf[..ui_len])) }
+  return true
 }
 
 fn oidc_discovery_store(issuer: str, authorize_url: str, token_url: str, userinfo_url: str) {
@@ -536,7 +544,7 @@ fn safe_return_to(raw: str, req: *const http.Request) str in region {
     if origin_allowed_for_req(origin_str, host, req) { return s }
     pub_orig := core.parse_url_origin(request_public_origin(req))
     if pub_orig.valid && orig.scheme == pub_orig.scheme && orig.port == pub_orig.port &&
-       strings.equal_ascii_fold(orig.host, pub_orig.host) {
+      strings.equal_ascii_fold(orig.host, pub_orig.host) {
       return s
     }
   }
@@ -658,9 +666,7 @@ struct OAuthClaims {
 
 fn jwt_aud_matches(aud: *const json.Value, client_id: str) bool {
   if client_id.len == 0 { return true }
-  if json.is_string(aud) {
-    return strings.trim(aud.text) == client_id
-  }
+  if json.is_string(aud) { return strings.trim(aud.text) == client_id }
   if json.is_array(aud) {
     for i in 0..json.count(aud) {
       el := json.at(aud, i)
@@ -737,63 +743,77 @@ struct OAuthLoginResult {
   forbidden: bool,
 }
 
-fn exchange_oauth_claims(prov: core.AuthProvider, code: str, pending: PendingOAuthState) OAuthExchangeResult in region {
+fn exchange_oauth_claims(prov: core.AuthProvider, code: str, pending: PendingOAuthState) OAuthExchangeResult in region out {
   if !oidc_url_allowed(prov.token_url) {
     return OAuthExchangeResult{ err_msg: "Sign-in provider token URL must use HTTPS." }
   }
-  form := strings.format(
-    "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
-    url_encode_component(code),
-    url_encode_component(pending.redirect_uri),
-    url_encode_component(prov.client_id),
-    url_encode_component(pending.verifier),
-  )
-  if prov.client_secret.len > 0 {
-    form = strings.format("{}&client_secret={}", form, url_encode_component(prov.client_secret))
-  }
-  tok_hdrs: [2]http.Header = [
-    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
-    http.Header{ name: "Accept", value: "application/json" },
-  ]
-  // Disable redirects on OAuth token exchange so client_secret + code cannot be redirected (SEC-12).
-  tok_reply := core.safe_http_request_no_redirect(prov.token_url, "POST", tok_hdrs[..], form, false) catch {
-    return OAuthExchangeResult{ err_msg: "Could not reach sign-in provider token endpoint." }
-  }
-  if tok_reply.status < 200 || tok_reply.status >= 300 {
-    return OAuthExchangeResult{ err_msg: "Sign-in provider rejected the authorization code." }
-  }
-  tok_doc := json.parse_borrowed_bytes(tok_reply.body) catch &json.Nil
-  access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
-  id_token := strings.trim(json.get<str>(tok_doc, "id_token") catch "")
+  // Tight secret scope (< 1 MiB) so client_secret, PKCE code_verifier, access_token,
+  // and raw ID token bytes are volatile-scrubbed immediately on exit (Rule 6).
+  region oidc_sec(label: "server.oidc_token_exchange", limit: 512 * 1024, zero_on_exit: true) {
+    form := strings.format(
+      "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+      url_encode_component(code),
+      url_encode_component(pending.redirect_uri),
+      url_encode_component(prov.client_id),
+      url_encode_component(pending.verifier),
+    )
+    if prov.client_secret.len > 0 {
+      form = strings.format("{}&client_secret={}", form, url_encode_component(prov.client_secret))
+    }
+    tok_hdrs: [2]http.Header = [
+      http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+      http.Header{ name: "Accept", value: "application/json" },
+    ]
+    // Disable redirects on OAuth token exchange so client_secret + code cannot be redirected (SEC-12).
+    tok_reply := core.safe_http_request_no_redirect(prov.token_url, "POST", tok_hdrs[..], form, false) catch {
+      return OAuthExchangeResult{ err_msg: "Could not reach sign-in provider token endpoint." }
+    }
+    if tok_reply.status < 200 || tok_reply.status >= 300 {
+      return OAuthExchangeResult{ err_msg: "Sign-in provider rejected the authorization code." }
+    }
+    tok_doc := json.parse_borrowed_bytes(tok_reply.body) catch &json.Nil
+    access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
+    id_token := strings.trim(json.get<str>(tok_doc, "id_token") catch "")
 
-  claims := OAuthClaims{}
-  if id_token.len > 0 {
-    jwt_claims := parse_and_validate_id_token_claims(id_token, prov.issuer, prov.client_id, pending.nonce)
-    if !jwt_claims.valid_id_token {
-      return OAuthExchangeResult{ err_msg: "Sign-in provider returned an invalid or expired ID token." }
-    }
-    claims = jwt_claims
-  }
-  if prov.userinfo_url.len > 0 && access_token.len > 0 {
-    ui_body := fetch_userinfo_body(prov.userinfo_url, access_token)
-    if ui_body.len > 0 {
-      ui_doc := json.parse_borrowed_bytes(ui_body) catch &json.Nil
-      ui_sub := strings.trim(json.get<str>(ui_doc, "sub") catch "")
-      if ui_sub.len > 0 {
-        if claims.subject.len > 0 && claims.subject != ui_sub {
-          return OAuthExchangeResult{ err_msg: "Sign-in provider userinfo subject did not match ID token." }
-        }
-        claims.subject = ui_sub
+    claims := OAuthClaims{}
+    if id_token.len > 0 {
+      jwt_claims := parse_and_validate_id_token_claims(id_token, prov.issuer, prov.client_id, pending.nonce)
+      if !jwt_claims.valid_id_token {
+        return OAuthExchangeResult{ err_msg: "Sign-in provider returned an invalid or expired ID token." }
       }
-      if claims.email.len == 0 { claims.email = strings.trim(json.get<str>(ui_doc, "email") catch "") }
-      if claims.preferred_username.len == 0 { claims.preferred_username = strings.trim(json.get<str>(ui_doc, "preferred_username") catch "") }
-      if claims.display_name.len == 0 { claims.display_name = strings.trim(json.get<str>(ui_doc, "name") catch "") }
+      claims = jwt_claims
+    }
+    if prov.userinfo_url.len > 0 && access_token.len > 0 {
+      ui_body := fetch_userinfo_body(prov.userinfo_url, access_token)
+      if ui_body.len > 0 {
+        ui_doc := json.parse_borrowed_bytes(ui_body) catch &json.Nil
+        ui_sub := strings.trim(json.get<str>(ui_doc, "sub") catch "")
+        if ui_sub.len > 0 {
+          if claims.subject.len > 0 && claims.subject != ui_sub {
+            return OAuthExchangeResult{ err_msg: "Sign-in provider userinfo subject did not match ID token." }
+          }
+          claims.subject = ui_sub
+        }
+        if claims.email.len == 0 { claims.email = strings.trim(json.get<str>(ui_doc, "email") catch "") }
+        if claims.preferred_username.len == 0 { claims.preferred_username = strings.trim(json.get<str>(ui_doc, "preferred_username") catch "") }
+        if claims.display_name.len == 0 { claims.display_name = strings.trim(json.get<str>(ui_doc, "name") catch "") }
+      }
+    }
+    if claims.subject.len == 0 {
+      return OAuthExchangeResult{ err_msg: "Sign-in provider did not return a user identifier." }
+    }
+    in out {
+      return OAuthExchangeResult{
+        claims: OAuthClaims{
+          subject: #clone(claims.subject),
+          email: #clone(claims.email),
+          preferred_username: #clone(claims.preferred_username),
+          display_name: #clone(claims.display_name),
+          valid_id_token: claims.valid_id_token,
+        },
+      }
     }
   }
-  if claims.subject.len == 0 {
-    return OAuthExchangeResult{ err_msg: "Sign-in provider did not return a user identifier." }
-  }
-  return OAuthExchangeResult{ claims: claims }
 }
 
 fn complete_oauth_login(

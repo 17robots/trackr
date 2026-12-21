@@ -24,7 +24,9 @@ pub fn test_audit_mirror_dir_validation() {
     sub := "/tmp/trackr_audit_mirror_root/ws1"
     _ = fs.remove_tree_in(root) catch {}
     _ = fs.make_directory_all(sub) catch {}
-    defer { _ = fs.remove_tree_in(root) catch {} }
+    defer {
+      _ = fs.remove_tree_in(root) catch {}
+    }
 
     ok_path := validate_mirror_dir(sub, true, root, "") catch ""
     testing.expect(ok_path == sub, "subdir inside allowed_root accepted")
@@ -253,7 +255,9 @@ pub fn test_audit_home_only_tables_stripped_from_snapshot() {
   region {
     snap_path := "/tmp/trackr_audit_snap_test.db"
     _ = fs.remove(snap_path) catch {}
-    defer { _ = fs.remove(snap_path) catch {} }
+    defer {
+      _ = fs.remove(snap_path) catch {}
+    }
 
     eng := open_sqlite(":memory:") catch {
       testing.expect(false, "open_sqlite")
@@ -288,9 +292,11 @@ pub fn test_audit_home_only_tables_stripped_from_snapshot() {
 
     tables := ["connections", "page_shares", "automation_delta_state", "relay_sync"]
     for t in tables {
-      q := strings.format("SELECT COUNT(*) AS n FROM {}", t)
-      rows := orm.query_sql<AuditCountRow>(&snap.db, q) catch []
-      testing.expect(rows.len == 1 && rows[0].n == 0, strings.format("snapshot must strip {}", t))
+      region scratch(label: "test.snapshot_check", limit: 256 * 1024) {
+        q := strings.format("SELECT COUNT(*) AS n FROM {}", t)
+        rows := orm.query_sql<AuditCountRow>(&snap.db, q) catch []
+        testing.expect(rows.len == 1 && rows[0].n == 0, strings.format("snapshot must strip {}", t))
+      }
     }
   }
 }

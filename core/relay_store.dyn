@@ -138,8 +138,8 @@ fn relay_hash_password(pw: str) str!io.IoErr in region {
   random.fill(salt[..]) catch { fail .Unsupported }
   params := password.Argon2Recommended
   digest: [32]u8
-  region {
-    work := #alloc([]u64, password.argon2id_workspace_words(params))
+  region argon_work(label: "core.relay_argon2_hash", limit: 128 * 1024 * 1024) {
+    work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
     password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   }
   out := #alloc([]u8, 256)
@@ -148,8 +148,8 @@ fn relay_hash_password(pw: str) str!io.IoErr in region {
 
 fn relay_verify_password(encoded: str, pw: str) bool {
   words := password.argon2id_verify_words(encoded) catch { return false }
-  region {
-    work := #alloc([]u64, words)
+  region argon_work(label: "core.relay_argon2_verify", limit: 128 * 1024 * 1024) {
+    work := #try_alloc([]u64, words) catch { return false }
     return password.argon2id_verify(encoded, pw, work) catch false
   }
 }
@@ -361,9 +361,7 @@ pub fn relay_authenticate(
     dummy_verify_password(pw)
     fail .PermissionDenied
   }
-  if !relay_verify_password(pw_hash, pw) {
-    fail .PermissionDenied
-  }
+  if !relay_verify_password(pw_hash, pw) { fail .PermissionDenied }
   acc := try relay_account_by_email(st, raw_email)
   tok := try relay_start_session(st, acc.id)
   return RelaySessionResult{ token: tok, account: acc }
@@ -492,9 +490,7 @@ pub fn relay_change_password(
     fail .InvalidInput
   }
   cur_hash := try relay_account_password_hash_by_id(st, account_id)
-  if !relay_verify_password(cur_hash, current_pw) {
-    fail .PermissionDenied
-  }
+  if !relay_verify_password(cur_hash, current_pw) { fail .PermissionDenied }
   next_hash := try relay_hash_password(new_pw)
   return try relay_set_password_hash(st, account_id, next_hash)
 }
@@ -626,7 +622,7 @@ fn relay_seen_invalidate(st: *RelayStore, uid: str, device_id: i64) {
   idx := relay_seen_slot_index(uid, device_id)
   slot := &st.seen_cache[idx]
   if slot.device_id == device_id && #cast(usize, slot.uid_len) == uid.len &&
-     bytes.equal(slot.uid_buf[..uid.len], #cast([]const u8, uid)) {
+    bytes.equal(slot.uid_buf[..uid.len], #cast([]const u8, uid)) {
     slot.uid_len = 0
     slot.device_id = 0
     slot.last_written = 0
@@ -650,11 +646,11 @@ pub fn relay_touch_last_seen_at(st: *RelayStore, uid: str, device_id: i64, now_s
     idx := relay_seen_slot_index(uid, device_id)
     slot := &st.seen_cache[idx]
     if slot.device_id == device_id &&
-       #cast(usize, slot.uid_len) == uid.len &&
-       bytes.equal(slot.uid_buf[..uid.len], #cast([]const u8, uid)) &&
-       slot.last_written > 0 &&
-       now_sec >= slot.last_written &&
-       now_sec - slot.last_written < RelayLastSeenThrottleSeconds {
+      #cast(usize, slot.uid_len) == uid.len &&
+      bytes.equal(slot.uid_buf[..uid.len], #cast([]const u8, uid)) &&
+      slot.last_written > 0 &&
+      now_sec >= slot.last_written &&
+      now_sec - slot.last_written < RelayLastSeenThrottleSeconds {
       return false
     }
   }
@@ -876,9 +872,7 @@ fn check_account_quota(st: *RelayStore, account_id: i64, add_bytes: i64) !io.IoE
   ) catch []
   if arows.len == 0 || arows[0].disabled != 0 { fail .PermissionDenied }
   used := relay_account_bytes_used(st, account_id)
-  if used + add_bytes > arows[0].storage_limit_bytes {
-    fail .PermissionDenied
-  }
+  if used + add_bytes > arows[0].storage_limit_bytes { fail .PermissionDenied }
 }
 
 pub fn relay_append_delta(
@@ -1020,7 +1014,9 @@ pub fn relay_put_blob(
   tmp_path := strings.format("{}/.{}.tmp-{}", vdir, blob_id, relay_random_token() catch "t")
   moved := false
   defer {
-    if !moved { _ = fs.remove(tmp_path) catch {} }
+    if !moved {
+      _ = fs.remove(tmp_path) catch {}
+    }
   }
   try fs.write_all(tmp_path, ciphertext)
   try fs.rename(tmp_path, fpath)

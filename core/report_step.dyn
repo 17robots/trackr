@@ -67,15 +67,18 @@ embedded_renderer_path_buf: [512]u8
 embedded_renderer_path_len: usize
 
 fn get_or_extract_embedded_renderer() str in region {
+  buf: [512]u8
   sync.lock(&report_cfg_lock)
-  defer sync.unlock(&report_cfg_lock)
-  if embedded_renderer_path_len > 0 {
-    cached := #clone(#cast(str, embedded_renderer_path_buf[..embedded_renderer_path_len]))
-    if fs.exists(cached) && !is_symlink_path(cached) { return cached }
-    embedded_renderer_path_len = 0
+  n := embedded_renderer_path_len
+  if n > buf.len { n = buf.len }
+  for i in 0..n { buf[i] = embedded_renderer_path_buf[i] }
+  sync.unlock(&report_cfg_lock)
+  if n > 0 {
+    cached := #cast(str, buf[..n])
+    if fs.exists(cached) && !is_symlink_path(cached) { return #clone(cached) }
   }
-  path := ""
-  region scratch {
+  n = 0
+  region scratch(label: "core.report_renderer_extract", limit: 8 * 1024 * 1024) {
     digest: [32]u8
     tag := hex.encode_str(sha256.sum(digest[..], EmbeddedReportRendererGz))[..16]
     dest := strings.format("{}/trackr-renderer-{}.mjs", temp_dir(), tag)
@@ -89,14 +92,13 @@ fn get_or_extract_embedded_renderer() str in region {
         if !fs.exists(dest) || is_symlink_path(dest) { return "" }
       }
     }
-    embedded_renderer_path_len = slice.copy(embedded_renderer_path_buf[..], dest)
-    if embedded_renderer_path_len != dest.len {
-      embedded_renderer_path_len = 0
-      return ""
-    }
+    n = slice.copy(buf[..], dest)
+    if n != dest.len { return "" }
   }
-  path = #clone(#cast(str, embedded_renderer_path_buf[..embedded_renderer_path_len]))
-  return path
+  sync.lock(&report_cfg_lock)
+  embedded_renderer_path_len = slice.copy(embedded_renderer_path_buf[..], buf[..n])
+  sync.unlock(&report_cfg_lock)
+  return #clone(#cast(str, buf[..n]))
 }
 
 fn set_report_bun_path(path: str) {
@@ -447,16 +449,12 @@ pub fn render_saved_report(eng: *Engine, gate: *sq.Gate, workspace_id: i64, repo
     }
     sq.checkin(gate)
 
-    if blk.id <= 0 || !is_report_block(blk) {
-      return render_failed("report not found")
-    }
+    if blk.id <= 0 || !is_report_block(blk) { return render_failed("report not found") }
     input: str = ""
     if has_snap {
       input = encode_report_input_json(&snap, report_id, params, filename) catch ""
     }
-    if input.len == 0 {
-      return render_failed("could not read the workspace to render the report")
-    }
+    if input.len == 0 { return render_failed("could not read the workspace to render the report") }
     in out {
       return run_report_renderer(input)
     }

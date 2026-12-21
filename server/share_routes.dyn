@@ -60,7 +60,7 @@ fn collect_share_subtree_set(eng: *const core.Engine, ws_id: i64, root_id: i64) 
 }
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.events_head", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -105,7 +105,7 @@ fn is_delta_node_event(ev_type: str) bool {
 // `mode: "delta"` with only the <= 16 modified/deleted nodes for normal edits,
 // or `mode: "full"` when blocks, workspace settings, or bulk imports changed.
 fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.events_delta", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -236,9 +236,7 @@ fn is_iso_date_prefix(s: str) bool {
     c := s[i]
     if i == 4 || i == 7 {
       if c != '-' { return false }
-    } else if c < '0' || c > '9' {
-      return false
-    }
+    } else if c < '0' || c > '9' { return false }
   }
   return true
 }
@@ -300,7 +298,7 @@ fn next_day_iso(iso: str) str in region {
 }
 
 fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.calendar_ics", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -435,7 +433,7 @@ fn encode_share_status(shared: bool, token: str, created_at: str) str in region 
 }
 
 fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.get_page_share", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -463,7 +461,7 @@ fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *Se
 }
 
 fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.create_page_share", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -499,7 +497,7 @@ fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: 
 }
 
 fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.revoke_page_share", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -656,7 +654,7 @@ fn node_props_slice(all_props: []const core.NodeProp, node_id: i64) []const core
 }
 
 fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.public_share", limit: 16 * 1024 * 1024) {
     token := http.param(req, "token") catch ""
 
     found := true
@@ -691,17 +689,22 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
           visible_nodes: [..]core.Node
           for bi in 0..page_blocks.len {
             if !col_allowed[bi] { continue }
-            rows := core.collection_rows(app.engine, node.workspace_id, page_blocks[bi].id) catch []
-            // Restrict rendered collection rows strictly to the shared page's subtree (SEC-20).
-            filtered: [..]core.Node
-            #reserve(&filtered, rows.len)
-            for rn in rows {
-              if (rn.id in subtree_set) || (rn.parent_id.valid && (rn.parent_id.value in subtree_set)) {
-                #push(&filtered, rn)
-                #push(&visible_nodes, rn)
+            region row_scratch(from: &req_reg) {
+              rows := core.collection_rows(app.engine, node.workspace_id, page_blocks[bi].id) catch []
+              // Restrict rendered collection rows strictly to the shared page's subtree (SEC-20).
+              in req_reg {
+                filtered: [..]core.Node
+                #reserve(&filtered, rows.len)
+                for rn in rows {
+                  if (rn.id in subtree_set) || (rn.parent_id.valid && (rn.parent_id.value in subtree_set)) {
+                    cloned := #clone(rn)
+                    #push(&filtered, cloned)
+                    #push(&visible_nodes, cloned)
+                  }
+                }
+                col_rows[bi] = filtered[..]
               }
             }
-            col_rows[bi] = filtered[..]
           }
           if visible_nodes.len > 0 {
             ws_props = core.list_props_for_nodes(app.engine, node.workspace_id, visible_nodes[..]) catch []

@@ -29,6 +29,7 @@
 
 use "core/io"
 use "core/parse"
+use "core/sync/atomic"
 use json "heap/encoding/json"
 use "heap/encoding/hex"
 use "heap/strings"
@@ -54,7 +55,15 @@ accounts_holder: AccountsHolder
 // Serializes exclusive checkouts of the server's accounts SQLite database.
 accounts_gate: sq.Gate
 // Whether the server listens beyond this computer.
-exposed: bool
+exposed_flag: atomic.AtomicU32
+
+fn is_exposed() bool {
+  return atomic.load_u32(&exposed_flag, atomic.Acquire) != 0
+}
+
+fn set_exposed(v: bool) {
+  atomic.store_u32(&exposed_flag, if v { 1 } else { 0 }, atomic.Release)
+}
 // Set by --allow-signup on CLI; OR'd with the persisted DB setting.
 pub allow_signup_flag: bool
 // Set by TRACKR_ENFORCE_PLANS=1; OR'd with persisted DB setting (off by default for self-hosters).
@@ -139,7 +148,7 @@ fn resolve_hook_vault_access(req: *const http.Request, slot: *VaultSlot, sub: st
   hook_auth_resolved = true
   hook_caller_authed = false
   hook_caller_forbidden = false
-  region {
+  region req_reg(label: "server.resolve_hook_vault_access", limit: 4 * 1024 * 1024) {
     name := #clone(slot.name)
     bearer := bearer_token(req)
     if bearer.len > 0 {
@@ -181,7 +190,7 @@ fn resolve_hook_vault_access(req: *const http.Request, slot: *VaultSlot, sub: st
       }
     }
     if accounts_holder.acc == nil {
-      if !exposed { hook_caller_authed = true }
+      if !is_exposed() { hook_caller_authed = true }
       return
     }
     tok := bearer
@@ -203,7 +212,7 @@ fn resolve_hook_vault_access(req: *const http.Request, slot: *VaultSlot, sub: st
       }
     }
     if !active {
-      if !exposed { hook_caller_authed = true }
+      if !is_exposed() { hook_caller_authed = true }
       return
     }
     if user.id == 0 { return }
@@ -236,7 +245,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     resolve_hook_vault_access(req, slot, sub)
     return true
   }
-  region {
+  region req_reg(label: "server.check_vault_access", limit: 4 * 1024 * 1024) {
     name := #clone(slot.name)
     // The vault's own access tokens (trackr token new) and synced devices.
     bearer := bearer_token(req)
@@ -245,7 +254,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
       if owner.len > 0 { return try check_device_account(res, req, slot, owner, sub) }
     }
     if accounts_holder.acc == nil {
-      if !exposed { return true }
+      if !is_exposed() { return true }
       try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
       return false
     }
@@ -269,7 +278,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
       }
     }
     if !active {
-      if !exposed { return true }
+      if !is_exposed() { return true }
       try send_json(res, 401, "{\"error\":\"this server needs its first account\",\"login\":\"setup\"}")
       return false
     }
@@ -312,7 +321,7 @@ fn static_role(role: str) str {
 fn check_device_account(res: *http.Response, req: *const http.Request, slot: *VaultSlot, owner: str, sub: str) bool !io.IoErr {
   device := owner_device(owner)
   if device == 0 || accounts_holder.acc == nil { return true }
-  region {
+  region req_reg(label: "server.check_device_account", limit: 4 * 1024 * 1024) {
     account: i64 = 0
     {
       sq.checkout(&slot.app.db_gate)
@@ -415,12 +424,12 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
   }
   // On this computer alone, no code is needed. Use constant-time compare (API-SEC-29).
   code_ok := true
-  if exposed {
+  if is_exposed() {
     sync.lock(&setup_code_lock)
     code_ok = setup_code_len > 0 && core.constant_time_equal(code, #cast(str, setup_code_buf[..setup_code_len]))
     sync.unlock(&setup_code_lock)
   }
-  if exposed && !code_ok {
+  if is_exposed() && !code_ok {
     if client_ip.len > 0 { _ = rate_limit_hit("setup_ip", client_ip, 300, 10, true) }
     try send_json(res, 403, "{\"error\":\"that setup code is not right; it is printed where the server runs\"}")
     return
@@ -477,7 +486,13 @@ fn handle_setup(res: *http.Response, req: *const http.Request) !io.IoErr in regi
   try send_session(res, req, user, token)
 }
 
-fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+fn handle_account_login(res: *http.Response, req: *const http.Request) !io.IoErr {
+  region auth_sec(label: "server.auth_login", limit: 256 * 1024, zero_on_exit: true) {
+    try handle_account_login_inner(res, req)
+  }
+}
+
+fn handle_account_login_inner(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   client_ip := request_client_ip_from(res, req)
   if client_ip.len > 0 {
     ra_ip := rate_limit_hit("login_ip", client_ip, 300, 30, false)

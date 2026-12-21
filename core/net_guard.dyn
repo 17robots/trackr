@@ -46,7 +46,8 @@ pub fn header_value_safe(val: str) bool {
 }
 
 pub fn allow_private_outbound() bool {
-  region {
+  buf: [2048]u8
+  region scratch(buf[..], label: "core.allow_private_env") {
     v := strings.trim(process.environment_or("TRACKR_ALLOW_PRIVATE_WEBHOOKS", ""))
     return v == "1" || strings.equal_ascii_fold(v, "true") || strings.equal_ascii_fold(v, "yes")
   }
@@ -198,9 +199,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
       break
     }
   }
-  if v4_mapped && b[10] == 0xFF && b[11] == 0xFF {
-    return true
-  }
+  if v4_mapped && b[10] == 0xFF && b[11] == 0xFF { return true }
 
   // IPv4-compatible ::a.b.c.d
   v4_compat := true
@@ -210,9 +209,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
       break
     }
   }
-  if v4_compat {
-    return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] })
-  }
+  if v4_compat { return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] }) }
 
   // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
   if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 {
@@ -228,9 +225,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
         break
       }
     }
-    if nat64_zero {
-      return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] })
-    }
+    if nat64_zero { return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] }) }
   }
 
   // 6to4 prefix 2002::/16 (embeds IPv4 addresses; block to prevent SSRF bypass)
@@ -303,8 +298,9 @@ fn is_blocked_hostname(host_raw: str) bool {
   if strings.equal_ascii_fold(host, "metadata") { return true }
   if strings.equal_ascii_fold(host, "metadata.google.internal") { return true }
   if strings.equal_ascii_fold(host, "instance-data") { return true }
-  // Suffix checks (case-insensitive via region lower)
-  region {
+  // Suffix checks (case-insensitive via stack scratch)
+  buf: [2048]u8
+  region scratch(buf[..], label: "core.blocked_host") {
     low := strings.ascii_lower(host)
     if strings.ends_with(low, ".localhost") { return true }
     if strings.ends_with(low, ".local") { return true }
@@ -342,9 +338,7 @@ pub fn validate_outbound_url(raw: str, allow_private: bool) !io.IoErr {
   }
 
   // Reject non-canonical numeric IPv4 tricks (0x7f000001, 2130706433, 0177.0.0.1, 127.1).
-  if looks_like_numeric_ipv4_shorthand(host) {
-    fail .PermissionDenied
-  }
+  if looks_like_numeric_ipv4_shorthand(host) { fail .PermissionDenied }
 
   // Literal IPv6
   v6_ok := true
@@ -358,7 +352,7 @@ pub fn validate_outbound_url(raw: str, allow_private: bool) !io.IoErr {
   }
 
   // Resolve host via /etc/hosts and DNS and require at least one public IP and zero private IPs.
-  region {
+  region dns_reg(label: "core.dns_validate", limit: 2 * 1024 * 1024) {
     found_any := false
     h4 := dns.lookup_hosts_ipv4(host) catch []
     for ip in h4 {
@@ -388,6 +382,7 @@ pub fn validate_outbound_url(raw: str, allow_private: bool) !io.IoErr {
 
 fn strip_sensitive_headers(headers: []const http.Header) []http.Header in region {
   out: [..]http.Header
+  #reserve(&out, headers.len)
   for h in headers {
     if strings.equal_ascii_fold(h.name, "Authorization") || strings.equal_ascii_fold(h.name, "Cookie") || strings.equal_ascii_fold(h.name, "Proxy-Authorization") {
       continue
@@ -401,8 +396,8 @@ fn resolve_redirect_url(current_url: str, location: str) str!io.IoErr in region 
   loc := strings.trim(location)
   if loc.len == 0 || has_crlf_or_nul(loc) { fail .InvalidInput }
   if strings.starts_with(loc, "http://") || strings.starts_with(loc, "https://") ||
-     (loc.len > 7 && strings.equal_ascii_fold(loc[..7], "http://")) ||
-     (loc.len > 8 && strings.equal_ascii_fold(loc[..8], "https://")) {
+    (loc.len > 7 && strings.equal_ascii_fold(loc[..7], "http://")) ||
+    (loc.len > 8 && strings.equal_ascii_fold(loc[..8], "https://")) {
     return loc
   }
   cur := parse_url_origin(current_url)
@@ -410,9 +405,7 @@ fn resolve_redirect_url(current_url: str, location: str) str!io.IoErr in region 
   if loc.len >= 2 && loc[0] == '/' && loc[1] == '/' {
     return strings.format("{}:{}", cur.scheme, loc)
   }
-  if loc[0] == '/' {
-    return strings.format("{}://{}{}", cur.scheme, cur.authority, loc)
-  }
+  if loc[0] == '/' { return strings.format("{}://{}{}", cur.scheme, cur.authority, loc) }
   return strings.format("{}://{}/{}", cur.scheme, cur.authority, loc)
 }
 
@@ -441,8 +434,8 @@ fn safe_pool_origin_cached(sp: *const SafeHttpPool, origin: *const UrlOrigin, no
   if expected_len != sp.validated_origin_len || expected_len > sp.validated_origin.len { return false }
   if !bytes.equal(sp.validated_origin[..origin.scheme.len], #cast([]const u8, origin.scheme)) { return false }
   if sp.validated_origin[origin.scheme.len] != ':' ||
-     sp.validated_origin[origin.scheme.len + 1] != '/' ||
-     sp.validated_origin[origin.scheme.len + 2] != '/' {
+    sp.validated_origin[origin.scheme.len + 1] != '/' ||
+    sp.validated_origin[origin.scheme.len + 2] != '/' {
     return false
   }
   return bytes.equal(
@@ -482,9 +475,7 @@ pub fn safe_http_request_with_pool(
   max_redirects: usize,
 ) http.ClientResponse!io.IoErr in region {
   for h in headers {
-    if !header_name_safe(h.name) || !header_value_safe(h.value) {
-      fail .InvalidInput
-    }
+    if !header_name_safe(h.name) || !header_value_safe(h.value) { fail .InvalidInput }
   }
   if sp.pool.timeout_ns <= 0 {
     sp.pool.timeout_ns = 15 * time.Second
@@ -515,9 +506,7 @@ pub fn safe_http_request_with_pool(
       fail err
     }
     is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
-    if !is_redir || hop == max_redirects {
-      return resp
-    }
+    if !is_redir || hop == max_redirects { return resp }
     loc := http.client_header(&resp, "Location") catch ""
     if loc.len == 0 { return resp }
     next_url := try resolve_redirect_url(cur_url, loc)

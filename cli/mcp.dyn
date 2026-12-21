@@ -75,7 +75,7 @@ fn mcp_temp_dir() str in region {
 fn mcp_hash_hex(bytes: []const u8) str in region {
   h: u64 = 2166136261
   for b in bytes {
-    h = h ^ #cast(u64, b)
+    h = h ^ b
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   hex: str = "0123456789abcdef"
@@ -116,9 +116,7 @@ fn mcp_write_cached_script(data: str, digest: str) str in region {
   target := strings.format("{}/trackr-mcp-{}.mjs", dir, digest)
   if fs.exists(target) {
     info := fs.metadata(target) catch fs.Metadata{}
-    if #cast(i64, info.size) == #cast(i64, data.len) {
-      return target
-    }
+    if #cast(i64, info.size) == #cast(i64, data.len) { return target }
   }
   now := time.realtime_now()
   tmp := strings.format("{}/.trackr-mcp-{}-{}.tmp", dir, process.process_id(), now.nanoseconds)
@@ -221,7 +219,9 @@ fn cmd_mcp(args: []const str) i32 in region {
     }
   }
   defer {
-    if temp_script.len > 0 { _ = fs.remove(temp_script) catch {} }
+    if temp_script.len > 0 {
+      _ = fs.remove(temp_script) catch {}
+    }
   }
 
   // Strip --token / --token=... from child argv and forward it via TRACKR_TOKEN

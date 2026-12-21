@@ -17,6 +17,7 @@
 use "core/io"
 use "core/parse"
 use "core/slice"
+use "core/sync/atomic"
 use json "heap/encoding/json"
 use "heap/strings"
 use "std/console"
@@ -36,7 +37,15 @@ const PushLimit: i64 = 400
 const PushMaxBytes: usize = 12 * 1024 * 1024
 
 // Whether /api requests need a token (the server listens beyond loopback).
-require_login: bool
+require_login_flag: atomic.AtomicU32
+
+fn is_require_login() bool {
+  return atomic.load_u32(&require_login_flag, atomic.Acquire) != 0
+}
+
+fn set_require_login(v: bool) {
+  atomic.store_u32(&require_login_flag, if v { 1 } else { 0 }, atomic.Release)
+}
 
 // --- Tokens ---
 
@@ -76,19 +85,19 @@ fn check_login(res: *http.Response, req: *const http.Request, app: *ServerApp) b
   if is_hook_path(req.path) {
     if !hook_auth_resolved {
       hook_auth_resolved = true
-      if !require_login {
+      if !is_require_login() {
         hook_caller_authed = true
       } else {
-        region {
+        region req_reg(label: "server.check_login", limit: 4 * 1024 * 1024) {
           hook_caller_authed = request_owner(app, req).len > 0
         }
       }
     }
     return true
   }
-  if !require_login || !strings.starts_with(req.path, "/api/") { return true }
+  if !is_require_login() || !strings.starts_with(req.path, "/api/") { return true }
   if req.method == "OPTIONS" || req.path == "/api/v1/login" { return true }
-  region {
+  region req_reg(label: "server.check_login", limit: 4 * 1024 * 1024) {
     if request_owner(app, req).len > 0 { return true }
     try send_json(res, 401, "{\"error\":\"log in with an access token\",\"login\":true}")
     return false
@@ -106,7 +115,7 @@ fn send_with_cookie(res: *http.Response, body: str, cookie: http.Cookie) !io.IoE
 }
 
 fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.login", limit: 256 * 1024, zero_on_exit: true) {
     client_ip := request_client_ip_from(res, req)
     if client_ip.len > 0 {
       ra := rate_limit_hit("tok_login_ip", client_ip, 300, 20, false)
@@ -158,7 +167,7 @@ fn handle_logout(res: *http.Response, req: *const http.Request, app: *ServerApp)
 // Lets a device check its token and that home is up, and tells it its
 // account's role on the vault ("" for an access token's device).
 fn handle_sync_ping(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.sync_ping", limit: 16 * 1024 * 1024) {
     if (try sync_device(res, req, app)) == 0 { return }
     try send_json(res, 200, strings.format("{{\"ok\":true,\"access\":{}}}", json.write_string(vault_access)))
   }
@@ -166,7 +175,7 @@ fn handle_sync_ping(res: *http.Response, req: *const http.Request, app: *ServerA
 
 fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = req
-  region {
+  region req_reg(label: "server.sync_status", limit: 16 * 1024 * 1024) {
     me: core.SyncSelf
     role: str = "home"
     pending: i64 = 0
@@ -226,7 +235,7 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
       conflicts,
       refused,
       json.write_string(access),
-      require_login,
+      is_require_login(),
     )
     if me.device == 0 {
       for i in 0..devices.len {
@@ -250,7 +259,7 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
 
 fn handle_revoke_device(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
-  region {
+  region req_reg(label: "server.revoke_device", limit: 16 * 1024 * 1024) {
     id := parse_id_param(req, "device") catch {
       try send_json(res, 400, encode_error("invalid device"))
       return
@@ -298,7 +307,7 @@ fn snapshot_path_for(app: *ServerApp, device: i64) str in region {
 }
 
 fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.sync_join", limit: 128 * 1024 * 1024) {
     if core.is_device(app.engine) {
       try send_json(res, 409, encode_error("join the home server, not another device"))
       return
@@ -372,7 +381,7 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
 }
 
 fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.sync_snapshot", limit: 128 * 1024 * 1024) {
     device := try sync_device(res, req, app)
     if device == 0 { return }
     obuf := #alloc([]u8, 32)
@@ -421,7 +430,7 @@ fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *Ser
 }
 
 fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.sync_push", limit: 64 * 1024 * 1024) {
     device := try sync_device(res, req, app)
     if device == 0 { return }
     body_str := http.request_body_str(req)
@@ -448,7 +457,7 @@ fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerA
 }
 
 fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.sync_pull", limit: 64 * 1024 * 1024) {
     device := try sync_device(res, req, app)
     if device == 0 { return }
     sbuf := #alloc([]u8, 32)
@@ -476,7 +485,7 @@ fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerA
 }
 
 fn handle_sync_put_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.sync_put_blob", limit: 64 * 1024 * 1024) {
     if (try sync_device(res, req, app)) == 0 { return }
     hash := http.param(req, "hash") catch ""
     ok := true
@@ -501,7 +510,7 @@ fn handle_sync_put_blob(res: *http.Response, req: *const http.Request, app: *Ser
 // Exposed servers NEVER allow private targets (unless TRACKR_ALLOW_PRIVATE_WEBHOOKS=1);
 // local/CLI copies allow private targets ONLY when the configured home URL itself
 // is private/loopback (so a public remote cannot redirect onto loopback/IMDS, SEC-12).
-fn sync_allow_private(base_url: str) bool in region {
+fn sync_allow_private(base_url: str) bool {
   if server_is_exposed() { return false }
   core.validate_outbound_url(base_url, false) catch { return true }
   return false
@@ -511,16 +520,14 @@ fn max_copy_snapshot_bytes() i64 in region {
   raw := strings.trim(process.environment_or("TRACKR_MAX_COPY_BYTES", ""))
   if raw.len > 0 {
     v := parse.value<i64>(raw) catch 0
-    if v >= 1024 * 1024 && v <= 8 * 1024 * 1024 * 1024 {
-      return v
-    }
+    if v >= 1024 * 1024 && v <= 8 * 1024 * 1024 * 1024 { return v }
   }
   return 512 * 1024 * 1024
 }
 
 // Sends this request on to home and answers with home's reply.
 fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region {
+  region req_reg(label: "server.proxy_to_home", limit: 64 * 1024 * 1024) {
     me: core.SyncSelf
     {
       sq.checkout(&app.db_gate)
@@ -751,7 +758,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
 
 // Runs one round and records it in the vault's sync state.
 fn sync_and_record(app: *ServerApp) {
-  region {
+  region req_reg(label: "server.sync_and_record", limit: 64 * 1024 * 1024) {
     round := sync_once(app)
     sync.lock(&app.lock)
     core.record_sync_round(&app.sync, time.realtime_now().seconds, round.problem, round.refused)
@@ -788,7 +795,7 @@ fn sync_worker(app: *ServerApp) {
 
 // Starts the vault's sync worker. arena must outlive the worker.
 pub fn start_sync_worker(app: *ServerApp) !io.IoErr in region {
-  region {
+  region req_reg(label: "server.start_sync_worker", limit: 4 * 1024 * 1024) {
     sq.checkout(&app.db_gate)
     init_access := core.sync_self(app.engine).access
     sq.checkin(&app.db_gate)
@@ -802,16 +809,20 @@ pub fn start_sync_worker(app: *ServerApp) !io.IoErr in region {
     app.sync.running = true
     sync.unlock(&app.lock)
   }
-  _ = thread.spawn<ServerApp>(sync_worker, app, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) }) catch err {
+  t := thread.spawn<ServerApp>(sync_worker, app, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) }) catch err {
     sync.lock(&app.lock)
     app.sync.running = false
     sync.unlock(&app.lock)
     fail err
   }
+  sync.lock(&app.lock)
+  app.sync_thread = t
+  sync.unlock(&app.lock)
 }
 
 // Asks the vault's sync worker to stop and waits for it (up to a minute:
-// a round may be waiting on the network). False when it is still running.
+// a round may be waiting on the network), then joins the OS thread before
+// any backing region is cleared. False when it is still running.
 fn stop_sync_worker(app: *ServerApp) bool {
   sync.lock(&app.lock)
   app.sync.stop = true
@@ -820,8 +831,18 @@ fn stop_sync_worker(app: *ServerApp) bool {
     _ = i
     sync.lock(&app.lock)
     running := app.sync.running
+    t: *thread.Thread = nil
+    if !running {
+      t = app.sync_thread
+      app.sync_thread = nil
+    }
     sync.unlock(&app.lock)
-    if !running { return true }
+    if !running {
+      if t != nil {
+        thread.join(t) catch {}
+      }
+      return true
+    }
     time.sleep(250 * time.Millisecond)
   }
   return false
@@ -887,7 +908,7 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   err_buf: [512]u8
   err_len: usize = 0
   for written < size {
-    region {
+    region req_reg(label: "server.join_home", limit: 128 * 1024 * 1024) {
       part := core.safe_http_request_opts(strings.format("{}/api/v1/sync/snapshot?offset={}", url, written), "GET", dev_headers[..], "", allow_priv, 3) catch err {
         err_len = slice.copy(err_buf[..], strings.format("copying the vault failed: {}", err))
         break

@@ -76,7 +76,6 @@ fn build_export_names(nodes: []const Node) ExportNames in region dst {
   #reserve(&names.index_of, nodes.len)
   used: map[str]bool
   #reserve(&used, nodes.len)
-  scratch := region(block: 8 * 1024)
   for i in 0..nodes.len {
     n := nodes[i]
     names.index_of[n.id] = i
@@ -87,8 +86,7 @@ fn build_export_names(nodes: []const Node) ExportNames in region dst {
     chosen: str = ""
     for {
       done := false
-      #clear(&scratch)
-      in scratch {
+      region scratch(from: &dst) {
         cand := base
         if attempt == 1 {
           cand = strings.format("{} ({})", base, n.id)
@@ -616,12 +614,9 @@ fn export_workspace_dir_opt(
     try safe_mkdir_under(dir_path, models_dir)
 
     report := SyncReport{}
-    scratch := region(block: 64 * 1024)
-    seg_scratch := region(block: 8 * 1024)
 
     // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
-    #clear(&scratch)
-    in scratch {
+    region scratch(from: &work) {
       if try safe_write_text_under(dir_path, strings.format("{}/workspace.dcf", meta_dir), bp) {
         report.files_written += 1
       }
@@ -635,8 +630,7 @@ fn export_workspace_dir_opt(
 
     // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
     for m in models {
-      #clear(&scratch)
-      in scratch {
+      region scratch(from: &work) {
         mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
         if try safe_write_text_under(dir_path, mpath, m.schema_dcf) {
           report.files_written += 1
@@ -668,16 +662,14 @@ fn export_workspace_dir_opt(
       n := nodes[i]
       pid: i64 = 0
       if n.parent_id.valid { pid = n.parent_id.value }
-      #clear(&scratch)
-      in scratch {
+      region scratch(from: &work) {
         k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
         in work { used_col_seg[#clone(k)] = true }
       }
     }
     for blk in all_blocks {
       if blk.kind != "collection" || blk.container_id <= 0 { continue }
-      #clear(&scratch)
-      in scratch {
+      region scratch(from: &work) {
         cfg := dcf.parse_value(blk.config_dcf) catch { continue }
         tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
         if tag.len == 0 { continue }
@@ -695,8 +687,7 @@ fn export_workspace_dir_opt(
         attempt: i64 = 0
         for {
           picked := false
-          #clear(&seg_scratch)
-          in seg_scratch {
+          region seg_scratch(from: &scratch) {
             cand := base
             if attempt == 1 {
               cand = strings.format("{} ({})", base, blk.id)
@@ -739,8 +730,7 @@ fn export_workspace_dir_opt(
 
     for i in 0..nodes.len {
       n := nodes[i]
-      #clear(&scratch)
-      in scratch {
+      region scratch(label: "core.sync_export_node", limit: 16 * 1024 * 1024) {
         parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], n)
         target_dir := dir_path
         node_rel := names.segments[i]
@@ -802,8 +792,7 @@ fn export_workspace_dir_opt(
     }
 
     for c in emb_cols[..] {
-      #clear(&scratch)
-      in scratch {
+      region scratch(from: &work) {
         hidx := names.index_of[c.host_id] catch { continue }
         host := nodes[hidx]
         h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
@@ -843,8 +832,7 @@ fn export_workspace_dir_opt(
       used_asset: map[str]bool
       #reserve(&used_asset, atts.len)
       for att in atts {
-        #clear(&scratch)
-        in scratch {
+        region scratch(label: "core.sync_export_asset", limit: 24 * 1024 * 1024) {
           src_path := blob_file_path(eng, att.hash) catch { continue }
           if !fs.exists(src_path) { continue }
           base_name := sanitize_filename(att.filename)
@@ -922,9 +910,7 @@ fn parse_prop_value(key: str, raw_val: str) PropInput {
 fn prop_matches_existing(cur_props: []const NodeProp, p: PropInput) bool {
   want_type := prop_type_str(p.val_type)
   for cp in cur_props {
-    if cp.key == p.key {
-      return cp.val_type == want_type && cp.val_text == p.val_text
-    }
+    if cp.key == p.key { return cp.val_type == want_type && cp.val_text == p.val_text }
   }
   return false
 }
@@ -1347,15 +1333,13 @@ fn ensure_collection_block_config(
   if config_dcf.len == 0 || container_id <= 0 { return }
   existing := list_blocks(eng, workspace_id, container_id) catch []
   target_id: i64 = 0
-  scratch := region(block: 8 * 1024)
   for b in existing {
     if b.kind != "collection" { continue }
     if collection_tag.len == 0 {
       target_id = b.id
       break
     }
-    #clear(&scratch)
-    in scratch {
+    region scratch(label: "core.sync_col_match", limit: 256 * 1024) {
       cfg := dcf.parse_value(b.config_dcf) catch { continue }
       if strings.trim(dcf.text(dcf.get(cfg, "collection_tag"))) == collection_tag {
         target_id = b.id
@@ -1539,15 +1523,13 @@ fn walk_import_dir(
     handled_col: map[str]bool
     #reserve(&handled_md, entries.len)
     #reserve(&handled_col, entries.len)
-    scratch := region(block: 64 * 1024)
 
     // Pass 1: directories (page folders, .collection.dcf collection pages, embedded collections, and hand-made folders).
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
       if entry.kind == .Symlink { continue }
-      #clear(&scratch)
-      in scratch {
+      region scratch(label: "core.sync_import_dir", limit: 8 * 1024 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
@@ -1692,8 +1674,7 @@ fn walk_import_dir(
       if entry.kind == .Symlink { continue }
       if !strings.ends_with(name, ".collection.dcf") { continue }
       stem := name[..name.len - 15]
-      #clear(&scratch)
-      in scratch {
+      region scratch(label: "core.sync_import_col", limit: 8 * 1024 * 1024) {
         if strings.ascii_lower(stem) in handled_col { continue }
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
@@ -1752,8 +1733,7 @@ fn walk_import_dir(
       if entry.kind == .Symlink { continue }
       if !strings.ends_with(name, ".canvas") { continue }
       stem := name[..name.len - 7]
-      #clear(&scratch)
-      in scratch {
+      region scratch(label: "core.sync_import_canvas", limit: 8 * 1024 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
@@ -1794,8 +1774,7 @@ fn walk_import_dir(
       if !strings.ends_with(name, ".md") { continue }
       if !is_root && name == "_page.md" { continue }
       stem := name[..name.len - 3]
-      #clear(&scratch)
-      in scratch {
+      region scratch(label: "core.sync_import_md", limit: 8 * 1024 * 1024) {
         if strings.ascii_lower(stem) in handled_md { continue }
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
@@ -1963,6 +1942,11 @@ fn normalize_abs_path(raw: str) str!io.IoErr in region {
     if b == 0 || b == '\r' || b == '\n' { fail .InvalidInput }
   }
   parts: [..]str
+  slashes: usize = 0
+  for b in raw {
+    if b == '/' { slashes += 1 }
+  }
+  #reserve(&parts, slashes + 1)
   pos: usize = 0
   for pos < raw.len {
     for pos < raw.len && raw[pos] == '/' { pos += 1 }
@@ -1983,7 +1967,7 @@ fn normalize_abs_path(raw: str) str!io.IoErr in region {
   return strings.text(&b)
 }
 
-fn path_has_symlink_component(abs_path: str) bool in region {
+fn path_has_symlink_component(abs_path: str) bool {
   if abs_path.len <= 1 || abs_path[0] != '/' { return true }
   pos: usize = 1
   for pos <= abs_path.len {
@@ -1999,9 +1983,7 @@ fn path_has_symlink_component(abs_path: str) bool in region {
 fn path_is_inside(path: str, dir: str) bool {
   if dir.len == 0 { return false }
   if path == dir { return true }
-  if path.len > dir.len && strings.starts_with(path, dir) && path[dir.len] == '/' {
-    return true
-  }
+  if path.len > dir.len && strings.starts_with(path, dir) && path[dir.len] == '/' { return true }
   return false
 }
 
@@ -2074,25 +2056,21 @@ pub fn validate_mirror_dir(raw: str, exposed: bool, allowed_root: str, vault_pat
   if root_clean.len > 0 {
     norm_root := try normalize_abs_path(root_clean)
     if norm_root == "/" || path_has_symlink_component(norm_root) { fail .PermissionDenied }
-    if !path_is_inside(resolved, norm_root) || resolved == norm_root {
-      fail .PermissionDenied
-    }
+    if !path_is_inside(resolved, norm_root) || resolved == norm_root { fail .PermissionDenied }
   }
   return resolved
 }
 
 fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
   if depth > 32 || !fs.exists(dir_path) || is_symlink_path(dir_path) { return 0 }
-  region {
+  region dir_reg(label: "core.sync_dir_fingerprint", limit: 4 * 1024 * 1024) {
     entries := fs.list(dir_path) catch { return 0 }
     acc: u64 = 0
-    scratch := region(block: 8 * 1024)
     for entry in entries {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
       if entry.kind == .Symlink { continue }
-      #clear(&scratch)
-      in scratch {
+      region scratch(label: "core.sync_fingerprint", limit: 64 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
         rel := name
