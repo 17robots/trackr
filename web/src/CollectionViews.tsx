@@ -14,6 +14,7 @@ import {
   type CollectionFieldSpec,
   type CollectionLabelSpec,
   type ColumnSummaryAgg,
+  type PageBlock,
   type PageTemplate,
   type ModelForm,
   type PropValue,
@@ -24,6 +25,7 @@ import {
 import { isTypingTarget } from "./shortcuts";
 import type { PageKeyActions } from "./pageKeys";
 import { fieldValueOf } from "./collectionEngine";
+import { detectDefaultAtlasLodField } from "./collectionViewsEngine";
 // Import order matters to the bundle: Rolldown follows module execution order
 // when it splits shared chunks, and with CollectionPopovers (which pulls in the
 // property editors) first the chunks match those from before the split.
@@ -68,6 +70,10 @@ const LightboxView = lazy(() => import("./LightboxView"), { export: "LightboxVie
 export interface CollectionProps {
   nodes: TrackrNode[];
   allNodes?: TrackrNode[];
+  allBlocks?: PageBlock[];
+  onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
+  onCreateSourceCollection?: (opts: { title: string; visibility: "private" | "visible" }) => Promise<PageBlock | null>;
+  onSurfaceCollection?: (page: TrackrNode, mode: "here" | "root" | "private") => void;
   views: SavedBaseView[];
   activeViewId: string;
   onChangeViews: (views: SavedBaseView[], activeViewId: string) => void;
@@ -481,6 +487,8 @@ export function CollectionViews(rawProps: CollectionProps) {
             choices={board().choices}
             cardCols={boardCardCols()}
             nodes={props.nodes}
+            allNodes={poolNodes()}
+            onOpenWikilink={props.onOpenWikilink}
             addLabel={props.addLabel}
             groupField={fieldByCol(board().groupKey)}
             groupColors={colorsForCol(board().groupKey)}
@@ -752,6 +760,8 @@ export function CollectionViews(rawProps: CollectionProps) {
           <Loading fallback={<div class="muted" style="padding: 16px">Loading atlas...</div>}>
             {(() => {
               const colorField = () => activeView().atlasColorField || statusFieldObj()?.name || "";
+              const lodField = () =>
+                activeView().atlasLodField || detectDefaultAtlasLodField(allColumns()) || "map_lod";
               return (
                 <AtlasView
                   nodes={visibleNodes()}
@@ -760,6 +770,9 @@ export function CollectionViews(rawProps: CollectionProps) {
                   yField={activeView().atlasYField || "map_y"}
                   colorField={colorField() || undefined}
                   colorMap={colorField() ? colorsForCol(colorField()) : undefined}
+                  lodField={lodField()}
+                  lodEnabled={activeView().atlasLodEnabled !== false}
+                  onToggleLodEnabled={(enabled) => patchActiveView({ atlasLodEnabled: enabled })}
                   visibleCols={visibleColumns()}
                   blobBaseUrl={props.blobBaseUrl}
                   keyboardActive={ownViewKeysActive()}

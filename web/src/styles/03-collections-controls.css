@@ -23,6 +23,56 @@
   border: 1px solid var(--accent-border);
 }
 
+.rel-inline-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  max-width: 290px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--popover);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 10px 28px var(--shadow);
+  z-index: 40;
+}
+
+.rel-inline-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rel-inline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 185px;
+  overflow-y: auto;
+}
+
+.relation-pill-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.relation-unlink-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.relation-unlink-btn:hover {
+  color: var(--danger);
+  background: var(--surface-hover);
+}
+
 .multi-off {
   opacity: 0.45;
 }

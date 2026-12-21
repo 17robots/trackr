@@ -35,8 +35,10 @@ import {
 } from "./Icons";
 import { useTheme } from "./theme";
 import {
+  isBackingList,
   isCollectionPage,
   isCollectionRow,
+  isSidebarHidden,
   isTemplateNode,
   isTrashedNode,
   type SavedServer,
@@ -63,7 +65,9 @@ type SidebarRow =
     }
   | { kind: "match-head"; key: string; count: number }
   | { kind: "match-empty"; key: string }
-  | { kind: "match"; key: string; node: TrackrNode };
+  | { kind: "match"; key: string; node: TrackrNode }
+  | { kind: "hidden-head"; key: string; count: number; collapsed: boolean }
+  | { kind: "hidden"; key: string; node: TrackrNode };
 
 export interface SidebarDrawerProps {
   visible: boolean;
@@ -124,6 +128,7 @@ export function SidebarDrawer({
   const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
   const [filterText, setFilterText] = useState("");
   const [recentCollapsed, setRecentCollapsed] = useState(false);
+  const [hiddenCollapsed, setHiddenCollapsed] = useState(true);
   const [menuNode, setMenuNode] = useState<TrackrNode | null>(null);
   const [renameNode, setRenameNode] = useState<TrackrNode | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -195,10 +200,26 @@ export function SidebarDrawer({
       }
     }
 
-    // 3. Hierarchical Page Tree
+    // 3. Hierarchical Page Tree (excludes collection rows, sidebar-hidden pages, and private backing lists)
+    const isTreeExcluded = (n: TrackrNode) =>
+      isCollectionRow(n) || isSidebarHidden(n) || isBackingList(n);
     const treeChildren = new Map<number | null, TrackrNode[]>();
     for (const n of active) {
-      if (isCollectionRow(n)) continue;
+      if (isTreeExcluded(n)) continue;
+      let underExcluded = false;
+      let walkId = n.parent_id;
+      let guard = 0;
+      while (walkId !== null && guard < 32) {
+        const anc = byId.get(walkId);
+        if (!anc) break;
+        if (isTreeExcluded(anc)) {
+          underExcluded = true;
+          break;
+        }
+        walkId = anc.parent_id;
+        guard++;
+      }
+      if (underExcluded) continue;
       const pid = n.parent_id !== null && byId.has(n.parent_id) ? n.parent_id : null;
       const arr = treeChildren.get(pid) ?? [];
       arr.push(n);
@@ -237,8 +258,26 @@ export function SidebarDrawer({
       walk(null, 0);
     }
 
+    // 4. Collapsible Hidden drawer (manually hidden standalone pages/collections, excluding private backing lists)
+    const hiddenNodes = active
+      .filter((n) => !isCollectionRow(n) && isSidebarHidden(n) && !isBackingList(n))
+      .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    if (hiddenNodes.length > 0) {
+      out.push({
+        kind: "hidden-head",
+        key: "hidden-head",
+        count: hiddenNodes.length,
+        collapsed: hiddenCollapsed,
+      });
+      if (!hiddenCollapsed) {
+        for (const hn of hiddenNodes) {
+          out.push({ kind: "hidden", key: `hidden-${hn.id}`, node: hn });
+        }
+      }
+    }
+
     return out;
-  }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, expandedIds]);
+  }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, hiddenCollapsed, expandedIds]);
 
   const renderNodeIcon = (node: TrackrNode, active: boolean) => {
     const color = active ? theme.accent : theme.textMuted;
@@ -402,6 +441,66 @@ export function SidebarDrawer({
                     </Text>
                   </View>
                 </Pressable>
+              );
+            }
+
+            if (item.kind === "hidden-head") {
+              return (
+                <Pressable
+                  style={styles.sectionHead}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setHiddenCollapsed((c) => !c);
+                  }}
+                >
+                  <View style={styles.sectionHeadLeft}>
+                    {item.collapsed ? (
+                      <IconChevronRight size={12} color={theme.textMuted} />
+                    ) : (
+                      <IconChevronDown size={12} color={theme.textMuted} />
+                    )}
+                    <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                      ◌ Hidden ({item.count})
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            }
+
+            if (item.kind === "hidden") {
+              const active = item.node.id === currentPageId;
+              return (
+                <View
+                  style={[
+                    styles.treeRow,
+                    active && { backgroundColor: theme.surfaceHover },
+                  ]}
+                >
+                  <Pressable
+                    style={styles.treeMainTap}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onOpenNode(item.node);
+                      onClose();
+                    }}
+                    onLongPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      setMenuNode(item.node);
+                    }}
+                  >
+                    {renderNodeIcon(item.node, active)}
+                    <Text
+                      style={[
+                        styles.treeLabel,
+                        { color: active ? theme.text : theme.textMuted },
+                        active && { fontWeight: "600" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.node.title || "Untitled"}
+                    </Text>
+                  </Pressable>
+                </View>
               );
             }
 

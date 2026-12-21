@@ -2,9 +2,9 @@ import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CollectionExportFormat } from "../exporting";
 import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighlightRule } from "../api";
-import { CHART_KINDS, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
+import { CHART_KINDS, descriptionForViewType, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
-import { buildPresetPatch, VIEW_PRESETS } from "./viewPresets";
+import { buildPresetPatch, recommendViewsForCollection, VIEW_PRESETS, type RecommendedView } from "./viewPresets";
 import { IconPencil } from "../Icons";
 
 export interface ViewsPopoverProps {
@@ -16,6 +16,7 @@ export interface ViewsPopoverProps {
   activeView: SavedBaseView;
   allColumns: string[];
   numericColumns: string[];
+  fieldTypes?: Readonly<Record<string, string>>;
   defaultBoardGroupKey: string;
   defaultDateField: string;
   defaultEndDateField: string;
@@ -86,6 +87,20 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const editedView = () => editDraft();
   const nonPageCols = () => props.allColumns.filter((c) => c !== "page");
   const viewTypeLabel = (t: BaseViewStyle) => VIEW_TYPES.find((vt) => vt.type === t)?.label ?? t;
+  const recommendedViews = () =>
+    recommendViewsForCollection({
+      allColumns: props.allColumns,
+      numericColumns: props.numericColumns,
+      existingViewTypes: props.viewsList.map((v) => v.type),
+      fieldTypes: props.fieldTypes,
+    });
+
+  function applyRecommended(rec: RecommendedView) {
+    setActivePresetId(rec.id);
+    setNewViewType(rec.type);
+    setNewViewName(rec.name);
+    setNewViewPatch(rec.patch);
+  }
 
   function beginEditView(v: SavedBaseView) {
     // Switch to the view being configured so live edits are immediately visible behind the popover.
@@ -526,6 +541,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     <button
                       type="button"
                       class={ev().type === vt.type ? "layout-pill active" : "layout-pill"}
+                      title={vt.description}
                       onClick={() => {
                         patchDraft({ type: vt.type });
                         setLayoutPickerOpen(false);
@@ -536,6 +552,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     </button>
                   )}
                 </For>
+              </div>
+              <div class="vs-layout-desc">
+                <strong>{viewTypeLabel(ev().type)}:</strong> {descriptionForViewType(ev().type)}
               </div>
             </Show>
 
@@ -770,6 +789,23 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     </For>
                   </select>
                 </SettingRow>
+                <SettingRow label="Detail (LOD)">
+                  <select
+                    class="input vs-select"
+                    value={ev().atlasLodField || ""}
+                    onChange={(e) => patchDraft({ atlasLodField: e.currentTarget.value || undefined })}
+                  >
+                    <option value="">Auto (map_lod / tier / zoom)</option>
+                    <For each={nonPageCols()}>
+                      {(c) => <option value={c}>{c}</option>}
+                    </For>
+                  </select>
+                </SettingRow>
+                <SettingToggle
+                  label="Zoom LOD"
+                  checked={ev().atlasLodEnabled !== false}
+                  onChange={(checked) => patchDraft({ atlasLodEnabled: checked })}
+                />
               </Show>
 
               {/* Matrix */}
@@ -1306,6 +1342,28 @@ export function ViewsPopover(props: ViewsPopoverProps) {
             }}
             placeholder="View name (e.g. Timeline, Board…)"
           />
+          <Show when={recommendedViews().length > 0}>
+            <div class="vs-rec-strip">
+              <span class="vs-presets-label">Suggested for your columns</span>
+              <div class="vs-rec-list">
+                <For each={recommendedViews()}>
+                  {(rec) => (
+                    <button
+                      type="button"
+                      class={activePresetId() === rec.id ? "vs-rec-card active" : "vs-rec-card"}
+                      onClick={() => applyRecommended(rec)}
+                    >
+                      <span class="vs-rec-ico">{rec.icon}</span>
+                      <span class="vs-rec-body">
+                        <strong>{rec.name}</strong>
+                        <span>{rec.reason}</span>
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
           <div class="vs-presets-strip">
             <span class="vs-presets-label">Presets</span>
             <div class="vs-presets-row">
@@ -1330,6 +1388,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 <button
                   type="button"
                   class={newViewType() === vt.type ? "layout-pill active" : "layout-pill"}
+                  title={vt.description}
                   onClick={() => {
                     setNewViewType(vt.type);
                     setActivePresetId(null);
@@ -1341,6 +1400,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 </button>
               )}
             </For>
+          </div>
+          <div class="vs-layout-desc">
+            <strong>{viewTypeLabel(newViewType())}:</strong> {descriptionForViewType(newViewType())}
           </div>
           <Show when={newViewType() === "cards" || newViewType() === "board" || newViewType() === "chronicle" || newViewType() === "calendar" || newViewType() === "heatmap" || newViewType() === "atlas" || newViewType() === "matrix" || newViewType() === "graph" || newViewType() === "lightbox"}>
             <div class="vs-new-opts">

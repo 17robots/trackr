@@ -8,7 +8,7 @@ import {
   notionColorForValue,
   parseCheckboxValue,
   parseMultiValue,
-  relationCandidates,
+  relationCandidatesAny,
   relationTargetOf,
   type FormField,
   type PropValue,
@@ -39,14 +39,14 @@ export function renderDcfField(
 ) {
   const relTarget = relationTargetOf(f);
   if (relTarget) {
-    const candidates = relationCandidates(allNodes ?? [], relTarget, excludeNodeId);
+    const candidates = relationCandidatesAny(allNodes ?? [], relTarget, excludeNodeId);
     return (
       <select
         class="input"
         value={String(getVal() ?? "")}
         onChange={(e) => setVal(e.currentTarget.value)}
       >
-        <option value="">— None ({relTarget}) —</option>
+        <option value="">— None —</option>
         <For each={candidates}>
           {(cand) => <option value={String(cand.id)}>{cand.title}</option>}
         </For>

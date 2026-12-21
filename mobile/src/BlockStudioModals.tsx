@@ -131,25 +131,26 @@ const BLOCK_KIND_TABS: Array<{
 const VIEW_STYLE_CHOICES: Array<{
   type: BaseViewStyle;
   label: string;
+  description: string;
   Icon: React.ComponentType<{ size?: number; color?: string }>;
 }> = [
-  { type: "table", label: "Table", Icon: IconTable },
-  { type: "cards", label: "Cards", Icon: IconLayoutGrid },
-  { type: "board", label: "Board", Icon: IconColumns },
-  { type: "list", label: "List", Icon: IconList },
-  { type: "split", label: "Split", Icon: IconSplit },
-  { type: "feed", label: "Feed", Icon: IconFeed },
-  { type: "calendar", label: "Calendar", Icon: IconCalendar },
-  { type: "timeline", label: "Timeline", Icon: IconTimeline },
-  { type: "chronicle", label: "Chronicle", Icon: IconChronicle },
-  { type: "atlas", label: "Atlas", Icon: IconMapPin },
-  { type: "matrix", label: "Matrix", Icon: IconMatrix },
-  { type: "tree", label: "Tree", Icon: IconTree },
-  { type: "graph", label: "Graph", Icon: IconGraph },
-  { type: "heatmap", label: "Heatmap", Icon: IconHeatmap },
-  { type: "lightbox", label: "Lightbox", Icon: IconImage },
-  { type: "tracker", label: "Tracker", Icon: IconTracker },
-  { type: "chart", label: "Chart", Icon: IconChart },
+  { type: "atlas", label: "Atlas", description: "Pin pages on a custom map image or X/Y coordinate grid.", Icon: IconMapPin },
+  { type: "board", label: "Board", description: "Kanban columns grouped by status, stage, or any property.", Icon: IconColumns },
+  { type: "calendar", label: "Calendar", description: "Month, week, or day schedule with drag-to-reschedule.", Icon: IconCalendar },
+  { type: "cards", label: "Cards", description: "Visual card gallery with covers, excerpts, and key fields.", Icon: IconLayoutGrid },
+  { type: "chart", label: "Chart", description: "Bar, horizontal bar, line, or donut summaries of your data.", Icon: IconChart },
+  { type: "chronicle", label: "Chronicle", description: "Zoomable historical or story timeline with eras & proportional spacing.", Icon: IconChronicle },
+  { type: "feed", label: "Feed", description: "Scrollable journal or reading stream with inline Markdown bodies.", Icon: IconFeed },
+  { type: "graph", label: "Graph", description: "Force-directed or hierarchy map of wikilinks and relations.", Icon: IconGraph },
+  { type: "heatmap", label: "Heatmap", description: "52-week contribution & activity grid by date.", Icon: IconHeatmap },
+  { type: "lightbox", label: "Lightbox", description: "Full-bleed image stage with filmstrip for photos & visual media.", Icon: IconImage },
+  { type: "list", label: "List", description: "Compact, scannable single-line index with property chips.", Icon: IconList },
+  { type: "matrix", label: "Matrix", description: "2D row × column grid — drag cards across cells or view as a pivot table.", Icon: IconMatrix },
+  { type: "split", label: "Split", description: "Master-detail inbox: item list paired with live note preview & edit.", Icon: IconSplit },
+  { type: "table", label: "Table", description: "Spreadsheet-style rows & columns with inline editing and column totals.", Icon: IconTable },
+  { type: "timeline", label: "Timeline", description: "Gantt-style schedule bars spanning start and end dates.", Icon: IconTimeline },
+  { type: "tracker", label: "Tracker", description: "7-day daily check-in grid with streaks for habits & routines.", Icon: IconTracker },
+  { type: "tree", label: "Tree", description: "Nested parent-child hierarchy outline for structured pages.", Icon: IconTree },
 ];
 
 const METRIC_AGGS: Array<{ value: MetricAggChoice; label: string }> = [
@@ -781,7 +782,7 @@ export function AddBlockSheet({
             )}
 
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Initial View Type</Text>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Initial View Type (A–Z)</Text>
               <View style={styles.chipWrap}>
                 {VIEW_STYLE_CHOICES.map(({ type, label, Icon }) => {
                   const active = colViewType === type;
@@ -808,6 +809,9 @@ export function AddBlockSheet({
                   );
                 })}
               </View>
+              <Text style={{ fontSize: 12, color: theme.textMuted, lineHeight: 17, marginTop: 4 }}>
+                {VIEW_STYLE_CHOICES.find((v) => v.type === colViewType)?.description ?? ""}
+              </Text>
             </View>
           </View>
         )}

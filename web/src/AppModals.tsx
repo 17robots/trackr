@@ -5,6 +5,7 @@ import { lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
   isCanvasBlock,
+  isSidebarHidden,
   parseFlatDcf,
   type PageTemplate,
   type PageBlock,
@@ -269,6 +270,7 @@ export interface AppModalsCtx {
   setTabs: Setter<WorkspaceTab[]>;
   setSplitTabId: Setter<string | null>;
   togglePin: (id: number, label?: string) => void;
+  handleToggleSidebarHidden: (page: TrackrNode) => void;
   setSidebarRenameId: Setter<number | null>;
   setSidebarRenameDraft: Setter<string>;
   setExpanded: Setter<Record<number, boolean>>;
@@ -357,7 +359,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
-    setPageMenu, openInNewTab, togglePin, setSidebarRenameId,
+    setPageMenu, openInNewTab, togglePin, handleToggleSidebarHidden, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
@@ -728,6 +730,11 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           models={models()}
           automations={automations()}
           hasActivePage={currentPage() !== null}
+          canAddDocBlocks={
+            currentPage() !== null &&
+            !isCollectionPage(currentPage()!) &&
+            !isCanvasPageNode(currentPage()!)
+          }
           sidebarCollapsed={sidebarCollapsed()}
           themes={THEMES}
           activeTheme={theme()}
@@ -930,6 +937,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               left={pm().left}
               top={pm().top}
               pinned={isPinned(pm().page.id)}
+              hidden={isSidebarHidden(pm().page)}
               onClose={() => setPageMenu(null)}
               onOpenNewTab={(p) => {
                 setPageMenu(null);
@@ -942,6 +950,10 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               onTogglePin={(p) => {
                 setPageMenu(null);
                 togglePin(p.id, p.title);
+              }}
+              onToggleHidden={(p) => {
+                setPageMenu(null);
+                handleToggleSidebarHidden(p);
               }}
               onNewChildPage={(p) => {
                 setPageMenu(null);

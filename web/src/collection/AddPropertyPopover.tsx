@@ -1,5 +1,11 @@
-import { createSignal, For, Show } from "solid-js";
-import type { CollectionFieldSpec, CollectionFieldType, TrackrNode } from "../api";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import {
+  listSelectableCollections,
+  type CollectionFieldSpec,
+  type CollectionFieldType,
+  type PageBlock,
+  type TrackrNode,
+} from "../api";
 import { isNarrowViewport } from "../app/mobile";
 import { CORE_PROPERTY_TYPES } from "../collectionEngine";
 import {
@@ -14,6 +20,12 @@ export interface AddPropertyPopoverProps {
   top: number;
   availableModels?: string[];
   poolNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
+  currentBlockId?: number;
+  onCreateSourceCollection?: (opts: {
+    title: string;
+    visibility: "private" | "visible";
+  }) => Promise<PageBlock | null>;
   onClose: () => void;
   onSubmit: (spec: CollectionFieldSpec) => void;
 }
@@ -22,9 +34,31 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
   const [name, setName] = createSignal("");
   const [propType, setPropType] = createSignal<CollectionFieldType>("text");
   const [options, setOptions] = createSignal<OptionDraft[]>([]);
+  const [sourceCollectionId, setSourceCollectionId] = createSignal<number | null>(null);
+  const [creatingSource, setCreatingSource] = createSignal<"private" | "visible" | null>(null);
   const [relation, setRelation] = createSignal("any");
   const [currencySymbol, setCurrencySymbol] = createSignal("$");
   const [defaultVal, setDefaultVal] = createSignal("");
+
+  const collectionChoices = createMemo(() =>
+    listSelectableCollections(props.poolNodes, props.allBlocks, props.currentBlockId),
+  );
+
+  async function createBackingSource(visibility: "private" | "visible") {
+    if (!props.onCreateSourceCollection || creatingSource()) return;
+    const desiredTitle = name().trim() || "List";
+    if (!name().trim()) setName(desiredTitle);
+    setCreatingSource(visibility);
+    try {
+      const created = await props.onCreateSourceCollection({
+        title: desiredTitle,
+        visibility,
+      });
+      if (created) setSourceCollectionId(created.id);
+    } finally {
+      setCreatingSource(null);
+    }
+  }
 
   function stepType(delta: -1 | 1) {
     const idx = CORE_PROPERTY_TYPES.findIndex((p) => p.type === propType());
@@ -42,10 +76,13 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
     const optRes =
       t === "select" || t === "multiselect" ? optionDraftsToResult(options()) : null;
     const cleanDefault = defaultVal().trim();
+    const srcColId =
+      t === "select" || t === "multiselect" ? sourceCollectionId() : null;
     const spec: CollectionFieldSpec = {
       name: cleanName,
       type: t,
       ...(optRes ? { choices: optRes.choices, choiceColors: optRes.choiceColors } : {}),
+      ...(srcColId ? { sourceCollectionId: srcColId } : {}),
       ...(t === "relation" ? { relationTarget: relation() || "any" } : {}),
       ...(t === "currency" ? { currencySymbol: currencySymbol() || "$" } : {}),
       ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
@@ -128,6 +165,59 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
         </div>
 
         <Show when={propType() === "select" || propType() === "multiselect"}>
+          <Show when={collectionChoices().length > 0 || props.onCreateSourceCollection}>
+            <div class="col" style="gap: 5px">
+              <label class="muted" style="font-size: 11px">
+                Source list (optional)
+              </label>
+              <select
+                class="input compact"
+                value={sourceCollectionId() ? String(sourceCollectionId()) : ""}
+                onChange={(e) => {
+                  const n = Number(e.currentTarget.value);
+                  setSourceCollectionId(Number.isFinite(n) && n > 0 ? n : null);
+                }}
+              >
+                <option value="">Manual options only</option>
+                <For each={collectionChoices()}>
+                  {(c) => (
+                    <option value={String(c.blockId)}>
+                      ⊞ {c.label} ({c.itemCount})
+                    </option>
+                  )}
+                </For>
+              </select>
+              <Show when={props.onCreateSourceCollection}>
+                <div class="row" style="gap: 4px; flex-wrap: wrap">
+                  <button
+                    type="button"
+                    class="btn compact"
+                    style="font-size: 11px; padding: 3px 7px; flex: 1"
+                    disabled={creatingSource() !== null}
+                    title="Create a private backing collection nested under this page (hidden from sidebar; items open as pages; surface anytime)"
+                    onClick={() => void createBackingSource("private")}
+                  >
+                    {creatingSource() === "private" ? "Creating…" : "◌ + New private list"}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    style="font-size: 11px; padding: 3px 7px; flex: 1"
+                    disabled={creatingSource() !== null}
+                    title="Create a visible child collection right under this page in the sidebar"
+                    onClick={() => void createBackingSource("visible")}
+                  >
+                    {creatingSource() === "visible" ? "Creating…" : "⊞ + Visible list"}
+                  </button>
+                </div>
+              </Show>
+              <Show when={sourceCollectionId()}>
+                <div class="muted" style="font-size: 11px; line-height: 1.35">
+                  Dropdown dynamically pulls items from this collection as linkable pills.
+                </div>
+              </Show>
+            </div>
+          </Show>
           <SelectOptionsEditor items={options()} onChange={setOptions} />
         </Show>
 
@@ -156,9 +246,9 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
             value={relation()}
             onChange={(e) => setRelation(e.currentTarget.value)}
           >
-            <option value="any">Link to: Any page</option>
+            <option value="any">Link to: Anything (any page, collection, or canvas)</option>
             <For each={props.availableModels ?? []}>
-              {(m) => <option value={m}>Link to: ❖ {m}</option>}
+              {(m) => <option value={m}>Prioritize: ❖ {m} (still links anything)</option>}
             </For>
           </select>
         </Show>

@@ -4,13 +4,17 @@ import { computeAnchoredPopoverStyle } from "../anchoredPopover";
 import { isNarrowViewport } from "../app/mobile";
 import { MobileSheetPortal } from "../MobileSheetPortal";
 import {
+  displayWikilinkLabel,
+  getNodeTitleSet,
   isMultiSelectField,
   notionColorForValue,
+  parseWikilinkValue,
   type FormField,
   type NotionColor,
   type PropValue,
   type TrackrNode,
 } from "../api";
+import { SelectPillLabel } from "../WikilinkText";
 import { checklistStatsOf } from "../markdownHelpers";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
@@ -31,6 +35,8 @@ export interface BoardViewProps {
   choices: string[];
   cardCols: string[];
   nodes: TrackrNode[];
+  allNodes?: TrackrNode[];
+  onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   addLabel?: string;
   groupField: FormField | undefined;
   groupColors: Record<string, NotionColor> | undefined;
@@ -201,14 +207,18 @@ export function BoardView(props: BoardViewProps) {
                   fallback={
                     <span class={`npill npill-${colColor()}`}>
                       <span class={`status-mini-dot ndot-${colColor()}`} />
-                      <span>{colName}</span>
+                      <SelectPillLabel
+                        value={colName}
+                        allNodes={props.allNodes}
+                        onOpenWikilink={props.onOpenWikilink}
+                      />
                     </span>
                   }
                 >
                   <button
                     type="button"
                     class={`npill npill-${colColor()} clickable board-col-pill-btn`}
-                    title={`Click to recolor, rename, or delete "${colName}"`}
+                    title={`Click to recolor, rename, or delete "${displayWikilinkLabel(colName)}"`}
                     onClick={(e) => {
                       e.stopPropagation();
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -221,8 +231,37 @@ export function BoardView(props: BoardViewProps) {
                     }}
                   >
                     <span class={`status-mini-dot ndot-${colColor()}`} />
-                    <span>{colName}</span>
+                    <SelectPillLabel value={colName} allNodes={props.allNodes} disableNav={true} />
                   </button>
+                  {(() => {
+                    const wl = parseWikilinkValue(colName);
+                    const titles = getNodeTitleSet(props.allNodes);
+                    const target = wl
+                      ? wl.target
+                      : titles.has(colName.trim().toLowerCase())
+                        ? colName.trim()
+                        : null;
+                    const exists = Boolean(target && titles.has(target.toLowerCase()));
+                    return (
+                      <Show when={target && props.onOpenWikilink}>
+                        <button
+                          type="button"
+                          class="icon-btn opt-jump-btn"
+                          title={
+                            exists
+                              ? `Open "${target}" (⌘-click for new tab)`
+                              : `Create & open "${target}"`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onOpenWikilink?.(target!, e.metaKey || e.ctrlKey);
+                          }}
+                        >
+                          {exists ? "↗" : "+"}
+                        </button>
+                      </Show>
+                    );
+                  })()}
                 </Show>
                 <span class="base-count">{items().length}</span>
               </div>

@@ -1,7 +1,15 @@
 import type { EditorView } from "@codemirror/view";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
-import { isTemplateNode, isTextTemplate, type BlockPlace, type PageTemplate, type TrackrNode } from "../api";
+import {
+  getUnresolvedWikilinkTargets,
+  isTemplateNode,
+  isTextTemplate,
+  isTrashedNode,
+  type BlockPlace,
+  type PageTemplate,
+  type TrackrNode,
+} from "../api";
 import { utf8Offset } from "../docEmbeds";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
@@ -125,14 +133,49 @@ export function createEditorAutocomplete(
     });
   }
 
-  const wikiMatches = createMemo((): TrackrNode[] => {
-    const s = wikiSuggest();
-    if (!s || !props.allNodes) return [];
-    const q = s.query.trim().toLowerCase();
-    return props.allNodes
-      .filter((n) => !isTemplateNode(n) && (!q || n.title.toLowerCase().includes(q)))
-      .slice(0, 8);
-  });
+  const wikiMatches = createMemo(
+    (): Array<{ title: string; icon: string; meta: string; unresolved?: boolean }> => {
+      const s = wikiSuggest();
+      if (!s || !props.allNodes) return [];
+      const q = s.query.trim().toLowerCase();
+      const out: Array<{ title: string; icon: string; meta: string; unresolved?: boolean; rank: number }> = [];
+      const seen = new Set<string>();
+
+      for (const n of props.allNodes) {
+        if (isTemplateNode(n) || isTrashedNode(n)) continue;
+        const title = (n.title || "").trim();
+        if (!title) continue;
+        const low = title.toLowerCase();
+        if (q && !low.includes(q)) continue;
+        if (seen.has(low)) continue;
+        seen.add(low);
+        out.push({
+          title,
+          icon: pageIcon(n),
+          meta: n.models[0] ?? n.kind,
+          rank: q && low.startsWith(q) ? 0 : 2,
+        });
+      }
+
+      for (const u of getUnresolvedWikilinkTargets(props.allNodes)) {
+        const low = u.title.toLowerCase();
+        if (q && !low.includes(q)) continue;
+        if (seen.has(low)) continue;
+        seen.add(low);
+        const refWord = u.count === 1 ? "ref" : "refs";
+        out.push({
+          title: u.title,
+          icon: "◌",
+          meta: `Uncreated · ${u.count} ${refWord}`,
+          unresolved: true,
+          rank: q && low.startsWith(q) ? 1 : 3,
+        });
+      }
+
+      out.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+      return out.slice(0, 10);
+    },
+  );
 
   const slashMatches = (): SlashCommandItem[] => {
     const s = slashSuggest();
@@ -622,8 +665,8 @@ export function createEditorAutocomplete(
     focusViewWithoutScroll(cmView);
   }
 
-  function insertWikilink(node: TrackrNode) {
-    insertWikilinkTitle(node.title);
+  function insertWikilink(item: Pick<TrackrNode, "title">) {
+    insertWikilinkTitle(item.title);
   }
 
   return {
@@ -684,21 +727,19 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
             >
               <div class="popover-label">Link to page · ↵</div>
               <For each={wikiMatches()}>
-                {(n, idx) => (
+                {(item, idx) => (
                   <button
                     type="button"
                     class={wikiIdx() === idx() ? "popover-item active" : "popover-item"}
                     onMouseEnter={() => setWikiIdx(idx())}
                     onMouseDown={(e) => {
                       e.preventDefault();
-                      insertWikilink(n);
+                      insertWikilink(item);
                     }}
                   >
-                    <span class="base-view-icon">
-                      {pageIcon(n)}
-                    </span>
-                    <span class="popover-item-label">{n.title}</span>
-                    <span class="popover-item-meta">{n.models[0] ?? n.kind}</span>
+                    <span class="base-view-icon">{item.icon}</span>
+                    <span class="popover-item-label">{item.title}</span>
+                    <span class="popover-item-meta">{item.meta}</span>
                   </button>
                 )}
               </For>
@@ -712,7 +753,8 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
                   }}
                 >
                   <span>+</span>
-                  <span class="popover-item-label">Link &amp; create "{qText()}"</span>
+                  <span class="popover-item-label">Link "[[{qText()}]]"</span>
+                  <span class="popover-item-meta">No page yet</span>
                 </button>
               </Show>
             </div>

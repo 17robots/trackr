@@ -91,8 +91,10 @@ import {
   effectiveDateGroupBucket,
   encodeFlatDcf,
   formatRelativeDate,
+  isBackingList,
   isInternalPropKey,
   isTemplateNode,
+  isTrashedNode,
   parseAutomationBlock,
   parseCheckboxValue,
   parseCollectionFields,
@@ -327,11 +329,47 @@ function resolveDefaultView(block: PageBlock | null | undefined): CollectionView
   return "list";
 }
 
+function resolveDynamicSourceChoicesMobile(
+  sourceCollectionId: number | undefined,
+  allNodes: TrackrNode[] | undefined,
+  allBlocks: PageBlock[] | undefined,
+): string[] {
+  if (!sourceCollectionId || !allNodes || !allBlocks) return [];
+  const srcBlk =
+    allBlocks.find((b) => b.id === sourceCollectionId && b.kind === "collection") ??
+    allBlocks.find((b) => b.container_id === sourceCollectionId && b.kind === "collection");
+  if (!srcBlk) return [];
+  const srcCfg = parseFlatDcf(srcBlk.config_dcf);
+  const srcTag = (srcCfg.collection_tag || "").trim();
+  const srcModel = (srcCfg.model || "").trim();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const n of allNodes) {
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    const matches = srcTag
+      ? String(n.props?._collection ?? "").trim() === srcTag
+      : srcModel
+        ? (n.models ?? []).includes(srcModel)
+        : n.parent_id === srcBlk.container_id;
+    if (!matches) continue;
+    const title = (n.title || "").trim();
+    if (!title) continue;
+    const opt = `[[${title.replace(/,/g, "")}]]`;
+    const low = opt.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    out.push(opt);
+  }
+  return out;
+}
+
 function deriveSchemaFields(
   block: PageBlock | null | undefined,
   modelForm: ModelForm | null | undefined,
   rows: TrackrNode[],
   overrideFieldSpecs?: CollectionFieldSpec[] | null,
+  allNodes?: TrackrNode[],
+  allBlocks?: PageBlock[],
 ): DerivedField[] {
   const out: DerivedField[] = [];
   const seen = new Set<string>();
@@ -425,7 +463,20 @@ function deriveSchemaFields(
             : f.type === "number" || f.type === "currency" || f.type === "rating" || f.type === "progress"
               ? "number"
               : "text";
-    add(f.name, kind, f.type, f.choices ?? [], {
+    const dynChoices =
+      (f.type === "select" || f.type === "multiselect") && f.sourceCollectionId
+        ? resolveDynamicSourceChoicesMobile(f.sourceCollectionId, allNodes, allBlocks)
+        : [];
+    const mergedChoices =
+      dynChoices.length > 0
+        ? [
+            ...dynChoices,
+            ...(f.choices ?? []).filter(
+              (c) => !dynChoices.some((d) => d.toLowerCase() === c.toLowerCase()),
+            ),
+          ]
+        : (f.choices ?? []);
+    add(f.name, kind, f.type, mergedChoices, {
       choiceColors: f.choiceColors,
       currencySymbol: f.currencySymbol,
       relationTarget: f.relationTarget,
@@ -469,23 +520,23 @@ const VIEW_TABS: Array<{
   label: string;
   Icon: React.ComponentType<{ size?: number; color?: string }>;
 }> = [
-  { id: "table", label: "Table", Icon: IconTable },
-  { id: "cards", label: "Cards", Icon: IconLayoutGrid },
-  { id: "board", label: "Board", Icon: IconColumns },
-  { id: "list", label: "List", Icon: IconList },
-  { id: "split", label: "Split", Icon: IconSplit },
-  { id: "feed", label: "Feed", Icon: IconFeed },
-  { id: "calendar", label: "Calendar", Icon: IconCalendar },
-  { id: "timeline", label: "Timeline", Icon: IconTimeline },
-  { id: "chronicle", label: "Chronicle", Icon: IconChronicle },
   { id: "atlas", label: "Atlas", Icon: IconMapPin },
-  { id: "matrix", label: "Matrix", Icon: IconMatrix },
-  { id: "tree", label: "Tree", Icon: IconTree },
+  { id: "board", label: "Board", Icon: IconColumns },
+  { id: "calendar", label: "Calendar", Icon: IconCalendar },
+  { id: "cards", label: "Cards", Icon: IconLayoutGrid },
+  { id: "chart", label: "Chart", Icon: IconChart },
+  { id: "chronicle", label: "Chronicle", Icon: IconChronicle },
+  { id: "feed", label: "Feed", Icon: IconFeed },
   { id: "graph", label: "Graph", Icon: IconGraph },
   { id: "heatmap", label: "Heatmap", Icon: IconHeatmap },
   { id: "lightbox", label: "Lightbox", Icon: IconImage },
+  { id: "list", label: "List", Icon: IconList },
+  { id: "matrix", label: "Matrix", Icon: IconMatrix },
+  { id: "split", label: "Split", Icon: IconSplit },
+  { id: "table", label: "Table", Icon: IconTable },
+  { id: "timeline", label: "Timeline", Icon: IconTimeline },
   { id: "tracker", label: "Tracker", Icon: IconTracker },
-  { id: "chart", label: "Chart", Icon: IconChart },
+  { id: "tree", label: "Tree", Icon: IconTree },
 ];
 
 export function CollectionView({
@@ -570,6 +621,7 @@ export function CollectionView({
 
   const [viewsSheetOpen, setViewsSheetOpen] = useState(false);
   const [configSheetOpen, setConfigSheetOpen] = useState(false);
+  const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
   const [propsSheetOpen, setPropsSheetOpen] = useState(false);
   const [propsSheetInitialMode, setPropsSheetInitialMode] = useState<
     "list" | "add" | { editCol: string }
@@ -820,8 +872,8 @@ export function CollectionView({
   };
 
   const fields = useMemo(
-    () => deriveSchemaFields(block, modelForm, rows, optimisticFieldSpecs),
-    [block, modelForm, rows, optimisticFieldSpecs],
+    () => deriveSchemaFields(block, modelForm, rows, optimisticFieldSpecs, effectiveAllNodes, allBlocks),
+    [block, modelForm, rows, optimisticFieldSpecs, effectiveAllNodes, allBlocks],
   );
 
   const primaryCheckboxField = useMemo(
@@ -1457,6 +1509,13 @@ export function CollectionView({
             {pills.map((p) => {
               const c = pillColorsForOption(p.val, theme.mode, p.field.choiceColors);
               const isSel = p.field.kind === "select";
+              const displayVal = p.val.includes("[[")
+                ? p.val.replace(/\[\[([^\[\]\n]+)\]\]/g, (_m, inner: string) => {
+                    const pipeIdx = inner.indexOf("|");
+                    const label = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : inner.split("#")[0]).trim();
+                    return label ? `${label} ↗` : inner;
+                  })
+                : p.val;
               return (
                 <Pressable
                   key={p.key}
@@ -1465,7 +1524,7 @@ export function CollectionView({
                   style={[styles.pill, { backgroundColor: c.bg, borderColor: c.border }]}
                 >
                   <Text style={[styles.pillTxt, { color: c.fg }]} numberOfLines={1}>
-                    {isSel ? p.val : `${p.key}: ${p.val}`}
+                    {isSel ? displayVal : `${p.key}: ${displayVal}`}
                   </Text>
                 </Pressable>
               );
@@ -1863,79 +1922,6 @@ export function CollectionView({
 
         <View style={{ flex: 1 }} />
 
-        {filteredAndSortedRows.length > 0 &&
-          (onRunBulkAutomation || onTrashRow || onBulkUpdateRowProps || onBulkMoveRows || onBulkTrashRows) && (
-          <Pressable
-            accessibilityLabel="Select multiple items for bulk actions"
-            style={[
-              styles.layoutSwitchBtn,
-              {
-                backgroundColor: selectMode ? theme.accentBg : theme.bgInput,
-                borderColor: selectMode ? theme.accentBorder : theme.border,
-              },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (selectMode) {
-                setSelectMode(false);
-                setSelectedRowIds([]);
-              } else {
-                setSelectMode(true);
-              }
-            }}
-          >
-            <IconCheckSquare
-              size={13}
-              color={selectMode ? theme.accent : theme.textSoft}
-            />
-          </Pressable>
-        )}
-
-        {compact && block && onPromoteBlock && (
-          <Pressable
-            accessibilityLabel="Promote inline collection to standalone page"
-            style={[
-              styles.layoutSwitchBtn,
-              { backgroundColor: theme.bgInput, borderColor: theme.border },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              Alert.alert(
-                "Promote to page?",
-                "Convert this inline collection into a full standalone page linked here?",
-                [
-                  { text: "Cancel", style: "cancel" },
-                  { text: "Promote", onPress: () => onPromoteBlock(block) },
-                ],
-              );
-            }}
-          >
-            <IconExternalLink size={13} color={theme.textSoft} />
-          </Pressable>
-        )}
-
-        {block && onUpdateBlock && (
-          <Pressable
-            accessibilityLabel="Manage collection status labels"
-            style={[
-              styles.layoutSwitchBtn,
-              {
-                backgroundColor: activeStatusLabels.length > 0 ? theme.accentBg : theme.bgInput,
-                borderColor: activeStatusLabels.length > 0 ? theme.accentBorder : theme.border,
-              },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setLabelsSheetOpen(true);
-            }}
-          >
-            <IconTag
-              size={13}
-              color={activeStatusLabels.length > 0 ? theme.accent : theme.textSoft}
-            />
-          </Pressable>
-        )}
-
         <Pressable
           accessibilityLabel="Filter, sort, columns, highlights, and layout settings"
           style={[
@@ -1953,7 +1939,7 @@ export function CollectionView({
           }}
         >
           <IconSliders
-            size={13}
+            size={14}
             color={activeFilterBadgeCount > 0 ? theme.accent : theme.textSoft}
           />
           {activeFilterBadgeCount > 0 && (
@@ -1963,19 +1949,31 @@ export function CollectionView({
           )}
         </Pressable>
 
-        {block && onEditBlock && (
+        {((filteredAndSortedRows.length > 0 &&
+          (onRunBulkAutomation || onTrashRow || onBulkUpdateRowProps || onBulkMoveRows || onBulkTrashRows)) ||
+          (compact && block && onPromoteBlock) ||
+          (block && onUpdateBlock) ||
+          (block && onEditBlock)) && (
           <Pressable
-            accessibilityLabel="Block settings"
+            accessibilityLabel="Collection tools"
             style={[
               styles.layoutSwitchBtn,
-              { backgroundColor: theme.bgInput, borderColor: theme.border },
+              {
+                backgroundColor:
+                  selectMode || activeStatusLabels.length > 0 ? theme.accentBg : theme.bgInput,
+                borderColor:
+                  selectMode || activeStatusLabels.length > 0 ? theme.accentBorder : theme.border,
+              },
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
-              onEditBlock(block);
+              setToolsSheetOpen(true);
             }}
           >
-            <IconSettings size={13} color={theme.textMuted} />
+            <IconMoreHorizontal
+              size={15}
+              color={selectMode || activeStatusLabels.length > 0 ? theme.accent : theme.textSoft}
+            />
           </Pressable>
         )}
 
@@ -3269,6 +3267,126 @@ export function CollectionView({
         onDeleteFieldSpec={handleDeleteFieldSpec}
         onSaveSchemaAsModel={onSaveSchemaAsModel}
       />
+
+      {/* Collection Tools Bottom Sheet (replaces cramped toolbar icon soup) */}
+      <BottomSheet
+        visible={toolsSheetOpen}
+        onClose={() => setToolsSheetOpen(false)}
+        title="Collection tools"
+      >
+        <View style={styles.sheetList}>
+          {filteredAndSortedRows.length > 0 &&
+            (onRunBulkAutomation || onTrashRow || onBulkUpdateRowProps || onBulkMoveRows || onBulkTrashRows) && (
+              <Pressable
+                style={[styles.sheetRow, selectMode && { backgroundColor: theme.accentBg }]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setToolsSheetOpen(false);
+                  if (selectMode) {
+                    setSelectMode(false);
+                    setSelectedRowIds([]);
+                  } else {
+                    setSelectMode(true);
+                  }
+                }}
+              >
+                <IconCheckSquare size={16} color={selectMode ? theme.accent : theme.textSoft} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.sheetRowTxt, { color: selectMode ? theme.accent : theme.text }]}>
+                    {selectMode ? "Exit bulk select" : "Select multiple items"}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                    Edit properties, run automations, move, or trash in bulk
+                  </Text>
+                </View>
+              </Pressable>
+            )}
+
+          <Pressable
+            style={styles.sheetRow}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setToolsSheetOpen(false);
+              setPropsSheetInitialMode("list");
+              setPropsSheetOpen(true);
+            }}
+          >
+            <IconSliders size={16} color={theme.textSoft} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Properties &amp; Columns</Text>
+              <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                Add, reorder, hide, or save fields as a reusable Model
+              </Text>
+            </View>
+          </Pressable>
+
+          {block && onUpdateBlock && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setToolsSheetOpen(false);
+                setLabelsSheetOpen(true);
+              }}
+            >
+              <IconTag size={16} color={activeStatusLabels.length > 0 ? theme.accent : theme.textSoft} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                  Status labels{activeStatusLabels.length > 0 ? ` (${activeStatusLabels.length})` : ""}
+                </Text>
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  Manual badges or live rule-based status indicators
+                </Text>
+              </View>
+            </Pressable>
+          )}
+
+          {compact && block && onPromoteBlock && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setToolsSheetOpen(false);
+                Alert.alert(
+                  "Promote to page?",
+                  "Convert this inline collection into a full standalone page linked here?",
+                  [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Promote", onPress: () => onPromoteBlock(block) },
+                  ],
+                );
+              }}
+            >
+              <IconExternalLink size={16} color={theme.textSoft} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Promote to standalone page</Text>
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  Give this collection its own page while keeping a link here
+                </Text>
+              </View>
+            </Pressable>
+          )}
+
+          {block && onEditBlock && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setToolsSheetOpen(false);
+                onEditBlock(block);
+              }}
+            >
+              <IconSettings size={16} color={theme.textSoft} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Collection settings</Text>
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  Scope, source collections, attached models, and row opening mode
+                </Text>
+              </View>
+            </Pressable>
+          )}
+        </View>
+      </BottomSheet>
 
       {/* Right Sliders Button Sheet: Filters, Multi-Sort, Columns, Summaries, Highlights */}
       <CollectionViewConfigSheet

@@ -82,6 +82,11 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
             colors={colorsForCol(cm.col)}
             availableModels={props.availableModels}
             poolNodes={poolNodes()}
+            allBlocks={props.allBlocks}
+            currentBlockId={props.sourceBlockId}
+            onCreateSourceCollection={props.onCreateSourceCollection}
+            onOpenNode={props.onOpenNode}
+            onSurfaceCollection={props.onSurfaceCollection}
             onClose={() => setColMenu(null)}
             onSaveFieldSpec={props.onSaveFieldSpec}
             onRenameProperty={props.onRenameProperty}
@@ -113,6 +118,9 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               top={am().top}
               availableModels={props.availableModels}
               poolNodes={poolNodes()}
+              allBlocks={props.allBlocks}
+              currentBlockId={props.sourceBlockId}
+              onCreateSourceCollection={props.onCreateSourceCollection}
               onClose={() => {
                 setAddPropMenu(null);
                 refocusCollection();
@@ -142,12 +150,15 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               col={op().col}
               targetNode={poolNodes().find((n) => n.id === op().nodeId) ?? null}
               field={fieldByCol(op().col)}
+              allNodes={poolNodes()}
               canMutateOpts={Boolean(props.onSaveFieldSpec) && !isSharedModelField(op().col)}
               optInfo={currentOptionsForCol(op().col)}
               onClose={() => {
                 setOptionPicker(null);
                 refocusCollection();
               }}
+              onOpenWikilink={props.onOpenWikilink}
+              onQuickCreateInSourceCollection={props.onQuickCreateInSourceCollection}
               onQuickPropChange={props.onQuickPropChange}
               onMutateSelectOptions={mutateSelectOptions}
             />,

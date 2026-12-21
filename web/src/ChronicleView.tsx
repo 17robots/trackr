@@ -9,11 +9,12 @@ import {
   Show,
   type Element as SolidElement,
 } from "solid-js";
-import type {
-  ChronicleOrientation,
-  ChronicleScale,
-  NotionColor,
-  TrackrNode,
+import {
+  displayWikilinkLabel,
+  type ChronicleOrientation,
+  type ChronicleScale,
+  type NotionColor,
+  type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";
 import {
@@ -1000,7 +1001,7 @@ export function ChronicleView(props: ChronicleViewProps) {
                             }
                       }
                     >
-                      <span>{band.label}</span>
+                      <span>{displayWikilinkLabel(band.label)}</span>
                     </div>
                   );
                 }}

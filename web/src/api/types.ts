@@ -343,6 +343,10 @@ export interface SavedBaseView {
   atlasXField?: string;
   atlasYField?: string;
   atlasColorField?: string;
+  /** Optional field controlling pin Level of Detail (tier name like Major/Mid/Detail or numeric min zoom). */
+  atlasLodField?: string;
+  /** When false, show all pins regardless of zoom level. Defaults to true. */
+  atlasLodEnabled?: boolean;
   /** Matrix 2D cross-tab settings. */
   matrixRowField?: string;
   matrixColField?: string;
@@ -380,6 +384,21 @@ export function effectiveSortsOf(v: SavedBaseView): BaseSortRule[] {
 export function isTrashedNode(node: TrackrNode): boolean {
   const t = node.props?._trashed;
   return t === true || t === "true" || t === "1";
+}
+
+/** Whether a standalone page or collection is tucked away in the Sidebar's Hidden drawer. */
+export function isSidebarHidden(node: { props?: Record<string, PropValue> } | null | undefined): boolean {
+  const h = node?.props?._sidebar_hidden;
+  return h === true || h === "true" || h === "1";
+}
+
+/**
+ * Whether a collection is a private column backing list scoped under its host
+ * collection/page (kept out of the sidebar tree, global Hidden drawer, and parent rows).
+ */
+export function isBackingList(node: { props?: Record<string, PropValue> } | null | undefined): boolean {
+  const b = node?.props?._backing_list;
+  return b === true || b === "true" || b === "1";
 }
 
 export interface Attachment {

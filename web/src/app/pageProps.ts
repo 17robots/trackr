@@ -4,6 +4,7 @@
 import type { Accessor, Setter } from "solid-js";
 import {
   isTemplateNode,
+  parseFlatDcf,
   type Attachment,
   type CollectionFieldSpec,
   type PageTemplate,
@@ -160,6 +161,14 @@ export interface PagePropsDeps {
   handleMoveNode: (node: TrackrNode, targetPageId: number) => Promise<void>;
   handleBulkDeleteNodes: (targets: TrackrNode[]) => Promise<void>;
   handlePromoteCollectionBlock: (b: PageBlock) => Promise<void>;
+  handleCreateSourceCollection: (
+    host: TrackrNode,
+    opts: { title: string; visibility: "private" | "visible" },
+  ) => Promise<PageBlock | null>;
+  handleSurfaceCollection: (
+    page: TrackrNode,
+    mode: "here" | "root" | "private",
+  ) => Promise<void>;
 }
 
 export function createPageProps(deps: PagePropsDeps) {
@@ -191,6 +200,7 @@ export function createPageProps(deps: PagePropsDeps) {
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
+    handleCreateSourceCollection, handleSurfaceCollection,
   } = deps;
 
   // NodePageView props shared by the main pane, the split pane and the Peek
@@ -281,6 +291,30 @@ export function createPageProps(deps: PagePropsDeps) {
       },
       get onMoveToCollection() {
         return canEdit() ? (n: TrackrNode) => setMoveNodeTarget(n) : undefined;
+      },
+      get onSurfaceCollection() {
+        return canEdit()
+          ? (n: TrackrNode, mode: "here" | "root" | "private") => void handleSurfaceCollection(n, mode)
+          : undefined;
+      },
+      get onQuickCreateInSourceCollection() {
+        return canEdit()
+          ? (targetBlockId: number, title: string) => {
+              const srcBlk = allBlocks().find(
+                (b) => b.id === targetBlockId && b.kind === "collection",
+              );
+              if (!srcBlk) return Promise.resolve();
+              const srcCfg = parseFlatDcf(srcBlk.config_dcf);
+              const srcModel = srcCfg.model || undefined;
+              const srcTag = (srcCfg.collection_tag || "").trim();
+              return handleQuickCreate({
+                title,
+                parentId: srcBlk.container_id,
+                model: srcModel,
+                props: srcTag ? { _collection: srcTag } : {},
+              });
+            }
+          : undefined;
       },
       get onUploadFile() {
         return canEdit() ? handleUploadFile : undefined;
@@ -469,6 +503,8 @@ export function createPageProps(deps: PagePropsDeps) {
       get automations() { return automations(); },
       onRunRowAutomation: (autoId: number, nodeId: number) => triggerAutomationById(autoId, nodeId),
       onRunRowAutomationBulk: (autoId: number, nodeIds: number[]) => triggerAutomationOnItems(autoId, nodeIds),
+      onCreateSourceCollection: (opts) => handleCreateSourceCollection(host(), opts),
+      onSurfaceCollection: (page, mode) => void handleSurfaceCollection(page, mode),
     } satisfies BlockHandlers;
   }
 

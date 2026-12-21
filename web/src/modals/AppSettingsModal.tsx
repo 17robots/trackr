@@ -89,7 +89,21 @@ export interface AppSettingsModalProps {
   askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
+export type SettingsCategoryId = "general" | "vaults" | "sync" | "data" | "about";
+
+const SETTINGS_CATEGORIES: Array<{ id: SettingsCategoryId; label: string; icon: string }> = [
+  { id: "general", label: "Appearance", icon: "◐" },
+  { id: "vaults", label: "Vaults & Servers", icon: "⊞" },
+  { id: "sync", label: "Sync & Mirror", icon: "⇅" },
+  { id: "data", label: "Backup & Capture", icon: "⤓" },
+  { id: "about", label: "About", icon: "?" },
+];
+
 export function AppSettingsModal(props: AppSettingsModalProps) {
+  const [activeCat, setActiveCat] = createSignal<SettingsCategoryId>(
+    props.initialSection === "vaults" ? "vaults" : "general",
+  );
+  const [settingsQuery, setSettingsQuery] = createSignal("");
   const [addingServer, setAddingServer] = createSignal(false);
   const [justAddedOrigin, setJustAddedOrigin] = createSignal("");
   const [editingWsId, setEditingWsId] = createSignal<number | null>(null);
@@ -235,22 +249,53 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
     return () => window.clearTimeout(timer);
   });
 
+  const normalizedQuery = () => settingsQuery().trim().toLowerCase();
+  const isSearching = () => normalizedQuery().length > 0;
+  const showItem = (cat: SettingsCategoryId, keywords: string) => {
+    const q = normalizedQuery();
+    if (!q) return activeCat() === cat;
+    return keywords.toLowerCase().includes(q);
+  };
+  const hasAnySearchMatch = () => {
+    if (!isSearching()) return true;
+    const allKeywords = [
+      "theme appearance dark light color",
+      "interface size scale compact normal large font",
+      "editor keybindings vim mode keyboard",
+      "event reminders notify notifications calendar alert",
+      "servers vault url account admin login sign out add server",
+      "workspaces vault create rename delete switch",
+      "local storage upload account indexeddb promote",
+      "install home screen mobile pwa safari",
+      "desktop sharing network lan tailscale local server",
+      "relay e2ee cloud zero knowledge encrypted sync devices",
+      "live folder mirror markdown git obsidian auto commit",
+      "backups snapshot export markdown zip portable",
+      "offline storage browser cache pending edits",
+      "web clipper bookmarklet cli capture ios shortcut",
+      "import obsidian notion export blueprint dcf",
+      "about version update release reload shortcuts guide help",
+    ];
+    const q = normalizedQuery();
+    return allKeywords.some((k) => k.includes(q));
+  };
+
   return (
     <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
       <div
         ref={dialogRef}
-        class="modal"
+        class="modal app-settings-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        style="max-width: 520px"
+        style="max-width: 720px"
         onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-head">
           <div>
             <h3 id={titleId}>Trackr Settings</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
-              Appearance, editor, servers &amp; backups (Ctrl+Shift+,)
+              Organized by area — or search any setting instantly (Ctrl+Shift+,)
               <Show when={currentClientVersion()}>
                 <span> · v{currentClientVersion()}</span>
               </Show>
@@ -266,6 +311,52 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </button>
         </div>
 
+        <div class="settings-search-row">
+          <input
+            type="search"
+            class="input compact settings-search-input"
+            placeholder="Find a setting (e.g. theme, vim, mirror, backup, relay, clipper)…"
+            value={settingsQuery()}
+            onInput={(e) => setSettingsQuery(e.currentTarget.value)}
+          />
+          <Show when={isSearching()}>
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => setSettingsQuery("")}
+            >
+              Clear
+            </button>
+          </Show>
+        </div>
+
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="Settings categories">
+            <For each={SETTINGS_CATEGORIES}>
+              {(cat) => (
+                <button
+                  type="button"
+                  class={!isSearching() && activeCat() === cat.id ? "settings-nav-btn active" : "settings-nav-btn"}
+                  onClick={() => {
+                    setSettingsQuery("");
+                    setActiveCat(cat.id);
+                  }}
+                >
+                  <span class="settings-nav-ico">{cat.icon}</span>
+                  <span>{cat.label}</span>
+                </button>
+              )}
+            </For>
+          </nav>
+
+          <div class="settings-pane">
+            <Show when={!hasAnySearchMatch()}>
+              <div class="muted" style="padding: 18px 8px; text-align: center; font-size: 13px">
+                No settings match "{settingsQuery()}".
+              </div>
+            </Show>
+
+        <Show when={showItem("general", "theme appearance dark light color palette")}>
         <div class="field">
           <label><span>Theme</span></label>
           <div class="theme-grid">
@@ -288,7 +379,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </For>
           </div>
         </div>
+        </Show>
 
+        <Show when={showItem("general", "interface size scale compact normal large font zoom")}>
         <div class="field">
           <label><span>Interface Size</span></label>
           <div class="segmented" style="width: 100%; justify-content: space-between">
@@ -318,7 +411,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </button>
           </div>
         </div>
+        </Show>
 
+        <Show when={showItem("general", "editor keybindings vim mode keyboard standard")}>
         <div class="field">
           <label>
             <span>Editor Keybindings</span>
@@ -346,7 +441,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             Applies universally across all pages and inline editors (<code>:w</code> saves).
           </div>
         </div>
+        </Show>
 
+        <Show when={showItem("general", "event reminders notify notifications calendar alert time")}>
         {(() => {
           const [remOn, setRemOn] = createSignal(loadRemindersEnabled());
           const toggleReminders = async (next: boolean) => {
@@ -390,7 +487,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </div>
           );
         })()}
+        </Show>
 
+        <Show when={showItem("vaults", "servers vault url account admin login sign out add server")}>
         <div
           ref={(el) => {
             vaultsSectionEl = el;
@@ -486,8 +585,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             Open or keep offline copies of a server's vaults from the vault menu at the bottom of the sidebar.
           </div>
         </div>
+        </Show>
 
-        <Show when={props.connected}>
+        <Show when={props.connected && showItem("vaults", "workspaces vault create rename delete switch")}>
           <div class="field">
             <label>
               <span>Workspaces in this vault</span>
@@ -631,7 +731,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
         </Show>
 
 
-        <Show when={props.connected}>
+        <Show when={props.connected && showItem("data", "web clipper bookmarklet cli capture ios shortcut")}>
           <div class="field" style="margin-top: 10px">
             <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
               <span>Web Clipper &amp; CLI Capture</span>
@@ -683,7 +783,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
-        <Show when={isLocalVaultUrl(props.activeUrl)}>
+        <Show when={isLocalVaultUrl(props.activeUrl) && showItem("vaults", "local storage upload account indexeddb promote")}>
           {(() => {
             const [targetOrigin, setTargetOrigin] = createSignal(otherServers(props.vaults, "")[0]?.origin ?? "");
             const [promoting, setPromoting] = createSignal(false);
@@ -770,11 +870,11 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           })()}
         </Show>
 
-        <Show when={!isLocalVaultUrl(props.activeUrl)}>
+        <Show when={!isLocalVaultUrl(props.activeUrl) && showItem("sync", "desktop sharing network lan tailscale local server")}>
           <DesktopSharingPanel />
         </Show>
 
-        <Show when={(props.connected && props.onConnectRelay) || props.onOpenDirectRelay}>
+        <Show when={((props.connected && props.onConnectRelay) || props.onOpenDirectRelay) && showItem("sync", "relay e2ee cloud zero knowledge encrypted sync devices")}>
           <details class="field" style="margin-top: 10px" open={Boolean(relayStatus()?.enabled)}>
             <summary
               style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; list-style: none"
@@ -1165,7 +1265,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </details>
         </Show>
 
-        <Show when={props.connected && props.workspace && props.onSetMirrorDir}>
+        <Show when={props.connected && props.workspace && props.onSetMirrorDir && showItem("sync", "live folder mirror markdown git obsidian auto commit")}>
           <div class="field" style="margin-top: 10px">
             <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
               <span>Live Folder Mirror</span>
@@ -1225,7 +1325,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
-        <Show when={props.connected && (props.onCreateBackup || props.onExportMarkdownVault)}>
+        <Show when={props.connected && (props.onCreateBackup || props.onExportMarkdownVault) && showItem("data", "backups snapshot export markdown zip portable")}>
           <div class="field" style="margin-top: 10px">
             <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
               <span>Backups &amp; Portable Export</span>
@@ -1306,12 +1406,45 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           </div>
         </Show>
 
+        <Show when={showItem("data", "offline storage browser cache pending edits")}>
         <OfflineStorageCard
           activeUrl={props.activeUrl}
           vaults={props.vaults}
           onConnectTo={props.onConnectTo}
         />
+        </Show>
 
+        <Show when={showItem("data", "import obsidian notion export blueprint dcf")}>
+          <div class="field" style="margin-top: 10px">
+            <label><span>Import &amp; Blueprint</span></label>
+            <div class="row" style="gap: 6px; flex-wrap: wrap">
+              <Show when={props.onOpenImport}>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    props.onClose();
+                    props.onOpenImport?.("obsidian");
+                  }}
+                >
+                  Import Obsidian / Notion…
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="btn compact"
+                onClick={() => {
+                  props.onClose();
+                  props.onExportBlueprint();
+                }}
+              >
+                Export workspace.dcf
+              </button>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={showItem("vaults", "install home screen mobile pwa safari")}>
         {(() => {
           const isStandalone =
             typeof window !== "undefined" &&
@@ -1340,10 +1473,12 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </Show>
           );
         })()}
+        </Show>
 
+        <Show when={showItem("about", "about version update release reload shortcuts guide help")}>
         <div
           class="field"
-          style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px"
+          style="margin-top: 4px; display: flex; flex-direction: column; gap: 6px"
         >
           <div class="row" style="justify-content: space-between; align-items: center; gap: 8px">
             <span class="muted" style="font-size: 12px">
@@ -1414,42 +1549,27 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             }}
           </Show>
         </div>
-
-        <div class="modal-footer" style="justify-content: space-between">
+        <div class="field" style="margin-top: 8px">
+          <label><span>Help &amp; Keyboard Shortcuts</span></label>
           <div class="row" style="gap: 6px; flex-wrap: wrap">
-            <Show when={props.onOpenImport}>
-              <button
-                type="button"
-                class="btn"
-                onClick={() => {
-                  props.onClose();
-                  props.onOpenImport?.("obsidian");
-                }}
-              >
-                Import Obsidian / Notion…
-              </button>
-            </Show>
             <button
               type="button"
-              class="btn"
-              onClick={() => {
-                props.onClose();
-                props.onExportBlueprint();
-              }}
-            >
-              Export workspace.dcf
-            </button>
-            <button
-              type="button"
-              class="btn"
+              class="btn compact"
               onClick={() => {
                 props.onClose();
                 props.onOpenShortcuts();
               }}
             >
-              Shortcuts (?)
+              Shortcuts &amp; Views Guide (?)
             </button>
           </div>
+        </div>
+        </Show>
+
+          </div>
+        </div>
+
+        <div class="modal-footer" style="justify-content: flex-end">
           <button
             type="button"
             class="btn primary"

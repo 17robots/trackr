@@ -10,6 +10,7 @@ import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
 import type { PeekState } from "./modalState";
 import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
 import { PAGE_TILE, pageTileTargetId } from "../pageTile";
+import { isCollectionPage, isRow } from "../pageView";
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -216,10 +217,26 @@ export function createNavigationActions(deps: NavigationDeps) {
     const ws = workspace();
     const cur = currentPage();
     if (!ws) return;
+    // Never parent a newly created wikilink page directly under a Collection page
+    // or inside a Collection row (which would leak it into that collection's rows).
+    let targetParentId: number | null = null;
+    if (cur) {
+      const byId = new Map(nodes().map((n) => [n.id, n]));
+      let walk: TrackrNode | undefined = cur;
+      let guard = 0;
+      while (walk && guard < 32) {
+        if (!isCollectionPage(walk) && !isRow(walk)) {
+          targetParentId = walk.id;
+          break;
+        }
+        walk = walk.parent_id !== null ? byId.get(walk.parent_id) : undefined;
+        guard++;
+      }
+    }
     try {
       const created = await client().createNode(ws.id, {
         title: clean,
-        parent_id: cur?.id ?? null,
+        parent_id: targetParentId,
         body_md: `# ${clean}\n\n`,
       });
       setNodes((prev) => [...prev, created]);

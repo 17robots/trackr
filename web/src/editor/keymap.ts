@@ -114,6 +114,7 @@ export function createEditorKeymap(
     slashMatches,
     insertSlashCommand,
     insertWikilink,
+    insertWikilinkTitle,
   } = deps.ac;
   return Prec.highest(
     keymap.of([
@@ -274,9 +275,16 @@ export function createEditorKeymap(
         key: "Enter",
         run: (view) => {
           const m = wikiMatches();
-          if (wikiSuggest() && m.length > 0) {
-            insertWikilink(m[wikiIdx()] ?? m[0]);
-            return true;
+          const ws = wikiSuggest();
+          if (ws) {
+            if (m.length > 0) {
+              insertWikilink(m[wikiIdx()] ?? m[0]);
+              return true;
+            }
+            if (ws.query.trim()) {
+              insertWikilinkTitle(ws.query.trim());
+              return true;
+            }
           }
           const sm = slashMatches();
           if (slashSuggest() && sm.length > 0) {
@@ -328,9 +336,16 @@ export function createEditorKeymap(
         key: "Tab",
         run: (view) => {
           const m = wikiMatches();
-          if (wikiSuggest() && m.length > 0) {
-            insertWikilink(m[wikiIdx()] ?? m[0]);
-            return true;
+          const ws = wikiSuggest();
+          if (ws) {
+            if (m.length > 0) {
+              insertWikilink(m[wikiIdx()] ?? m[0]);
+              return true;
+            }
+            if (ws.query.trim()) {
+              insertWikilinkTitle(ws.query.trim());
+              return true;
+            }
           }
           const sm = slashMatches();
           if (slashSuggest() && sm.length > 0) {

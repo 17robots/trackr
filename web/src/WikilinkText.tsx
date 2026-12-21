@@ -1,6 +1,13 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { getNodeTitleSet, isTemplateNode, type TrackrNode } from "./api";
+import {
+  getNodeTitleSet,
+  getUnresolvedWikilinkTargets,
+  isTemplateNode,
+  isTrashedNode,
+  parseWikilinkValue,
+  type TrackrNode,
+} from "./api";
 import { parseHttpUrl } from "./collectionEngine";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 
@@ -92,16 +99,113 @@ export function WikilinkText(props: {
   );
 }
 
+export function SelectPillLabel(props: {
+  value: string;
+  allNodes?: TrackrNode[];
+  onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
+  disableNav?: boolean;
+}) {
+  const parsed = createMemo(() => parseWikilinkValue(props.value));
+  const titleSet = () => getNodeTitleSet(props.allNodes);
+  const exists = () => {
+    const wl = parsed();
+    if (wl) return titleSet().has(wl.target.toLowerCase());
+    const clean = props.value.trim().toLowerCase();
+    return Boolean(clean && titleSet().has(clean));
+  };
+
+  return (
+    <Show
+      when={parsed()}
+      fallback={
+        <>
+          <span>{props.value}</span>
+          <Show when={!props.disableNav && props.onOpenWikilink && exists()}>
+            <button
+              type="button"
+              class="pill-wl-jump auto-match"
+              title={`Open page "${props.value}" (⌘-click for new tab)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                props.onOpenWikilink?.(props.value.trim(), e.metaKey || e.ctrlKey);
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  props.onOpenWikilink?.(props.value.trim(), true);
+                }
+              }}
+            >
+              ↗
+            </button>
+          </Show>
+        </>
+      }
+    >
+      {(wl) => (
+        <>
+          <span class={exists() ? "pill-wl-label" : "pill-wl-label unresolved"}>
+            {wl().label}
+          </span>
+          <Show
+            when={!props.disableNav && props.onOpenWikilink}
+            fallback={
+              <span
+                class={exists() ? "pill-wl-badge" : "pill-wl-badge unresolved"}
+                title={
+                  exists()
+                    ? `Linked to "${wl().target}"`
+                    : `Uncreated reference "${wl().target}"`
+                }
+              >
+                {exists() ? "↗" : "◌"}
+              </span>
+            }
+          >
+            <button
+              type="button"
+              class={exists() ? "pill-wl-jump" : "pill-wl-jump unresolved"}
+              title={
+                exists()
+                  ? `Open "${wl().target}" (⌘-click for new tab)`
+                  : `Create & open "${wl().target}" (not created yet · ⌘-click for new tab)`
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                props.onOpenWikilink?.(wl().target, e.metaKey || e.ctrlKey);
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  props.onOpenWikilink?.(wl().target, true);
+                }
+              }}
+            >
+              {exists() ? "↗" : "◌"}
+            </button>
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+}
+
 interface SuggestCandidate {
   title: string;
   icon: string;
   meta: string;
   isCreate?: boolean;
+  isUnresolved?: boolean;
 }
 
 export function WikilinkInput(props: {
   value: string;
   allNodes?: TrackrNode[];
+  propName?: string;
   class?: string;
   style?: JSX.CSSProperties | string;
   placeholder?: string;
@@ -145,35 +249,63 @@ export function WikilinkInput(props: {
     const trig = openTrigger();
     if (!trig || !props.allNodes) return [];
     const q = trig.query.trim().toLowerCase();
-    const visible = props.allNodes.filter(
-      (n) =>
-        !isTemplateNode(n),
-    );
-    const filtered = visible
-      .filter((n) => !q || n.title.toLowerCase().includes(q))
-      .sort((a, b) => {
-        const aStarts = q && a.title.toLowerCase().startsWith(q) ? 0 : 1;
-        const bStarts = q && b.title.toLowerCase().startsWith(q) ? 0 : 1;
-        if (aStarts !== bStarts) return aStarts - bStarts;
-        if (!isRow(a) && isRow(b)) return -1;
-        if (isRow(a) && !isRow(b)) return 1;
-        return a.title.localeCompare(b.title);
-      })
-      .slice(0, 10)
-      .map(
-        (n): SuggestCandidate => ({
-          title: n.title,
-          icon:
-            pageIcon(n),
-          meta: n.models[0] ?? VIEW_LABELS[pageViewOf(n)],
-        }),
-      );
+    const colName = props.propName?.trim() || "";
+
+    type RankedCandidate = SuggestCandidate & { priority: number; sortKey: string };
+    const combined: RankedCandidate[] = [];
+    const seenLow = new Set<string>();
+
+    // 1. Existing pages / rows
+    for (const n of props.allNodes) {
+      if (isTemplateNode(n) || isTrashedNode(n)) continue;
+      const title = (n.title || "").trim();
+      if (!title) continue;
+      const low = title.toLowerCase();
+      if (q && !low.includes(q)) continue;
+      if (seenLow.has(low)) continue;
+      seenLow.add(low);
+      const starts = q && low.startsWith(q) ? 0 : 10;
+      const rowPenalty = isRow(n) ? 2 : 1;
+      combined.push({
+        title,
+        icon: pageIcon(n),
+        meta: n.models[0] ?? VIEW_LABELS[pageViewOf(n)],
+        priority: starts + rowPenalty,
+        sortKey: low,
+      });
+    }
+
+    // 2. Obsidian-style previously referenced uncreated [[targets]] (phantom links)
+    const unresolved = getUnresolvedWikilinkTargets(props.allNodes);
+    for (const u of unresolved) {
+      const low = u.title.toLowerCase();
+      if (q && !low.includes(q)) continue;
+      if (seenLow.has(low)) continue;
+      seenLow.add(low);
+      const inSameCol = Boolean(colName && u.propCols.has(colName));
+      const starts = q && low.startsWith(q) ? 0 : 10;
+      // Same-column uncreated refs float to the very top so typing `[[` in Company/Project feels instant!
+      const tier = inSameCol ? 0 : 3;
+      const refWord = u.count === 1 ? "ref" : "refs";
+      combined.push({
+        title: u.title,
+        icon: "◌",
+        meta: inSameCol ? `${colName} · ${u.count} ${refWord}` : `Uncreated · ${u.count} ${refWord}`,
+        isUnresolved: true,
+        priority: starts + tier,
+        sortKey: `${String(999999 - Math.min(999999, u.count)).padStart(6, "0")}_${low}`,
+      });
+    }
+
+    combined.sort((a, b) => a.priority - b.priority || a.sortKey.localeCompare(b.sortKey));
+    const filtered: SuggestCandidate[] = combined.slice(0, 12);
+
     const exact = trig.query.trim();
-    if (exact && !filtered.some((c) => c.title.toLowerCase() === exact.toLowerCase())) {
+    if (exact && !seenLow.has(exact.toLowerCase())) {
       filtered.push({
         title: exact,
         icon: "+",
-        meta: "Create link",
+        meta: "Link only · no page yet",
         isCreate: true,
       });
     }
@@ -353,7 +485,7 @@ export function WikilinkInput(props: {
                   >
                     <span class="base-view-icon">{cand.icon}</span>
                     <span class="popover-item-label">
-                      {cand.isCreate ? `Create "[[${cand.title}]]"` : cand.title}
+                      {cand.isCreate ? `Link "[[${cand.title}]]"` : cand.title}
                     </span>
                     <span class="popover-item-meta">{cand.meta}</span>
                   </button>
@@ -370,6 +502,7 @@ export function WikilinkInput(props: {
 export function WikilinkPropField(props: {
   value: string;
   placeholder?: string;
+  propName?: string;
   allNodes?: TrackrNode[];
   onCommit: (val: string) => void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
@@ -388,6 +521,7 @@ export function WikilinkPropField(props: {
           style={{ width: "100%" }}
           value={props.value}
           allNodes={props.allNodes}
+          propName={props.propName}
           placeholder={props.placeholder || "Empty (type [[ to link)"}
           autoFocus={editing()}
           onCommit={(nextVal) => {

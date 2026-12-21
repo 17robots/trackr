@@ -840,10 +840,56 @@ const PageScreenInner = function PageScreen({
   const wikilinkSuggestions = useMemo(() => {
     if (wikilinkQuery === null) return [];
     const q = wikilinkQuery.trim().toLowerCase();
-    return allNodes
-      .filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && n.id !== node.id)
-      .filter((n) => !q || (n.title || "").toLowerCase().includes(q))
-      .slice(0, 6);
+    const out: Array<{ key: string; title: string; unresolved?: boolean }> = [];
+    const seen = new Set<string>();
+
+    for (const n of allNodes) {
+      if (isTrashedNode(n) || isTemplateNode(n) || n.id === node.id) continue;
+      const title = (n.title || "").trim();
+      if (!title) continue;
+      const low = title.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      if (!q || low.includes(q)) {
+        out.push({ key: `node-${n.id}`, title });
+      }
+    }
+
+    // Also include previously referenced uncreated [[targets]] from bodies & properties
+    const wlRe = /\[\[([^\[\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+    const extRe = /\.(png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
+    const unresolvedMap = new Map<string, { title: string; count: number }>();
+    const scanText = (txt: string) => {
+      if (!txt || !txt.includes("[[")) return;
+      wlRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = wlRe.exec(txt)) !== null) {
+        const rawTarget = m[1].split("#")[0].trim();
+        if (!rawTarget || extRe.test(rawTarget)) continue;
+        const low = rawTarget.toLowerCase();
+        if (seen.has(low)) continue;
+        const prev = unresolvedMap.get(low);
+        if (prev) prev.count += 1;
+        else unresolvedMap.set(low, { title: rawTarget, count: 1 });
+      }
+    };
+    for (const n of allNodes) {
+      if (isTrashedNode(n) || isTemplateNode(n)) continue;
+      if (n.body_md) scanText(n.body_md);
+      if (n.props) {
+        for (const [k, v] of Object.entries(n.props)) {
+          if (!k.startsWith("_") && typeof v === "string") scanText(v);
+        }
+      }
+    }
+    const unresolvedSorted = Array.from(unresolvedMap.values())
+      .filter((u) => !q || u.title.toLowerCase().includes(q))
+      .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+    for (const u of unresolvedSorted) {
+      out.push({ key: `unres-${u.title.toLowerCase()}`, title: u.title, unresolved: true });
+    }
+
+    return out.slice(0, 8);
   }, [wikilinkQuery, allNodes, node.id]);
 
   // Checklist statistics & controls
@@ -1920,22 +1966,9 @@ const PageScreenInner = function PageScreen({
                   setAddBlockOpen(true);
                 }}
               >
-                <IconPlus size={15} color={theme.textMuted} />
+                <IconPlus size={16} color={theme.textMuted} />
               </Pressable>
             )}
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Page settings"
-              hitSlop={8}
-              style={styles.ghostIcon}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                onOpenPageSettings(node);
-              }}
-            >
-              <IconSettings size={15} color={theme.textMuted} />
-            </Pressable>
 
             <Pressable
               hitSlop={8}
@@ -1946,7 +1979,7 @@ const PageScreenInner = function PageScreen({
               }}
             >
               <IconStar
-                size={15}
+                size={16}
                 color={isFavorite ? theme.warn : theme.textMuted}
                 filled={isFavorite}
               />
@@ -1962,7 +1995,7 @@ const PageScreenInner = function PageScreen({
                 setActionsOpen(true);
               }}
             >
-              <IconMoreHorizontal size={17} color={theme.textSoft} />
+              <IconMoreHorizontal size={18} color={theme.textSoft} />
             </Pressable>
           </View>
         </View>
@@ -2498,14 +2531,15 @@ const PageScreenInner = function PageScreen({
           <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={{ gap: 6 }}>
             {wikilinkSuggestions.map((cand) => (
               <Pressable
-                key={cand.id}
+                key={cand.key}
                 style={{
                   paddingHorizontal: 10,
                   paddingVertical: 5,
                   borderRadius: 7,
-                  backgroundColor: theme.accentBg,
+                  backgroundColor: cand.unresolved ? theme.surface : theme.accentBg,
                   borderWidth: 1,
-                  borderColor: theme.accentBorder,
+                  borderColor: cand.unresolved ? theme.borderStrong : theme.accentBorder,
+                  borderStyle: cand.unresolved ? "dashed" : "solid",
                 }}
                 onPress={() => {
                   const pos = Math.min(selection.start, bodyDraft.length);
@@ -2517,8 +2551,8 @@ const PageScreenInner = function PageScreen({
                   }
                 }}
               >
-                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.accent }}>
-                  {cand.title || "Untitled"}
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: cand.unresolved ? theme.textMuted : theme.accent }}>
+                  {cand.unresolved ? `◌ ${cand.title}` : cand.title || "Untitled"}
                 </Text>
               </Pressable>
             ))}
@@ -3859,9 +3893,9 @@ const styles = StyleSheet.create({
     fontWeight: "500",
   },
   ghostIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 6,
+    width: 34,
+    height: 34,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
   },

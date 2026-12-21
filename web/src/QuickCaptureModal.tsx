@@ -314,8 +314,17 @@ export function QuickCaptureModal(props: {
       (n) => !isTrashedNode(n) && !isTemplateNode(n),
     );
     const t = targetModel.trim().toLowerCase();
-    if (!t || t === "any" || t === "*") return src.slice(0, 60);
-    return src.filter((n) => n.models.some((m) => m.toLowerCase() === t)).slice(0, 60);
+    const hasPref = Boolean(t && t !== "any" && t !== "page" && t !== "*");
+    return [...src]
+      .sort((a, b) => {
+        if (hasPref) {
+          const am = a.models.some((m) => m.toLowerCase() === t) ? 0 : 1;
+          const bm = b.models.some((m) => m.toLowerCase() === t) ? 0 : 1;
+          if (am !== bm) return am - bm;
+        }
+        return (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
+      })
+      .slice(0, 80);
   };
 
   // Detect active trailing `@query` token for live autocomplete

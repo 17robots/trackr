@@ -1,10 +1,11 @@
-import { For, Show, type Element as SolidElement } from "solid-js";
+import { createSignal, For, Show, type Element as SolidElement } from "solid-js";
 import { IconCheckSquare, IconPencil, IconSquare } from "../Icons";
 import {
   currencySymbolOf,
   formatCurrencyValue,
   formatDateRangeDisplay,
   formatMultiValue,
+  formatRelationIds,
   formulaExprOf,
   getNodeByIdMap,
   isComputedField,
@@ -18,10 +19,11 @@ import {
   parseMultiValue,
   parseProgressValue,
   parseRatingValue,
+  parseRelationIds,
   ratingMaxOf,
-  relationCandidates,
+  relationCandidatesAny,
   relationTargetOf,
-  resolveRelationNode,
+  resolveRelationNodes,
   rollupSpecOf,
   type PropValue,
   type TrackrNode,
@@ -29,7 +31,7 @@ import {
 import { fieldValueOf, isStatusLikeCol, parseHttpUrl } from "../collectionEngine";
 import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../InlineCellEditors";
 import { evaluateComputedField, type ComputedResult } from "../formulas";
-import { hasWikilinks, WikilinkText } from "../WikilinkText";
+import { hasWikilinks, SelectPillLabel, WikilinkText } from "../WikilinkText";
 import type { CollectionActions } from "./context";
 import { pageViewOf, viewIcon, viewCellText } from "../pageView";
 
@@ -64,10 +66,10 @@ export function createCellRenderers(deps: CollectionActions) {
     const trimmed = rawVal.trim();
     const prev = node.props[col];
     if (f && relationTargetOf(f)) {
-      const idNum = Number(trimmed);
-      if (!Number.isFinite(idNum) || idNum <= 0) return;
-      if (Number(prev) === idNum) return;
-      props.onQuickPropChange(node, col, idNum);
+      const ids = parseRelationIds(trimmed);
+      const nextVal = formatRelationIds(ids);
+      if (String(prev ?? "") === String(nextVal)) return;
+      props.onQuickPropChange(node, col, nextVal);
       return;
     }
     if (f?.widget === "number") {
@@ -189,19 +191,99 @@ export function createCellRenderers(deps: CollectionActions) {
     const raw = () => latestNode().props[col];
 
     if (relTarget) {
-      const candidates = relationCandidates(poolNodes(), relTarget, node.id);
+      const candidates = relationCandidatesAny(poolNodes(), relTarget, node.id);
+      const [relQuery, setRelQuery] = createSignal("");
+      const selectedIds = () => parseRelationIds(raw());
+      const filtered = () => {
+        const q = relQuery().trim().toLowerCase();
+        if (!q) return candidates.slice(0, 60);
+        return candidates
+          .filter(
+            (c) =>
+              c.title.toLowerCase().includes(q) ||
+              c.models.some((m) => m.toLowerCase().includes(q)) ||
+              String(c.id) === q,
+          )
+          .slice(0, 60);
+      };
+      const toggleId = (id: number) => {
+        const cur = selectedIds();
+        const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+        props.onQuickPropChange?.(latestNode(), col, formatRelationIds(next));
+      };
       return (
-        <InlineSelectEditor
-          value={String(raw() ?? "")}
-          placeholder={`— Select ${relTarget} —`}
-          options={candidates.map((cand) => ({ value: String(cand.id), label: cand.title }))}
-          onCommit={(val) => commitInlineCell(latestNode(), col, val)}
-          onCancel={() => {
-            setEditingCell(null);
-            refocusCollection();
+        <div
+          class="rel-inline-picker"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setEditingCell(null);
+              refocusCollection();
+            }
           }}
-          onOpenItem={() => props.onOpenNode(latestNode())}
-        />
+        >
+          <div class="rel-inline-search-row">
+            <input
+              class="input compact"
+              style="flex: 1; min-width: 120px"
+              placeholder="Link any page…"
+              value={relQuery()}
+              ref={(el) => queueMicrotask(() => el.focus())}
+              onInput={(e) => setRelQuery(e.currentTarget.value)}
+            />
+            <button
+              type="button"
+              class="popover-ghost accent"
+              onClick={() => {
+                setEditingCell(null);
+                refocusCollection();
+              }}
+            >
+              Done
+            </button>
+          </div>
+          <div class="rel-inline-list">
+            <For each={filtered()}>
+              {(cand) => {
+                const active = () => selectedIds().includes(cand.id);
+                return (
+                  <button
+                    type="button"
+                    class={active() ? "popover-item active" : "popover-item"}
+                    onClick={() => toggleId(cand.id)}
+                  >
+                    <span class="base-view-icon">{viewIcon(pageViewOf(cand))}</span>
+                    <span class="popover-item-label">{cand.title || "Untitled"}</span>
+                    <Show when={cand.models.length > 0}>
+                      <span class="popover-item-meta">{cand.models[0]}</span>
+                    </Show>
+                    <Show when={active()}>
+                      <span class="popover-check">✓</span>
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+            <Show when={filtered().length === 0}>
+              <div class="muted" style="padding: 6px 8px; font-size: 11.5px">
+                No matching pages
+              </div>
+            </Show>
+          </div>
+          <Show when={selectedIds().length > 0}>
+            <button
+              type="button"
+              class="popover-ghost"
+              style="align-self: flex-start; font-size: 11px; margin-top: 2px"
+              onClick={() => props.onQuickPropChange?.(latestNode(), col, "")}
+            >
+              Clear links
+            </button>
+          </Show>
+        </div>
       );
     }
 
@@ -232,7 +314,7 @@ export function createCellRenderers(deps: CollectionActions) {
                   }}
                 >
                   <span>{active() ? "✓" : "+"}</span>
-                  <span>{opt}</span>
+                  <SelectPillLabel value={opt} allNodes={poolNodes()} disableNav={true} />
                 </button>
               );
             }}
@@ -339,6 +421,7 @@ export function createCellRenderers(deps: CollectionActions) {
       <InlineTextEditor
         initialValue={initialText}
         inputType={inputType}
+        propName={col}
         allNodes={inputType === "text" ? poolNodes() : undefined}
         onCommit={(val) => commitInlineCell(latestNode(), col, val)}
         onCancel={() => {
@@ -461,11 +544,12 @@ export function createCellRenderers(deps: CollectionActions) {
     const relTarget = f ? relationTargetOf(f) : null;
     if (relTarget) {
       const str = raw !== undefined && raw !== "" ? String(raw) : "";
-      const linked = str ? resolveRelationNode(getNodeByIdMap(poolNodes()), str) : null;
-      if (!str && hideEmpty) return null;
+      const linked = str ? resolveRelationNodes(getNodeByIdMap(poolNodes()), str) : [];
+      if (linked.length === 0 && !str && hideEmpty) return null;
+      const summary = linked.length > 0 ? linked.map((n) => n.title).join(", ") : str || `${col}: —`;
       return (
-        <span class="compact-prop-badge" title={`${col}: ${linked?.title ?? (str || "—")}`}>
-          ↗ {linked?.title ?? (str || `${col}: —`)}
+        <span class="compact-prop-badge" title={`${col}: ${summary}`}>
+          ↗ {summary}
         </span>
       );
     }
@@ -480,7 +564,11 @@ export function createCellRenderers(deps: CollectionActions) {
           <For each={vals}>
             {(v) => (
               <span class={`compact-prop-pill npill-${notionColorForValue(v, cMap)}`}>
-                {v}
+                <SelectPillLabel
+                  value={v}
+                  allNodes={poolNodes()}
+                  onOpenWikilink={props.onOpenWikilink}
+                />
               </span>
             )}
           </For>
@@ -533,7 +621,11 @@ export function createCellRenderers(deps: CollectionActions) {
       const cMap = colorsForCol(col);
       return (
         <span class={`compact-prop-pill npill-${notionColorForValue(val, cMap)}`} title={`${col}: ${val}`}>
-          {val}
+          <SelectPillLabel
+            value={val}
+            allNodes={poolNodes()}
+            onOpenWikilink={props.onOpenWikilink}
+          />
         </span>
       );
     }
@@ -545,6 +637,18 @@ export function createCellRenderers(deps: CollectionActions) {
         : "";
     if (!valStr) {
       return hideEmpty ? null : <span class="compact-prop-badge muted-val">{col}: —</span>;
+    }
+    if (hasWikilinks(valStr)) {
+      return (
+        <span class="compact-prop-badge" title={`${col}: ${valStr}`}>
+          <span class="compact-prop-key">{col}:</span>{" "}
+          <WikilinkText
+            text={valStr}
+            allNodes={poolNodes()}
+            onOpenWikilink={props.onOpenWikilink}
+          />
+        </span>
+      );
     }
     return (
       <span class="compact-prop-badge" title={`${col}: ${valStr}`}>
@@ -733,11 +837,11 @@ export function createCellRenderers(deps: CollectionActions) {
 
     const renderDisplayChip = () => {
       if (relTarget) {
-        const linked = resolveRelationNode(poolNodesById(), raw);
+        const linked = resolveRelationNodes(poolNodesById(), raw);
         return (
           <span class="relation-chip-group" onClick={(e) => e.stopPropagation()}>
             <Show
-              when={linked}
+              when={linked.length > 0}
               fallback={
                 <Show when={showEmpty && canEdit}>
                   <button
@@ -750,23 +854,25 @@ export function createCellRenderers(deps: CollectionActions) {
                 </Show>
               }
             >
-              {(target) => (
-                <button
-                  type="button"
-                  class="relation-pill"
-                  title={`Open "${target().title}"`}
-                  onClick={() => props.onOpenNode(target())}
-                >
-                  <span>⇄</span>
-                  <span>{target().title}</span>
-                </button>
-              )}
+              <For each={linked}>
+                {(target) => (
+                  <button
+                    type="button"
+                    class="relation-pill"
+                    title={`Open "${target.title}"`}
+                    onClick={() => props.onOpenNode(target)}
+                  >
+                    <span>⇄</span>
+                    <span>{target.title}</span>
+                  </button>
+                )}
+              </For>
             </Show>
-            <Show when={linked && canEdit}>
+            <Show when={linked.length > 0 && canEdit}>
               <button
                 type="button"
                 class="chip-edit-dot"
-                title={`Change ${col}`}
+                title={`Edit ${col} links`}
                 onClick={() => setEditingCell({ nodeId: node.id, col })}
               >
                 <IconPencil size={11} />
@@ -803,7 +909,11 @@ export function createCellRenderers(deps: CollectionActions) {
                   return (
                     <span class={`npill npill-${color} clickable`}>
                       <span class={`status-mini-dot ndot-${color}`} />
-                      <span>{v}</span>
+                      <SelectPillLabel
+                        value={v}
+                        allNodes={poolNodes()}
+                        onOpenWikilink={props.onOpenWikilink}
+                      />
                     </span>
                   );
                 }}
@@ -815,10 +925,12 @@ export function createCellRenderers(deps: CollectionActions) {
 
       const hasVal = raw !== undefined && String(raw) !== "";
       if (hasVal && isStatusLikeCol(col, f)) {
-        const color = notionColorForValue(String(raw), colorsForCol(col));
+        const valText = String(raw);
+        const color = notionColorForValue(valText, colorsForCol(col));
         return (
-          <button
-            type="button"
+          <span
+            role="button"
+            tabindex={0}
             class={`npill npill-${color} clickable`}
             title={canEdit ? `Click to pick, add, or recolor ${col}` : undefined}
             onClick={(e) => {
@@ -826,10 +938,22 @@ export function createCellRenderers(deps: CollectionActions) {
               if (!canEdit) return;
               openCellEditor(node, col, e.currentTarget);
             }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!canEdit) return;
+                openCellEditor(node, col, e.currentTarget);
+              }
+            }}
           >
             <span class={`status-mini-dot ndot-${color}`} />
-            <span>{String(raw)}</span>
-          </button>
+            <SelectPillLabel
+              value={valText}
+              allNodes={poolNodes()}
+              onOpenWikilink={props.onOpenWikilink}
+            />
+          </span>
         );
       }
 
@@ -1100,23 +1224,27 @@ export function createCellRenderers(deps: CollectionActions) {
 
     const renderDisplayContent = () => {
       if (relTarget) {
-        const linked = resolveRelationNode(poolNodesById(), raw);
+        const linked = resolveRelationNodes(poolNodesById(), raw);
         return (
-          <Show when={linked} fallback={<span class="muted">—</span>}>
-            {(target) => (
-              <button
-                type="button"
-                class="relation-pill"
-                title={`Open "${target().title}"`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onOpenNode(target());
-                }}
-              >
-                <span>⇄</span>
-                <span>{target().title}</span>
-              </button>
-            )}
+          <Show when={linked.length > 0} fallback={<span class="muted">—</span>}>
+            <span class="relation-chip-group">
+              <For each={linked}>
+                {(target) => (
+                  <button
+                    type="button"
+                    class="relation-pill"
+                    title={`Open "${target.title}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onOpenNode(target);
+                    }}
+                  >
+                    <span>⇄</span>
+                    <span>{target.title}</span>
+                  </button>
+                )}
+              </For>
+            </span>
           </Show>
         );
       }
@@ -1159,7 +1287,11 @@ export function createCellRenderers(deps: CollectionActions) {
                   return (
                     <span class={`npill npill-${color}`}>
                       <span class={`status-mini-dot ndot-${color}`} />
-                      <span>{v}</span>
+                      <SelectPillLabel
+                        value={v}
+                        allNodes={poolNodes()}
+                        onOpenWikilink={props.onOpenWikilink}
+                      />
                     </span>
                   );
                 }}
@@ -1213,11 +1345,16 @@ export function createCellRenderers(deps: CollectionActions) {
             }
           >
             {(() => {
-              const color = notionColorForValue(String(raw), colorsForCol(col));
+              const valText = String(raw);
+              const color = notionColorForValue(valText, colorsForCol(col));
               return (
                 <span class={`npill npill-${color}`}>
                   <span class={`status-mini-dot ndot-${color}`} />
-                  <span>{String(raw)}</span>
+                  <SelectPillLabel
+                    value={valText}
+                    allNodes={poolNodes()}
+                    onOpenWikilink={props.onOpenWikilink}
+                  />
                 </span>
               );
             })()}

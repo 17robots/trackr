@@ -501,6 +501,7 @@ export function createCollectionState(props: CollectionProps) {
       v.groupBy,
       poolNodes(),
       props.collectionNameByNodeId,
+      props.allBlocks,
     );
   });
   const boardColNames = createMemo(

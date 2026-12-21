@@ -90,6 +90,7 @@ export function SettingsModal({
   const [renamingWsId, setRenamingWsId] = useState<number | null>(null);
   const [renameWsDraft, setRenameWsDraft] = useState("");
   const [wsBusy, setWsBusy] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"appearance" | "workspaces" | "servers" | "storage">("appearance");
 
   // MOB-BUG-11: Refresh offline cache count whenever modal becomes visible
   useEffect(() => {
@@ -207,8 +208,54 @@ export function SettingsModal({
         </Pressable>
       }
     >
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ flexGrow: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border }}
+        contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 8, gap: 6 }}
+      >
+        {(
+          [
+            { id: "appearance", label: "Appearance" },
+            { id: "workspaces", label: "Workspaces" },
+            { id: "servers", label: "Servers" },
+            { id: "storage", label: "Storage & Account" },
+          ] as const
+        ).map((tab) => {
+          const active = settingsTab === tab.id;
+          return (
+            <Pressable
+              key={tab.id}
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: active ? theme.accentBorder : theme.border,
+                backgroundColor: active ? theme.accentBg : theme.bgInput,
+              }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setSettingsTab(tab.id);
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: active ? "700" : "500",
+                  color: active ? theme.accent : theme.textSoft,
+                }}
+              >
+                {tab.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Theme Picker */}
+        {settingsTab === "appearance" && (
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>THEME</Text>
           <View style={styles.themeGrid}>
@@ -242,8 +289,10 @@ export function SettingsModal({
             })}
           </View>
         </View>
+        )}
 
         {/* UI Scale Preference */}
+        {settingsTab === "appearance" && (
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>UI SCALE</Text>
           <View
@@ -280,9 +329,10 @@ export function SettingsModal({
             })}
           </View>
         </View>
+        )}
 
         {/* Workspaces CRUD */}
-        {activeServer && onSelectWorkspace && (
+        {settingsTab === "workspaces" && activeServer && onSelectWorkspace && (
           <View style={styles.section}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>WORKSPACES</Text>
             <View
@@ -419,7 +469,7 @@ export function SettingsModal({
         )}
 
         {/* Active Server & Vaults */}
-        {activeServer && (
+        {settingsTab === "servers" && activeServer && (
           <View style={styles.section}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>ACTIVE SERVER</Text>
             <View
@@ -553,6 +603,7 @@ export function SettingsModal({
         )}
 
         {/* All Servers */}
+        {settingsTab === "servers" && (
         <View style={styles.section}>
           <View style={styles.sectionHead}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>SERVERS</Text>
@@ -604,8 +655,10 @@ export function SettingsModal({
             })}
           </View>
         </View>
+        )}
 
         {/* Storage & Session */}
+        {settingsTab === "storage" && (
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
             ADMIN, STORAGE &amp; SESSION
@@ -703,6 +756,7 @@ export function SettingsModal({
             )}
           </View>
         </View>
+        )}
       </ScrollView>
     </BottomSheet>
   );

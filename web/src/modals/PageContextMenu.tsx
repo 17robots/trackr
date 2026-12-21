@@ -9,9 +9,11 @@ export interface PageContextMenuProps {
   left: number;
   top: number;
   pinned: boolean;
+  hidden?: boolean;
   onOpenNewTab: (page: TrackrNode) => void;
   onOpenSplitView: (page: TrackrNode) => void;
   onTogglePin: (page: TrackrNode) => void;
+  onToggleHidden?: (page: TrackrNode) => void;
   onNewChildPage: (page: TrackrNode) => void;
   onRename: (page: TrackrNode) => void;
   onOpenSettings: (page: TrackrNode) => void;
@@ -53,6 +55,14 @@ export function PageContextMenu(props: PageContextMenuProps) {
         {item("page-ctx-split", "◫", "Open in split view", props.onOpenSplitView)}
         <Show when={canEdit()}>
           {item("page-ctx-pin", props.pinned ? "★" : "☆", props.pinned ? "Unpin from Favorites" : "Pin to Favorites", props.onTogglePin)}
+          <Show when={props.onToggleHidden}>
+            {item(
+              "page-ctx-hide",
+              props.hidden ? "◉" : "◌",
+              props.hidden ? "Show in sidebar" : "Hide from sidebar",
+              (p) => props.onToggleHidden?.(p),
+            )}
+          </Show>
           <div class="popover-divider" />
           {item("page-ctx-new-child", "+", "New child page", props.onNewChildPage)}
           {item("page-ctx-rename", <IconPencil size={13} />, "Rename", props.onRename)}

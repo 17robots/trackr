@@ -301,6 +301,7 @@ export interface CollectionFieldSpec {
   type: CollectionFieldType;
   choices?: string[];
   choiceColors?: Record<string, NotionColor>;
+  sourceCollectionId?: number;
   relationTarget?: string;
   currencySymbol?: string;
   defaultValue?: string;
@@ -328,6 +329,16 @@ export function isTrashedNode(node: TrackrNode): boolean {
 export function isTemplateNode(node: TrackrNode): boolean {
   const t = node.props?._page_template;
   return t === true || t === "true" || t === "1";
+}
+
+export function isSidebarHidden(node: TrackrNode): boolean {
+  const h = node.props?._sidebar_hidden;
+  return h === true || h === "true" || h === "1";
+}
+
+export function isBackingList(node: TrackrNode): boolean {
+  const b = node.props?._backing_list;
+  return b === true || b === "true" || b === "1";
 }
 
 export function isCollectionPage(node: TrackrNode): boolean {
@@ -519,6 +530,8 @@ export interface SavedBaseView {
   atlasXField?: string;
   atlasYField?: string;
   atlasColorField?: string;
+  atlasLodField?: string;
+  atlasLodEnabled?: boolean;
   matrixRowField?: string;
   matrixColField?: string;
   matrixMode?: "cards" | "pivot";

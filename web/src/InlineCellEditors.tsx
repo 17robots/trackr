@@ -6,6 +6,7 @@ export function InlineTextEditor(p: {
   initialValue: string;
   inputType?: string;
   minWidth?: string;
+  propName?: string;
   allNodes?: TrackrNode[];
   onCommit: (val: string) => void;
   onCancel: () => void;
@@ -37,6 +38,7 @@ export function InlineTextEditor(p: {
       <WikilinkInput
         value={p.initialValue}
         allNodes={p.allNodes}
+        propName={p.propName}
         class="inline-cell-input"
         style={p.minWidth ? { "min-width": p.minWidth } : undefined}
         autoFocus={true}

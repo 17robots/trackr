@@ -3126,13 +3126,13 @@ async function run() {
       assert(res.step === "done", `Keyboard view flow failed: ${JSON.stringify(res)}`);
       assert(res.start === "V75 All" && res.afterCtrlV === "V75 All", `Ctrl+V with nothing copied must not switch views: ${JSON.stringify(res)}`);
       assert(res.afterV === "V75 Board", `Plain V should switch to the next view: ${JSON.stringify(res)}`);
-      assert(res.focused && res.pickedType?.includes("Board"), `Alt+V should focus the name and ↑↓ pick the type: ${JSON.stringify(res)}`);
+      assert(res.focused && res.pickedType?.includes("Tracker"), `Alt+V should focus the name and ↑↓ pick the type: ${JSON.stringify(res)}`);
       assert(res.afterAdd === "V75 Mine" && res.popoverGone, `Enter should add and show the new view: ${JSON.stringify(res)}`);
       assert(res.afterNextV === "V75 All", `Keys should return to the collection after adding: ${JSON.stringify(res)}`);
       const list = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any);
       const saved = ((Array.isArray(list) ? list : list.blocks) as any[]).find((b) => b.id === blk.id);
       const savedViews = JSON.parse(parseFlatDcf(String(saved.config_dcf)).views_json || "[]");
-      assert(savedViews.some((v: any) => v.name === "V75 Mine" && v.type === "board"), `The new view should be saved: ${JSON.stringify(savedViews)}`);
+      assert(savedViews.some((v: any) => v.name === "V75 Mine" && v.type === "tracker"), `The new view should be saved: ${JSON.stringify(savedViews)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 

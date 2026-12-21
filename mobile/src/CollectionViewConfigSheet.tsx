@@ -86,14 +86,14 @@ import {
 } from "./types";
 
 const VIEW_PRESETS: { id: string; label: string; type: BaseViewStyle; description: string }[] = [
-  { id: "project-board", label: "Project Board", type: "board", description: "Kanban columns grouped by status" },
-  { id: "world-chronicle", label: "World Timeline", type: "chronicle", description: "Chronicle with eras & dates" },
   { id: "habit-heatmap", label: "Habit Heatmap", type: "heatmap", description: "52-week contribution heatmap" },
-  { id: "wiki-atlas", label: "Wiki Atlas", type: "atlas", description: "Interactive map pins (X/Y)" },
   { id: "knowledge-graph", label: "Knowledge Graph", type: "graph", description: "Wikilink & relation graph" },
   { id: "media-gallery", label: "Media Gallery", type: "lightbox", description: "Visual lightbox gallery" },
   { id: "pivot-matrix", label: "Pivot Matrix", type: "matrix", description: "2D cross-tab pivot table" },
+  { id: "project-board", label: "Project Board", type: "board", description: "Kanban columns grouped by status" },
   { id: "task-tracker", label: "Task Tracker", type: "tracker", description: "Daily check-in streak grid" },
+  { id: "wiki-atlas", label: "Wiki Atlas", type: "atlas", description: "Interactive map pins (X/Y)" },
+  { id: "world-chronicle", label: "World Timeline", type: "chronicle", description: "Chronicle with eras & dates" },
 ];
 
 function buildMobilePresetView(
@@ -194,6 +194,99 @@ function buildMobilePresetView(
   }
 }
 
+interface MobileRecommendedView {
+  id: string;
+  name: string;
+  type: BaseViewStyle;
+  reason: string;
+  patch: Partial<SavedBaseView>;
+}
+
+function recommendMobileViews(
+  allCols: string[],
+  numericCols: string[],
+  fieldSpecs: CollectionFieldSpec[] | undefined,
+  existingTypes: BaseViewStyle[],
+): MobileRecommendedView[] {
+  const usable = allCols.filter((c) => c !== "page" && c !== "collection" && c !== "view");
+  const specMap = new Map((fieldSpecs ?? []).map((s) => [s.name, s.type]));
+  const existing = new Set<BaseViewStyle>(existingTypes);
+
+  const dateCols = usable.filter(
+    (c) => specMap.get(c) === "date" || /\b(date|due|start|end|deadline|target)\b/i.test(c),
+  );
+  const selectCols = usable.filter(
+    (c) =>
+      specMap.get(c) === "select" ||
+      /^(status|stage|state|phase|priority|category|type|region|faction)$/i.test(c),
+  );
+  const relCols = usable.filter((c) => specMap.get(c) === "relation");
+
+  const out: Array<{ score: number; rec: MobileRecommendedView }> = [];
+  const add = (score: number, rec: MobileRecommendedView) => {
+    out.push({ score: existing.has(rec.type) ? score - 40 : score, rec });
+  };
+
+  const mapX = usable.find((c) => /^(map_x|x|lng|lon)$/i.test(c));
+  const mapY = usable.find((c) => /^(map_y|y|lat)$/i.test(c));
+  if (mapX && mapY && mapX !== mapY) {
+    add(96, {
+      id: "mrec-atlas",
+      name: "Atlas",
+      type: "atlas",
+      reason: `Pin map using ${mapX} & ${mapY}`,
+      patch: { atlasXField: mapX, atlasYField: mapY, atlasLodEnabled: true },
+    });
+  }
+  if (dateCols.length >= 2) {
+    add(90, {
+      id: "mrec-timeline",
+      name: "Timeline",
+      type: "timeline",
+      reason: `Schedule bars ${dateCols[0]} → ${dateCols[1]}`,
+      patch: { startDateField: dateCols[0], endDateField: dateCols[1] },
+    });
+  }
+  if (selectCols.length > 0) {
+    add(88, {
+      id: "mrec-board",
+      name: `${selectCols[0]} Board`,
+      type: "board",
+      reason: `Kanban columns by ${selectCols[0]}`,
+      patch: { groupBy: selectCols[0] },
+    });
+  }
+  if (dateCols.length > 0) {
+    add(85, {
+      id: "mrec-calendar",
+      name: "Calendar",
+      type: "calendar",
+      reason: `Schedule on ${dateCols[0]}`,
+      patch: { dateField: dateCols[0] },
+    });
+  }
+  if (numericCols.length > 0 && selectCols.length > 0) {
+    add(82, {
+      id: "mrec-chart",
+      name: `${numericCols[0]} by ${selectCols[0]}`,
+      type: "chart",
+      reason: `Sum ${numericCols[0]} by ${selectCols[0]}`,
+      patch: { chartKind: "bar", chartGroupBy: selectCols[0], chartMetric: "sum", chartValueField: numericCols[0] },
+    });
+  }
+  if (relCols.length > 0) {
+    add(80, {
+      id: "mrec-graph",
+      name: "Link Graph",
+      type: "graph",
+      reason: `Connections via ${relCols[0]}`,
+      patch: { graphLayout: "force", graphEdgeField: relCols[0] },
+    });
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out.slice(0, 3).map((x) => x.rec);
+}
+
 export type { ColumnSummaryAgg, ViewHighlightColor, ViewHighlightRule };
 
 export interface ExtendedSavedBaseView extends SavedBaseView {
@@ -212,25 +305,26 @@ export type ConfigTabId = "filters" | "sort" | "columns" | "highlights";
 const VIEW_TYPE_DEFS: Array<{
   type: BaseViewStyle;
   label: string;
+  description: string;
   Icon: React.ComponentType<{ size?: number; color?: string }>;
 }> = [
-  { type: "table", label: "Table", Icon: IconTable },
-  { type: "cards", label: "Cards", Icon: IconLayoutGrid },
-  { type: "board", label: "Board", Icon: IconColumns },
-  { type: "list", label: "List", Icon: IconList },
-  { type: "split", label: "Split", Icon: IconSplit },
-  { type: "feed", label: "Feed", Icon: IconFeed },
-  { type: "calendar", label: "Calendar", Icon: IconCalendar },
-  { type: "timeline", label: "Timeline", Icon: IconTimeline },
-  { type: "chronicle", label: "Chronicle", Icon: IconChronicle },
-  { type: "atlas", label: "Atlas", Icon: IconMapPin },
-  { type: "matrix", label: "Matrix", Icon: IconMatrix },
-  { type: "tree", label: "Tree", Icon: IconTree },
-  { type: "graph", label: "Graph", Icon: IconGraph },
-  { type: "heatmap", label: "Heatmap", Icon: IconHeatmap },
-  { type: "lightbox", label: "Lightbox", Icon: IconImage },
-  { type: "tracker", label: "Tracker", Icon: IconTracker },
-  { type: "chart", label: "Chart", Icon: IconChart },
+  { type: "atlas", label: "Atlas", description: "Pin pages on a custom map image or X/Y coordinate grid.", Icon: IconMapPin },
+  { type: "board", label: "Board", description: "Kanban columns grouped by status, stage, or any property.", Icon: IconColumns },
+  { type: "calendar", label: "Calendar", description: "Month, week, or day schedule with drag-to-reschedule.", Icon: IconCalendar },
+  { type: "cards", label: "Cards", description: "Visual card gallery with covers, excerpts, and key fields.", Icon: IconLayoutGrid },
+  { type: "chart", label: "Chart", description: "Bar, horizontal bar, line, or donut summaries of your data.", Icon: IconChart },
+  { type: "chronicle", label: "Chronicle", description: "Zoomable historical or story timeline with eras & proportional spacing.", Icon: IconChronicle },
+  { type: "feed", label: "Feed", description: "Scrollable journal or reading stream with inline Markdown bodies.", Icon: IconFeed },
+  { type: "graph", label: "Graph", description: "Force-directed or hierarchy map of wikilinks and relations.", Icon: IconGraph },
+  { type: "heatmap", label: "Heatmap", description: "52-week contribution & activity grid by date.", Icon: IconHeatmap },
+  { type: "lightbox", label: "Lightbox", description: "Full-bleed image stage with filmstrip for photos & visual media.", Icon: IconImage },
+  { type: "list", label: "List", description: "Compact, scannable single-line index with property chips.", Icon: IconList },
+  { type: "matrix", label: "Matrix", description: "2D row × column grid — drag cards across cells or view as a pivot table.", Icon: IconMatrix },
+  { type: "split", label: "Split", description: "Master-detail inbox: item list paired with live note preview & edit.", Icon: IconSplit },
+  { type: "table", label: "Table", description: "Spreadsheet-style rows & columns with inline editing and column totals.", Icon: IconTable },
+  { type: "timeline", label: "Timeline", description: "Gantt-style schedule bars spanning start and end dates.", Icon: IconTimeline },
+  { type: "tracker", label: "Tracker", description: "7-day daily check-in grid with streaks for habits & routines.", Icon: IconTracker },
+  { type: "tree", label: "Tree", description: "Nested parent-child hierarchy outline for structured pages.", Icon: IconTree },
 ];
 
 const FILTER_OP_DEFS: Array<{ op: BaseFilterOp; label: string; shortLabel: string }> = [
@@ -923,6 +1017,25 @@ function LayoutSubSettingsPanel({
                 (val) => onPatch({ atlasColorField: val || undefined }),
               ),
           )}
+          {renderSelectButton(
+            "Detail Level (LOD)",
+            view.atlasLodField || "Auto (map_lod / tier)",
+            () =>
+              openPicker(
+                "Atlas Detail Level (LOD) Field",
+                fieldOptsWithEmpty("Auto (map_lod / tier / zoom)"),
+                view.atlasLodField || "",
+                (val) => onPatch({ atlasLodField: val || undefined }),
+              ),
+          )}
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: theme.text }]}>Zoom Level of Detail</Text>
+            <Switch
+              value={view.atlasLodEnabled !== false}
+              onValueChange={(v) => onPatch({ atlasLodEnabled: v })}
+              trackColor={{ false: theme.borderStrong, true: theme.accent }}
+            />
+          </View>
         </>
       )}
 
@@ -1527,38 +1640,56 @@ export function CollectionViewsSheet({
                 ) : null}
 
                 {canManageViews && editLayoutGridOpen && (
-                  <View style={[styles.viewGrid, { marginTop: 10 }]}>
-                    {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
-                      const sel = editingView.type === type;
-                      return (
-                        <Pressable
-                          key={type}
-                          style={[
-                            styles.viewGridPill,
-                            {
-                              backgroundColor: sel ? theme.accentBg : theme.bgInput,
-                              borderColor: sel ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => {
-                            void Haptics.selectionAsync();
-                            patchEditingView({ type });
-                            setEditLayoutGridOpen(false);
-                          }}
-                        >
-                          <Icon size={13} color={sel ? theme.accent : theme.textSoft} />
-                          <Text
+                  <>
+                    <View style={[styles.viewGrid, { marginTop: 10 }]}>
+                      {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
+                        const sel = editingView.type === type;
+                        return (
+                          <Pressable
+                            key={type}
                             style={[
-                              styles.viewGridPillText,
-                              { color: sel ? theme.accent : theme.textSoft },
+                              styles.viewGridPill,
+                              {
+                                backgroundColor: sel ? theme.accentBg : theme.bgInput,
+                                borderColor: sel ? theme.accentBorder : theme.border,
+                              },
                             ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              patchEditingView({ type });
+                              setEditLayoutGridOpen(false);
+                            }}
                           >
-                            {label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                            <Icon size={13} color={sel ? theme.accent : theme.textSoft} />
+                            <Text
+                              style={[
+                                styles.viewGridPillText,
+                                { color: sel ? theme.accent : theme.textSoft },
+                              ]}
+                            >
+                              {label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <View
+                      style={{
+                        marginTop: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        borderRadius: 8,
+                        backgroundColor: theme.accentBg,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.accentBorder,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: theme.textSoft, lineHeight: 17 }}>
+                        <Text style={{ fontWeight: "700", color: theme.text }}>{editTypeLabel}: </Text>
+                        {VIEW_TYPE_DEFS.find((d) => d.type === editingView.type)?.description ?? ""}
+                      </Text>
+                    </View>
+                  </>
                 )}
 
                 {/* Per-layout Sub-Settings (Chronicle, Timeline, Board, Chart, Matrix, Atlas, etc.) */}
@@ -1669,7 +1800,7 @@ export function CollectionViewsSheet({
           ) : !canManageViews ? (
             /* Clean layout selector list for child-page collections without a backing block */
             <View style={styles.sectionStack}>
-              {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
+              {VIEW_TYPE_DEFS.map(({ type, label, description, Icon }) => {
                 const active = activeViewMode === type;
                 return (
                   <View
@@ -1691,14 +1822,22 @@ export function CollectionViewsSheet({
                       }}
                     >
                       <Icon size={15} color={active ? theme.accent : theme.textSoft} />
-                      <Text
-                        style={[
-                          styles.viewRowTitle,
-                          { flex: 1, color: active ? theme.accent : theme.text },
-                        ]}
-                      >
-                        {label}
-                      </Text>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={[
+                            styles.viewRowTitle,
+                            { color: active ? theme.accent : theme.text },
+                          ]}
+                        >
+                          {label}
+                        </Text>
+                        <Text
+                          style={[styles.viewRowSub, { color: theme.textMuted }]}
+                          numberOfLines={1}
+                        >
+                          {description}
+                        </Text>
+                      </View>
                       {active && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
                     </Pressable>
                     {active && (
@@ -1735,8 +1874,105 @@ export function CollectionViewsSheet({
                   placeholder={VIEW_TYPE_DEFS.find((d) => d.type === newViewType)?.label ?? "View name"}
                   placeholderTextColor={theme.textDim}
                 />
+                {(() => {
+                  const recs = recommendMobileViews(
+                    allColumns,
+                    numericColumns ?? [],
+                    fieldSpecs,
+                    effectiveViews.map((v) => v.type as BaseViewStyle),
+                  );
+                  if (recs.length === 0) return null;
+                  return (
+                    <View style={{ marginTop: 12, gap: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Suggested for your columns
+                      </Text>
+                      {recs.map((rec) => {
+                        const RIcon = viewIconOf(rec.type);
+                        const active = newViewType === rec.type && newViewName === rec.name;
+                        return (
+                          <Pressable
+                            key={rec.id}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 10,
+                              paddingHorizontal: 10,
+                              paddingVertical: 8,
+                              borderRadius: 9,
+                              borderWidth: 1,
+                              borderColor: active ? theme.accent : theme.accentBorder,
+                              backgroundColor: active ? theme.accentBg : theme.bgInput,
+                            }}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              setNewViewType(rec.type);
+                              setNewViewName(rec.name);
+                              setNewViewDraft(rec.patch as Partial<ExtendedSavedBaseView>);
+                            }}
+                          >
+                            <RIcon size={15} color={theme.accent} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>
+                                {rec.name}
+                              </Text>
+                              <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={1}>
+                                {rec.reason}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  );
+                })()}
+
                 <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 12 }]}>
-                  Layout (17 types)
+                  Quick Presets
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 6, paddingVertical: 2 }}
+                >
+                  {VIEW_PRESETS.map((preset) => (
+                    <Pressable
+                      key={preset.id}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: theme.borderStrong,
+                        backgroundColor: theme.bgInput,
+                      }}
+                      onPress={() => {
+                        const built = buildMobilePresetView(
+                          preset.id,
+                          allColumns,
+                          numericColumns ?? [],
+                        );
+                        if (!built) return;
+                        void Haptics.selectionAsync();
+                        setNewViewType(built.type);
+                        if (
+                          !newViewName.trim() ||
+                          VIEW_PRESETS.some((p) => p.label === newViewName.trim())
+                        ) {
+                          setNewViewName(built.name);
+                        }
+                        setNewViewDraft(built.patch as Partial<ExtendedSavedBaseView>);
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textSoft }}>
+                        {preset.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+
+                <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 12 }]}>
+                  Layout (A–Z)
                 </Text>
                 <View style={styles.viewGrid}>
                   {VIEW_TYPE_DEFS.map(({ type, label, Icon }) => {
@@ -1769,6 +2005,25 @@ export function CollectionViewsSheet({
                       </Pressable>
                     );
                   })}
+                </View>
+
+                <View
+                  style={{
+                    marginTop: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    backgroundColor: theme.accentBg,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.accentBorder,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: theme.textSoft, lineHeight: 17 }}>
+                    <Text style={{ fontWeight: "700", color: theme.text }}>
+                      {VIEW_TYPE_DEFS.find((d) => d.type === newViewType)?.label ?? newViewType}:{" "}
+                    </Text>
+                    {VIEW_TYPE_DEFS.find((d) => d.type === newViewType)?.description ?? ""}
+                  </Text>
                 </View>
 
                 <View
@@ -1807,57 +2062,6 @@ export function CollectionViewsSheet({
                     Create View
                   </Text>
                 </Pressable>
-
-                {/* 8 View Presets (v0.20.0 parity) */}
-                <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border, gap: 8 }}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                    OR START FROM A PRESET
-                  </Text>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                    {VIEW_PRESETS.map((preset) => (
-                      <Pressable
-                        key={preset.id}
-                        style={{
-                          width: "48.5%",
-                          padding: 9,
-                          borderRadius: 9,
-                          borderWidth: 1,
-                          borderColor: theme.border,
-                          backgroundColor: theme.bgInput,
-                          gap: 2,
-                        }}
-                        onPress={() => {
-                          const built = buildMobilePresetView(
-                            preset.id,
-                            allColumns,
-                            numericColumns ?? [],
-                          );
-                          if (!built) return;
-                          const created: ExtendedSavedBaseView = {
-                            ...(built.patch as Partial<ExtendedSavedBaseView>),
-                            id: makeId("view"),
-                            name: built.name,
-                            type: built.type,
-                            filters: [],
-                            sortField: "title",
-                            sortDir: "asc",
-                          };
-                          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                          onSaveViews([...effectiveViews, created], created.id);
-                          setCreatingNew(false);
-                          onClose();
-                        }}
-                      >
-                        <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.text }}>
-                          {preset.label}
-                        </Text>
-                        <Text style={{ fontSize: 10.5, color: theme.textMuted }} numberOfLines={2}>
-                          {preset.description}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                </View>
               </View>
             </View>
           ) : (

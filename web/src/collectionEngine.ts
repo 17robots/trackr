@@ -7,13 +7,15 @@ import {
   isProgressField,
   isRatingField,
   relationTargetOf,
-  resolveRelationNode,
+  resolveDynamicSelectChoices,
+  resolveRelationNodes,
   type BaseFilter,
   type BaseViewStyle,
   type ChartKind,
   type CollectionFieldType,
   type FormField,
   type ModelForm,
+  type PageBlock,
   type TrackrNode,
 } from "./api";
 import { evaluateComputedField } from "./formulas";
@@ -83,25 +85,36 @@ export function parseHttpUrl(raw: string): { href: string; label: string } | nul
   }
 }
 
-export const VIEW_TYPES: { type: BaseViewStyle; label: string; icon: string }[] = [
-  { type: "table", label: "Table", icon: "⊞" },
-  { type: "cards", label: "Cards", icon: "◫" },
-  { type: "board", label: "Board", icon: "▥" },
-  { type: "list", label: "List", icon: "≡" },
-  { type: "split", label: "Split", icon: "◧" },
-  { type: "feed", label: "Feed", icon: "☰" },
-  { type: "calendar", label: "Calendar", icon: "◷" },
-  { type: "timeline", label: "Timeline", icon: "▬" },
-  { type: "chronicle", label: "Chronicle", icon: "◈" },
-  { type: "atlas", label: "Atlas", icon: "⌖" },
-  { type: "matrix", label: "Matrix", icon: "▦" },
-  { type: "tree", label: "Tree", icon: "↳" },
-  { type: "graph", label: "Graph", icon: "◎" },
-  { type: "heatmap", label: "Heatmap", icon: "▤" },
-  { type: "lightbox", label: "Lightbox", icon: "▣" },
-  { type: "tracker", label: "Tracker", icon: "✓" },
-  { type: "chart", label: "Chart", icon: "◔" },
+export interface ViewTypeMeta {
+  type: BaseViewStyle;
+  label: string;
+  icon: string;
+  description: string;
+}
+
+export const VIEW_TYPES: ViewTypeMeta[] = [
+  { type: "atlas", label: "Atlas", icon: "⌖", description: "Pin pages on a custom map image or X/Y coordinate grid." },
+  { type: "board", label: "Board", icon: "▥", description: "Kanban columns grouped by status, stage, or any property." },
+  { type: "calendar", label: "Calendar", icon: "◷", description: "Month, week, or day schedule with drag-to-reschedule." },
+  { type: "cards", label: "Cards", icon: "◫", description: "Visual card gallery with covers, excerpts, and key fields." },
+  { type: "chart", label: "Chart", icon: "◔", description: "Bar, horizontal bar, line, or donut summaries of your data." },
+  { type: "chronicle", label: "Chronicle", icon: "◈", description: "Zoomable historical or story timeline with eras & proportional spacing." },
+  { type: "feed", label: "Feed", icon: "☰", description: "Scrollable journal or reading stream with inline Markdown bodies." },
+  { type: "graph", label: "Graph", icon: "◎", description: "Force-directed or hierarchy map of wikilinks and relations." },
+  { type: "heatmap", label: "Heatmap", icon: "▤", description: "52-week contribution & activity grid by date." },
+  { type: "lightbox", label: "Lightbox", icon: "▣", description: "Full-bleed image stage with filmstrip for photos & visual media." },
+  { type: "list", label: "List", icon: "≡", description: "Compact, scannable single-line index with property chips." },
+  { type: "matrix", label: "Matrix", icon: "▦", description: "2D row × column grid — drag cards across cells or summarize as a pivot table." },
+  { type: "split", label: "Split", icon: "◧", description: "Master-detail inbox: item list on the left, live note editor on the right." },
+  { type: "table", label: "Table", icon: "⊞", description: "Spreadsheet-style rows & columns with inline editing and column totals." },
+  { type: "timeline", label: "Timeline", icon: "▬", description: "Gantt-style schedule bars spanning start and end dates." },
+  { type: "tracker", label: "Tracker", icon: "✓", description: "7-day daily check-in grid with streaks for habits & routines." },
+  { type: "tree", label: "Tree", icon: "↳", description: "Nested parent-child hierarchy outline for structured pages." },
 ];
+
+export function descriptionForViewType(t: BaseViewStyle): string {
+  return VIEW_TYPES.find((v) => v.type === t)?.description ?? "";
+}
 
 export const CHART_KINDS: { kind: ChartKind; label: string }[] = [
   { kind: "bar", label: "Bar" },
@@ -196,8 +209,8 @@ export function fieldValueOf(
   const v = node.props[field];
   if (v === undefined) return "";
   if (f && relationTargetOf(f) && allNodes) {
-    const target = resolveRelationNode(getNodeByIdMap(allNodes), v);
-    if (target) return target.title;
+    const targets = resolveRelationNodes(getNodeByIdMap(allNodes), v);
+    if (targets.length > 0) return targets.map((t) => t.title).join(", ");
   }
   return String(v);
 }
@@ -268,11 +281,20 @@ export function boardGrouping(
   customGroupBy?: string,
   allNodes?: TrackrNode[],
   collectionNameByNodeId?: ReadonlyMap<number, string>,
+  allBlocks?: PageBlock[],
 ) {
   const defaultSelect = modelForm?.fields.find((f) => f.widget === "select");
   const groupKey = customGroupBy?.trim() || defaultSelect?.name || "status";
   const matchedField = modelForm?.fields.find((f) => f.name === groupKey);
-  const choices = matchedField?.widget === "select" ? matchedField.choices : [];
+  const dynChoices =
+    matchedField && allNodes && allBlocks
+      ? resolveDynamicSelectChoices(matchedField, allNodes, allBlocks).choices
+      : [];
+  const staticChoices = matchedField?.widget === "select" ? matchedField.choices : [];
+  const choices =
+    dynChoices.length > 0
+      ? [...dynChoices, ...staticChoices.filter((c) => !dynChoices.some((d) => d.toLowerCase() === c.toLowerCase()))]
+      : staticChoices;
 
   const buckets = new Map<string, TrackrNode[]>();
   for (const c of choices) buckets.set(c, []);

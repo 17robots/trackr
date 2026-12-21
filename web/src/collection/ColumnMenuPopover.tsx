@@ -1,13 +1,16 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   choiceColorsOf,
   currencySymbolOf,
+  listSelectableCollections,
   multiSelectChoicesOf,
   relationTargetOf,
+  selectSourceCollectionIdOf,
   type CollectionFieldSpec,
   type CollectionFieldType,
   type FormField,
   type NotionColor,
+  type PageBlock,
   type TrackrNode,
 } from "../api";
 import { inferFieldType } from "../collectionEngine";
@@ -32,6 +35,14 @@ export interface ColumnMenuPopoverProps {
   colors: Record<string, NotionColor> | undefined;
   availableModels?: string[];
   poolNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
+  currentBlockId?: number;
+  onCreateSourceCollection?: (opts: {
+    title: string;
+    visibility: "private" | "visible";
+  }) => Promise<PageBlock | null>;
+  onOpenNode?: (node: TrackrNode) => void;
+  onSurfaceCollection?: (page: TrackrNode, mode: "here" | "root" | "private") => void;
   onClose: () => void;
   onSaveFieldSpec?: (
     spec: CollectionFieldSpec,
@@ -64,6 +75,36 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
   const [colOptionsDraft, setColOptionsDraft] = createSignal<OptionDraft[]>(
     makeOptionDrafts(seedChoices, customColors),
   );
+  const [colSourceIdDraft, setColSourceIdDraft] = createSignal<number | null>(
+    selectSourceCollectionIdOf(initialField),
+  );
+  const [creatingSource, setCreatingSource] = createSignal<"private" | "visible" | null>(null);
+  const collectionChoices = createMemo(() =>
+    listSelectableCollections(props.poolNodes, props.allBlocks, props.currentBlockId),
+  );
+  const selectedSourceInfo = createMemo(() => {
+    const id = colSourceIdDraft();
+    if (!id) return null;
+    const choice = collectionChoices().find((c) => c.blockId === id) ?? null;
+    if (!choice) return null;
+    const node = props.poolNodes.find((n) => n.id === choice.containerId) ?? null;
+    return { choice, node };
+  });
+
+  async function createBackingSource(visibility: "private" | "visible") {
+    if (!props.onCreateSourceCollection || creatingSource()) return;
+    const desiredTitle = colRenameDraft().trim() || props.col || "List";
+    setCreatingSource(visibility);
+    try {
+      const created = await props.onCreateSourceCollection({
+        title: desiredTitle,
+        visibility,
+      });
+      if (created) setColSourceIdDraft(created.id);
+    } finally {
+      setCreatingSource(null);
+    }
+  }
   const [colRelationDraft, setColRelationDraft] = createSignal(
     (initialField && relationTargetOf(initialField)) || "any",
   );
@@ -135,6 +176,9 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                   ...(optRes
                     ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
                     : {}),
+                  ...((t === "select" || t === "multiselect") && colSourceIdDraft()
+                    ? { sourceCollectionId: colSourceIdDraft()! }
+                    : {}),
                   ...(t === "relation"
                     ? { relationTarget: colRelationDraft() || "any" }
                     : {}),
@@ -203,6 +247,123 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
               </For>
             </div>
             <Show when={colTypeDraft() === "select" || colTypeDraft() === "multiselect"}>
+              <Show when={collectionChoices().length > 0 || props.onCreateSourceCollection}>
+                <div class="col" style="gap: 5px">
+                  <label class="muted" style="font-size: 11px">
+                    Source list (optional)
+                  </label>
+                  <select
+                    class="input compact"
+                    value={colSourceIdDraft() ? String(colSourceIdDraft()) : ""}
+                    onChange={(e) => {
+                      const n = Number(e.currentTarget.value);
+                      setColSourceIdDraft(Number.isFinite(n) && n > 0 ? n : null);
+                    }}
+                  >
+                    <option value="">Manual options only</option>
+                    <For each={collectionChoices()}>
+                      {(c) => (
+                        <option value={String(c.blockId)}>
+                          ⊞ {c.label} ({c.itemCount})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                  <Show when={props.onCreateSourceCollection}>
+                    <div class="row" style="gap: 4px; flex-wrap: wrap">
+                      <button
+                        type="button"
+                        class="btn compact"
+                        style="font-size: 11px; padding: 3px 7px; flex: 1"
+                        disabled={creatingSource() !== null}
+                        title="Create a private backing collection nested under this page (hidden from sidebar; surface anytime)"
+                        onClick={() => void createBackingSource("private")}
+                      >
+                        {creatingSource() === "private" ? "Creating…" : "◌ + New private list"}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        style="font-size: 11px; padding: 3px 7px; flex: 1"
+                        disabled={creatingSource() !== null}
+                        title="Create a visible child collection right under this page in the sidebar"
+                        onClick={() => void createBackingSource("visible")}
+                      >
+                        {creatingSource() === "visible" ? "Creating…" : "⊞ + Visible list"}
+                      </button>
+                    </div>
+                  </Show>
+                  <Show when={selectedSourceInfo()}>
+                    {(info) => (
+                      <div class="col" style="gap: 4px; padding: 5px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border)">
+                        <div class="row" style="gap: 4px; flex-wrap: wrap">
+                          <Show when={info().node && props.onOpenNode}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              style="font-size: 11px; padding: 2px 7px"
+                              title={`Open "${info().choice.shortTitle}" to inspect or edit all items`}
+                              onClick={() => {
+                                const target = info().node;
+                                if (!target) return;
+                                props.onOpenNode?.(target);
+                                props.onClose();
+                              }}
+                            >
+                              ↗ Open {info().choice.shortTitle} ({info().choice.itemCount})
+                            </button>
+                          </Show>
+                          <Show when={info().node && props.onSurfaceCollection && (info().choice.backing || info().choice.hidden)}>
+                            <button
+                              type="button"
+                              class="btn compact primary"
+                              style="font-size: 11px; padding: 2px 7px"
+                              title="Show this backing list in the sidebar under its parent page"
+                              onClick={() => {
+                                const target = info().node;
+                                if (target) props.onSurfaceCollection?.(target, "here");
+                              }}
+                            >
+                              ⊞ Surface
+                            </button>
+                            <Show when={info().node!.parent_id !== null}>
+                              <button
+                                type="button"
+                                class="btn compact"
+                                style="font-size: 11px; padding: 2px 7px"
+                                title="Surface in sidebar and move to top level"
+                                onClick={() => {
+                                  const target = info().node;
+                                  if (target) props.onSurfaceCollection?.(target, "root");
+                                }}
+                              >
+                                ↑ Top level
+                              </button>
+                            </Show>
+                          </Show>
+                          <Show when={info().node && props.onSurfaceCollection && !info().choice.backing && !info().choice.hidden && !info().choice.embedded}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              style="font-size: 11px; padding: 2px 7px"
+                              title="Tuck this collection away as a private backing list (hidden from sidebar)"
+                              onClick={() => {
+                                const target = info().node;
+                                if (target) props.onSurfaceCollection?.(target, "private");
+                              }}
+                            >
+                              ◌ Make private
+                            </button>
+                          </Show>
+                        </div>
+                        <div class="muted" style="font-size: 10.5px; line-height: 1.35">
+                          Dropdown pulls items from this collection as linkable pills.
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                </div>
+              </Show>
               <SelectOptionsEditor
                 items={colOptionsDraft()}
                 onChange={setColOptionsDraft}
@@ -232,9 +393,9 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                 value={colRelationDraft()}
                 onChange={(e) => setColRelationDraft(e.currentTarget.value)}
               >
-                <option value="any">Any page</option>
+                <option value="any">Anything (any page, collection, or canvas)</option>
                 <For each={props.availableModels ?? []}>
-                  {(m) => <option value={m}>❖ {m}</option>}
+                  {(m) => <option value={m}>Prioritize ❖ {m} (still links anything)</option>}
                 </For>
               </select>
             </Show>

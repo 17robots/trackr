@@ -5,7 +5,7 @@
 // The server keeps it in view_mode. Empty means the default for where the
 // page lives: its collection's row view, else text.
 
-import { isTemplateNode, isTrashedNode, type PropValue, type TrackrNode } from "./api";
+import { isBackingList, isTemplateNode, isTrashedNode, type PropValue, type TrackrNode } from "./api";
 import { splitCanvasBody } from "./canvasBody";
 
 export type PageView = "text" | "canvas" | "collection";
@@ -48,6 +48,7 @@ export function pageViewOf(n: RoleSource): PageView {
  * default row view), which then list as its rows.
  */
 export function listsInUntaggedCollection(n: RoleSource, rowView?: PageView | null): boolean {
+  if (isBackingList(n)) return false;
   if (rowView === "collection" && explicitView(n) === "collection") return true;
   return isRow(n) || !isCollectionPage(n);
 }
@@ -84,7 +85,8 @@ export function pageRowCount(n: { id: number }, all: readonly TrackrNode[]): num
   let count = 0;
   for (const x of all) {
     if (x.parent_id !== n.id) continue;
-    if (isTrashedNode(x) || isTemplateNode(x)) continue;
+    if (isTrashedNode(x) || isTemplateNode(x) || isBackingList(x)) continue;
+    if (!isRow(x) && isCollectionPage(x)) continue;
     count += 1;
   }
   return count;

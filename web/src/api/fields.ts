@@ -214,6 +214,7 @@ export interface CollectionFieldSpec {
   type: CollectionFieldType;
   choices?: string[];
   choiceColors?: Record<string, NotionColor>;
+  sourceCollectionId?: number;
   relationTarget?: string;
   currencySymbol?: string;
   defaultValue?: string;
@@ -263,6 +264,12 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
   const colorsTag =
     colorEntries.length > 0
       ? `@colors(${colorEntries.map(([k, v]) => `${k.trim()}:${v}`).join(",")})`
+      : "";
+  const sourceTag =
+    typeof spec.sourceCollectionId === "number" &&
+    Number.isFinite(spec.sourceCollectionId) &&
+    spec.sourceCollectionId > 0
+      ? `@source(${Math.trunc(spec.sourceCollectionId)})`
       : "";
   switch (spec.type) {
     case "number":
@@ -382,7 +389,7 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
         min: "",
         max: "",
         choices: cleanChoices,
-        doc: colorsTag,
+        doc: [colorsTag, sourceTag].filter(Boolean).join(" "),
       };
     case "multiselect":
       return {
@@ -398,6 +405,7 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
         doc: [
           `@multiselect(${cleanChoices.join(",")})`,
           colorsTag,
+          sourceTag,
         ]
           .filter(Boolean)
           .join(" "),
@@ -554,6 +562,26 @@ export function isMultiSelectField(field: FormField): boolean {
   return /@multiselect\(/.test(field.doc || "");
 }
 
+/** Collection block ID backing a dynamic Select / Multi-select field (`@source(123)`), or null. */
+export function selectSourceCollectionIdOf(
+  field?: Pick<FormField, "doc"> | Pick<CollectionFieldSpec, "sourceCollectionId"> | null,
+): number | null {
+  if (!field) return null;
+  if ("sourceCollectionId" in field && typeof field.sourceCollectionId === "number") {
+    return Number.isFinite(field.sourceCollectionId) && field.sourceCollectionId > 0
+      ? Math.trunc(field.sourceCollectionId)
+      : null;
+  }
+  if ("doc" in field && field.doc) {
+    const m = field.doc.match(/@source\((\d+)\)/);
+    if (m) {
+      const id = Number(m[1]);
+      if (Number.isFinite(id) && id > 0) return Math.trunc(id);
+    }
+  }
+  return null;
+}
+
 export function isCurrencyField(field?: FormField): boolean {
   if (!field) return false;
   return field.format === "currency" || /@currency\(/.test(field.doc || "");
@@ -648,6 +676,7 @@ export function cleanFieldDoc(field: FormField): string {
   return s
     .replace(/@relation\([^)]+\)/g, "")
     .replace(/@colors\([^)]*\)/g, "")
+    .replace(/@source\([^)]*\)/g, "")
     .replace(/@multiselect\([^)]*\)/g, "")
     .replace(/@currency\([^)]*\)/g, "")
     .replace(/@rating(?:\([^)]*\))?/g, "")

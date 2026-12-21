@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
 import {
+  isSidebarHidden,
   isTemplateNode,
   isTrashedNode,
   type TrackrNode,
@@ -25,6 +26,8 @@ export interface SidebarProps {
   nodes: TrackrNode[];
   /** Top-level pages of the tree, in sidebar order. */
   rootPages: TrackrNode[];
+  /** Pages and collections hidden from the main sidebar tree (`_sidebar_hidden`). */
+  hiddenPages?: TrackrNode[];
   pinnedIds: number[];
   recentIds: number[];
   savedSearches?: SavedSearch[];
@@ -81,6 +84,7 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps) {
   const [recentCollapsed, setRecentCollapsed] = createSignal(false);
+  const [hiddenOpen, setHiddenOpen] = createSignal(false);
   const [treeFilter, setTreeFilter] = createSignal("");
   const [sidebarDragId, setSidebarDragId] = createSignal<number | null>(null);
   const [sidebarDropTarget, setSidebarDropTarget] = createSignal<{
@@ -649,6 +653,11 @@ export function Sidebar(props: SidebarProps) {
                       <span style="font-size: 13px; opacity: 0.78">{iconOf(hit)}</span>
                     </span>
                     <span class="tree-label">{hit.title}</span>
+                    <Show when={isSidebarHidden(hit)}>
+                      <span class="muted" style="font-size: 11px; margin-left: auto" title="Hidden from sidebar">
+                        ◌
+                      </span>
+                    </Show>
                   </div>
                 )}
               </For>
@@ -656,6 +665,51 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
       </div>
+
+      {/* Hidden Pages & Collections Drawer (only shown when any page is hidden) */}
+      <Show when={(props.hiddenPages?.length ?? 0) > 0}>
+        <div class="sidebar-hidden-bar">
+          <button
+            type="button"
+            class={hiddenOpen() ? "sidebar-trash-btn active" : "sidebar-trash-btn"}
+            title="Hidden pages & collections (still searchable in ⌘K and usable as Select sources)"
+            onClick={() => setHiddenOpen((v) => !v)}
+          >
+            <span>{hiddenOpen() ? "▾" : "▸"} ◌ Hidden</span>
+            <span class="tool-badge">{props.hiddenPages?.length ?? 0}</span>
+          </button>
+          <Show when={hiddenOpen()}>
+            <div class="sidebar-hidden-list">
+              <For each={props.hiddenPages ?? []}>
+                {(hp) => (
+                  <div
+                    class={isActivePage(hp.id) ? "tree-item active" : "tree-item"}
+                    role="button"
+                    tabindex={0}
+                    data-sidebar-node-id={hp.id}
+                    title={`Open "${hp.title}" · Right-click to show in sidebar`}
+                    onClick={(e) => openFromClick(hp, e)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      props.onOpenContextMenu(
+                        hp,
+                        Math.min(e.clientX, window.innerWidth - 200),
+                        Math.min(e.clientY, window.innerHeight - 240),
+                      );
+                    }}
+                  >
+                    <span class="tree-icon">
+                      <span style="font-size: 13px; opacity: 0.68">{iconOf(hp)}</span>
+                    </span>
+                    <span class="tree-label" style="opacity: 0.85">{hp.title}</span>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       {/* Trash Trigger */}
       <div class="sidebar-trash-bar">

@@ -6,6 +6,8 @@ import { createMemo, createSignal, type Accessor } from "solid-js";
 import {
   templateCollectionId,
   isCanvasBlock,
+  isBackingList,
+  isSidebarHidden,
   isTemplateNode,
   isTrashedNode,
   linkStructuralNodes,
@@ -259,11 +261,12 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   }
 
   // The sidebar tree: every page by parent. Collection rows (and the pages
-  // under them) and templates stay out; a page whose parent is gone sits at the top.
+  // under them), templates, and sidebar-hidden pages stay out; a page whose
+  // parent is gone sits at the top.
   const pagesByParentId = createMemo(() => {
     const grouped = new Map<number | null, TrackrNode[]>();
     const byId = structuralNodesById();
-    const hidden = (n: TrackrNode) => isRow(n) || isTemplateNode(n);
+    const hidden = (n: TrackrNode) => isRow(n) || isTemplateNode(n) || isSidebarHidden(n);
     for (const n of structuralNodes()) {
       if (hidden(n)) continue;
       let underHidden = false;
@@ -297,6 +300,16 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
 
   const rootPages = createMemo(
     (): TrackrNode[] => pagesByParentId().get(null) ?? [],
+    { equals: shallowArrayEqual },
+  );
+
+  const hiddenPages = createMemo(
+    (): TrackrNode[] =>
+      sortBySidebarOrder(
+        structuralNodes().filter(
+          (n) => !isRow(n) && !isTemplateNode(n) && isSidebarHidden(n) && !isBackingList(n),
+        ),
+      ),
     { equals: shallowArrayEqual },
   );
 
@@ -369,7 +382,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, structuralNodes,
     structuralNodesById, modelsForScope,
     formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
-    canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
+    canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, hiddenPages, childPages,
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
     collectionDefaultFullWidthForNode, effectiveFullWidthForNode, collectionBadgeLabelForNode,
     siblingsForNode, ownedLocalItemsForBlock, workflowCountForNode,

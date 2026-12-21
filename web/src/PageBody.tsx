@@ -1448,13 +1448,21 @@ export function createPageBody(props: PageBodyProps) {
               onUploadFile={props.onUploadFile ? (file) => uploadFile(file) : undefined}
               onFinishUploadInNode={finishUploadInNode}
               onEmbedCollection={
-                props.onAddDocCollection && canEmbed() ? (viewType, place) => embedCollection({ viewType }, place) : undefined
+                props.onAddDocCollection && canEmbed() && !proseOnly()
+                  ? (viewType, place) => embedCollection({ viewType }, place)
+                  : undefined
               }
               onEmbedSubPage={
-                props.onCreateSubPage && canEmbed() ? (place) => embedNewSubPage("Untitled Page", place) : undefined
+                props.onCreateSubPage && canEmbed() && !proseOnly()
+                  ? (place) => embedNewSubPage("Untitled Page", place)
+                  : undefined
               }
-              onEmbedButton={props.onAddDocButton && canEmbed() ? (place) => embedButton(place) : undefined}
-              onEmbedCanvas={props.onAddDocCanvas && canEmbed() ? (place) => embedCanvas(place) : undefined}
+              onEmbedButton={
+                props.onAddDocButton && canEmbed() && !proseOnly() ? (place) => embedButton(place) : undefined
+              }
+              onEmbedCanvas={
+                props.onAddDocCanvas && canEmbed() && !proseOnly() ? (place) => embedCanvas(place) : undefined
+              }
               onInsertTextLayout={
                 surface && canEdit() && !proseOnly()
                   ? (cols, rowsPerCol, atLine, baseBody) => insertTextLayout(cols, rowsPerCol, atLine, baseBody)

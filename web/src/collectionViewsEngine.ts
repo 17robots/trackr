@@ -736,8 +736,10 @@ export function buildYearHeatmap(opts: {
 }
 
 /* ============================================================================
- * 5. Atlas / Pin Map
+ * 5. Atlas / Pin Map (with Zoom Level of Detail)
  * ============================================================================ */
+
+export type AtlasLodTier = 1 | 2 | 3;
 
 export interface AtlasPin {
   node: TrackrNode;
@@ -746,6 +748,100 @@ export interface AtlasPin {
   /** 0..100 percentage vertical coordinate on map canvas. */
   yPct: number;
   colorKey: string;
+  /** Visual prominence tier: 1 = Macro/Major, 2 = Regional/Mid, 3 = Local/Detail. */
+  lodTier: AtlasLodTier;
+  /** Minimum map zoom factor at which this pin appears when LOD is active. */
+  minZoom: number;
+  /** Human-friendly label for the pin's detail tier. */
+  lodLabel: string;
+}
+
+const ATLAS_LOD_FIELD_PATTERNS = [
+  /^map_lod$/i,
+  /^lod$/i,
+  /^min_zoom$/i,
+  /^zoom$/i,
+  /^map_tier$/i,
+  /^tier$/i,
+  /^detail_level$/i,
+  /^scale$/i,
+  /^importance$/i,
+  /^level$/i,
+];
+
+export function detectDefaultAtlasLodField(columns: readonly string[]): string {
+  for (const re of ATLAS_LOD_FIELD_PATTERNS) {
+    const hit = columns.find((c) => c !== "page" && re.test(c));
+    if (hit) return hit;
+  }
+  return "";
+}
+
+const LOD_TIER_1_WORDS = new Set([
+  "1", "major", "macro", "world", "continent", "kingdom", "realm", "region",
+  "capital", "high", "primary", "p1", "milestone", "overview", "top",
+]);
+const LOD_TIER_2_WORDS = new Set([
+  "2", "mid", "medium", "regional", "city", "town", "landmark", "standard",
+  "secondary", "p2", "area", "district", "zone",
+]);
+const LOD_TIER_3_WORDS = new Set([
+  "3", "detail", "local", "minor", "low", "village", "poi", "room",
+  "street", "note", "p3", "secret", "fine", "micro", "sub",
+]);
+
+/**
+ * Parse a pin's Level-of-Detail value into a tier (1..3) and minimum zoom threshold.
+ * Supports:
+ * - Named tiers (Major / Mid / Detail, World / City / POI, High / Medium / Low, etc.)
+ * - Integer tiers 1 / 2 / 3 / 4
+ * - Explicit zoom numbers (e.g. "1.5", "2.2x", "180%")
+ */
+export function parseAtlasLod(raw: unknown): { lodTier: AtlasLodTier; minZoom: number; lodLabel: string } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { lodTier: 1, minZoom: 0.5, lodLabel: "Major" };
+  }
+  const str = String(raw).trim();
+  if (!str) return { lodTier: 1, minZoom: 0.5, lodLabel: "Major" };
+  const low = str.toLowerCase();
+
+  // Percentage zoom like "150%" or "220%"
+  const pctMatch = low.match(/^(\d+(?:\.\d+)?)%$/);
+  if (pctMatch) {
+    const z = Math.max(0.5, Math.min(6, Number(pctMatch[1]) / 100));
+    const tier: AtlasLodTier = z <= 1.05 ? 1 : z < 2.0 ? 2 : 3;
+    return { lodTier: tier, minZoom: +z.toFixed(2), lodLabel: `${Math.round(z * 100)}%+` };
+  }
+
+  // Explicit zoom suffix like "1.5x" or "2.5x"
+  const xMatch = low.match(/^(\d+(?:\.\d+)?)x$/);
+  if (xMatch) {
+    const z = Math.max(0.5, Math.min(6, Number(xMatch[1])));
+    const tier: AtlasLodTier = z <= 1.05 ? 1 : z < 2.0 ? 2 : 3;
+    return { lodTier: tier, minZoom: +z.toFixed(2), lodLabel: `${z}x+` };
+  }
+
+  if (LOD_TIER_1_WORDS.has(low)) return { lodTier: 1, minZoom: 0.5, lodLabel: "Major" };
+  if (LOD_TIER_2_WORDS.has(low)) return { lodTier: 2, minZoom: 1.35, lodLabel: "Mid" };
+  if (LOD_TIER_3_WORDS.has(low)) return { lodTier: 3, minZoom: 2.1, lodLabel: "Detail" };
+
+  // Plain decimal or number (e.g. 1.6 -> minZoom 1.6; 4 -> deep detail 3.0)
+  const num = Number(low);
+  if (Number.isFinite(num) && num > 0) {
+    if (Number.isInteger(num) && num >= 4 && num <= 6) {
+      return { lodTier: 3, minZoom: 3.0, lodLabel: "Detail" };
+    }
+    const z = Math.max(0.5, Math.min(6, num));
+    const tier: AtlasLodTier = z <= 1.05 ? 1 : z < 2.0 ? 2 : 3;
+    return { lodTier: tier, minZoom: +z.toFixed(2), lodLabel: `${Math.round(z * 100)}%+` };
+  }
+
+  return { lodTier: 1, minZoom: 0.5, lodLabel: "Major" };
+}
+
+export function atlasPinVisibleAtZoom(pin: Pick<AtlasPin, "minZoom">, zoom: number, lodEnabled: boolean): boolean {
+  if (!lodEnabled) return true;
+  return zoom + 0.01 >= pin.minZoom;
 }
 
 export function parseAtlasCoord(raw: unknown): number | null {
@@ -760,6 +856,7 @@ export function resolveAtlasPins(opts: {
   xField: string;
   yField: string;
   colorField?: string;
+  lodField?: string;
   labelOf: (n: TrackrNode, field: string) => string;
 }): { placed: AtlasPin[]; unplaced: TrackrNode[] } {
   const placed: AtlasPin[] = [];
@@ -771,7 +868,17 @@ export function resolveAtlasPins(opts: {
       const colorKey = opts.colorField
         ? opts.labelOf(n, opts.colorField).trim() || "Unassigned"
         : n.models[0] || "page";
-      placed.push({ node: n, xPct: x, yPct: y, colorKey });
+      const lodRaw = opts.lodField ? (n.props?.[opts.lodField] ?? opts.labelOf(n, opts.lodField)) : undefined;
+      const lod = parseAtlasLod(lodRaw);
+      placed.push({
+        node: n,
+        xPct: x,
+        yPct: y,
+        colorKey,
+        lodTier: lod.lodTier,
+        minZoom: lod.minZoom,
+        lodLabel: lod.lodLabel,
+      });
     } else {
       unplaced.push(n);
     }

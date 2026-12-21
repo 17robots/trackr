@@ -22,7 +22,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.23.1";
+const SERVER_VERSION = "0.24.0";
 const PROTOCOL_VERSION = "2024-11-05";
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB
@@ -602,23 +602,23 @@ const WS_PROP = {
 };
 
 const ALL_VIEW_TYPES = [
-  "table",
+  "atlas",
   "board",
   "calendar",
   "cards",
-  "list",
-  "timeline",
-  "chronicle",
-  "tracker",
   "chart",
-  "split",
+  "chronicle",
   "feed",
-  "atlas",
-  "matrix",
-  "tree",
   "graph",
   "heatmap",
   "lightbox",
+  "list",
+  "matrix",
+  "split",
+  "table",
+  "timeline",
+  "tracker",
+  "tree",
 ];
 
 export const TOOLS = [

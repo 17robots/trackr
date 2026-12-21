@@ -17,7 +17,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
-import { resolveAtlasPins } from "./collectionViewsEngine";
+import { atlasPinVisibleAtZoom, resolveAtlasPins } from "./collectionViewsEngine";
 import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
 
 export interface AtlasViewProps {
@@ -27,6 +27,9 @@ export interface AtlasViewProps {
   yField: string;
   colorField?: string;
   colorMap?: Record<string, NotionColor>;
+  lodField?: string;
+  lodEnabled?: boolean;
+  onToggleLodEnabled?: (enabled: boolean) => void;
   visibleCols: string[];
   blobBaseUrl?: string;
   keyboardActive?: boolean;
@@ -57,14 +60,31 @@ export function AtlasView(props: AtlasViewProps) {
   let canvasRef: HTMLDivElement | undefined;
   let fileInputRef: HTMLInputElement | undefined;
 
+  const [localLodEnabled, setLocalLodEnabled] = createSignal(props.lodEnabled !== false);
+  const lodActive = () => (props.onToggleLodEnabled ? props.lodEnabled !== false : localLodEnabled());
+  const effectiveLodField = () => (props.lodField || "").trim() || "map_lod";
+
   const pinData = createMemo(() =>
     resolveAtlasPins({
       nodes: props.nodes,
       xField: props.xField,
       yField: props.yField,
       colorField: props.colorField,
+      lodField: effectiveLodField(),
       labelOf: props.labelOf,
     }),
+  );
+
+  const visiblePins = createMemo(() =>
+    pinData().placed.filter((p) => atlasPinVisibleAtZoom(p, zoom(), lodActive())),
+  );
+
+  const hiddenByLodCount = createMemo(() =>
+    Math.max(0, pinData().placed.length - visiblePins().length),
+  );
+
+  const hasTieredPins = createMemo(() =>
+    pinData().placed.some((p) => p.lodTier > 1 || p.minZoom > 0.5),
   );
 
   const resolvedMapSrc = createMemo(() => {
@@ -80,11 +100,17 @@ export function AtlasView(props: AtlasViewProps) {
       const hit = pinData().placed.find((p) => p.node.id === id);
       if (hit) return hit;
     }
-    return pinData().placed[0] ?? null;
+    return visiblePins()[0] ?? pinData().placed[0] ?? null;
   });
 
   function setZoomClamped(next: number) {
-    setZoom(Math.max(0.5, Math.min(4, +next.toFixed(2))));
+    setZoom(Math.max(0.5, Math.min(6, +next.toFixed(2))));
+  }
+
+  function toggleLod() {
+    const next = !lodActive();
+    setLocalLodEnabled(next);
+    props.onToggleLodEnabled?.(next);
   }
 
   function resetView() {
@@ -321,7 +347,17 @@ export function AtlasView(props: AtlasViewProps) {
       <div class="atlas-bar">
         <div class="row" style="gap: 8px; flex-wrap: wrap">
           <span class="muted" style="font-size: 11.5px">
-            <strong>{pinData().placed.length}</strong> pinned
+            <Show
+              when={hiddenByLodCount() > 0}
+              fallback={
+                <>
+                  <strong>{pinData().placed.length}</strong> pinned
+                </>
+              }
+            >
+              <strong>{visiblePins().length}</strong>/{pinData().placed.length} shown ·{" "}
+              <span>zoom in for {hiddenByLodCount()} finer</span>
+            </Show>
             <Show when={pinData().unplaced.length > 0}>
               {" "}· {pinData().unplaced.length} unplaced
             </Show>
@@ -343,6 +379,20 @@ export function AtlasView(props: AtlasViewProps) {
           </Show>
         </div>
         <div class="row" style="gap: 5px">
+          <Show when={hasTieredPins() || hiddenByLodCount() > 0 || pinData().placed.length >= 10}>
+            <button
+              type="button"
+              class={lodActive() ? "ghost-tool active" : "ghost-tool"}
+              title={
+                lodActive()
+                  ? "Level of Detail active: zoom in to reveal Mid & Detail pins. Click to show all pins."
+                  : "Showing all pins at every zoom. Click to enable zoom Level of Detail."
+              }
+              onClick={toggleLod}
+            >
+              {lodActive() ? "LOD: Auto" : "LOD: All"}
+            </button>
+          </Show>
           <Show when={props.onUploadFile && props.onChangeMapUrl}>
             <input
               ref={fileInputRef}
@@ -423,7 +473,7 @@ export function AtlasView(props: AtlasViewProps) {
             {(src) => <img class="atlas-map-img" src={src()} alt="Atlas map" draggable={false} />}
           </Show>
 
-          <For each={pinData().placed}>
+          <For each={visiblePins()}>
             {(pin) => {
               const pos = () => {
                 const d = dragPos();
@@ -433,15 +483,33 @@ export function AtlasView(props: AtlasViewProps) {
               };
               const isAct = () => activePin()?.node.id === pin.node.id;
               const col = () => notionColorForValue(pin.colorKey, props.colorMap);
+              // Counter-scale pins smoothly when zooming in so close clusters become readable
+              // instead of giant overlapping pills, and declutter labels at low zoom on dense maps.
+              const pinScale = () => +(1 / Math.pow(Math.max(0.5, zoom()), 0.65)).toFixed(3);
+              const dotOnly = () =>
+                lodActive() &&
+                !isAct() &&
+                ((zoom() < 0.9 && pinData().placed.length >= 10 && pin.lodTier > 1) ||
+                  (zoom() < 0.75 && pinData().placed.length >= 16));
               return (
                 <button
                   type="button"
                   data-item-id={pin.node.id}
-                  class={isAct() ? "atlas-pin row-focused active" : "atlas-pin"}
+                  data-lod-tier={pin.lodTier}
+                  class={[
+                    "atlas-pin",
+                    `tier-${pin.lodTier}`,
+                    isAct() ? "row-focused active" : "",
+                    dotOnly() ? "dot-only" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   style={{
                     left: `${pos().xPct}%`,
                     top: `${pos().yPct}%`,
+                    transform: `translate(-50%, -50%) scale(${pinScale()})`,
                   }}
+                  title={`${pin.node.title || "Untitled"} (${pin.lodLabel})`}
                   onPointerDown={(e) => handlePinPointerDown(e, pin.node, pin.xPct, pin.yPct)}
                   onDblClick={(e) => {
                     e.stopPropagation();
@@ -491,6 +559,35 @@ export function AtlasView(props: AtlasViewProps) {
               </Show>
               <Show when={extractPlainMarkdownExcerpt(pin().node.body_md, 110)}>
                 {(ex) => <p class="atlas-spotlight-excerpt">{ex()}</p>}
+              </Show>
+              <Show when={props.onQuickPropChange || props.onQuickPropsChange}>
+                <div class="atlas-lod-row">
+                  <span class="muted" style="font-size: 11px">Detail tier</span>
+                  <div class="segmented vs-seg">
+                    {(
+                      [
+                        { label: "Major", tier: 1 as const, val: "Major" },
+                        { label: "Mid", tier: 2 as const, val: "Mid" },
+                        { label: "Detail", tier: 3 as const, val: "Detail" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        type="button"
+                        class={pin().lodTier === opt.tier ? "active" : ""}
+                        title={
+                          opt.tier === 1
+                            ? "Always visible at every zoom"
+                            : opt.tier === 2
+                              ? "Appears at 135%+ zoom"
+                              : "Appears at 210%+ zoom"
+                        }
+                        onClick={() => applyProps(pin().node, { [effectiveLodField()]: opt.val })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </Show>
               <div class="atlas-spotlight-foot">
                 <button

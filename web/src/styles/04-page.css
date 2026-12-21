@@ -2907,6 +2907,70 @@ table.md-table tbody tr:hover td {
   text-decoration-style: dashed;
 }
 
+/* Linkable Select / Multi-Select pill affordances */
+.pill-wl-label.unresolved {
+  text-decoration: underline dotted currentColor;
+  text-underline-offset: 2px;
+}
+
+.pill-wl-badge {
+  font-size: 10.5px;
+  opacity: 0.72;
+  margin-left: 2px;
+  line-height: 1;
+}
+
+.pill-wl-badge.unresolved {
+  opacity: 0.6;
+}
+
+.pill-wl-jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 3px;
+  padding: 0 3px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.2;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 100ms ease, background 100ms ease;
+}
+
+.pill-wl-jump.auto-match {
+  opacity: 0.52;
+}
+
+.pill-wl-jump:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.22);
+}
+
+.pill-wl-jump.unresolved {
+  opacity: 0.65;
+}
+
+.opt-jump-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.opt-jump-btn:hover {
+  opacity: 1;
+}
+
+.opt-jump-btn.unresolved {
+  opacity: 0.62;
+}
+
 .page-prop-wikilink-view {
   display: flex;
   align-items: center;

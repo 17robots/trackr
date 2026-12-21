@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, lazy, Loading, merge, onCleanup
 import {
   getNodeByIdMap,
   getNodesByParentMap,
+  isBackingList,
   isComputedField,
   isTemplateNode,
   isTrashedNode,
@@ -96,6 +97,8 @@ export interface NodePageViewProps {
   onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
   collectionBadgeLabel?: string;
   onMoveToCollection?: (node: TrackrNode) => void;
+  onSurfaceCollection?: (node: TrackrNode, mode: "here" | "root" | "private") => void;
+  onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
   onToast?: (msg: string) => void;
   blobBaseUrl?: string;
   onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
@@ -1162,6 +1165,7 @@ export function NodePageView(props: NodePageViewProps) {
       <PagePropertiesPanel
         node={props.node}
         allNodes={props.allNodes}
+        allBlocks={props.allBlocks}
         formsByModel={props.formsByModel}
         availableModels={props.availableModels}
         collectionFields={props.collectionFields}
@@ -1170,6 +1174,7 @@ export function NodePageView(props: NodePageViewProps) {
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
         onOpenWikilink={props.onOpenWikilink}
+        onQuickCreateInSourceCollection={props.onQuickCreateInSourceCollection}
         collapsed={propsCollapsed()}
         onSetCollapsed={setPropsCollapsed}
         focusedSlot={panelSlot()}
@@ -1360,6 +1365,44 @@ export function NodePageView(props: NodePageViewProps) {
         >
           {renderHeader()}
           {renderProps()}
+          <Show when={isBackingList(props.node) && !isEditingTemplate()}>
+            <div class="hidden-children-banner" role="status">
+              <div class="hidden-children-banner-text">
+                <span class="base-view-icon">◌</span>
+                <span>
+                  <strong>Private backing list</strong>
+                  {parentPage() ? ` under "${parentPage()!.title}"` : ""}
+                  {" · hidden from sidebar, used by Select columns"}
+                </span>
+              </div>
+              <Show when={props.onSurfaceCollection}>
+                <div class="hidden-children-banner-actions">
+                  <button
+                    type="button"
+                    class="btn compact primary"
+                    title={
+                      parentPage()
+                        ? `Surface in sidebar tree right under "${parentPage()!.title}"`
+                        : "Surface in sidebar"
+                    }
+                    onClick={() => props.onSurfaceCollection?.(props.node, "here")}
+                  >
+                    ⊞ Surface in sidebar
+                  </button>
+                  <Show when={props.node.parent_id !== null}>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      title="Surface in sidebar and move to top level"
+                      onClick={() => props.onSurfaceCollection?.(props.node, "root")}
+                    >
+                      ↑ Top level
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
           <Show when={hiddenCollectionInfo()}>
             {(info) => (
               <div class="hidden-children-banner" role="status">

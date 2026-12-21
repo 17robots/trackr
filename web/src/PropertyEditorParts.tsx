@@ -3,7 +3,7 @@ import {
   ALL_NOTION_COLORS,
   notionColorForValue,
   parseMultiValue,
-  relationCandidates,
+  relationCandidatesAny,
   type CollectionFieldType,
   type TrackrNode,
 } from "./api";
@@ -178,7 +178,7 @@ export function SelectOptionsEditor(p: {
               addOption();
             }
           }}
-          placeholder="+ Add option (Enter)..."
+          placeholder="+ Add option or [[Link]] (Enter)..."
         />
         <button
           type="button"
@@ -317,7 +317,7 @@ export function DefaultValueEditor(p: {
           onChange={(e) => p.onChange(e.currentTarget.value)}
         >
           <option value="">No default</option>
-          <For each={relationCandidates(p.allNodes, p.relationTarget || "any")}>
+          <For each={relationCandidatesAny(p.allNodes, p.relationTarget || "any")}>
             {(cand) => <option value={String(cand.id)}>{cand.title}</option>}
           </For>
         </select>

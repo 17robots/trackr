@@ -1,9 +1,12 @@
 import { createEffect, createMemo, createSignal, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
 import {
+  isBackingList,
+  isSidebarHidden,
   isTemplateNode,
   parseFlatDcf,
   resolveBlobUrl,
   TrackrClient,
+  type PageBlock,
   type PresenceViewer,
   type TrackrNode,
   type VaultConnection,
@@ -197,7 +200,7 @@ export function App() {
     setBlocksLoaded, rawNodes, setRawNodes, nodes, setNodes, nodesById, structuralNodes,
     structuralNodesById, modelsForScope,
     formsForScope, treePages, nonTemplateNodes, orphanedNodesList, trashedNodes, dueTodayNodes,
-    canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, childPages,
+    canvasBlocksForNode, docBlocksForNode, sortBySidebarOrder, rootPages, hiddenPages, childPages,
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
     collectionDefaultFullWidthForNode, effectiveFullWidthForNode, collectionBadgeLabelForNode,
     siblingsForNode, ownedLocalItemsForBlock, workflowCountForNode,
@@ -1219,6 +1222,105 @@ export function App() {
     }
   }
 
+  function expandAncestorsInSidebar(nodeId: number | null) {
+    if (nodeId === null) return;
+    const byId = nodesById();
+    const toExpand: number[] = [];
+    let walk: number | null = nodeId;
+    let guard = 0;
+    while (walk !== null && guard < 32) {
+      toExpand.push(walk);
+      const anc = byId.get(walk);
+      walk = anc ? anc.parent_id : null;
+      guard++;
+    }
+    if (toExpand.length > 0) {
+      setExpanded((prev) => {
+        const next = { ...prev };
+        for (const id of toExpand) next[id] = true;
+        return next;
+      });
+    }
+  }
+
+  async function handleCreateSourceCollection(
+    host: TrackrNode,
+    opts: { title: string; visibility: "private" | "visible" },
+  ): Promise<PageBlock | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    const title = opts.title.trim() || "List";
+    const isPrivate = opts.visibility === "private";
+    try {
+      const created = await client().createNode(ws.id, {
+        title,
+        parent_id: host.id,
+        body_md: "",
+        view_mode: "collection",
+        props: isPrivate ? { _sidebar_hidden: "true", _backing_list: "true" } : {},
+      });
+      setNodes((prev) => [...prev, created]);
+      const res = await client().listBlocks(ws.id, created.id);
+      setAllBlocks((prev) => [
+        ...prev.filter((b) => b.container_id !== created.id),
+        ...res.blocks,
+      ]);
+      const colBlock = res.blocks.find((b) => b.kind === "collection") ?? null;
+      if (!isPrivate) {
+        expandAncestorsInSidebar(host.id);
+        showToast(`Created "${title}" under ${host.title}`);
+      } else {
+        showToast(`Created private backing list "${title}" under ${host.title}`);
+      }
+      return colBlock;
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
+  async function handleSurfaceCollection(
+    page: TrackrNode,
+    mode: "here" | "root" | "private",
+  ): Promise<void> {
+    const ws = workspace();
+    if (!ws) return;
+    const live = nodesById().get(page.id) ?? page;
+    try {
+      if (mode === "private") {
+        const updated = await client().updateNode(ws.id, live.id, {
+          props: { _sidebar_hidden: "true", _backing_list: "true" },
+        });
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        showToast(`Made "${live.title || "Untitled"}" a private backing list`);
+        return;
+      }
+      const clearedKeys: string[] = [];
+      if (isSidebarHidden(live)) clearedKeys.push("_sidebar_hidden");
+      if (isBackingList(live)) clearedKeys.push("_backing_list");
+      if (clearedKeys.length > 0) {
+        const updated = await updateNodeClearProps(ws.id, live.id, {}, clearedKeys);
+        setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      }
+      if (mode === "root" && live.parent_id !== null) {
+        const move = () => moveUndo.movePages([live.id], { page: 0 });
+        const rec = await move();
+        if (rec) moveUndo.record(`Surface "${live.title}" to top level`, rec, move);
+        showToast(`Surfaced "${live.title || "Untitled"}" at top level of sidebar`, Boolean(rec));
+      } else {
+        expandAncestorsInSidebar(live.parent_id);
+        const parentTitle = live.parent_id !== null ? nodesById().get(live.parent_id)?.title : null;
+        showToast(
+          parentTitle
+            ? `Surfaced "${live.title || "Untitled"}" in sidebar under ${parentTitle}`
+            : `Surfaced "${live.title || "Untitled"}" in sidebar`,
+        );
+      }
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function openPlayground() {
     const ws = workspace();
     if (!ws) return;
@@ -1263,6 +1365,7 @@ export function App() {
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
+    handleCreateSourceCollection, handleSurfaceCollection,
   });
 
   const onKeyDown = createAppKeyHandler({
@@ -1572,6 +1675,21 @@ export function App() {
     swapSplitPanes, promoteSplitToMain, closeSplitPane, patchTabById,
   };
 
+  function handleToggleSidebarHidden(page: TrackrNode) {
+    const nextHidden = !isSidebarHidden(page);
+    if (!nextHidden && isBackingList(page)) {
+      void handleSurfaceCollection(page, "here");
+      return;
+    }
+    void handleQuickPropChange(page, "_sidebar_hidden", nextHidden ? "true" : "");
+    if (!nextHidden) expandAncestorsInSidebar(page.parent_id);
+    showToast(
+      nextHidden
+        ? `Hidden "${page.title || "Untitled"}" from sidebar (still in ◌ Hidden & ⌘K)`
+        : `Restored "${page.title || "Untitled"}" to sidebar`,
+    );
+  }
+
   const modalsCtx: AppModalsCtx = {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
@@ -1605,7 +1723,7 @@ export function App() {
     owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
-    setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, setSidebarRenameId,
+    setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, handleToggleSidebarHidden, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
     appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
@@ -1793,6 +1911,7 @@ export function App() {
       <Sidebar
         nodes={structuralNodes()}
         rootPages={rootPages()}
+        hiddenPages={hiddenPages()}
         pinnedIds={pinnedIds()}
         recentIds={recentIds()}
         savedSearches={savedSearches()}

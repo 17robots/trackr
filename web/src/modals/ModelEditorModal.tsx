@@ -626,7 +626,7 @@ export function ModelEditorModal(props: {
                                 <div class="opt-editor-head">
                                   <span>Relates to</span>
                                   <span class="muted" style="font-size: 10.5px">
-                                    target model or node type
+                                    links any page, collection, canvas, or row
                                   </span>
                                 </div>
                                 <select
@@ -636,9 +636,9 @@ export function ModelEditorModal(props: {
                                     updateField(fid, { relationTarget: e.currentTarget.value })
                                   }
                                 >
-                                  <option value="any">Any page</option>
+                                  <option value="any">Anything (any page, collection, or canvas)</option>
                                   <For each={props.existingModels}>
-                                    {(m) => <option value={m.name}>❖ {m.name}</option>}
+                                    {(m) => <option value={m.name}>Prioritize ❖ {m.name} (still links anything)</option>}
                                   </For>
                                 </select>
                               </div>

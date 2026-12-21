@@ -1,9 +1,9 @@
 import { parseWikilinkRef } from "../markdownHelpers";
 import { isPageTile, pageTileTargetId } from "../pageTile";
-import { collectionRowView, listsInUntaggedCollection } from "../pageView";
-import { parseFlatDcf, relationTargetOf } from "./fields";
+import { collectionRowView, isCollectionPage, listsInUntaggedCollection } from "../pageView";
+import { parseFlatDcf, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
 import { isTemplateNode } from "./templates";
-import { isTrashedNode, type BaseViewStyle, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
+import { isBackingList, isSidebarHidden, isTrashedNode, type BaseViewStyle, type FormField, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
 
 // Queries over the node graph: which pages a collection lists, relations, wikilinks and backlinks.
 
@@ -448,7 +448,139 @@ export function resolveCollectionSources(
   return result;
 }
 
+export interface SelectableCollectionOption {
+  blockId: number;
+  containerId: number;
+  label: string;
+  shortTitle: string;
+  embedded: boolean;
+  hidden: boolean;
+  backing: boolean;
+  itemCount: number;
+}
+
+/**
+ * Lists every active collection block in the workspace (full-page, sidebar-hidden, and inline
+ * embedded collections) for Select / Multi-select dynamic source lists.
+ */
+export function listSelectableCollections(
+  allNodes: TrackrNode[] | undefined,
+  allBlocks: PageBlock[] | undefined,
+  excludeBlockId?: number,
+): SelectableCollectionOption[] {
+  if (!allNodes || !allBlocks) return [];
+  const nodesById = getNodeByIdMap(allNodes);
+  const activeColBlocks = allBlocks.filter((b) => {
+    if (b.kind !== "collection") return false;
+    if (excludeBlockId !== undefined && b.id === excludeBlockId) return false;
+    const host = nodesById.get(b.container_id);
+    if (!host || isTrashedNode(host) || isTemplateNode(host)) return false;
+    return true;
+  });
+  const labels = disambiguatedLabels(activeColBlocks, nodesById);
+  const out: SelectableCollectionOption[] = [];
+  for (const blk of activeColBlocks) {
+    const host = nodesById.get(blk.container_id);
+    if (!host) continue;
+    const cfg = parseFlatDcf(blk.config_dcf);
+    const shortTitle = (cfg.title || "").trim() || host.title || "Collection";
+    const baseLabel = labels.get(blk.id) ?? shortTitle;
+    const embedded = !isCollectionPage(host);
+    const backing = isBackingList(host);
+    const hidden = isSidebarHidden(host);
+    const tags: string[] = [];
+    if (embedded) tags.push("embedded");
+    if (backing) tags.push("private");
+    else if (hidden) tags.push("hidden");
+    const suffix = tags.length > 0 ? ` (${tags.join(", ")})` : "";
+    const itemCount = resolveCollectionNodes(blk, allNodes, allBlocks).length;
+    out.push({
+      blockId: blk.id,
+      containerId: blk.container_id,
+      label: `${baseLabel}${suffix}`,
+      shortTitle,
+      embedded,
+      hidden,
+      backing,
+      itemCount,
+    });
+  }
+  return out.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+}
+
+/**
+ * Resolves dynamic linkable `[[Title]]` choices for a Select / Multi-select field backed by a
+ * source collection (`@source(<blockId>)`).
+ */
+export function resolveDynamicSelectChoices(
+  field: Pick<FormField, "doc"> | number | null | undefined,
+  allNodes: TrackrNode[] | undefined,
+  allBlocks: PageBlock[] | undefined,
+): { sourceBlock: PageBlock | null; sourceTitle: string; choices: string[] } {
+  const sourceId = typeof field === "number" ? field : selectSourceCollectionIdOf(field);
+  if (!sourceId || !allNodes || !allBlocks) {
+    return { sourceBlock: null, sourceTitle: "", choices: [] };
+  }
+  const nodesById = getNodeByIdMap(allNodes);
+  const sourceBlock =
+    allBlocks.find((b) => b.id === sourceId && b.kind === "collection") ??
+    allBlocks.find((b) => b.container_id === sourceId && b.kind === "collection") ??
+    null;
+  if (!sourceBlock) return { sourceBlock: null, sourceTitle: "", choices: [] };
+  const host = nodesById.get(sourceBlock.container_id);
+  if (host && (isTrashedNode(host) || isTemplateNode(host))) {
+    return { sourceBlock: null, sourceTitle: "", choices: [] };
+  }
+  const cfg = parseFlatDcf(sourceBlock.config_dcf);
+  const sourceTitle = (cfg.title || "").trim() || host?.title || "Collection";
+  const items = resolveCollectionNodes(sourceBlock, allNodes, allBlocks);
+  const seen = new Set<string>();
+  const choices: string[] = [];
+  for (const item of items) {
+    const title = (item.title || "").trim();
+    if (!title) continue;
+    const opt = formatWikilinkOption(title);
+    if (!opt) continue;
+    const low = opt.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    choices.push(opt);
+  }
+  return { sourceBlock, sourceTitle, choices };
+}
+
 // --- Relations, wikilinks and backlinks ---
+
+export function parseRelationIds(rawVal: PropValue | undefined): number[] {
+  if (rawVal === undefined || rawVal === null || rawVal === "" || rawVal === false) return [];
+  if (typeof rawVal === "number") {
+    return Number.isFinite(rawVal) && rawVal > 0 ? [rawVal] : [];
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const part of String(rawVal).split(/[\s,]+/)) {
+    const id = Number(part.trim());
+    if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function formatRelationIds(ids: readonly number[]): PropValue {
+  const clean: number[] = [];
+  const seen = new Set<number>();
+  for (const id of ids) {
+    if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      clean.push(id);
+    }
+  }
+  if (clean.length === 0) return "";
+  if (clean.length === 1) return clean[0];
+  return clean.join(",");
+}
 
 export function relationCandidates(
   allNodes: TrackrNode[],
@@ -457,20 +589,59 @@ export function relationCandidates(
 ): TrackrNode[] {
   return allNodes.filter((n) => {
     if (excludeId !== undefined && n.id === excludeId) return false;
-    if (target === "any" || target === "page") return true;
+    if (isTrashedNode(n) || isTemplateNode(n)) return false;
+    if (!target || target === "any" || target === "page" || target === "*") return true;
     return n.models.includes(target);
   });
+}
+
+/**
+ * Returns every active page in the workspace (pages, collections, canvases, rows)
+ * so relations can link to anything. If a preferred model name is given, pages with
+ * that model are sorted to the top while all other pages remain linkable below.
+ */
+export function relationCandidatesAny(
+  allNodes: TrackrNode[],
+  preferredTarget?: string,
+  excludeId?: number,
+): TrackrNode[] {
+  const pref = (preferredTarget || "").trim().toLowerCase();
+  const hasPref = Boolean(pref && pref !== "any" && pref !== "page" && pref !== "*");
+  const active = allNodes.filter((n) => {
+    if (excludeId !== undefined && n.id === excludeId) return false;
+    if (isTrashedNode(n) || isTemplateNode(n)) return false;
+    return true;
+  });
+  return active.sort((a, b) => {
+    if (hasPref) {
+      const am = a.models.some((m) => m.toLowerCase() === pref) ? 0 : 1;
+      const bm = b.models.some((m) => m.toLowerCase() === pref) ? 0 : 1;
+      if (am !== bm) return am - bm;
+    }
+    return (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
+  });
+}
+
+export function resolveRelationNodes(
+  allNodes: TrackrNode[] | ReadonlyMap<number, TrackrNode>,
+  rawVal: PropValue | undefined,
+): TrackrNode[] {
+  const ids = parseRelationIds(rawVal);
+  if (ids.length === 0) return [];
+  const map = allNodes instanceof Map ? allNodes : getNodeByIdMap(allNodes as TrackrNode[]);
+  const out: TrackrNode[] = [];
+  for (const id of ids) {
+    const hit = map.get(id);
+    if (hit) out.push(hit);
+  }
+  return out;
 }
 
 export function resolveRelationNode(
   allNodes: TrackrNode[] | ReadonlyMap<number, TrackrNode>,
   rawVal: PropValue | undefined,
 ): TrackrNode | null {
-  if (rawVal === undefined || rawVal === "" || rawVal === false) return null;
-  const id = Number(rawVal);
-  if (!Number.isFinite(id) || id <= 0) return null;
-  if (allNodes instanceof Map) return allNodes.get(id) ?? null;
-  return getNodeByIdMap(allNodes as TrackrNode[]).get(id) ?? null;
+  return resolveRelationNodes(allNodes, rawVal)[0] ?? null;
 }
 
 /**
@@ -486,6 +657,129 @@ export function extractWikilinks(md: string): string[] {
     if (page) out.push(page);
   }
   return out;
+}
+
+/**
+ * If `raw` is a standalone wikilink value like `[[Acme Corp]]` or `[[Acme Corp|Acme]]`,
+ * returns `{ target, label }`. Otherwise returns null.
+ */
+export function parseWikilinkValue(raw: string): { target: string; label: string } | null {
+  const s = (raw || "").trim();
+  const m = s.match(/^\[\[([^\[\]\n]+)\]\]$/);
+  if (!m) return null;
+  const inner = m[1].trim();
+  if (!inner) return null;
+  const pipeIdx = inner.indexOf("|");
+  const rawTarget = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+  const target = parseWikilinkRef(rawTarget).page || rawTarget;
+  const label = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : target).trim();
+  if (!target) return null;
+  return { target, label: label || target };
+}
+
+/** Formats a title or partial `[[title]]` as a canonical `[[Title]]` option string. */
+export function formatWikilinkOption(raw: string): string {
+  const clean = (raw || "")
+    .trim()
+    .replace(/^\[\[/, "")
+    .replace(/\]\]$/, "")
+    .replace(/,/g, "")
+    .trim();
+  return clean ? `[[${clean}]]` : "";
+}
+
+/** Strips `[[Target]]` / `[[Target|Alias]]` brackets for clean display in headers, bands, and pills. */
+export function displayWikilinkLabel(raw: string): string {
+  if (!raw || !raw.includes("[[")) return raw;
+  return raw.replace(/\[\[([^\[\]\n]+)\]\]/g, (_m, inner: string) => {
+    const trimmed = inner.trim();
+    const pipeIdx = trimmed.indexOf("|");
+    if (pipeIdx >= 0) {
+      const alias = trimmed.slice(pipeIdx + 1).trim();
+      if (alias) return alias;
+    }
+    const rawTarget = (pipeIdx >= 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
+    return parseWikilinkRef(rawTarget).page || rawTarget;
+  });
+}
+
+export interface UnresolvedWikilinkEntry {
+  title: string;
+  count: number;
+  propCols: Set<string>;
+}
+
+const UNRESOLVED_IGNORED_EXT_RE =
+  /\.(png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
+
+const unresolvedWikilinksCache = new WeakMap<
+  readonly TrackrNode[],
+  UnresolvedWikilinkEntry[]
+>();
+
+/**
+ * Collects every `[[Target]]` referenced in any active node's body or properties that
+ * does NOT yet have a matching page (Obsidian-style phantom / uncreated references).
+ * Cached per `allNodes` snapshot so `[[` autocomplete stays O(1) after first lookup.
+ */
+export function getUnresolvedWikilinkTargets(
+  allNodes: readonly TrackrNode[] | undefined,
+): UnresolvedWikilinkEntry[] {
+  if (!allNodes || allNodes.length === 0) return [];
+  const link = structuralLinkMap.get(allNodes);
+  if (link && link.bodyDiff.size === 0) {
+    return getUnresolvedWikilinkTargets(link.structural);
+  }
+  const cached = unresolvedWikilinksCache.get(allNodes);
+  if (cached) return cached;
+
+  const existingTitles = getNodeTitleSet(allNodes);
+  const byLow = new Map<string, UnresolvedWikilinkEntry>();
+
+  const record = (rawTitle: string, propCol: string | null) => {
+    const clean = rawTitle.trim();
+    if (!clean || UNRESOLVED_IGNORED_EXT_RE.test(clean)) return;
+    const low = clean.toLowerCase();
+    if (existingTitles.has(low)) return;
+    let entry = byLow.get(low);
+    if (!entry) {
+      entry = { title: clean, count: 0, propCols: new Set<string>() };
+      byLow.set(low, entry);
+    }
+    entry.count += 1;
+    if (propCol) entry.propCols.add(propCol);
+  };
+
+  for (const n of allNodes) {
+    if (isTrashedNode(n) || isTemplateNode(n)) continue;
+    if (n.body_md && n.body_md.includes("[[")) {
+      const seenBody = new Set<string>();
+      for (const t of extractWikilinks(n.body_md)) {
+        const low = t.toLowerCase();
+        if (seenBody.has(low)) continue;
+        seenBody.add(low);
+        record(t, null);
+      }
+    }
+    if (n.props) {
+      for (const [k, v] of Object.entries(n.props)) {
+        if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+        const seenProp = new Set<string>();
+        for (const t of extractWikilinks(v)) {
+          const low = t.toLowerCase();
+          if (seenProp.has(low)) continue;
+          seenProp.add(low);
+          record(t, k);
+        }
+      }
+    }
+  }
+
+  const result = Array.from(byLow.values()).sort(
+    (a, b) => b.count - a.count || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
+  );
+  unresolvedWikilinksCache.set(allNodes, result);
+  return result;
 }
 
 export interface BacklinkEntry {

@@ -114,6 +114,7 @@ export function CommandPaletteModal(props: {
   models: Model[];
   automations: Automation[];
   hasActivePage: boolean;
+  canAddDocBlocks?: boolean;
   sidebarCollapsed: boolean;
   themes: { id: string; label: string }[];
   activeTheme: string;
@@ -761,21 +762,23 @@ export function CommandPaletteModal(props: {
     );
 
     if (props.hasActivePage) {
-      const addBlock = (kind: AddBlockKind, label: string, icon: string, shortcut: string, keywords: string, scope?: AddBlockScope) => ({
-        id: `cmd:add-block-${kind}${scope ? `-${scope}` : ""}`,
-        group: "Create",
-        icon,
-        label,
-        shortcut,
-        keywords: `add block insert embed ${keywords}`,
-        run: () => props.onAddBlockKind(kind, scope),
-      });
-      cmds.push(
-        addBlock("collection", "Add a collection block", "⊞", COMMAND_SHORTCUTS.addCollection, "collection table board calendar base database"),
-        addBlock("page", "Add a page block", "▣", COMMAND_SHORTCUTS.addPage, "page tile sub-page link"),
-        addBlock("button", "Add a button block", "▷", COMMAND_SHORTCUTS.addButton, "button action automation"),
-        addBlock("collection", "Add a collection of the pages under this one", "⇪", COMMAND_SHORTCUTS.addSubtreeCollection, "subtree nested roll up rows hoist", "subtree"),
-      );
+      if (props.canAddDocBlocks !== false) {
+        const addBlock = (kind: AddBlockKind, label: string, icon: string, shortcut: string, keywords: string, scope?: AddBlockScope) => ({
+          id: `cmd:add-block-${kind}${scope ? `-${scope}` : ""}`,
+          group: "Create",
+          icon,
+          label,
+          shortcut,
+          keywords: `add block insert embed ${keywords}`,
+          run: () => props.onAddBlockKind(kind, scope),
+        });
+        cmds.push(
+          addBlock("collection", "Add a collection block", "⊞", COMMAND_SHORTCUTS.addCollection, "collection table board calendar base database"),
+          addBlock("page", "Add a page block", "▣", COMMAND_SHORTCUTS.addPage, "page tile sub-page link"),
+          addBlock("button", "Add a button block", "▷", COMMAND_SHORTCUTS.addButton, "button action automation"),
+          addBlock("collection", "Add a collection of the pages under this one", "⇪", COMMAND_SHORTCUTS.addSubtreeCollection, "subtree nested roll up rows hoist", "subtree"),
+        );
+      }
       cmds.push(
         {
           id: "cmd:open-automations",

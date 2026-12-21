@@ -1023,9 +1023,12 @@
     grid-template-columns: repeat(5, 1fr);
     align-items: center;
     gap: 2px;
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
-    background: var(--surface);
+    padding: 6px 8px calc(7px + env(safe-area-inset-bottom, 0px));
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
     border-top: 1px solid var(--border);
+    box-shadow: 0 -2px 16px rgba(0, 0, 0, 0.12);
   }
 
   .mobile-nav-btn {
@@ -1227,7 +1230,7 @@
     will-change: transform;
   }
 
-  /* Centered iOS drag-handle pill on every bottom sheet */
+  /* Centered iOS drag-handle pill on every bottom sheet & mobile popover */
   .modal::before,
   .quick-capture-card::before,
   .peek-panel::before,
@@ -1236,7 +1239,14 @@
   .row-context-menu::before,
   .block-context-menu::before,
   .page-context-menu::before,
-  .tab-switcher-sheet::before {
+  .tab-switcher-sheet::before,
+  .views-popover::before,
+  .filter-popover::before,
+  .sort-popover::before,
+  .prop-picker-popover::before,
+  .opt-cell-popover::before,
+  .add-prop-popover::before,
+  .tpl-menu-popover::before {
     content: "";
     position: absolute;
     top: 7px;
@@ -1247,6 +1257,35 @@
     border-radius: 999px;
     background: color-mix(in srgb, var(--text) 24%, transparent);
     pointer-events: none;
+  }
+
+  .views-popover,
+  .filter-popover,
+  .sort-popover,
+  .prop-picker-popover,
+  .opt-cell-popover,
+  .add-prop-popover,
+  .tpl-menu-popover {
+    padding-top: 18px !important;
+  }
+
+  .views-popover .layout-pills {
+    max-height: none;
+    overflow-y: visible;
+    gap: 6px;
+  }
+
+  .views-popover .layout-pill {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
+
+  .views-popover .vs-layout-desc {
+    padding: 8px 10px;
+    font-size: 12.5px;
+    border-radius: 8px;
   }
 
   .vault-popover {
@@ -1281,8 +1320,27 @@
 
   .base-header {
     flex-wrap: wrap;
-    gap: 6px;
-    padding: 4px 0 6px;
+    gap: 8px 6px;
+    padding: 6px 0 8px;
+  }
+
+  .base-view-trigger {
+    max-width: 58vw;
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: 9px;
+  }
+
+  .base-view-trigger > span:nth-child(2) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .base-view-opts-btn {
+    min-height: 34px;
+    min-width: 34px;
+    border-radius: 9px;
   }
 
   .base-header-left {
@@ -1305,8 +1363,25 @@
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    gap: 4px;
-    padding: 0 4px 2px 0;
+    gap: 6px;
+    padding: 2px 4px 4px 0;
+  }
+
+  .base-header-right > .ghost-tool,
+  .base-header-right > .popover-anchor > .ghost-tool {
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 13px;
+    min-height: 34px;
+  }
+
+  .base-header-right > .ghost-tool.active,
+  .base-header-right > .popover-anchor > .ghost-tool.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
   }
 
   .collection-desktop-only {
@@ -2407,6 +2482,96 @@
   .cm-editor .cm-content {
     font-size: 16px;
     line-height: 1.6;
+  }
+
+  /* Mobile Empty/Home Tab: clean top alignment, hide desktop shortcuts, clear bottom nav */
+  .empty-tab-view {
+    align-items: flex-start;
+    padding: 22px 16px calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .empty-tab-inner {
+    gap: 16px;
+  }
+
+  .empty-tab-hero {
+    text-align: left;
+    gap: 4px;
+  }
+
+  .empty-tab-title {
+    text-align: left;
+    font-size: 22px;
+  }
+
+  .empty-tab-card {
+    padding: 13px 12px;
+    border-radius: 12px;
+    min-height: 58px;
+  }
+
+  .empty-tab-card .kbd,
+  .empty-tab-action .kbd {
+    display: none;
+  }
+
+  .empty-tab-action {
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    margin-bottom: 4px;
+  }
+
+  .empty-tab-link {
+    min-height: 42px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    font-size: 14.5px;
+  }
+
+  /* Categorized Settings Modal: horizontal pill strip above focused settings pane on phones */
+  .settings-layout {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    min-height: 0;
+  }
+
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .settings-nav-btn {
+    width: auto;
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border-color: var(--border);
+    background: var(--surface-raised);
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 460px) {
+  .views-popover .layout-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .empty-tab-blocks {
+    grid-template-columns: 1fr;
   }
 }
 

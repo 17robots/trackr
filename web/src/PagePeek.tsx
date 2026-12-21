@@ -588,6 +588,7 @@ export function PagePeek(props: PagePeekProps) {
       <PagePropertiesPanel
         node={node()}
         allNodes={props.allNodes}
+        allBlocks={props.allBlocks}
         formsByModel={props.formsByModel}
         availableModels={props.availableModels}
         collectionFields={props.collectionFields}

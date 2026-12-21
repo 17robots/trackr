@@ -60,6 +60,7 @@ pub struct GraphNode {
   created_at: str,
   trashed: bool,
   template: bool,
+  backing: bool,
   tag: str,
   // Shown as a tile on some page.
   tiled: bool,
@@ -146,6 +147,7 @@ pub fn load_graph_opts(eng: *const Engine, workspace_id: i64, load_times: bool, 
     for p in gn.props {
       if p.key == "_trashed" && (p.val_text == "true" || p.val_text == "1") { gn.trashed = true }
       if p.key == "_page_template" && p.val_text == "true" { gn.template = true }
+      if p.key == "_backing_list" && (p.val_text == "true" || p.val_text == "1") { gn.backing = true }
       if p.key == "_collection" { gn.tag = strings.trim(p.val_text) }
     }
   }
@@ -277,6 +279,7 @@ fn find_block(g: *const Graph, id: i64) *const ContainerBlock {
 // Whether a collection that names no models lists this page (rows always;
 // a collection page only when the collection makes its rows collections).
 fn lists_untagged(gn: *const GraphNode, row_view: str) bool {
+  if gn.backing { return false }
   page_view := normalize_view(gn.node.view_mode)
   if row_view == "collection" && page_view == "collection" { return true }
   return gn.tag.len > 0 || page_view != "collection"

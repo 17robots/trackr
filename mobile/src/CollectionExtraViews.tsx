@@ -1588,6 +1588,33 @@ function TimelineCollectionView({
 /* ============================================================================
  * 4. ATLAS VIEW (Interactive pin map canvas + coordinate list)
  * ============================================================================ */
+function parseMobileAtlasLod(raw: unknown): { tier: 1 | 2 | 3; minZoom: number; label: string } {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s) return { tier: 1, minZoom: 0.5, label: "Major" };
+  const pct = s.match(/^(\d+(?:\.\d+)?)%$/);
+  if (pct) {
+    const z = Math.max(0.5, Math.min(6, Number(pct[1]) / 100));
+    return { tier: z <= 1.05 ? 1 : z < 2.0 ? 2 : 3, minZoom: z, label: `${Math.round(z * 100)}%+` };
+  }
+  const xm = s.match(/^(\d+(?:\.\d+)?)x$/);
+  if (xm) {
+    const z = Math.max(0.5, Math.min(6, Number(xm[1])));
+    return { tier: z <= 1.05 ? 1 : z < 2.0 ? 2 : 3, minZoom: z, label: `${z}x+` };
+  }
+  if (["2", "mid", "medium", "regional", "city", "town", "landmark", "standard", "secondary", "p2", "area"].includes(s)) {
+    return { tier: 2, minZoom: 1.35, label: "Mid" };
+  }
+  if (["3", "detail", "local", "minor", "low", "village", "poi", "room", "street", "note", "p3", "secret"].includes(s)) {
+    return { tier: 3, minZoom: 2.1, label: "Detail" };
+  }
+  const num = Number(s);
+  if (Number.isFinite(num) && num > 1.05) {
+    const z = Math.min(6, num >= 4 ? 3.0 : num);
+    return { tier: z < 2.0 ? 2 : 3, minZoom: z, label: `${Math.round(z * 100)}%+` };
+  }
+  return { tier: 1, minZoom: 0.5, label: "Major" };
+}
+
 function AtlasCollectionView({
   rows,
   activeSavedView,
@@ -1598,6 +1625,9 @@ function AtlasCollectionView({
   const xField = activeSavedView?.atlasXField || "map_x";
   const yField = activeSavedView?.atlasYField || "map_y";
   const colorField = activeSavedView?.atlasColorField || "";
+  const lodField = activeSavedView?.atlasLodField || "map_lod";
+  const [zoom, setZoom] = useState(1);
+  const [lodEnabled, setLodEnabled] = useState(activeSavedView?.atlasLodEnabled !== false);
   const mapSource = useMemo(() => {
     if (!activeSavedView?.atlasMapUrl) return null;
     if (server) return authenticatedImageSource(server, activeSavedView.atlasMapUrl);
@@ -1609,7 +1639,7 @@ function AtlasCollectionView({
   const [selectedPinId, setSelectedPinId] = useState<number | null>(null);
 
   const { pinned, unpinned } = useMemo(() => {
-    const p: Array<{ node: TrackrNode; x: number; y: number; color: string }> = [];
+    const p: Array<{ node: TrackrNode; x: number; y: number; color: string; tier: 1 | 2 | 3; minZoom: number; lodLabel: string }> = [];
     const u: TrackrNode[] = [];
     for (const r of rows) {
       const rx = Number(r.props?.[xField]);
@@ -1617,23 +1647,95 @@ function AtlasCollectionView({
       if (Number.isFinite(rx) && Number.isFinite(ry) && r.props?.[xField] !== "" && r.props?.[yField] !== "") {
         const cVal = colorField ? String(r.props?.[colorField] ?? "") : "";
         const color = cVal ? pillColorsForValue(cVal, theme.mode).fg : theme.accent;
+        const lodRaw =
+          r.props?.[lodField] ??
+          r.props?.map_lod ??
+          r.props?.tier ??
+          r.props?.min_zoom ??
+          r.props?.importance;
+        const lod = parseMobileAtlasLod(lodRaw);
         p.push({
           node: r,
           x: Math.max(0, Math.min(100, rx)),
           y: Math.max(0, Math.min(100, ry)),
           color,
+          tier: lod.tier,
+          minZoom: lod.minZoom,
+          lodLabel: lod.label,
         });
       } else {
         u.push(r);
       }
     }
     return { pinned: p, unpinned: u };
-  }, [rows, xField, yField, colorField, theme.mode, theme.accent]);
+  }, [rows, xField, yField, colorField, lodField, theme.mode, theme.accent]);
+
+  const visiblePinned = useMemo(
+    () => (lodEnabled ? pinned.filter((p) => zoom + 0.01 >= p.minZoom) : pinned),
+    [pinned, lodEnabled, zoom],
+  );
+  const hiddenCount = Math.max(0, pinned.length - visiblePinned.length);
 
   const selectedPin = pinned.find((p) => p.node.id === selectedPinId) ?? null;
 
   return (
     <View style={{ gap: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Pressable
+            style={{
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 7,
+              borderWidth: 1,
+              borderColor: theme.borderStrong,
+              backgroundColor: theme.bgInput,
+            }}
+            onPress={() => setZoom((z) => Math.max(0.5, +(z / 1.35).toFixed(2)))}
+          >
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>−</Text>
+          </Pressable>
+          <Text style={[styles.metaTxt, { color: theme.textSoft, minWidth: 38, textAlign: "center" }]}>
+            {Math.round(zoom * 100)}%
+          </Text>
+          <Pressable
+            style={{
+              paddingHorizontal: 9,
+              paddingVertical: 4,
+              borderRadius: 7,
+              borderWidth: 1,
+              borderColor: theme.borderStrong,
+              backgroundColor: theme.bgInput,
+            }}
+            onPress={() => setZoom((z) => Math.min(6, +(z * 1.35).toFixed(2)))}
+          >
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>+</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          style={{
+            paddingHorizontal: 9,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: lodEnabled ? theme.accentBorder : theme.border,
+            backgroundColor: lodEnabled ? theme.accentBg : theme.bgInput,
+          }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setLodEnabled((v) => !v);
+          }}
+        >
+          <Text style={{ fontSize: 11.5, fontWeight: "600", color: lodEnabled ? theme.accent : theme.textSoft }}>
+            {lodEnabled
+              ? hiddenCount > 0
+                ? `LOD · ${visiblePinned.length}/${pinned.length}`
+                : "LOD: Auto"
+              : "LOD: All"}
+          </Text>
+        </Pressable>
+      </View>
+
       <View
         style={[
           styles.atlasCanvas,
@@ -1650,8 +1752,9 @@ function AtlasCollectionView({
           </View>
         )}
 
-        {pinned.map((pin) => {
+        {visiblePinned.map((pin) => {
           const active = selectedPin?.node.id === pin.node.id;
+          const tierScale = pin.tier === 1 ? 1.05 : pin.tier === 2 ? 0.92 : 0.8;
           return (
             <Pressable
               key={pin.node.id}
@@ -1662,7 +1765,11 @@ function AtlasCollectionView({
                   top: `${pin.y}%`,
                   backgroundColor: pin.color,
                   borderColor: active ? "#ffffff" : theme.bg,
-                  transform: [{ translateX: -11 }, { translateY: -11 }, { scale: active ? 1.25 : 1 }],
+                  transform: [
+                    { translateX: -11 },
+                    { translateY: -11 },
+                    { scale: active ? 1.25 : tierScale },
+                  ],
                 },
               ]}
               onPress={() => {

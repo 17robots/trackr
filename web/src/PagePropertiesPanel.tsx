@@ -7,7 +7,9 @@ import {
   cleanFieldDoc,
   collectionFieldToFormField,
   formatMultiValue,
+  formatWikilinkOption,
   formulaExprOf,
+  getNodeTitleSet,
   isComputedField,
   isInternalPropKey,
   isMultiSelectField,
@@ -15,19 +17,24 @@ import {
   notionColorForValue,
   parseCheckboxValue,
   parseMultiValue,
-  relationCandidates,
+  parseWikilinkValue,
+  formatRelationIds,
+  relationCandidatesAny,
   relationTargetOf,
-  resolveRelationNode,
+  resolveDynamicSelectChoices,
+  resolveRelationNodes,
   rollupSpecOf,
   type CollectionFieldSpec,
   type CollectionFieldType,
   type FormField,
   type Model,
   type ModelForm,
+  type PageBlock,
   type PropValue,
   type TrackrNode,
 } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
+import { pageViewOf, viewIcon } from "./pageView";
 import { evaluateComputedField } from "./formulas";
 import { DateRangeInput } from "./InlineCellEditors";
 import {
@@ -37,7 +44,7 @@ import {
   SelectOptionsEditor,
   type OptionDraft,
 } from "./PropertyEditorParts";
-import { WikilinkPropField } from "./WikilinkText";
+import { SelectPillLabel, WikilinkPropField } from "./WikilinkText";
 
 const PROPS_COLLAPSED_STORAGE_KEY = "trackr.propsCollapsed.v1";
 
@@ -93,6 +100,7 @@ export function pageCustomKeys(node: TrackrNode, fields: FormField[]): string[] 
 export interface PagePropertiesPanelProps {
   node: TrackrNode;
   allNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
   formsByModel: Record<string, ModelForm>;
   availableModels?: Model[];
   collectionFields?: CollectionFieldSpec[];
@@ -101,6 +109,7 @@ export interface PagePropertiesPanelProps {
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+  onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
   collapsed: boolean;
   onSetCollapsed: (collapsed: boolean) => void;
   /** Highlighted row: 0..count-1 are properties, count is the "+ Add property" row; -1 none. */
@@ -126,6 +135,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   let rootEl: HTMLDivElement | undefined;
   const [openPropPicker, setOpenPropPicker] = createSignal<string | null>(null);
   const [relPickerFilter, setRelPickerFilter] = createSignal("");
+  const [sourceAddDraft, setSourceAddDraft] = createSignal<Record<string, string>>({});
   const [addingProp, setAddingProp] = createSignal(false);
   const [newPropMode, setNewPropMode] = createSignal<"typed" | "custom">("custom");
   const [newPropKey, setNewPropKey] = createSignal("");
@@ -432,68 +442,79 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     const raw = () => props.node.props[f.name];
     const relTarget = relationTargetOf(f);
     if (relTarget) {
-      const linked = () => resolveRelationNode(props.allNodes, props.node.props[f.name]);
-      const candidates = () => relationCandidates(props.allNodes, relTarget, props.node.id);
+      const linkedList = () => resolveRelationNodes(props.allNodes, props.node.props[f.name]);
+      const linkedIdSet = () => new Set(linkedList().map((n) => n.id));
+      const candidates = () => relationCandidatesAny(props.allNodes, relTarget, props.node.id);
       const pickerOpen = () => openPropPicker() === f.name;
       const filteredCandidates = () => {
         const q = relPickerFilter().trim().toLowerCase();
         const list = candidates();
-        return q ? list.filter((c) => c.title.toLowerCase().includes(q)) : list;
+        if (!q) return list;
+        return list.filter(
+          (c) =>
+            c.title.toLowerCase().includes(q) ||
+            c.models.some((m) => m.toLowerCase().includes(q)) ||
+            String(c.id) === q,
+        );
+      };
+      const toggleLinkId = (id: number) => {
+        const cur = linkedList().map((n) => n.id);
+        const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+        props.onUpdateProp(props.node, f.name, formatRelationIds(next));
       };
       return (
-        <div class="popover-anchor prop-picker-anchor row" style="gap: 6px; flex: 1; min-width: 0">
-          <Show
-            when={linked()}
-            fallback={
-              <button
-                type="button"
-                class="prop-picker-trigger"
-                disabled={!canEdit()}
-                aria-expanded={pickerOpen() ? "true" : "false"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!canEdit()) return;
-                  setRelPickerFilter("");
-                  setOpenPropPicker(pickerOpen() ? null : f.name);
-                }}
-              >
-                <span class="prop-pill-empty">+ Link {relTarget}</span>
-              </button>
-            }
-          >
+        <div class="popover-anchor prop-picker-anchor row" style="gap: 5px; flex: 1; min-width: 0; flex-wrap: wrap">
+          <For each={linkedList()}>
             {(target) => (
-              <>
+              <span class="relation-pill-wrap">
                 <button
                   type="button"
                   class="relation-pill"
-                  title={`Open "${target().title}" (⌘/Ctrl+Click for new tab)`}
+                  title={`Open "${target.title}" (⌘/Ctrl+Click for new tab)`}
                   onClick={(e) => {
                     if ((e.metaKey || e.ctrlKey) && props.onOpenNodeNewTab) {
-                      props.onOpenNodeNewTab(target());
+                      props.onOpenNodeNewTab(target);
                     } else {
-                      props.onOpenNode(target());
+                      props.onOpenNode(target);
                     }
                   }}
                 >
                   <span>⇄</span>
-                  <span>{target().title}</span>
+                  <span>{target.title}</span>
                 </button>
-                <button
-                  type="button"
-                  class="prop-picker-change-btn"
-                  title={`Change linked ${relTarget}`}
-                  aria-label={`Change linked ${relTarget}`}
-                  aria-expanded={pickerOpen() ? "true" : "false"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRelPickerFilter("");
-                    setOpenPropPicker(pickerOpen() ? null : f.name);
-                  }}
-                >
-                  ▾
-                </button>
-              </>
+                <Show when={canEdit()}>
+                  <button
+                    type="button"
+                    class="relation-unlink-btn"
+                    title={`Unlink "${target.title}"`}
+                    aria-label={`Unlink ${target.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleLinkId(target.id);
+                    }}
+                  >
+                    ×
+                  </button>
+                </Show>
+              </span>
             )}
+          </For>
+          <Show when={canEdit()}>
+            <button
+              type="button"
+              class={linkedList().length > 0 ? "prop-picker-change-btn" : "prop-picker-trigger"}
+              title="Link any page, collection, canvas, or item"
+              aria-expanded={pickerOpen() ? "true" : "false"}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRelPickerFilter("");
+                setOpenPropPicker(pickerOpen() ? null : f.name);
+              }}
+            >
+              <Show when={linkedList().length === 0} fallback={<span>+</span>}>
+                <span class="prop-pill-empty">+ Link anything</span>
+              </Show>
+            </button>
           </Show>
           <Show when={pickerOpen()}>
             <MobileSheetPortal
@@ -504,7 +525,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             >
               <div
                 class="base-popover prop-picker-popover"
-                style="left: 0; top: calc(100% + 4px); min-width: 220px"
+                style="left: 0; top: calc(100% + 4px); min-width: 248px"
                 onClick={(e) => e.stopPropagation()}
               >
               <Show when={isNarrowViewport()}>
@@ -522,34 +543,31 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   </button>
                 </div>
               </Show>
-              <Show when={candidates().length > 6}>
-                <input
-                  class="input compact"
-                  style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                  placeholder={`Filter ${relTarget}…`}
-                  value={relPickerFilter()}
-                  ref={(el) => {
-                    if (!isNarrowViewport()) queueMicrotask(() => el.focus());
-                  }}
-                  onInput={(e) => setRelPickerFilter(e.currentTarget.value)}
-                />
-              </Show>
-              <div class="popover-list" style="max-height: 220px; overflow-y: auto">
-                <For each={filteredCandidates()}>
+              <input
+                class="input compact"
+                style="margin: 4px 6px 6px; width: calc(100% - 12px)"
+                placeholder="Search any page, collection, or item…"
+                value={relPickerFilter()}
+                ref={(el) => {
+                  if (!isNarrowViewport()) queueMicrotask(() => el.focus());
+                }}
+                onInput={(e) => setRelPickerFilter(e.currentTarget.value)}
+              />
+              <div class="popover-list" style="max-height: 240px; overflow-y: auto">
+                <For each={filteredCandidates().slice(0, 80)}>
                   {(cand) => {
-                    const isCurrent = () => linked()?.id === cand.id;
+                    const isCurrent = () => linkedIdSet().has(cand.id);
                     return (
                       <button
                         type="button"
                         class={isCurrent() ? "popover-item active" : "popover-item"}
-                        onClick={() => {
-                          props.onUpdateProp(props.node, f.name, cand.id);
-                          setOpenPropPicker(null);
-                          setRelPickerFilter("");
-                        }}
+                        onClick={() => toggleLinkId(cand.id)}
                       >
-                        <span class="base-view-icon">⇄</span>
-                        <span class="popover-item-label">{cand.title}</span>
+                        <span class="base-view-icon">{viewIcon(pageViewOf(cand))}</span>
+                        <span class="popover-item-label">{cand.title || "Untitled"}</span>
+                        <Show when={cand.models.length > 0}>
+                          <span class="popover-item-meta">{cand.models[0]}</span>
+                        </Show>
                         <Show when={isCurrent()}>
                           <span class="popover-check">✓</span>
                         </Show>
@@ -559,11 +577,11 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 </For>
                 <Show when={filteredCandidates().length === 0}>
                   <div class="muted" style="padding: 6px 8px; font-size: 12px">
-                    No matching {relTarget}
+                    No matching pages
                   </div>
                 </Show>
               </div>
-              <Show when={linked()}>
+              <Show when={linkedList().length > 0}>
                 <div class="popover-sep" />
                 <div class="popover-list">
                   <button
@@ -576,7 +594,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                     }}
                   >
                     <span class="base-view-icon">×</span>
-                    <span class="popover-item-label">Clear link</span>
+                    <span class="popover-item-label">Clear all links</span>
                   </button>
                 </div>
               </Show>
@@ -588,7 +606,13 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     }
 
     if (isMultiSelectField(f)) {
-      const opts = multiSelectChoicesOf(f);
+      const staticOpts = multiSelectChoicesOf(f);
+      const dyn = resolveDynamicSelectChoices(f, props.allNodes, props.allBlocks);
+      const opts = (() => {
+        if (dyn.choices.length === 0) return staticOpts;
+        const seen = new Set(dyn.choices.map((c) => c.toLowerCase()));
+        return [...dyn.choices, ...staticOpts.filter((c) => !seen.has(c.toLowerCase()))];
+      })();
       const colMap = choiceColorsOf(f);
       const selected = () => parseMultiValue(raw());
       return (
@@ -598,9 +622,9 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               const active = () => selected().includes(opt);
               const color = notionColorForValue(opt, colMap);
               return (
-                <button
-                  type="button"
-                  disabled={!canEdit()}
+                <span
+                  role="button"
+                  tabindex={canEdit() ? 0 : -1}
                   class={`npill npill-${color} ${canEdit() ? "clickable" : ""} ${active() ? "multi-on" : "multi-off"}`}
                   onClick={() => {
                     if (!canEdit()) return;
@@ -608,43 +632,124 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                     const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
                     props.onUpdateProp(props.node, f.name, formatMultiValue(next, f.dcf_type));
                   }}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && canEdit()) {
+                      e.preventDefault();
+                      const cur = selected();
+                      const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
+                      props.onUpdateProp(props.node, f.name, formatMultiValue(next, f.dcf_type));
+                    }
+                  }}
                 >
                   <span>{active() ? "✓" : "+"}</span>
-                  <span>{opt}</span>
-                </button>
+                  <SelectPillLabel
+                    value={opt}
+                    allNodes={props.allNodes}
+                    onOpenWikilink={active() ? props.onOpenWikilink : undefined}
+                    disableNav={!active()}
+                  />
+                </span>
               );
             }}
           </For>
+          <Show when={dyn.sourceBlock && canEdit() && props.onQuickCreateInSourceCollection}>
+            <form
+              class="row"
+              style="gap: 4px; align-items: center"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const title = (sourceAddDraft()[f.name] ?? "").trim().replace(/,/g, "");
+                if (!title || !dyn.sourceBlock) return;
+                void props.onQuickCreateInSourceCollection?.(dyn.sourceBlock.id, title);
+                const opt = formatWikilinkOption(title);
+                if (opt) {
+                  const cur = selected();
+                  const next = cur.includes(opt) ? cur : [...cur, opt];
+                  props.onUpdateProp(props.node, f.name, formatMultiValue(next, f.dcf_type));
+                }
+                setSourceAddDraft((prev) => ({ ...prev, [f.name]: "" }));
+              }}
+            >
+              <input
+                class="input compact"
+                style="width: 132px; font-size: 11.5px; padding: 2px 6px"
+                value={sourceAddDraft()[f.name] ?? ""}
+                onInput={(e) =>
+                  setSourceAddDraft((prev) => ({ ...prev, [f.name]: e.currentTarget.value }))
+                }
+                placeholder={`+ Add to ${dyn.sourceTitle}…`}
+              />
+            </form>
+          </Show>
         </div>
       );
     }
 
     if (f.widget === "select") {
       const colMap = choiceColorsOf(f);
+      const dyn = resolveDynamicSelectChoices(f, props.allNodes, props.allBlocks);
+      const selectOpts = (() => {
+        if (dyn.choices.length === 0) return f.choices;
+        const seen = new Set(dyn.choices.map((c) => c.toLowerCase()));
+        return [...dyn.choices, ...f.choices.filter((c) => !seen.has(c.toLowerCase()))];
+      })();
       const val = () => String(props.node.props[f.name] ?? f.default ?? "");
       const color = () => notionColorForValue(val(), colMap);
       const pickerOpen = () => openPropPicker() === f.name;
       return (
         <div class="popover-anchor prop-picker-anchor">
-          <button
-            type="button"
-            class="prop-picker-trigger"
-            disabled={!canEdit()}
-            aria-expanded={pickerOpen() ? "true" : "false"}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!canEdit()) return;
-              setOpenPropPicker(pickerOpen() ? null : f.name);
-            }}
-          >
-            <Show when={val()} fallback={<span class="prop-pill-empty">Empty</span>}>
-              <span class={`npill npill-${color()} clickable prop-select-pill`}>
-                <span class={`status-mini-dot ndot-${color()}`} />
-                <span>{val()}</span>
-                <span class="prop-pill-caret">▾</span>
-              </span>
-            </Show>
-          </button>
+          <div class="row" style="gap: 4px; align-items: center">
+            <button
+              type="button"
+              class="prop-picker-trigger"
+              disabled={!canEdit()}
+              aria-expanded={pickerOpen() ? "true" : "false"}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!canEdit()) return;
+                setOpenPropPicker(pickerOpen() ? null : f.name);
+              }}
+            >
+              <Show when={val()} fallback={<span class="prop-pill-empty">Empty</span>}>
+                <span class={`npill npill-${color()} clickable prop-select-pill`}>
+                  <span class={`status-mini-dot ndot-${color()}`} />
+                  <SelectPillLabel value={val()} allNodes={props.allNodes} disableNav={true} />
+                  <span class="prop-pill-caret">▾</span>
+                </span>
+              </Show>
+            </button>
+            {(() => {
+              const cur = val();
+              if (!cur) return null;
+              const wl = parseWikilinkValue(cur);
+              const titles = getNodeTitleSet(props.allNodes);
+              const target = wl
+                ? wl.target
+                : titles.has(cur.trim().toLowerCase())
+                  ? cur.trim()
+                  : null;
+              const exists = Boolean(target && titles.has(target.toLowerCase()));
+              return (
+                <Show when={target}>
+                  <button
+                    type="button"
+                    class={exists ? "icon-btn opt-jump-btn" : "icon-btn opt-jump-btn unresolved"}
+                    title={
+                      exists
+                        ? `Open "${target}" (⌘-click for new tab)`
+                        : `Create & open "${target}" (not created yet)`
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onOpenWikilink(target!, e.metaKey || e.ctrlKey);
+                    }}
+                  >
+                    {exists ? "↗" : "◌"}
+                  </button>
+                </Show>
+              );
+            })()}
+          </div>
           <Show when={pickerOpen()}>
             <MobileSheetPortal onClose={() => setOpenPropPicker(null)}>
               <div
@@ -665,7 +770,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 </div>
               </Show>
               <div class="popover-list" style="max-height: 240px; overflow-y: auto">
-                <For each={f.choices}>
+                <For each={selectOpts}>
                   {(c) => {
                     const cColor = notionColorForValue(c, colMap);
                     const active = () => val() === c;
@@ -680,7 +785,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                       >
                         <span class={`npill npill-${cColor}`}>
                           <span class={`status-mini-dot ndot-${cColor}`} />
-                          <span>{c}</span>
+                          <SelectPillLabel value={c} allNodes={props.allNodes} disableNav={true} />
                         </span>
                         <Show when={active()}>
                           <span class="popover-check">✓</span>
@@ -689,6 +794,33 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                     );
                   }}
                 </For>
+                <Show when={dyn.sourceBlock && canEdit() && props.onQuickCreateInSourceCollection}>
+                  <div class="popover-sep" />
+                  <form
+                    class="row"
+                    style="gap: 4px; padding: 4px 6px"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const title = (sourceAddDraft()[f.name] ?? "").trim().replace(/,/g, "");
+                      if (!title || !dyn.sourceBlock) return;
+                      void props.onQuickCreateInSourceCollection?.(dyn.sourceBlock.id, title);
+                      const opt = formatWikilinkOption(title);
+                      if (opt) props.onUpdateProp(props.node, f.name, opt);
+                      setSourceAddDraft((prev) => ({ ...prev, [f.name]: "" }));
+                      setOpenPropPicker(null);
+                    }}
+                  >
+                    <input
+                      class="input compact"
+                      style="flex: 1; min-width: 0; font-size: 11.5px; padding: 3px 6px"
+                      value={sourceAddDraft()[f.name] ?? ""}
+                      onInput={(e) =>
+                        setSourceAddDraft((prev) => ({ ...prev, [f.name]: e.currentTarget.value }))
+                      }
+                      placeholder={`+ Add to ⊞ ${dyn.sourceTitle}…`}
+                    />
+                  </form>
+                </Show>
                 <Show when={val()}>
                   <div class="popover-sep" />
                   <button
@@ -756,6 +888,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       return (
         <WikilinkPropField
           value={String(raw() ?? "")}
+          propName={f.name}
           placeholder={f.default || f.format || "Empty"}
           allNodes={props.allNodes}
           onOpenWikilink={props.onOpenWikilink}
@@ -872,8 +1005,8 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       }
       const relTarget = relationTargetOf(f);
       if (relTarget) {
-        const linked = resolveRelationNode(props.allNodes, raw);
-        if (linked) items.push({ label: f.name, value: linked.title });
+        const linked = resolveRelationNodes(props.allNodes, raw);
+        if (linked.length > 0) items.push({ label: f.name, value: linked.map((n) => n.title).join(", ") });
         continue;
       }
       if (isMultiSelectField(f)) {
@@ -957,6 +1090,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                     <div style="flex: 1; min-width: 0">
                       <WikilinkPropField
                         value={String(props.node.props[k] ?? "")}
+                        propName={k}
                         allNodes={props.allNodes}
                         onOpenWikilink={props.onOpenWikilink}
                         onCommit={(val) => props.onUpdateProp(props.node, k, val)}

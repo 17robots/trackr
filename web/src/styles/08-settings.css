@@ -1716,3 +1716,82 @@ pre.blueprint {
   font-size: 13px;
 }
 
+/* --- Categorized & Searchable App Settings Modal --- */
+
+.app-settings-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-search-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 162px minmax(0, 1fr);
+  gap: 14px;
+  min-height: 360px;
+  align-items: start;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  position: sticky;
+  top: 0;
+}
+
+.settings-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.settings-nav-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.settings-nav-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings-nav-ico {
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+

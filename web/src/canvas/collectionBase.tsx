@@ -240,6 +240,28 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         exportName={colDisplayTitle()}
         nodes={nodes()}
         allNodes={props.allNodes}
+        allBlocks={props.allBlocks}
+        onQuickCreateInSourceCollection={
+          props.onQuickCreate
+            ? (targetBlockId, title) => {
+                const srcBlk = props.allBlocks.find(
+                  (b) => b.id === targetBlockId && b.kind === "collection",
+                );
+                if (!srcBlk) return Promise.resolve();
+                const srcCfg = parseFlatDcf(srcBlk.config_dcf);
+                const srcModel = srcCfg.model || undefined;
+                const srcTag = (srcCfg.collection_tag || "").trim();
+                return props.onQuickCreate({
+                  title,
+                  parentId: srcBlk.container_id,
+                  model: srcModel,
+                  props: srcTag ? { _collection: srcTag } : {},
+                });
+              }
+            : undefined
+        }
+        onCreateSourceCollection={props.onCreateSourceCollection}
+        onSurfaceCollection={props.onSurfaceCollection}
         views={views()}
         activeViewId={activeViewId()}
         onChangeViews={(nextViews, nextActiveId) =>

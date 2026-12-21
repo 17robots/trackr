@@ -217,6 +217,11 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 activeView={activeView()}
                 allColumns={allColumns()}
                 numericColumns={numericColumns()}
+                fieldTypes={Object.fromEntries(
+                  allColumns()
+                    .map((c) => [c, fieldByCol(c)?.widget ?? ""] as const)
+                    .filter(([, w]) => w.length > 0),
+                )}
                 defaultBoardGroupKey={board().groupKey}
                 defaultDateField={defaultDateField()}
                 defaultEndDateField={defaultEndDateField()}

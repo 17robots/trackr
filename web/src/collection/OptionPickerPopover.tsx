@@ -1,20 +1,31 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import {
   ALL_NOTION_COLORS,
+  displayWikilinkLabel,
   formatMultiValue,
+  formatWikilinkOption,
+  getNodeTitleSet,
+  getUnresolvedWikilinkTargets,
   isMultiSelectField,
+  isTemplateNode,
+  isTrashedNode,
   notionColorForValue,
   parseMultiValue,
+  parseWikilinkValue,
   type FormField,
   type NotionColor,
   type TrackrNode,
 } from "../api";
 import { isNarrowViewport } from "../app/mobile";
+import { pageIcon } from "../pageView";
+import { SelectPillLabel } from "../WikilinkText";
 
 interface SelectOptionState {
   type: "select" | "multiselect";
   choices: string[];
   colors: Record<string, NotionColor>;
+  sourceCollectionId?: number | null;
+  sourceTitle?: string;
 }
 
 interface SelectOptionMutation {
@@ -29,9 +40,12 @@ export interface OptionPickerPopoverProps {
   col: string;
   targetNode: TrackrNode | null;
   field: FormField | undefined;
+  allNodes?: TrackrNode[];
   canMutateOpts: boolean;
   optInfo: SelectOptionState;
   onClose: () => void;
+  onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
+  onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
   onQuickPropChange?: (node: TrackrNode, col: string, value: string) => void;
   onMutateSelectOptions: (
     col: string,
@@ -56,18 +70,96 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
   };
 
   const query = () => optionSearch().trim();
+  const wantsLinkQuery = () => query().startsWith("[[");
+  const cleanSearchName = () =>
+    query()
+      .replace(/^\[\[/, "")
+      .replace(/\]\]$/, "")
+      .replace(/,/g, "")
+      .trim();
+
+  const existingTitleSet = () => getNodeTitleSet(props.allNodes);
 
   const filteredOpts = () => {
-    const q = query().toLowerCase();
+    const q = cleanSearchName().toLowerCase();
     if (!q) return props.optInfo.choices;
-    return props.optInfo.choices.filter((c) => c.toLowerCase().includes(q));
+    return props.optInfo.choices.filter(
+      (c) =>
+        c.toLowerCase().includes(q) ||
+        displayWikilinkLabel(c).toLowerCase().includes(q),
+    );
   };
 
-  const canCreateQuery = () => {
-    const q = query().replace(/,/g, "");
-    if (!q || !props.canMutateOpts) return false;
-    return !props.optInfo.choices.some((c) => c.toLowerCase() === q.toLowerCase());
+  const canCreatePlain = () => {
+    if (wantsLinkQuery()) return false;
+    const clean = cleanSearchName();
+    if (!clean || !props.canMutateOpts) return false;
+    const low = clean.toLowerCase();
+    return !props.optInfo.choices.some(
+      (c) => c.toLowerCase() === low || displayWikilinkLabel(c).toLowerCase() === low,
+    );
   };
+
+  const canCreateLinked = () => {
+    const clean = cleanSearchName();
+    if (!clean || !props.canMutateOpts) return false;
+    const formatted = formatWikilinkOption(clean);
+    if (!formatted) return false;
+    const lowFmt = formatted.toLowerCase();
+    return !props.optInfo.choices.some((c) => c.toLowerCase() === lowFmt);
+  };
+
+  const canCreateQuery = () => canCreatePlain() || canCreateLinked();
+
+  const linkSuggestions = createMemo(() => {
+    if (!props.canMutateOpts || !props.allNodes) return [];
+    const showAll = wantsLinkQuery();
+    const q = cleanSearchName().toLowerCase();
+    if (!showAll && !q) return [];
+
+    const existingChoiceKeys = new Set<string>();
+    for (const c of props.optInfo.choices) {
+      existingChoiceKeys.add(c.toLowerCase());
+      existingChoiceKeys.add(displayWikilinkLabel(c).toLowerCase());
+    }
+
+    const out: Array<{ title: string; icon: string; meta: string; unresolved?: boolean; rank: number }> = [];
+    const seen = new Set<string>();
+
+    for (const u of getUnresolvedWikilinkTargets(props.allNodes)) {
+      const low = u.title.toLowerCase();
+      if (existingChoiceKeys.has(low) || seen.has(low)) continue;
+      if (q && !low.includes(q)) continue;
+      seen.add(low);
+      const inCol = u.propCols.has(props.col);
+      out.push({
+        title: u.title,
+        icon: "◌",
+        meta: inCol ? `${props.col} · ${u.count}` : `Uncreated · ${u.count}`,
+        unresolved: true,
+        rank: (q && low.startsWith(q) ? 0 : 10) + (inCol ? 0 : 2),
+      });
+    }
+
+    for (const n of props.allNodes) {
+      if (isTemplateNode(n) || isTrashedNode(n)) continue;
+      const title = (n.title || "").trim();
+      if (!title) continue;
+      const low = title.toLowerCase();
+      if (existingChoiceKeys.has(low) || seen.has(low)) continue;
+      if (q && !low.includes(q)) continue;
+      seen.add(low);
+      out.push({
+        title,
+        icon: pageIcon(n),
+        meta: n.models[0] ?? "Page",
+        rank: (q && low.startsWith(q) ? 0 : 10) + 1,
+      });
+    }
+
+    out.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+    return out.slice(0, 6);
+  });
 
   const safeOptIdx = () => {
     const len = filteredOpts().length;
@@ -144,7 +236,14 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                 return (
                   <span class={`npill npill-${color()} opt-sel-pill`}>
                     <span class={`status-mini-dot ndot-${color()}`} />
-                    <span>{sv}</span>
+                    <SelectPillLabel
+                      value={sv}
+                      allNodes={props.allNodes}
+                      onOpenWikilink={(target, inNewTab) => {
+                        props.onOpenWikilink?.(target, inNewTab);
+                        props.onClose();
+                      }}
+                    />
                     <button
                       type="button"
                       class="opt-sel-x"
@@ -212,21 +311,39 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
             if (e.key === "Enter") {
               e.preventDefault();
               e.stopPropagation();
-              if (opts.length > 0 && !(canCreateQuery() && opts.length === 0)) {
+              if (opts.length > 0 && !wantsLinkQuery()) {
                 assignVal(opts[safeOptIdx()] ?? opts[0]);
-              } else if (canCreateQuery()) {
-                createAndSelect(query());
+              } else if (wantsLinkQuery()) {
+                const firstSug = linkSuggestions()[0];
+                if (firstSug && firstSug.title.toLowerCase() === cleanSearchName().toLowerCase()) {
+                  createAndSelect(formatWikilinkOption(firstSug.title));
+                } else if (canCreateLinked()) {
+                  createAndSelect(formatWikilinkOption(cleanSearchName()));
+                } else if (opts.length > 0) {
+                  assignVal(opts[safeOptIdx()] ?? opts[0]);
+                }
+              } else if (canCreatePlain()) {
+                createAndSelect(cleanSearchName());
+              } else if (canCreateLinked()) {
+                createAndSelect(formatWikilinkOption(cleanSearchName()));
               }
             }
           }}
           placeholder={
-            props.canMutateOpts ? "Search or create an option..." : "Filter options..."
+            props.canMutateOpts ? "Search, create, or type [[ to link..." : "Filter options..."
           }
         />
       </div>
 
       <div class="opt-picker-hint">
-        <span>Select an option{props.canMutateOpts ? " or create one" : ""}</span>
+        <span>
+          <Show
+            when={props.optInfo.sourceCollectionId && props.optInfo.sourceTitle}
+            fallback={`Select an option${props.canMutateOpts ? " or create one" : ""}`}
+          >
+            From ⊞ {props.optInfo.sourceTitle}
+          </Show>
+        </span>
         <Show when={isMulti() || isNarrowViewport()}>
           <button
             type="button"
@@ -263,12 +380,38 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                   >
                     <span class={`npill npill-${color()}`}>
                       <span class={`status-mini-dot ndot-${color()}`} />
-                      <span>{opt}</span>
+                      <SelectPillLabel value={opt} allNodes={props.allNodes} disableNav={true} />
                     </span>
                     <Show when={isSelected()}>
                       <span class="popover-check">✓</span>
                     </Show>
                   </button>
+                  {(() => {
+                    const wl = parseWikilinkValue(opt);
+                    const matchedPlain = !wl && existingTitleSet().has(opt.trim().toLowerCase());
+                    const jumpTarget = wl ? wl.target : matchedPlain ? opt.trim() : null;
+                    const pageExists = wl ? existingTitleSet().has(wl.target.toLowerCase()) : matchedPlain;
+                    return (
+                      <Show when={jumpTarget && props.onOpenWikilink}>
+                        <button
+                          type="button"
+                          class="icon-btn opt-jump-btn"
+                          title={
+                            pageExists
+                              ? `Open "${jumpTarget}" (⌘-click for new tab)`
+                              : `Create & open "${jumpTarget}"`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onOpenWikilink?.(jumpTarget!, e.metaKey || e.ctrlKey);
+                            props.onClose();
+                          }}
+                        >
+                          {pageExists ? "↗" : "+"}
+                        </button>
+                      </Show>
+                    );
+                  })()}
                   <Show when={props.canMutateOpts}>
                     <button
                       type="button"
@@ -352,6 +495,80 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                       </For>
                     </div>
 
+                    {(() => {
+                      const wl = parseWikilinkValue(opt);
+                      const target = wl ? wl.target : opt.trim();
+                      const exists = Boolean(target && existingTitleSet().has(target.toLowerCase()));
+                      const renameOptionTo = (nextLabel: string) => {
+                        if (!nextLabel || nextLabel === opt) return;
+                        props.onMutateSelectOptions(props.col, (cur) => {
+                          const existsInChoices = cur.choices.some(
+                            (c) => c !== opt && c.toLowerCase() === nextLabel.toLowerCase(),
+                          );
+                          const nextChoices = existsInChoices
+                            ? cur.choices.filter((c) => c !== opt)
+                            : cur.choices.map((c) => (c === opt ? nextLabel : c));
+                          const nextColors = { ...cur.colors };
+                          const oldCol = nextColors[opt] ?? notionColorForValue(opt);
+                          delete nextColors[opt];
+                          nextColors[nextLabel] = oldCol;
+                          return {
+                            choices: nextChoices,
+                            colors: nextColors,
+                            choiceRenames: { [opt]: nextLabel },
+                          };
+                        });
+                        setEditingOptName(null);
+                      };
+                      return (
+                        <>
+                          <Show when={props.onOpenWikilink && target}>
+                            <button
+                              type="button"
+                              class="popover-item"
+                              style="padding: 4px 6px; font-size: 12px"
+                              onClick={(e) => {
+                                props.onOpenWikilink?.(target, e.metaKey || e.ctrlKey);
+                                props.onClose();
+                              }}
+                            >
+                              <span>{exists ? "↗" : "+"}</span>
+                              <span>
+                                {exists ? `Open "${target}"` : `Create page "${target}"`}
+                              </span>
+                            </button>
+                          </Show>
+                          <Show
+                            when={wl}
+                            fallback={
+                              <button
+                                type="button"
+                                class="popover-item"
+                                style="padding: 4px 6px; font-size: 12px"
+                                title="Upgrade this option to a [[wikilink]] across all rows (no page created yet)"
+                                onClick={() => renameOptionTo(formatWikilinkOption(opt))}
+                              >
+                                <span>◌</span>
+                                <span>Make linkable ([[{opt}]])</span>
+                              </button>
+                            }
+                          >
+                            {(w) => (
+                              <button
+                                type="button"
+                                class="popover-item"
+                                style="padding: 4px 6px; font-size: 12px"
+                                onClick={() => renameOptionTo(w().label)}
+                              >
+                                <span>⤫</span>
+                                <span>Unlink (plain label)</span>
+                              </button>
+                            )}
+                          </Show>
+                        </>
+                      );
+                    })()}
+
                     <button
                       type="button"
                       class="popover-item danger-text"
@@ -380,23 +597,96 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
           }}
         </For>
 
-        <Show when={canCreateQuery()}>
+        <Show when={linkSuggestions().length > 0}>
+          <div class="popover-sep" />
+          <div class="popover-label" style="padding: 4px 6px 2px">
+            Link page or reference
+          </div>
+          <For each={linkSuggestions()}>
+            {(sug) => (
+              <button
+                type="button"
+                class="opt-create-btn"
+                onClick={() => createAndSelect(formatWikilinkOption(sug.title))}
+              >
+                <span class="base-view-icon">{sug.icon}</span>
+                <span class="popover-item-label">{sug.title}</span>
+                <span class="popover-item-meta">{sug.meta}</span>
+              </button>
+            )}
+          </For>
+        </Show>
+
+        <Show
+          when={
+            props.optInfo.sourceCollectionId &&
+            props.onQuickCreateInSourceCollection &&
+            cleanSearchName() &&
+            canCreateLinked()
+          }
+        >
           <button
             type="button"
             class="opt-create-btn"
-            onClick={() => createAndSelect(query())}
+            title={`Create a new item in "${props.optInfo.sourceTitle}" and select it`}
+            onClick={() => {
+              const title = cleanSearchName();
+              const srcId = props.optInfo.sourceCollectionId;
+              if (!title || !srcId) return;
+              void props.onQuickCreateInSourceCollection?.(srcId, title);
+              const opt = formatWikilinkOption(title);
+              setOptionSearch("");
+              assignVal(opt);
+            }}
           >
-            <span class="muted">Create</span>
-            <span class={`npill npill-${notionColorForValue(query())}`}>
-              <span class={`status-mini-dot ndot-${notionColorForValue(query())}`} />
-              <span>{query()}</span>
+            <span class="muted">+ Add to</span>
+            <span class={`npill npill-${notionColorForValue(formatWikilinkOption(cleanSearchName()))}`}>
+              <span>⊞ {props.optInfo.sourceTitle}: {cleanSearchName()}</span>
             </span>
           </button>
         </Show>
 
-        <Show when={filteredOpts().length === 0 && !canCreateQuery()}>
+        <Show when={canCreatePlain()}>
+          <button
+            type="button"
+            class="opt-create-btn"
+            onClick={() => createAndSelect(cleanSearchName())}
+          >
+            <span class="muted">Create</span>
+            <span class={`npill npill-${notionColorForValue(cleanSearchName())}`}>
+              <span class={`status-mini-dot ndot-${notionColorForValue(cleanSearchName())}`} />
+              <span>{cleanSearchName()}</span>
+            </span>
+          </button>
+        </Show>
+
+        <Show when={canCreateLinked()}>
+          <button
+            type="button"
+            class="opt-create-btn"
+            title="Create a linkable option without creating a page yet — shows up in Backlinks once you create the page later"
+            onClick={() => createAndSelect(formatWikilinkOption(cleanSearchName()))}
+          >
+            <span class="muted">Link</span>
+            <span class={`npill npill-${notionColorForValue(formatWikilinkOption(cleanSearchName()))}`}>
+              <span
+                class={`status-mini-dot ndot-${notionColorForValue(formatWikilinkOption(cleanSearchName()))}`}
+              />
+              <span class="pill-wl-label unresolved">{cleanSearchName()}</span>
+              <span class="pill-wl-badge unresolved">◌</span>
+            </span>
+          </button>
+        </Show>
+
+        <Show
+          when={
+            filteredOpts().length === 0 &&
+            !canCreateQuery() &&
+            linkSuggestions().length === 0
+          }
+        >
           <div class="muted" style="font-size: 12px; padding: 8px 6px">
-            {props.canMutateOpts ? "Type above to create an option." : "No matching options."}
+            {props.canMutateOpts ? "Type above to create an option or [[link." : "No matching options."}
           </div>
         </Show>
       </div>
