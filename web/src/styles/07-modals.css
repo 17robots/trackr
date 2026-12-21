@@ -357,6 +357,17 @@
   color: var(--accent);
 }
 
+.cmd-item.danger:hover,
+.cmd-item.danger.active {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.cmd-item.danger .cmd-item-label,
+.cmd-item.danger .cmd-item-icon,
+.cmd-item.danger.active .cmd-item-icon {
+  color: var(--danger);
+}
+
 .cmd-item-label {
   flex: 1;
   overflow: hidden;

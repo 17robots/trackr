@@ -47,6 +47,8 @@ interface PaletteEntry {
   isOpenInTab?: boolean;
   matchIndices?: number[];
   score?: number;
+  danger?: boolean;
+  skipRecent?: boolean;
   run: () => void;
   runNewTab?: () => void;
   runSplit?: () => void;
@@ -164,7 +166,14 @@ export function CommandPaletteModal(props: {
   onOpenDailyNote?: () => void;
   onToggleSplitView?: () => void;
   activeNodeTitle?: string;
+  activeNodePinned?: boolean;
+  activeNodeHidden?: boolean;
   onMoveActiveNode?: () => void;
+  onRenameActiveNode?: () => void;
+  onDuplicateActiveNode?: () => void;
+  onTogglePinActiveNode?: () => void;
+  onToggleHideActiveNode?: () => void;
+  onDeleteActiveNode?: () => void;
   vimMode?: boolean;
   onToggleVimMode?: () => void;
   onOpenGlobalSearch?: (initialQuery?: string) => void;
@@ -611,6 +620,66 @@ export function CommandPaletteModal(props: {
         run: props.onMoveActiveNode,
       });
     }
+    if (props.onRenameActiveNode) {
+      cmds.push({
+        id: "cmd:rename-page",
+        group: "Actions",
+        icon: "pencil",
+        label: "Rename current page",
+        hint: props.activeNodeTitle || undefined,
+        shortcut: COMMAND_SHORTCUTS.renamePage,
+        keywords: "rename title edit name current file note page active",
+        run: props.onRenameActiveNode,
+      });
+    }
+    if (props.onDuplicateActiveNode) {
+      cmds.push({
+        id: "cmd:duplicate-page",
+        group: "Actions",
+        icon: "⧉",
+        label: "Duplicate current page",
+        hint: props.activeNodeTitle || undefined,
+        keywords: "duplicate copy clone make copy current file note page active",
+        run: props.onDuplicateActiveNode,
+      });
+    }
+    if (props.onTogglePinActiveNode) {
+      cmds.push({
+        id: "cmd:pin-page",
+        group: "Actions",
+        icon: "★",
+        label: props.activeNodePinned ? "Unpin current page" : "Pin current page",
+        hint: props.activeNodeTitle || undefined,
+        shortcut: COMMAND_SHORTCUTS.togglePin,
+        keywords: "pin unpin star favorite bookmark sidebar current file note page active",
+        run: props.onTogglePinActiveNode,
+      });
+    }
+    if (props.onToggleHideActiveNode) {
+      cmds.push({
+        id: "cmd:hide-page",
+        group: "Actions",
+        icon: "◌",
+        label: props.activeNodeHidden ? "Show current page in sidebar" : "Hide current page from sidebar",
+        hint: props.activeNodeTitle || undefined,
+        keywords: "hide unhide show sidebar hidden visibility current file note page active",
+        run: props.onToggleHideActiveNode,
+      });
+    }
+    if (props.onDeleteActiveNode) {
+      cmds.push({
+        id: "cmd:delete-page",
+        group: "Actions",
+        icon: "trash",
+        label: "Delete current page",
+        hint: props.activeNodeTitle || undefined,
+        shortcut: COMMAND_SHORTCUTS.deletePage,
+        keywords: "delete remove trash current file note page active",
+        danger: true,
+        skipRecent: true,
+        run: props.onDeleteActiveNode,
+      });
+    }
     if (props.onOpenDailyNote) {
       cmds.push({
         id: "cmd:daily",
@@ -980,6 +1049,8 @@ export function CommandPaletteModal(props: {
                   ? `${props.trashCount} page${props.trashCount === 1 ? "" : "s"}`
                   : "empty",
               keywords: "empty trash clear delete permanently purge bin",
+              danger: true,
+              skipRecent: true,
               run: props.onEmptyTrash,
             },
           ]
@@ -1118,7 +1189,7 @@ export function CommandPaletteModal(props: {
   });
 
   function runEntry(cmd: PaletteEntry, opts?: { newTab?: boolean; split?: boolean }) {
-    if (mode() === "commands") {
+    if (mode() === "commands" && !cmd.skipRecent) {
       setRecentCmdIds(recordRecentCommandId(cmd.id));
     }
     props.onClose();
@@ -1388,7 +1459,7 @@ export function CommandPaletteModal(props: {
                   <For each={g.items}>
                     {(entry) => (
                       <div
-                        class={activeIdx() === entry.flatIdx ? "cmd-item active" : "cmd-item"}
+                        class={`cmd-item${activeIdx() === entry.flatIdx ? " active" : ""}${entry.cmd.danger ? " danger" : ""}`}
                         role="option"
                         aria-selected={activeIdx() === entry.flatIdx ? "true" : "false"}
                         onMouseEnter={() => setActiveIdx(entry.flatIdx)}

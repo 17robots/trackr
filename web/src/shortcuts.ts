@@ -98,6 +98,9 @@ export function kbdFocusedBlockEl(): HTMLElement | null {
 export const COMMAND_SHORTCUTS = {
   capture: "⌘J",
   move: "Alt+M",
+  renamePage: "Shift+R",
+  togglePin: "*",
+  deletePage: "Shift+Del",
   daily: "Alt+D",
   split: "Alt+S",
   splitFocus: "Alt+\\",

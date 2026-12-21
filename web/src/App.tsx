@@ -1697,7 +1697,7 @@ export function App() {
   const modalsCtx: AppModalsCtx = {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
+    handleSwitchView, openGraphView, handleDeletePageNode, handleDuplicateNode, newPageModal,
     models, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, addBlockScope, nodesById, treePages,

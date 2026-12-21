@@ -20,6 +20,7 @@ import {
   type Workspace,
   type MatchPreview,
 } from "./api";
+import { canEdit } from "./app/access";
 import type { createAutomationActions } from "./app/automationActions";
 import type { SavedSearch } from "./app/workspaceSettings";
 import { exLine } from "./app/keyboard";
@@ -128,6 +129,7 @@ export interface AppModalsCtx {
   handleSwitchView: (node: TrackrNode, target: PageView) => Promise<void>;
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; }) => void;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
+  handleDuplicateNode: (node: TrackrNode) => Promise<void>;
   newPageModal: Accessor<NewPageModalState | null>;
   models: Accessor<Model[]>;
   modalError: Accessor<string>;
@@ -329,7 +331,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   const {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
-    handleSwitchView, openGraphView, handleDeletePageNode, newPageModal,
+    handleSwitchView, openGraphView, handleDeletePageNode, handleDuplicateNode, newPageModal,
     models, modalError, setNewPageModal, submitNewPageModal, createModal, allBlocks,
     handleSetCollectionDefaultTemplate, formsByModel, nodes, setCreateModal, submitCreateNodeModal,
     addBlockKind, addBlockHostId, addBlockScope, nodesById, treePages,
@@ -697,7 +699,19 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       </Show>
 
       <Show when={paletteMode()}>
-        {(pm) => (
+        {(pm) => {
+        const activePaletteTarget = () => {
+          const peek = peekNode();
+          if (peek) return { node: peek, fromPeek: true };
+          const ft = focusedTab();
+          const page = ft
+            ? ft.containerId > 0
+              ? (nodesById().get(ft.containerId) ?? null)
+              : null
+            : currentPage();
+          return page ? { node: page, fromPeek: false } : null;
+        };
+        return (
         <Loading fallback={null}>
         <CommandPaletteModal
           initialMode={pm()}
@@ -827,16 +841,67 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenDailyNote={() => void openDailyNote()}
           onToggleSplitView={() => toggleSplitView()}
-          activeNodeTitle={
-            (peekNode() ?? currentPage())?.title
-          }
+          activeNodeTitle={activePaletteTarget()?.node.title}
+          activeNodePinned={(() => {
+            const t = activePaletteTarget();
+            return t ? isPinned(t.node.id) : false;
+          })()}
+          activeNodeHidden={(() => {
+            const t = activePaletteTarget();
+            return t ? isSidebarHidden(t.node) : false;
+          })()}
           onMoveActiveNode={(() => {
-            const target = peekNode() ?? currentPage();
-            return target ? () => setMoveNodeTarget(target) : undefined;
+            const t = activePaletteTarget();
+            return t ? () => setMoveNodeTarget(t.node) : undefined;
+          })()}
+          onRenameActiveNode={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t) return undefined;
+            return () => {
+              requestAnimationFrame(() => {
+                const input = t.fromPeek
+                  ? document.querySelector<HTMLInputElement>(".peek-backdrop .page-title-input")
+                  : (document.querySelector<HTMLInputElement>(
+                      ".canvas-primary-pane.pane-active .page-title-input, .canvas-split-pane.pane-active .page-title-input",
+                    ) ?? document.querySelector<HTMLInputElement>(".page-title-input"));
+                if (input && input.isConnected) {
+                  input.focus();
+                  input.select();
+                } else {
+                  setSidebarRenameId(t.node.id);
+                  setSidebarRenameDraft(t.node.title);
+                }
+              });
+            };
+          })()}
+          onDuplicateActiveNode={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            return t ? () => void handleDuplicateNode(t.node) : undefined;
+          })()}
+          onTogglePinActiveNode={(() => {
+            const t = activePaletteTarget();
+            return t ? () => togglePin(t.node.id, t.node.title) : undefined;
+          })()}
+          onToggleHideActiveNode={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            return t ? () => handleToggleSidebarHidden(t.node) : undefined;
+          })()}
+          onDeleteActiveNode={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t) return undefined;
+            return () => {
+              if (t.fromPeek) setPeekState(null);
+              void handleDeletePageNode(t.node);
+            };
           })()}
         />
         </Loading>
-        )}
+        );
+        }}
       </Show>
 
       <Show when={quickCaptureOpen()}>
