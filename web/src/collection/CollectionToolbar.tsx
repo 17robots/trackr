@@ -518,6 +518,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   : "ghost-tool"
               }
               onClick={() => toggleMenu("properties")}
+              title="Show, hide, reorder, or edit properties (P · Alt+P to add)"
             >
               Properties
             </button>

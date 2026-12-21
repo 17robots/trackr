@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.24.1"
+pub const Version: str = "0.24.2"
 
 const MaxPresence: usize = 64
 

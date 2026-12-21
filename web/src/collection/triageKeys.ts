@@ -45,6 +45,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     isSharedModelField,
     viewsList,
     activeView,
+    allColumns,
     visibleColumns,
     listPreviewCols,
     visibleNodes,
@@ -315,18 +316,24 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     }
 
-    // Add property shortcut: p · Properties visibility menu: Shift+P
-    if (!e.altKey && low === "p") {
-      if (e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleMenu("properties");
-        return;
-      }
+    // Alt+P -> New property (name, ↑↓ type, ↵ add; e.code: Alt+P types "π" on macOS)
+    if (e.altKey && !mod && !e.shiftKey && (e.code === "KeyP" || low === "p")) {
       if (props.onSaveFieldSpec || props.onAddProperty) {
         e.preventDefault();
         e.stopPropagation();
         openAddPropFromKeyboard();
+        return;
+      }
+    }
+
+    // Properties popup shortcut: p (and Shift+P)
+    if (!e.altKey && !mod && low === "p") {
+      if (allColumns().length > 0 || props.onSaveFieldSpec || props.onAddProperty) {
+        e.preventDefault();
+        e.stopPropagation();
+        const opening = openMenu() !== "properties";
+        toggleMenu("properties");
+        if (!opening) refocusCollection();
         return;
       }
     }
