@@ -262,9 +262,13 @@ export function App() {
     upsertCollectionField,
     renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock,
+    discardUnusedBackingList,
   } = createCollectionFieldActions({
-    allBlocks, workspace, nodes, setNodes, client, showToast,
+    allBlocks, formsByModel, workspace, nodes, setNodes, client, showToast,
     commitBlock: (b, recordHistory) => commitBlock(b, recordHistory),
+    deletePages: (nodeIds, label, toast) => deletePages(nodeIds, label, toast),
+    updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) =>
+      updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 
   // Obsidian-style Workspace Tabs & Split View Manager (extracted to src/app/useTabManager.ts)
@@ -1365,7 +1369,7 @@ export function App() {
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
-    handleCreateSourceCollection, handleSurfaceCollection,
+    handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
   });
 
   const onKeyDown = createAppKeyHandler({

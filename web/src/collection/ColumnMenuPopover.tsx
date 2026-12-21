@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   choiceColorsOf,
   currencySymbolOf,
@@ -41,6 +41,7 @@ export interface ColumnMenuPopoverProps {
     title: string;
     visibility: "private" | "visible";
   }) => Promise<PageBlock | null>;
+  onDiscardUnusedBackingList?: (sourceBlockId: number) => void;
   onOpenNode?: (node: TrackrNode) => void;
   onSurfaceCollection?: (page: TrackrNode, mode: "here" | "root" | "private") => void;
   onClose: () => void;
@@ -91,6 +92,17 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
     return { choice, node };
   });
 
+  const createdPrivateBlockIds: number[] = [];
+  let committedSourceId: number | null = null;
+
+  onCleanup(() => {
+    for (const id of createdPrivateBlockIds) {
+      if (id !== committedSourceId) {
+        props.onDiscardUnusedBackingList?.(id);
+      }
+    }
+  });
+
   async function createBackingSource(visibility: "private" | "visible") {
     if (!props.onCreateSourceCollection || creatingSource()) return;
     const desiredTitle = colRenameDraft().trim() || props.col || "List";
@@ -100,7 +112,10 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
         title: desiredTitle,
         visibility,
       });
-      if (created) setColSourceIdDraft(created.id);
+      if (created) {
+        if (visibility === "private") createdPrivateBlockIds.push(created.id);
+        setColSourceIdDraft(created.id);
+      }
     } finally {
       setCreatingSource(null);
     }
@@ -167,6 +182,9 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                 ? optionDraftsToResult(colOptionsDraft())
                 : null;
             const cleanDefault = colDefaultDraft().trim();
+            const savedSourceId =
+              t === "select" || t === "multiselect" ? colSourceIdDraft() : null;
+            committedSourceId = savedSourceId;
             props.onClose();
             if (props.onSaveFieldSpec) {
               props.onSaveFieldSpec(
@@ -176,9 +194,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                   ...(optRes
                     ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
                     : {}),
-                  ...((t === "select" || t === "multiselect") && colSourceIdDraft()
-                    ? { sourceCollectionId: colSourceIdDraft()! }
-                    : {}),
+                  ...(savedSourceId ? { sourceCollectionId: savedSourceId } : {}),
                   ...(t === "relation"
                     ? { relationTarget: colRelationDraft() || "any" }
                     : {}),

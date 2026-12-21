@@ -85,6 +85,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
             allBlocks={props.allBlocks}
             currentBlockId={props.sourceBlockId}
             onCreateSourceCollection={props.onCreateSourceCollection}
+            onDiscardUnusedBackingList={props.onDiscardUnusedBackingList}
             onOpenNode={props.onOpenNode}
             onSurfaceCollection={props.onSurfaceCollection}
             onClose={() => setColMenu(null)}
@@ -121,6 +122,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               allBlocks={props.allBlocks}
               currentBlockId={props.sourceBlockId}
               onCreateSourceCollection={props.onCreateSourceCollection}
+              onDiscardUnusedBackingList={props.onDiscardUnusedBackingList}
               onClose={() => {
                 setAddPropMenu(null);
                 refocusCollection();

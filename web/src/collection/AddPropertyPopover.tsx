@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   listSelectableCollections,
   type CollectionFieldSpec,
@@ -26,6 +26,7 @@ export interface AddPropertyPopoverProps {
     title: string;
     visibility: "private" | "visible";
   }) => Promise<PageBlock | null>;
+  onDiscardUnusedBackingList?: (sourceBlockId: number) => void;
   onClose: () => void;
   onSubmit: (spec: CollectionFieldSpec) => void;
 }
@@ -44,6 +45,17 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
     listSelectableCollections(props.poolNodes, props.allBlocks, props.currentBlockId),
   );
 
+  const createdPrivateBlockIds: number[] = [];
+  let committedSourceId: number | null = null;
+
+  onCleanup(() => {
+    for (const id of createdPrivateBlockIds) {
+      if (id !== committedSourceId) {
+        props.onDiscardUnusedBackingList?.(id);
+      }
+    }
+  });
+
   async function createBackingSource(visibility: "private" | "visible") {
     if (!props.onCreateSourceCollection || creatingSource()) return;
     const desiredTitle = name().trim() || "List";
@@ -54,7 +66,10 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
         title: desiredTitle,
         visibility,
       });
-      if (created) setSourceCollectionId(created.id);
+      if (created) {
+        if (visibility === "private") createdPrivateBlockIds.push(created.id);
+        setSourceCollectionId(created.id);
+      }
     } finally {
       setCreatingSource(null);
     }
@@ -78,6 +93,7 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
     const cleanDefault = defaultVal().trim();
     const srcColId =
       t === "select" || t === "multiselect" ? sourceCollectionId() : null;
+    committedSourceId = srcColId;
     const spec: CollectionFieldSpec = {
       name: cleanName,
       type: t,

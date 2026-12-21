@@ -3,13 +3,19 @@
 
 import type { Accessor } from "solid-js";
 import {
+  collectReferencedSourceBlockIds,
   encodeFlatDcf,
   formatMultiValue,
+  isBackingList,
+  isBackingListNodeEmpty,
+  isTrashedNode,
   parseCollectionFields,
   parseMultiValue,
   parseFlatDcf,
   resolveCollectionNodes,
+  selectSourceCollectionIdOf,
   type CollectionFieldSpec,
+  type ModelForm,
   type PageBlock,
   type PropValue,
   type SavedBaseView,
@@ -22,18 +28,90 @@ import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface CollectionFieldDeps {
   allBlocks: Accessor<PageBlock[]>;
+  formsByModel?: Accessor<Record<string, ModelForm>>;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   workspace: Accessor<Workspace | null>;
   nodes: Accessor<TrackrNode[]>;
   setNodes: (next: NodesUpdate) => void;
   client: () => TrackrClient;
   showToast: (msg: string, canUndo?: boolean) => void;
+  deletePages?: (nodeIds: number[], label: string, toast: string) => Promise<boolean>;
+  updateNodeClearProps?: (
+    wsId: number,
+    nodeId: number,
+    patch: { props?: Record<string, PropValue | null> },
+    clearedKeys: string[],
+  ) => Promise<TrackrNode>;
 }
 
 export function createCollectionFieldActions(deps: CollectionFieldDeps) {
   const {
-    allBlocks, commitBlock, workspace, nodes, setNodes, client, showToast,
+    allBlocks, formsByModel, commitBlock, workspace, nodes, setNodes, client, showToast,
+    deletePages, updateNodeClearProps,
   } = deps;
+
+  /**
+   * When a property is deleted, switched away from a private backing list, or its creation popover
+   * is cancelled:
+   * - If another property/model still references the backing list, leave it alone.
+   * - If unreferenced and empty, move it to Trash (undoable, zero clutter).
+   * - If unreferenced and non-empty, clear `_backing_list` so it surfaces in the `Hidden` drawer.
+   */
+  async function reconcileDetachedBackingList(
+    sourceBlockId: number | null | undefined,
+    overrideBlock?: PageBlock,
+    toastPrefix?: string,
+  ): Promise<"none" | "trashed" | "moved_to_hidden"> {
+    if (!sourceBlockId) return "none";
+    const ws = workspace();
+    if (!ws) return "none";
+    const curBlocks = allBlocks();
+    const effectiveBlocks = overrideBlock
+      ? curBlocks.map((blk) => (blk.id === overrideBlock.id ? overrideBlock : blk))
+      : curBlocks;
+    const sourceBlock = effectiveBlocks.find(
+      (blk) => blk.kind === "collection" && (blk.id === sourceBlockId || blk.container_id === sourceBlockId),
+    );
+    if (!sourceBlock) return "none";
+    const curNodes = nodes();
+    const backingNode = curNodes.find((n) => n.id === sourceBlock.container_id);
+    if (!backingNode || !isBackingList(backingNode) || isTrashedNode(backingNode)) return "none";
+
+    const referenced = collectReferencedSourceBlockIds(
+      curNodes,
+      effectiveBlocks,
+      formsByModel?.() ?? null,
+    );
+    if (referenced.has(sourceBlock.id) || referenced.has(backingNode.id)) return "none";
+
+    const listTitle = (backingNode.title || "").trim() || "List";
+    if (isBackingListNodeEmpty(sourceBlock, backingNode, curNodes, effectiveBlocks)) {
+      if (deletePages) {
+        const msg = toastPrefix
+          ? `${toastPrefix} · empty backing list "${listTitle}" moved to Trash`
+          : `Removed unused private list "${listTitle}" → Trash`;
+        await deletePages([backingNode.id], `Remove empty backing list "${listTitle}"`, msg);
+        return "trashed";
+      }
+      return "none";
+    }
+
+    if (updateNodeClearProps) {
+      const updated = await updateNodeClearProps(ws.id, backingNode.id, {}, ["_backing_list"]);
+      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      showToast(
+        toastPrefix
+          ? `${toastPrefix} · "${listTitle}" moved to Hidden`
+          : `Moved "${listTitle}" to Hidden`,
+      );
+      return "moved_to_hidden";
+    }
+    return "none";
+  }
+
+  async function discardUnusedBackingList(sourceBlockId: number) {
+    await reconcileDetachedBackingList(sourceBlockId);
+  }
 
   // Rewrites cfg.views_json in place; true when anything changed.
   function migrateViews(cfg: Record<string, string>, fn: (views: SavedBaseView[]) => SavedBaseView[]): boolean {
@@ -94,6 +172,11 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     const matchName = prevName || cleanName;
     const cleanSpec: CollectionFieldSpec = { ...spec, name: cleanName };
     const idx = existingSpecs.findIndex((f) => f.name === matchName || f.name === cleanName);
+    const prevSourceId = idx >= 0 ? selectSourceCollectionIdOf(existingSpecs[idx]) : null;
+    const nextSourceId =
+      cleanSpec.type === "select" || cleanSpec.type === "multiselect"
+        ? selectSourceCollectionIdOf(cleanSpec)
+        : null;
     const nextSpecs =
       idx >= 0
         ? existingSpecs.map((f, i) => (i === idx ? cleanSpec : f))
@@ -114,7 +197,8 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       migrateViews(cfg, (views) => renameFieldInViews(views, prevName, cleanName));
     }
 
-    await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
+    const updatedBlock: PageBlock = { ...fresh, config_dcf: encodeFlatDcf(cfg) };
+    await commitBlock(updatedBlock, false);
 
     // Migrate item property values if property was renamed or select/multiselect options were renamed
     const ws = workspace();
@@ -170,10 +254,23 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       }
     }
 
-    if (hasPropRename) {
-      showToast(`Updated "${cleanName}" (${spec.type})`);
-    } else if (!hasChoiceRenames) {
-      showToast(idx >= 0 ? `Updated "${cleanName}" (${spec.type})` : `Added "${cleanName}" (${spec.type})`);
+    const baseToast = hasPropRename
+      ? `Updated "${cleanName}" (${spec.type})`
+      : !hasChoiceRenames
+        ? idx >= 0
+          ? `Updated "${cleanName}" (${spec.type})`
+          : `Added "${cleanName}" (${spec.type})`
+        : "";
+    let detachedOutcome: "none" | "trashed" | "moved_to_hidden" = "none";
+    if (prevSourceId && prevSourceId !== nextSourceId) {
+      detachedOutcome = await reconcileDetachedBackingList(
+        prevSourceId,
+        updatedBlock,
+        baseToast || `Updated "${cleanName}"`,
+      );
+    }
+    if (detachedOutcome === "none" && baseToast) {
+      showToast(baseToast);
     }
   }
 
@@ -235,7 +332,9 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     const cfg = parseFlatDcf(fresh.config_dcf);
     let blockChanged = false;
     const existingSpecs = parseCollectionFields(cfg);
-    if (existingSpecs.some((f) => f.name === fieldName)) {
+    const deletedSpec = existingSpecs.find((f) => f.name === fieldName);
+    const prevSourceId = selectSourceCollectionIdOf(deletedSpec);
+    if (deletedSpec) {
       const remainingSpecs = existingSpecs.filter((f) => f.name !== fieldName);
       if (remainingSpecs.length > 0) cfg.fields_json = JSON.stringify(remainingSpecs);
       else delete cfg.fields_json;
@@ -253,8 +352,11 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     }
     // Clean any view references to the deleted property (columns, sorts, groups, filters, dates, charts)
     if (migrateViews(cfg, (views) => removeFieldFromViews(views, fieldName))) blockChanged = true;
+    const updatedBlock: PageBlock = blockChanged
+      ? { ...fresh, config_dcf: encodeFlatDcf(cfg) }
+      : fresh;
     if (blockChanged) {
-      await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
+      await commitBlock(updatedBlock, false);
     }
     const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
       (n) => n.props[fieldName] !== undefined && n.props[fieldName] !== "",
@@ -273,8 +375,23 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
         affected.map((n) => client().updateNode(ws.id, n.id, { props: { [fieldName]: "" } })),
       );
     }
-    showToast(`Deleted property "${fieldName}"`);
+    const detachedOutcome = prevSourceId
+      ? await reconcileDetachedBackingList(
+          prevSourceId,
+          updatedBlock,
+          `Deleted property "${fieldName}"`,
+        )
+      : "none";
+    if (detachedOutcome === "none") {
+      showToast(`Deleted property "${fieldName}"`);
+    }
   }
 
-  return { addExtraFieldToBlock, upsertCollectionField, renameExtraFieldOnBlock, deleteExtraFieldOnBlock };
+  return {
+    addExtraFieldToBlock,
+    upsertCollectionField,
+    renameExtraFieldOnBlock,
+    deleteExtraFieldOnBlock,
+    discardUnusedBackingList,
+  };
 }

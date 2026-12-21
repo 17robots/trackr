@@ -169,6 +169,7 @@ export interface PagePropsDeps {
     page: TrackrNode,
     mode: "here" | "root" | "private",
   ) => Promise<void>;
+  discardUnusedBackingList: (sourceBlockId: number) => Promise<void>;
 }
 
 export function createPageProps(deps: PagePropsDeps) {
@@ -200,7 +201,7 @@ export function createPageProps(deps: PagePropsDeps) {
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
-    handleCreateSourceCollection, handleSurfaceCollection,
+    handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
   } = deps;
 
   // NodePageView props shared by the main pane, the split pane and the Peek
@@ -505,6 +506,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onRunRowAutomationBulk: (autoId: number, nodeIds: number[]) => triggerAutomationOnItems(autoId, nodeIds),
       onCreateSourceCollection: (opts) => handleCreateSourceCollection(host(), opts),
       onSurfaceCollection: (page, mode) => void handleSurfaceCollection(page, mode),
+      onDiscardUnusedBackingList: (blockId) => void discardUnusedBackingList(blockId),
     } satisfies BlockHandlers;
   }
 

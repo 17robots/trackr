@@ -4,6 +4,7 @@
 
 import { createMemo, createSignal, type Accessor } from "solid-js";
 import {
+  collectReferencedBackingNodeIds,
   templateCollectionId,
   isCanvasBlock,
   isBackingList,
@@ -303,13 +304,25 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     { equals: shallowArrayEqual },
   );
 
+  const referencedBackingNodeIds = createMemo(() =>
+    collectReferencedBackingNodeIds(structuralNodes(), allBlocks(), formsByModel()),
+  );
+
   const hiddenPages = createMemo(
-    (): TrackrNode[] =>
-      sortBySidebarOrder(
-        structuralNodes().filter(
-          (n) => !isRow(n) && !isTemplateNode(n) && isSidebarHidden(n) && !isBackingList(n),
-        ),
-      ),
+    (): TrackrNode[] => {
+      const referenced = referencedBackingNodeIds();
+      return sortBySidebarOrder(
+        structuralNodes().filter((n) => {
+          if (isRow(n) || isTemplateNode(n)) return false;
+          if (isBackingList(n)) {
+            // Active backing lists stay out of Hidden; orphaned ones surface automatically
+            // so nothing can ever get stuck in invisible limbo.
+            return !referenced.has(n.id);
+          }
+          return isSidebarHidden(n);
+        }),
+      );
+    },
     { equals: shallowArrayEqual },
   );
 

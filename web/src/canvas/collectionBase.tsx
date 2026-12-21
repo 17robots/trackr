@@ -262,6 +262,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         onCreateSourceCollection={props.onCreateSourceCollection}
         onSurfaceCollection={props.onSurfaceCollection}
+        onDiscardUnusedBackingList={props.onDiscardUnusedBackingList}
         views={views()}
         activeViewId={activeViewId()}
         onChangeViews={(nextViews, nextActiveId) =>

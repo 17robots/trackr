@@ -74,6 +74,7 @@ export interface CollectionProps {
   onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
   onCreateSourceCollection?: (opts: { title: string; visibility: "private" | "visible" }) => Promise<PageBlock | null>;
   onSurfaceCollection?: (page: TrackrNode, mode: "here" | "root" | "private") => void;
+  onDiscardUnusedBackingList?: (sourceBlockId: number) => void;
   views: SavedBaseView[];
   activeViewId: string;
   onChangeViews: (views: SavedBaseView[], activeViewId: string) => void;

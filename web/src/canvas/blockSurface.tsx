@@ -144,6 +144,7 @@ export interface BlockSurfaceProps {
   onUploadFile?: (file: File, nodeId?: number) => Promise<Attachment | null>;
   onCreateSourceCollection?: (opts: { title: string; visibility: "private" | "visible" }) => Promise<PageBlock | null>;
   onSurfaceCollection?: (page: TrackrNode, mode: "here" | "root" | "private") => void;
+  onDiscardUnusedBackingList?: (sourceBlockId: number) => void;
 }
 
 /** The block handlers the app gives every page; each page view adds its page, blocks and navigation. */

@@ -1,7 +1,7 @@
 import { parseWikilinkRef } from "../markdownHelpers";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, isCollectionPage, listsInUntaggedCollection } from "../pageView";
-import { parseFlatDcf, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
+import { parseCollectionFields, parseFlatDcf, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
 import { isTemplateNode } from "./templates";
 import { isBackingList, isSidebarHidden, isTrashedNode, type BaseViewStyle, type FormField, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
 
@@ -547,6 +547,82 @@ export function resolveDynamicSelectChoices(
     choices.push(opt);
   }
   return { sourceBlock, sourceTitle, choices };
+}
+
+/**
+ * Returns the set of collection block IDs currently referenced as a dynamic Select / Multi-select
+ * source list by any active (non-trashed) collection block or workspace model field.
+ */
+export function collectReferencedSourceBlockIds(
+  allNodes: TrackrNode[] | undefined,
+  allBlocks: PageBlock[] | undefined,
+  formsByModel?: Record<string, ModelForm> | null,
+): Set<number> {
+  const out = new Set<number>();
+  if (allBlocks && allBlocks.length > 0) {
+    const nodesById = allNodes ? getNodeByIdMap(allNodes) : null;
+    for (const blk of allBlocks) {
+      if (blk.kind !== "collection") continue;
+      if (nodesById) {
+        const host = nodesById.get(blk.container_id);
+        if (host && isTrashedNode(host)) continue;
+      }
+      const cfg = parseFlatDcf(blk.config_dcf);
+      for (const spec of parseCollectionFields(cfg)) {
+        const srcId = selectSourceCollectionIdOf(spec);
+        if (srcId) out.add(srcId);
+      }
+    }
+  }
+  if (formsByModel) {
+    for (const form of Object.values(formsByModel)) {
+      for (const field of form.fields) {
+        const srcId = selectSourceCollectionIdOf(field);
+        if (srcId) out.add(srcId);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns the set of container page IDs whose collection block is currently referenced by at least
+ * one active Select / Multi-select property or model field.
+ */
+export function collectReferencedBackingNodeIds(
+  allNodes: TrackrNode[] | undefined,
+  allBlocks: PageBlock[] | undefined,
+  formsByModel?: Record<string, ModelForm> | null,
+): Set<number> {
+  const refBlockIds = collectReferencedSourceBlockIds(allNodes, allBlocks, formsByModel);
+  const out = new Set<number>();
+  if (refBlockIds.size === 0 || !allBlocks) return out;
+  for (const blk of allBlocks) {
+    if (blk.kind !== "collection") continue;
+    if (refBlockIds.has(blk.id) || refBlockIds.has(blk.container_id)) {
+      out.add(blk.container_id);
+    }
+  }
+  return out;
+}
+
+/**
+ * True when a private backing list page has no active items, no active child pages, no user-written
+ * body text, and no extra blocks besides its own primary collection block.
+ */
+export function isBackingListNodeEmpty(
+  sourceBlock: PageBlock,
+  backingNode: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+): boolean {
+  if (resolveCollectionNodes(sourceBlock, allNodes, allBlocks).length > 0) return false;
+  if (allNodes.some((n) => n.parent_id === backingNode.id && !isTrashedNode(n))) return false;
+  if (allBlocks.some((b) => b.container_id === backingNode.id && b.id !== sourceBlock.id)) return false;
+  const cleanedBody = (backingNode.body_md || "")
+    .replace(/^\s*::block\[\d+\]\s*$/gm, "")
+    .trim();
+  return cleanedBody.length === 0;
 }
 
 // --- Relations, wikilinks and backlinks ---
