@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CollectionExportFormat } from "../exporting";
 import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighlightRule } from "../api";
@@ -210,6 +210,18 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     props.onEditingChange?.(false);
   });
 
+  createEffect(
+    () => props.startCreating,
+    (creating) => {
+      if (creating) {
+        setEditingViewId(null);
+        setEditDraft(null);
+        setEditOriginal(null);
+        setCreatingView(true);
+      }
+    },
+  );
+
   // Obsidian Bases-style keyboard navigation inside the Views dropdown
   onSettled(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -237,7 +249,30 @@ export function ViewsPopover(props: ViewsPopoverProps) {
         }
         return;
       }
+      if (
+        e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        (e.code === "KeyV" || e.key.toLowerCase() === "v")
+      ) {
+        if (!inField && !creatingView()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setEditingViewId(null);
+          setEditDraft(null);
+          setEditOriginal(null);
+          setCreatingView(true);
+        }
+        return;
+      }
       if (inSubPanel() || inField) return;
+      if (!e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose();
+        return;
+      }
       const list = props.viewsList;
       if (list.length === 0) return;
       if (e.key === "ArrowDown") {
@@ -436,7 +471,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
         >
           <span class="vs-add-view-plus">+</span>
           <span>Add view</span>
-          <span class="muted" style="margin-left: auto; font-size: 11px">Alt+V</span>
+          <span class="muted desktop-only-hint" style="margin-left: auto; font-size: 11px">Alt+V</span>
         </button>
 
         <div class="popover-sep" />

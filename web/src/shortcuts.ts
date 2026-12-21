@@ -210,7 +210,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ["/"], desc: "Search Collection (also F or Ctrl+F) · Shift+F Filter (Rules & ƒ Script)" },
       { keys: ["S"], desc: "Multi-level Sort (also Ctrl+S · ↑↓ · ↵ flip/add · Alt+↑↓ order · Del)" },
       { keys: ["T"], desc: "Jump to Today (Calendar & Timeline)" },
-      { keys: ["V"], desc: "Cycle saved Views (Shift+V backward)" },
+      { keys: ["V"], desc: "Views popup (↑↓ select · → configure · Shift+V cycle)" },
       { keys: ["Alt", "V"], desc: "New View (type a name · ↑↓ type · ↵ add · Esc cancel)" },
       { keys: ["X"], desc: "Select / check focused row" },
       { keys: ["Del"], desc: "Delete focused page" },

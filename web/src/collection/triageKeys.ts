@@ -423,23 +423,34 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     }
 
     // Alt+V -> New view: name, ↑↓ type, ↵ add (e.code: Alt+V types "√" on macOS)
-    if (e.altKey && !mod && !e.shiftKey && e.code === "KeyV") {
+    if (e.altKey && !mod && !e.shiftKey && (e.code === "KeyV" || low === "v")) {
       e.preventDefault();
       e.stopPropagation();
       setOpenMenu("newView");
       return;
     }
 
-    // Cycle views shortcut: plain v (forward) / Shift+V (backward); Ctrl/⌘+V stays paste
+    // Views popup shortcut: v toggles Views popover; Shift+V cycles saved views (Ctrl/⌘+V stays paste)
     if (!e.altKey && !mod && low === "v") {
-      const vs = viewsList();
-      if (vs.length > 1) {
-        e.preventDefault();
-        e.stopPropagation();
-        const curIdx = vs.findIndex((v) => v.id === activeView().id);
-        const step = e.shiftKey ? -1 : 1;
-        const next = vs[(curIdx + step + vs.length) % vs.length];
-        if (next) props.onChangeViews(vs, next.id);
+      if (e.shiftKey) {
+        const vs = viewsList();
+        if (vs.length > 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          const curIdx = vs.findIndex((v) => v.id === activeView().id);
+          const next = vs[(curIdx + 1) % vs.length];
+          if (next) props.onChangeViews(vs, next.id);
+        }
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const closing = openMenu() === "views" || openMenu() === "newView" || openMenu() === "viewOptions";
+      if (closing) {
+        setOpenMenu(null);
+        refocusCollection();
+      } else {
+        toggleMenu("views");
       }
       return;
     }

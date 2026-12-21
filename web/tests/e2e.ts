@@ -3075,7 +3075,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("75. [V] Plain V switches views (Ctrl+V doesn't); Alt+V adds a view from the keyboard", async () => {
+    await test("75. [V] Plain V toggles Views popup, Shift+V cycles views (Ctrl+V doesn't); Alt+V adds a view", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "V75 Hub", view_mode: "text" })) as { id: number };
       const views = [
         { id: "v75_all", name: "V75 All", type: "table", filters: [], sortField: "title", sortDir: "asc" },
@@ -3100,12 +3100,18 @@ async function run() {
         const afterCtrlV = current();
         key('v', { code: 'KeyV' });
         await sleep(200);
-        const afterV = current();
+        const viewsPopupOpened = Boolean(document.querySelector('.base-wrap .views-popover'));
+        key('v', { code: 'KeyV' });
+        await sleep(150);
+        const viewsPopupClosed = !document.querySelector('.base-wrap .views-popover');
+        key('V', { code: 'KeyV', shiftKey: true });
+        await sleep(200);
+        const afterShiftV = current();
 
         key('√', { code: 'KeyV', altKey: true });
         let input = null;
         for (let i = 0; i < 20 && !input; i++) { await sleep(50); input = document.querySelector('.base-wrap .popover-subform input'); }
-        if (!input) return { step: 'alt-v', start, afterCtrlV, afterV };
+        if (!input) return { step: 'alt-v', start, afterCtrlV, viewsPopupOpened, viewsPopupClosed, afterShiftV };
         await sleep(50);
         const focused = document.activeElement === input;
         input.value = 'V75 Mine';
@@ -3118,17 +3124,18 @@ async function run() {
         await sleep(400);
         const afterAdd = current();
         const popoverGone = !document.querySelector('.base-wrap .popover-subform');
-        key('v', { code: 'KeyV' });
+        key('V', { code: 'KeyV', shiftKey: true });
         await sleep(200);
-        const afterNextV = current();
-        return { step: 'done', start, afterCtrlV, afterV, focused, pickedType, afterAdd, popoverGone, afterNextV };
+        const afterNextShiftV = current();
+        return { step: 'done', start, afterCtrlV, viewsPopupOpened, viewsPopupClosed, afterShiftV, focused, pickedType, afterAdd, popoverGone, afterNextShiftV };
       })()`);
       assert(res.step === "done", `Keyboard view flow failed: ${JSON.stringify(res)}`);
       assert(res.start === "V75 All" && res.afterCtrlV === "V75 All", `Ctrl+V with nothing copied must not switch views: ${JSON.stringify(res)}`);
-      assert(res.afterV === "V75 Board", `Plain V should switch to the next view: ${JSON.stringify(res)}`);
+      assert(res.viewsPopupOpened && res.viewsPopupClosed, `Plain V should toggle the Views popup: ${JSON.stringify(res)}`);
+      assert(res.afterShiftV === "V75 Board", `Shift+V should switch to the next view: ${JSON.stringify(res)}`);
       assert(res.focused && res.pickedType?.includes("Tracker"), `Alt+V should focus the name and ↑↓ pick the type: ${JSON.stringify(res)}`);
       assert(res.afterAdd === "V75 Mine" && res.popoverGone, `Enter should add and show the new view: ${JSON.stringify(res)}`);
-      assert(res.afterNextV === "V75 All", `Keys should return to the collection after adding: ${JSON.stringify(res)}`);
+      assert(res.afterNextShiftV === "V75 All", `Keys should return to the collection after adding: ${JSON.stringify(res)}`);
       const list = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any);
       const saved = ((Array.isArray(list) ? list : list.blocks) as any[]).find((b) => b.id === blk.id);
       const savedViews = JSON.parse(parseFlatDcf(String(saved.config_dcf)).views_json || "[]");

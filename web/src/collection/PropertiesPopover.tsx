@@ -57,6 +57,29 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
           e.stopPropagation();
           if (promoting()) setPromoting(false);
           else props.onClose?.();
+          return;
+        }
+        if (
+          e.altKey &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.shiftKey &&
+          (e.code === "KeyP" || e.key.toLowerCase() === "p") &&
+          props.canAddProperty
+        ) {
+          const t = e.target as HTMLElement | null;
+          const inTextField = Boolean(
+            t &&
+              ((t.tagName === "INPUT" && (t as HTMLInputElement).type !== "checkbox") ||
+                t.tagName === "TEXTAREA" ||
+                t.tagName === "SELECT"),
+          );
+          if (!inTextField) {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = e.currentTarget.querySelector<HTMLElement>(".add-prop-trigger") ?? e.currentTarget;
+            props.onOpenAddProp(btn);
+          }
         }
       }}
     >
@@ -178,6 +201,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
         >
           <span>+</span>
           <span>Add property</span>
+          <span class="muted desktop-only-hint" style="margin-left: auto; font-size: 11px">Alt+P</span>
         </button>
         <Show when={props.sharedModelName && props.onEditSharedModel}>
           <button

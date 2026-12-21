@@ -181,7 +181,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             type="button"
             class={openMenu() === "views" ? "base-view-trigger active" : "base-view-trigger"}
             onClick={() => toggleMenu("views")}
-            title="Switch, edit, delete, or add views"
+            title="Switch, edit, delete, or add views (V · Alt+V to add · Shift+V cycle)"
           >
             <span class="base-view-icon">{iconForViewType(activeView().type)}</span>
             <span>{activeView().name}</span>
@@ -232,8 +232,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 onMoveViewOrder={moveViewOrder}
                 onEditingChange={setViewsEditPinned}
                 onClose={() => {
-                  // Opened with Alt+V: hand the keys back to the collection.
-                  const fromKeyboard = openMenu() === "newView";
+                  // Hand keyboard focus back to the collection when closing the views menu.
+                  const fromKeyboard = openMenu() === "newView" || openMenu() === "views";
                   setViewsEditPinned(false);
                   setOpenMenu(null);
                   if (fromKeyboard) refocusCollection();
@@ -298,7 +298,10 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   numericColumns={numericColumns()}
                   isCalendarView={activeView().type === "calendar"}
                   onChange={(next) => props.onChangeCollectionLabels?.(next)}
-                  onClose={() => setOpenMenu(null)}
+                  onClose={() => {
+                    setOpenMenu(null);
+                    refocusCollection();
+                  }}
                 />
               </MobileToolbarPopover>
             </Show>
@@ -558,7 +561,10 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                           )
                       : undefined
                   }
-                  onClose={() => setOpenMenu(null)}
+                  onClose={() => {
+                    setOpenMenu(null);
+                    refocusCollection();
+                  }}
                 />
               </MobileToolbarPopover>
             </Show>
