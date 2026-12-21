@@ -70,6 +70,8 @@ import {
 import { createCanvasModel } from "./canvas/canvasModel";
 import type { RowColumnSpec } from "./canvas/canvasDragDrop";
 import { shallowArrayEqual } from "./reactive";
+import { todayIso } from "./dates";
+import { currentTimeFormatted } from "./editor/editorHelpers";
 import { savePageSnapshot } from "./pageHistory";
 import { canEdit } from "./app/access";
 import { queueOfflineBodyEdit } from "./app/offlineEdits";
@@ -83,7 +85,9 @@ import {
 
 export { checklistStatsOf };
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
-import { BacklinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import { BacklinksPanel, OutgoingLinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
+import { loadDefaultEditorMode, saveDefaultEditorMode } from "./workspacePrefs";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
 import type { BodyChangeHow } from "./app/modalState";
@@ -213,7 +217,13 @@ export function createPageBody(props: PageBodyProps) {
     line: 1,
     col: 1,
   });
-  const [noteMode, setNoteMode] = createSignal<ObsidianMode>("live");
+  const [noteMode, setNoteModeRaw] = createSignal<ObsidianMode>(
+    proseOnly() ? "live" : loadDefaultEditorMode(),
+  );
+  const setNoteMode = (next: ObsidianMode) => {
+    setNoteModeRaw(next);
+    if (!proseOnly()) saveDefaultEditorMode(next);
+  };
   const [noteModeMenuOpen, setNoteModeMenuOpen] = createSignal(false);
   const [promoteMenuOpen, setPromoteMenuOpen] = createSignal(false);
   const [embedMenuOpen, setEmbedMenuOpen] = createSignal(false);
@@ -237,6 +247,7 @@ export function createPageBody(props: PageBodyProps) {
       setDraft(null);
       setEmbedMenuOpen(false);
       setNoteModeMenuOpen(false);
+      setNoteModeRaw(proseOnly() ? "live" : loadDefaultEditorMode());
       setAttLightbox(null);
       addAt = null;
       setRowSel(null);
@@ -416,7 +427,7 @@ export function createPageBody(props: PageBodyProps) {
 
   /** Puts the cursor in the text (i / a / o, Enter, j into it); false when it can't take one. */
   function focus(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o", attempts = 4): boolean {
-    if (noteMode() === "preview" && (vimInsert || proseOnly())) setNoteMode("live");
+    if (noteMode() === "preview" && (vimInsert || proseOnly())) setNoteModeRaw("live");
     const focusNow = () => {
       const host = editorHost();
       if (host) {
@@ -992,11 +1003,77 @@ export function createPageBody(props: PageBodyProps) {
       }
       if (textMenu() && (!t || !t.closest(".text-cell-menu, .row-text-dots, .collection-toolbar-portal"))) setTextMenu(null);
     };
+    const onEditorCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
+      if (!detail || detail.handled) return;
+      if (detail.command === "mode:toggle") {
+        const next: ObsidianMode = noteMode() === "preview" ? "live" : "preview";
+        setNoteMode(next);
+        detail.handled = true;
+        detail.message = next === "preview" ? "Reading mode" : "Live Preview mode";
+      } else if (detail.command === "mode:live") {
+        setNoteMode("live");
+        detail.handled = true;
+        detail.message = "Live Preview mode";
+      } else if (detail.command === "mode:source") {
+        setNoteMode("source");
+        detail.handled = true;
+        detail.message = "Source mode";
+      } else if (detail.command === "mode:preview") {
+        setNoteMode("preview");
+        detail.handled = true;
+        detail.message = "Reading mode";
+      } else if (detail.command === "insert:template" && detail.payload?.template) {
+        if (props.onInsertTemplate && canEmbed() && !proseOnly() && canEdit()) {
+          const tpl = detail.payload.template;
+          if (!tpl.nodeId) {
+            const text = tpl.body_md.trimEnd();
+            if (text.length > 0) {
+              const cur = displayBody().trimEnd();
+              save(cur ? `${cur}\n\n${text}` : text, undefined, false, "typed");
+            }
+            if ((tpl.builtin?.blocks?.length ?? 0) > 0) {
+              void props.onInsertTemplate(tpl, props.node, {});
+            }
+          } else {
+            void props.onInsertTemplate(tpl, props.node, {});
+          }
+          detail.handled = true;
+          detail.message = `Inserted template "${tpl.name}"`;
+        }
+      } else if (detail.command === "insert:date" || detail.command === "insert:time") {
+        if (!proseOnly() && canEdit()) {
+          const stamp = detail.command === "insert:date" ? todayIso() : currentTimeFormatted();
+          const cur = displayBody().trimEnd();
+          save(cur ? `${cur}\n${stamp}` : stamp, undefined, false, "typed");
+          detail.handled = true;
+          detail.message = `Appended ${stamp}`;
+        }
+      } else if (detail.command === "page:history") {
+        setHistoryOpen(true);
+        detail.handled = true;
+      } else if (detail.command === "jump:next-task" && noteMode() === "preview") {
+        setNoteModeRaw("live");
+        detail.handled = true;
+        requestAnimationFrame(() => {
+          const wrap = bodyEl?.querySelector<HTMLElement>('.obsidian-wrap[data-main-editor="true"]');
+          wrap?.dispatchEvent(
+            new CustomEvent<EditorCommandDetail>(EDITOR_COMMAND_EVENT, {
+              bubbles: true,
+              detail: { command: "jump:next-task", handled: false },
+            }),
+          );
+        });
+      }
+    };
+    const hostBody = bodyEl;
+    hostBody?.addEventListener(EDITOR_COMMAND_EVENT, onEditorCommand);
     window.addEventListener("pointerdown", onOutsidePointer);
     window.addEventListener(BLOCK_PLACE_REQUEST, onPlaceRequest);
     window.addEventListener("focusin", onWindowFocusMove);
     window.addEventListener("pointerdown", onWindowFocusMove);
     return () => {
+      hostBody?.removeEventListener(EDITOR_COMMAND_EVENT, onEditorCommand);
       window.removeEventListener("pointerdown", onOutsidePointer);
       window.removeEventListener(BLOCK_PLACE_REQUEST, onPlaceRequest);
       window.removeEventListener("focusin", onWindowFocusMove);
@@ -1279,6 +1356,25 @@ export function createPageBody(props: PageBodyProps) {
           <span class="muted" style="font-size: 11px">
             {Math.round((checklist().done / checklist().total) * 100)}%
           </span>
+          <Show when={openChecklistItems().length > 0}>
+            <button
+              type="button"
+              class="ghost-pill"
+              title="Jump to next unchecked task"
+              onClick={() => {
+                const wrap =
+                  bodyEl?.querySelector<HTMLElement>('.obsidian-wrap[data-main-editor="true"]') ?? bodyEl;
+                wrap?.dispatchEvent(
+                  new CustomEvent<EditorCommandDetail>(EDITOR_COMMAND_EVENT, {
+                    bubbles: true,
+                    detail: { command: "jump:next-task", handled: false },
+                  }),
+                );
+              }}
+            >
+              → Next open
+            </button>
+          </Show>
           <Show when={canEdit() && !isTemplate() && checklist().done > 0 && checklist().done < checklist().total}>
             <button
               type="button"
@@ -1566,6 +1662,14 @@ export function createPageBody(props: PageBodyProps) {
             backlinks={backlinks()}
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
+          />
+          <OutgoingLinksPanel
+            expanded={true}
+            currentNode={props.node}
+            allNodes={props.allNodes}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onOpenWikilink={props.onOpenWikilink}
           />
           <UnlinkedMentionsPanel
             expanded={true}

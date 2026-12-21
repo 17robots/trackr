@@ -45,5 +45,20 @@ export function createDisplayPrefs() {
     applyScale(next);
   }
 
-  return { sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, scale, selectScale };
+  const [zenMode, setZenMode] = createSignal(false);
+  function toggleZenMode() {
+    setZenMode((prev) => !prev);
+  }
+
+  return {
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    zenMode,
+    setZenMode,
+    toggleZenMode,
+    theme,
+    selectTheme,
+    scale,
+    selectScale,
+  };
 }

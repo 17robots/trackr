@@ -66,6 +66,7 @@ export interface PageMenuProps {
   onChangeView?: (view: PageView) => void;
   viewBlockedReason?: (view: PageView) => string | null;
   onOpenNewTab?: () => void;
+  onRevealInSidebar?: () => void;
   onOpenSettings?: () => void;
   /** Automations and reports kept on the page, shown beside Page settings. */
   settingsCount?: number;
@@ -336,6 +337,9 @@ export function PageMenu(props: PageMenuProps) {
               <div class="popover-list">
                 <Show when={props.onOpenNewTab}>
                   {item("page-menu-new-tab", "↗", "Open in new tab", run(() => props.onOpenNewTab?.()), <span class="popover-item-meta">⌘⇧↵</span>)}
+                </Show>
+                <Show when={props.onRevealInSidebar}>
+                  {item("page-menu-reveal", "◎", "Reveal in sidebar", run(() => props.onRevealInSidebar?.()))}
                 </Show>
                 <Show when={props.onOpenSettings}>
                   {item(

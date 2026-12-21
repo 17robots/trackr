@@ -11,6 +11,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { utf8Offset } from "../docEmbeds";
+import { insertTemplateIntoView } from "./editorCommands";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
 import type { ObsidianEditorProps } from "./types";
@@ -482,16 +483,7 @@ export function createEditorAutocomplete(
     const view = getView();
     if (!cur || !view || !props.onInsertTemplate) return;
     view.dispatch({ changes: { from: cur.startIdx, to: cur.cursorIdx, insert: "" }, selection: { anchor: cur.startIdx } });
-    let pos = cur.startIdx;
-    if (!t.nodeId) {
-      const text = t.body_md.trimEnd();
-      const line = view.state.doc.lineAt(pos);
-      const before = pos > line.from ? "\n" : "";
-      const after = pos < line.to ? "\n" : "";
-      view.dispatch({ changes: { from: pos, to: pos, insert: `${before}${text}${after}` }, selection: { anchor: pos + before.length + text.length } });
-      pos += before.length + text.length;
-    }
-    void props.onInsertTemplate(t, { at_offset: utf8Offset(view.state.doc.toString(), pos) });
+    insertTemplateIntoView(view, t, cur.startIdx, props.onInsertTemplate);
     focusViewWithoutScroll(view);
   }
 

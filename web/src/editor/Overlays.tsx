@@ -8,7 +8,7 @@ import { redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
 import { toggleLinePrefix, toggleWrapSelection, wrapAsLink } from "./commands";
 import { IconPaperclip, IconSquare } from "../Icons";
 
-const WIKILINK_SELECTOR = ".cm-md-wikilink, .md-wikilink";
+const WIKILINK_SELECTOR = ".cm-md-wikilink, .md-wikilink, .backlink-chip[data-target]";
 
 /** Wikilink hover card state: hovering a link for 220ms shows its page. */
 export function createWikilinkHover(props: { readonly allNodes?: TrackrNode[] }) {
@@ -141,6 +141,7 @@ export function WikilinkHoverCard(props: {
 export function SelectionToolbar(props: {
   bar: { left: number; top: number } | null;
   run: (command: (view: EditorView) => boolean) => void;
+  onExtract?: () => void;
 }) {
   return (
     <Show when={props.bar}>
@@ -229,6 +230,17 @@ export function SelectionToolbar(props: {
           >
             ↗
           </button>
+          <Show when={props.onExtract}>
+            <span class="sel-bar-sep" />
+            <button
+              type="button"
+              class="sel-bar-btn"
+              title="Extract selection to new page"
+              onClick={() => props.onExtract?.()}
+            >
+              ⧉
+            </button>
+          </Show>
         </div>
       )}
     </Show>

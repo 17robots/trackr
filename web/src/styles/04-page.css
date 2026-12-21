@@ -239,6 +239,35 @@
   color: var(--text);
 }
 
+.backlink-chip-unresolved {
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.backlink-chip-unresolved:hover {
+  opacity: 1;
+}
+
+.doc-stats-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 760px;
+  width: 100%;
+  margin: 8px auto 0;
+  padding: 2px 2px 0;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  opacity: 0.78;
+}
+
+.doc-stats-sep {
+  opacity: 0.5;
+}
+
 .page-prop-url-open {
   width: 24px;
   height: 24px;

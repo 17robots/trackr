@@ -1,12 +1,15 @@
 // Everything App draws over the workspace: the peek card, the modals and
 // dialogs, the vim ex line, the toast, and the drop dock shown while dragging.
 
-import { lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
+import { createSignal, lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
+  isBackingList,
   isCanvasBlock,
   isSidebarHidden,
+  isTemplateNode,
   parseFlatDcf,
+  type CollectionFieldSpec,
   type PageTemplate,
   type PageBlock,
   type Attachment,
@@ -48,6 +51,18 @@ import { BUILTIN_TEMPLATES, templatesInContext } from "./api";
 import type { OpenDisplayMode } from "./NodePageView";
 import type { PeekEditKey } from "./PagePeek";
 import { isCanvasPageNode } from "./canvasDiagram";
+import { dispatchPaneEditorCommand, type EditorCommand } from "./editor/editorCommands";
+import { formatPageMarkdownForCopy } from "./editor/editorHelpers";
+import { checkMergeSourceSafety, type ExtractPlan } from "./editor/noteComposer";
+import { parseWikilinkRef } from "./markdownHelpers";
+import {
+  insertableTemplatesForNode,
+  planTemplateFieldMerge,
+} from "./editor/templateInsert";
+import type { InsertTemplateModalState } from "./modals/InsertTemplateModal";
+import type { NoteComposerState } from "./modals/NoteComposerModal";
+import { pageModelFields } from "./PagePropertiesPanel";
+import { extractVaultOpenTasks, extractVaultUnresolvedLinks } from "./vaultGraph";
 import type { ReportOption } from "./AutomationsView";
 import type { CaptureCollectionTarget } from "./paletteHelpers";
 import { isCollectionPage, type PageView } from "./pageView";
@@ -90,6 +105,18 @@ const ImportVaultModal = lazy(() => import("./modals/ImportVaultModal"), {
 });
 const ActivityFeedModal = lazy(() => import("./modals/ActivityFeedModal"), {
   export: "ActivityFeedModal",
+});
+const NoteComposerModal = lazy(() => import("./modals/NoteComposerModal"), {
+  export: "NoteComposerModal",
+});
+const InsertTemplateModal = lazy(() => import("./modals/InsertTemplateModal"), {
+  export: "InsertTemplateModal",
+});
+const OpenTasksModal = lazy(() => import("./modals/OpenTasksModal"), {
+  export: "OpenTasksModal",
+});
+const UnresolvedLinksModal = lazy(() => import("./modals/UnresolvedLinksModal"), {
+  export: "UnresolvedLinksModal",
 });
 const MoveParentModal = lazy(() => import("./modals/MoveParentModal"), {
   export: "MoveParentModal",
@@ -206,6 +233,9 @@ export interface AppModalsCtx {
   pageTemplates: () => PageTemplate[];
   currentPage: Accessor<TrackrNode | null>;
   sidebarCollapsed: Accessor<boolean>;
+  zenMode: Accessor<boolean>;
+  setZenMode: (next: boolean) => void;
+  toggleZenMode: () => void;
   theme: Accessor<ThemeId>;
   scale: Accessor<ScaleId>;
   setPaletteOpen: (open: boolean) => void;
@@ -233,12 +263,17 @@ export interface AppModalsCtx {
   setAppSettingsOpen: Setter<boolean>;
   openBlankTab: () => void;
   activeTab: () => WorkspaceTab | null;
+  primaryTabs: () => WorkspaceTab[];
   closeTab: (tabId: string) => void;
+  duplicateTab: (tabId: string) => void;
+  closeOtherTabs: (keepTabId: string) => void;
+  closeTabsToRight: (tabId: string) => void;
   canReopenClosedTab: () => boolean;
   handleReopenClosedTab: () => void;
   copyNodeDirectLink: (nodeId: number) => void;
   splitTabId: Accessor<string | null>;
   toggleActivePaneFocus: () => void;
+  swapSplitPanes: () => void;
   openBlueprint: () => Promise<void>;
   setImportModalSource: Setter<"notion" | "obsidian" | null>;
   selectTheme: (next: ThemeId) => void;
@@ -246,8 +281,41 @@ export interface AppModalsCtx {
   setQuickCaptureOpen: Setter<boolean>;
   capturePrefill: Accessor<{ title: string; body: string } | null>;
   setCapturePrefill: Setter<{ title: string; body: string } | null>;
-  openDailyNote: () => Promise<void>;
+  openDailyNote: (targetIso?: string) => Promise<void>;
+  openYesterdayDailyNote: () => Promise<void>;
+  openTomorrowDailyNote: () => Promise<void>;
+  stepDailyNote: (dir: -1 | 1) => Promise<void>;
+  openRandomNote: () => void;
+  revealNodeInSidebar: (node: TrackrNode) => void;
   toggleSplitView: (targetTabId?: string) => void;
+  composerModal: Accessor<NoteComposerState | null>;
+  setComposerModal: Setter<NoteComposerState | null>;
+  openTasksOpen: Accessor<boolean>;
+  setOpenTasksOpen: Setter<boolean>;
+  unresolvedLinksOpen: Accessor<boolean>;
+  setUnresolvedLinksOpen: Setter<boolean>;
+  createStubNotes: (
+    items: { title: string; parentId: number | null; props?: Record<string, PropValue> }[],
+    opts?: { openFirst?: boolean; quiet?: boolean },
+  ) => Promise<TrackrNode[]>;
+  createStubFromCursor: (sourceNode: TrackrNode, fromPeek: boolean) => Promise<void>;
+  handleExtractToPage: (opts: {
+    sourceNode: TrackrNode;
+    plan: ExtractPlan;
+    title: string;
+    asEmbed: boolean;
+    openAfter: boolean;
+    fromPeek?: boolean;
+  }) => Promise<void>;
+  handleMergeIntoPage: (opts: {
+    sourceNode: TrackrNode;
+    targetNode: TrackrNode;
+    addHeading: boolean;
+    rewriteLinks: boolean;
+    fromPeek?: boolean;
+  }) => Promise<void>;
+  handleQuickBodyChange: (node: TrackrNode, body: string) => Promise<void>;
+  handleQuickPropsChange: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void>;
   setMoveNodeTarget: Setter<TrackrNode | null>;
   quickCaptureOpen: Accessor<boolean>;
   allCollectionTargets: () => CaptureCollectionTarget[];
@@ -257,6 +325,7 @@ export interface AppModalsCtx {
   handleUploadFile: (file: File, nodeId?: number) => Promise<Attachment | null>;
   moveNodeTarget: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
+  collectionFieldsForNode: (node: TrackrNode) => CollectionFieldSpec[];
   handleAssignNodeToCollection: (node: TrackrNode, col: CaptureCollectionTarget) => Promise<void>;
   movePageUnder: (node: TrackrNode, target: TrackrNode | null) => Promise<void>;
   moveParentTarget: Accessor<MoveParentTarget | null>;
@@ -347,18 +416,23 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
-    openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
-    copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
+    openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
+    canReopenClosedTab, handleReopenClosedTab,
+    copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView,
+    composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
+    unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
+    handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange,
     setMoveNodeTarget, quickCaptureOpen, capturePrefill, setCapturePrefill, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, handleUploadFile, moveNodeTarget,
-    owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
+    owningCollectionsForNode, collectionFieldsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
     setPageMenu, openInNewTab, togglePin, handleToggleSidebarHidden, setSidebarRenameId,
@@ -375,6 +449,45 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   } = props.ctx;
 
   // How the peeked page would show in full, which its preview follows.
+  const [insertTemplateModal, setInsertTemplateModal] = createSignal<InsertTemplateModalState | null>(null);
+
+  const schemaFieldNamesForNode = (node: TrackrNode): Set<string> =>
+    new Set(
+      pageModelFields(node, formsByModel(), collectionFieldsForNode(node)).map((f) => f.name),
+    );
+
+  const insertableTemplatesForTarget = (node: TrackrNode): PageTemplate[] =>
+    insertableTemplatesForNode(
+      pageTemplates(),
+      node,
+      owningCollectionsForNode(node).map((b) => b.id),
+    );
+
+  async function runInsertTemplate(opts: {
+    template: PageTemplate;
+    propPatch: Record<string, PropValue>;
+    targetNode: TrackrNode;
+    fromPeek: boolean;
+  }) {
+    const patchKeys = Object.keys(opts.propPatch);
+    // Apply property merge before inserting template body/blocks so server
+    // prop update and server insert_template never race on the same node.
+    if (patchKeys.length > 0) {
+      await handleQuickPropsChange(opts.targetNode, opts.propPatch);
+    }
+    requestAnimationFrame(() => {
+      dispatchPaneEditorCommand("insert:template", opts.fromPeek, { template: opts.template });
+    });
+    if (patchKeys.length > 0) {
+      showToast(
+        `Inserted "${opts.template.name}" & merged ${patchKeys.length} ${patchKeys.length === 1 ? "field" : "fields"}`,
+        true,
+      );
+    } else {
+      showToast(`Inserted template "${opts.template.name}"`);
+    }
+  }
+
   // A collection's title, for labelling its row templates in a template picker.
   const collectionTitle = (id: number): string => {
     const blk = allBlocks().find((b) => b.id === id);
@@ -702,14 +815,22 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
         {(pm) => {
         const activePaletteTarget = () => {
           const peek = peekNode();
-          if (peek) return { node: peek, fromPeek: true };
+          if (peek) {
+            const isTextPage = !isCanvasPageNode(peek) && !isCollectionPage(peek);
+            return { node: peek, fromPeek: true, isPageSurface: true, isTextPage };
+          }
           const ft = focusedTab();
           const page = ft
             ? ft.containerId > 0
               ? (nodesById().get(ft.containerId) ?? null)
               : null
             : currentPage();
-          return page ? { node: page, fromPeek: false } : null;
+          if (!page) return null;
+          const isPageSurface = ft
+            ? ft.containerTab === "page" && ft.expandedBlockId === null
+            : true;
+          const isTextPage = isPageSurface && !isCanvasPageNode(page) && !isCollectionPage(page);
+          return { node: page, fromPeek: false, isPageSurface, isTextPage };
         };
         return (
         <Loading fallback={null}>
@@ -723,10 +844,39 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             setGlobalSearchOpen(true);
           }}
           onOpenGraph={() => {
-            const ft = focusedTab();
-            const cur = ft ? ft.containerId : currentPageId();
-            openGraphView(cur);
+            openGraphView(null);
           }}
+          onOpenLocalGraph={(() => {
+            const t = activePaletteTarget();
+            return t
+              ? () => {
+                  if (t.fromPeek) setPeekState(null);
+                  openGraphView(t.node.id);
+                }
+              : undefined;
+          })()}
+          onOpenLocalGraphInSplit={(() => {
+            const t = activePaletteTarget();
+            return t
+              ? () => {
+                  if (t.fromPeek) setPeekState(null);
+                  openGraphView(t.node.id, { inSplit: true });
+                }
+              : undefined;
+          })()}
+          onOpenRandomNote={() => {
+            setPeekState(null);
+            openRandomNote();
+          }}
+          onRevealActiveNodeInSidebar={(() => {
+            const t = activePaletteTarget();
+            return t
+              ? () => {
+                  if (t.fromPeek) setPeekState(null);
+                  revealNodeInSidebar(t.node);
+                }
+              : undefined;
+          })()}
           onOpenVaultHealth={() => openVaultHealthView()}
           onOpenActivityFeed={() => setActivityFeedOpen(true)}
           trashCount={trashedNodes().length + orphanedNodesList().length + trashedBlocks().length}
@@ -764,6 +914,119 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenNode={openNode}
           onOpenNodeNewTab={openNodeInNewTab}
           onOpenNodeInSplit={(n) => openNodeInSplit(n, false)}
+          onOpenNodeAtHeading={(n, heading, mode) => {
+            const t = activePaletteTarget();
+            if (mode === "newTab") {
+              openNodeInNewTab(n);
+              setPendingHeadingTarget({ nodeId: n.id, heading });
+              return;
+            }
+            if (mode === "split") {
+              openNodeInSplit(n, false);
+              setPendingHeadingTarget({ nodeId: n.id, heading });
+              return;
+            }
+            if (t && t.isTextPage && t.node.id === n.id) {
+              requestAnimationFrame(() => {
+                dispatchPaneEditorCommand("jump:heading", t.fromPeek, { heading });
+              });
+              return;
+            }
+            openNode(n);
+            setPendingHeadingTarget({ nodeId: n.id, heading });
+          }}
+          activeNode={(() => {
+            const t = activePaletteTarget();
+            return t?.isTextPage ? t.node : null;
+          })()}
+          pageTemplates={(() => {
+            const t = activePaletteTarget();
+            if (!t?.isTextPage || isTemplateNode(t.node)) return [];
+            return insertableTemplatesForTarget(t.node);
+          })()}
+          openTasksCount={extractVaultOpenTasks(nonTemplateNodes()).length}
+          onOpenTasksModal={() => setOpenTasksOpen(true)}
+          unresolvedLinksCount={extractVaultUnresolvedLinks(nonTemplateNodes()).length}
+          onOpenUnresolvedLinksModal={() => setUnresolvedLinksOpen(true)}
+          onCreateStubFromCursor={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t?.isTextPage) return undefined;
+            return () => {
+              requestAnimationFrame(() => {
+                void createStubFromCursor(t.node, t.fromPeek);
+              });
+            };
+          })()}
+          onOpenInsertTemplate={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t?.isTextPage || isTemplateNode(t.node)) return undefined;
+            return () => {
+              setInsertTemplateModal({ targetNode: t.node, fromPeek: t.fromPeek });
+            };
+          })()}
+          onInsertTemplate={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t?.isTextPage || isTemplateNode(t.node)) return undefined;
+            return (tpl: PageTemplate) => {
+              const plan = planTemplateFieldMerge(tpl, t.node, schemaFieldNamesForNode(t.node));
+              if (plan.matchingBlank.length > 0 || plan.adHocNew.length > 0) {
+                setInsertTemplateModal({
+                  targetNode: t.node,
+                  fromPeek: t.fromPeek,
+                  initialTemplateId: tpl.id,
+                });
+                return;
+              }
+              void runInsertTemplate({
+                template: tpl,
+                propPatch: {},
+                targetNode: t.node,
+                fromPeek: t.fromPeek,
+              });
+            };
+          })()}
+          onExtractActiveNode={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t?.isTextPage) return undefined;
+            return () => {
+              requestAnimationFrame(() => {
+                const res = dispatchPaneEditorCommand("composer:extract", t.fromPeek);
+                if (res.extractPlan) {
+                  setComposerModal({
+                    mode: "extract",
+                    sourceNode: t.node,
+                    plan: res.extractPlan,
+                    fromPeek: t.fromPeek,
+                  });
+                } else {
+                  showToast(
+                    res.message ?? "Select text or place the cursor under a heading to extract",
+                  );
+                }
+              });
+            };
+          })()}
+          onMergeActiveNode={(() => {
+            if (!canEdit()) return undefined;
+            const t = activePaletteTarget();
+            if (!t?.isTextPage || isBackingList(t.node)) return undefined;
+            return () => {
+              const safety = checkMergeSourceSafety(t.node, nonTemplateNodes(), allBlocks());
+              if (!safety.ok) {
+                showToast(safety.reason, false, 4500);
+                return;
+              }
+              setComposerModal({
+                mode: "merge",
+                sourceNode: t.node,
+                fromPeek: t.fromPeek,
+              });
+            };
+          })()}
           onOpenCollection={openCollectionInCurrentTab}
           onOpenCollectionNewTab={openCollectionInNewTab}
           onOpenCollectionInSplit={(blk) => openCollectionInSplit(blk, false)}
@@ -816,7 +1079,20 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             const cur = currentPage();
             openAddBlock(k, { ...(cur && !isCanvasPageNode(cur) ? { hostId: cur.id } : {}), ...(scope ? { scope } : {}) });
           }}
-          onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}
+          onToggleSidebar={() => {
+            if (zenMode()) {
+              setZenMode(false);
+              setSidebarCollapsed(false);
+            } else {
+              setSidebarCollapsed(!sidebarCollapsed());
+            }
+          }}
+          zenMode={zenMode()}
+          onToggleZenMode={() => {
+            const next = !zenMode();
+            toggleZenMode();
+            showToast(next ? "Focus Mode on (Alt+Z to exit)" : "Focus Mode off");
+          }}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenSettings={() => {
             setAppSettingsSection("general");
@@ -827,6 +1103,25 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             const curTab = activeTab();
             if (curTab) closeTab(curTab.id);
           }}
+          onDuplicateCurrentTab={(() => {
+            const curTab = activeTab();
+            return curTab ? () => duplicateTab(curTab.id) : undefined;
+          })()}
+          onCloseOtherTabs={(() => {
+            const curTab = activeTab();
+            return curTab && primaryTabs().length > 1
+              ? () => closeOtherTabs(curTab.id)
+              : undefined;
+          })()}
+          onCloseTabsToRight={(() => {
+            const curTab = activeTab();
+            const prim = primaryTabs();
+            const idx = curTab ? prim.findIndex((t) => t.id === curTab.id) : -1;
+            return curTab && idx >= 0 && idx < prim.length - 1
+              ? () => closeTabsToRight(curTab.id)
+              : undefined;
+          })()}
+          onSwapSplitPanes={splitTabId() ? swapSplitPanes : undefined}
           onReopenClosedTab={canReopenClosedTab() ? handleReopenClosedTab : undefined}
           onCopyActivePageLink={(() => {
             const ft = focusedTab();
@@ -840,6 +1135,87 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onSelectScale={(id) => selectScale(id as ScaleId)}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenDailyNote={() => void openDailyNote()}
+          onOpenYesterdayDailyNote={() => void openYesterdayDailyNote()}
+          onOpenTomorrowDailyNote={() => void openTomorrowDailyNote()}
+          onStepDailyNote={(dir) => void stepDailyNote(dir)}
+          onRunEditorCommand={(() => {
+            const t = activePaletteTarget();
+            if (!t?.isTextPage) return undefined;
+            return (cmd: EditorCommand) => {
+              requestAnimationFrame(() => {
+                const res = dispatchPaneEditorCommand(cmd, t.fromPeek);
+                if (cmd === "link:follow-split" && res.linkHit?.kind === "wikilink") {
+                  const ref = parseWikilinkRef(res.linkHit.target);
+                  const targetLower = ref.page.toLowerCase();
+                  const hit = nonTemplateNodes().find(
+                    (n) => (n.title || "").trim().toLowerCase() === targetLower,
+                  );
+                  if (hit) {
+                    openNodeInSplit(hit, false);
+                    if (ref.heading) setPendingHeadingTarget({ nodeId: hit.id, heading: ref.heading });
+                  } else {
+                    openWikilink(res.linkHit.target, true);
+                  }
+                  return;
+                }
+                if (res.message) showToast(res.message);
+              });
+            };
+          })()}
+          onRunPageCommand={(() => {
+            const t = activePaletteTarget();
+            if (!t) return undefined;
+            return (cmd: EditorCommand) => {
+              requestAnimationFrame(() => {
+                const res = dispatchPaneEditorCommand(cmd, t.fromPeek);
+                if (res.message) showToast(res.message);
+              });
+            };
+          })()}
+          canInsertDateTime={(() => {
+            const t = activePaletteTarget();
+            return Boolean(canEdit() && t?.isTextPage);
+          })()}
+          canOpenPageHistory={(() => {
+            const t = activePaletteTarget();
+            return Boolean(t && !t.fromPeek && t.isTextPage);
+          })()}
+          canToggleOutline={(() => {
+            const t = activePaletteTarget();
+            return Boolean(t && !t.fromPeek && t.isTextPage);
+          })()}
+          canToggleWidth={(() => {
+            const t = activePaletteTarget();
+            return Boolean(t && !isCollectionPage(t.node));
+          })()}
+          canAddProperty={(() => {
+            const t = activePaletteTarget();
+            return Boolean(canEdit() && t);
+          })()}
+          onCopyActiveWikilink={(() => {
+            const t = activePaletteTarget();
+            if (!t) return undefined;
+            const title = (t.node.title || "Untitled").trim();
+            return () => {
+              const link = `[[${title}]]`;
+              void navigator.clipboard?.writeText(link).then(
+                () => showToast(`Copied ${link}`),
+                () => showToast("Could not access clipboard"),
+              );
+            };
+          })()}
+          onCopyActiveMarkdown={(() => {
+            const t = activePaletteTarget();
+            if (!t?.isTextPage) return undefined;
+            const node = t.node;
+            return () => {
+              const md = formatPageMarkdownForCopy(node);
+              void navigator.clipboard?.writeText(md).then(
+                () => showToast(`Copied Markdown for "${node.title || "Untitled"}"`),
+                () => showToast("Could not access clipboard"),
+              );
+            };
+          })()}
           onToggleSplitView={() => toggleSplitView()}
           activeNodeTitle={activePaletteTarget()?.node.title}
           activeNodePinned={(() => {
@@ -1270,6 +1646,70 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             />
           </Loading>
         )}
+      </Show>
+
+      <Show when={insertTemplateModal()}>
+        {(st) => (
+          <Loading fallback={null}>
+            <InsertTemplateModal
+              state={st()}
+              templates={insertableTemplatesForTarget(st().targetNode)}
+              schemaFieldNames={schemaFieldNamesForNode(st().targetNode)}
+              allBlocks={allBlocks()}
+              onClose={() => setInsertTemplateModal(null)}
+              onConfirm={runInsertTemplate}
+            />
+          </Loading>
+        )}
+      </Show>
+
+      <Show when={composerModal()}>
+        {(st) => (
+          <Loading fallback={null}>
+            <NoteComposerModal
+              state={st()}
+              allNodes={nonTemplateNodes()}
+              onClose={() => setComposerModal(null)}
+              onExtract={handleExtractToPage}
+              onMerge={handleMergeIntoPage}
+            />
+          </Loading>
+        )}
+      </Show>
+
+      <Show when={openTasksOpen()}>
+        <Loading fallback={null}>
+          <OpenTasksModal
+            nodes={nonTemplateNodes()}
+            onClose={() => setOpenTasksOpen(false)}
+            onOpenNode={(n, heading) => {
+              openNode(n);
+              if (heading) setPendingHeadingTarget({ nodeId: n.id, heading });
+            }}
+            onOpenNodeNewTab={openNodeInNewTab}
+            onToggleTask={(node, nextBody) => void handleQuickBodyChange(node, nextBody)}
+          />
+        </Loading>
+      </Show>
+
+      <Show when={unresolvedLinksOpen()}>
+        <Loading fallback={null}>
+          <UnresolvedLinksModal
+            nodes={nonTemplateNodes()}
+            allBlocks={allBlocks()}
+            activeNode={
+              peekNode() ??
+              (focusedTab()?.containerId
+                ? (nodesById().get(focusedTab()!.containerId) ?? null)
+                : null) ??
+              currentPage()
+            }
+            onClose={() => setUnresolvedLinksOpen(false)}
+            onOpenNode={openNode}
+            onOpenNodeNewTab={openNodeInNewTab}
+            onCreateStubs={(items) => createStubNotes(items)}
+          />
+        </Loading>
       </Show>
 
       <Show when={blueprintModal() !== null}>

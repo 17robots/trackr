@@ -32,6 +32,7 @@ import {
 } from "./PagePropertiesPanel";
 import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "./pagePeekPreview";
 import { viewSwitchBlocked, type PageView } from "./pageView";
+import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import { canEdit } from "./app/access";
 
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
@@ -89,6 +90,7 @@ export function PagePeek(props: PagePeekProps) {
   const [bodyDraft, setBodyDraft] = createSignal<string | null>(null);
   const [inlineEditing, setInlineEditing] = createSignal(false);
   const [uploadingFile, setUploadingFile] = createSignal(false);
+  let peekRootEl: HTMLDivElement | undefined;
   let peekFileInputEl: HTMLInputElement | undefined;
   // -1 none, 0 the title, 1..n the property rows, n+1 "+ Add property".
   const [focusedSlot, setFocusedSlot] = createSignal(-1);
@@ -526,8 +528,45 @@ export function PagePeek(props: PagePeekProps) {
     );
   }
 
+  onSettled(() => {
+    const onPeekEditorCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
+      if (!detail || detail.handled) return;
+      if (detail.command === "page:toggle-width") {
+        if (props.view !== "collection") {
+          const next = !isFullWidth();
+          setFullWidth(next);
+          detail.handled = true;
+          detail.message = next ? "Full width" : "Standard width";
+        }
+      } else if (detail.command === "page:toggle-props") {
+        const next = !propsCollapsed();
+        setPropsCollapsed(next);
+        detail.handled = true;
+        detail.message = next ? "Properties hidden" : "Properties shown";
+      } else if (detail.command === "page:add-prop") {
+        if (canEdit()) {
+          if (propsCollapsed()) setPropsCollapsed(false);
+          detail.handled = true;
+          requestAnimationFrame(() => {
+            peekRootEl?.querySelector<HTMLButtonElement>('[data-add-prop-btn="true"]')?.click();
+          });
+        }
+      }
+    };
+    const rootEl = peekRootEl;
+    rootEl?.addEventListener(EDITOR_COMMAND_EVENT, onPeekEditorCommand);
+    return () => rootEl?.removeEventListener(EDITOR_COMMAND_EVENT, onPeekEditorCommand);
+  });
+
   return (
-    <div class={isFullWidth() ? "page-peek full-width" : "page-peek"} data-view={props.view}>
+    <div
+      ref={(el) => {
+        peekRootEl = el;
+      }}
+      class={isFullWidth() ? "page-peek full-width" : "page-peek"}
+      data-view={props.view}
+    >
       <PageHeader
         node={node()}
         view={props.view}

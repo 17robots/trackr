@@ -32,6 +32,7 @@ import {
   startLayoutPointerDrag,
   type LayoutDragPayload,
 } from "./dragTransfer";
+import { todayIso } from "./dates";
 import { bodyRows, utf8Offset } from "./docEmbeds";
 import {
   computeSelectionWrap,
@@ -47,13 +48,32 @@ import {
   SlashMenu,
   WikilinkSuggestMenu,
 } from "./editor/autocomplete";
-import { BacklinksPanel, DocOutline, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import { BacklinksPanel, DocOutline, DocStatsBar, OutgoingLinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
 import { isTouchOnlyDevice } from "./app/mobile";
 import { docRows, makeEmbedBlockExtension, rowAtLine, rowEndingAt, rowStartingAt } from "./editor/embedBlocks";
 import { createEmbedSlots } from "./editor/embedSlots";
-import { findWikilinkAtPos, formatAttachmentMarkdown } from "./editor/editorHelpers";
-import { foldedHeadingEndLine, headingFolding } from "./editor/headingFold";
+import {
+  currentTimeFormatted,
+  findLinkAtPos,
+  findWikilinkAtPos,
+  formatAttachmentMarkdown,
+} from "./editor/editorHelpers";
+import {
+  foldAllHeadings,
+  foldedHeadingEndLine,
+  headingFolding,
+  toggleCurrentHeadingFold,
+  unfoldAllHeadings,
+} from "./editor/headingFold";
+import {
+  EDITOR_COMMAND_EVENT,
+  insertTemplateIntoView,
+  OPEN_EXTRACT_EVENT,
+  type EditorCommandDetail,
+  type OpenExtractDetail,
+} from "./editor/editorCommands";
+import { planHeadingExtractSafe, planSelectionExtractSafe } from "./editor/noteComposer";
 import { createEditorKeymap } from "./editor/keymap";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
@@ -120,6 +140,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const readOnlyCompartment = new Compartment();
   const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
+  const [selectionText, setSelectionText] = createSignal("");
   const [editorFocused, setEditorFocused] = createSignal(false);
   let focusBlurTimer: number | undefined;
   let popupBlurTimer: number | undefined;
@@ -809,6 +830,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           if (update.docChanged || update.selectionSet || (update.focusChanged && update.view.hasFocus)) {
             detectAutocompleteInView(update.view);
             if (props.vimMode) emitVimStatus();
+            if (!props.compact && props.expanded && props.linkPanels !== false) {
+              const sel = update.state.selection.main;
+              const nextSel = sel.empty ? "" : update.state.sliceDoc(sel.from, sel.to);
+              if (nextSel !== selectionText()) setSelectionText(nextSel);
+            }
           }
         }),
         EditorView.domEventHandlers({
@@ -1594,11 +1620,148 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     props.onSave(next);
   }
 
+  function jumpToNextOpenTask(): boolean {
+    if (!cmView) return false;
+    const doc = cmView.state.doc;
+    const total = doc.lines;
+    const curLine = doc.lineAt(cmView.state.selection.main.head).number;
+    const taskRe = /^\s*[-*+]\s+\[ \]\s/;
+    for (let offset = 1; offset <= total; offset++) {
+      const ln = ((curLine - 1 + offset) % total) + 1;
+      const line = doc.line(ln);
+      if (taskRe.test(line.text)) {
+        const textStart = line.from + line.text.search(/\[ \]/);
+        const anchor = Math.min(line.to, textStart + 4);
+        cmView.dispatch({
+          selection: { anchor },
+          effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+        });
+        cmView.focus();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  onSettled(() => {
+    const el = wrapEl;
+    if (!el || props.compact) return;
+    const onCmd = (ev: Event) => {
+      const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
+      if (!detail || detail.handled) return;
+      if (detail.command === "fold:all") {
+        if (cmView) {
+          const n = foldAllHeadings(cmView);
+          detail.handled = true;
+          detail.message = n > 0 ? `Folded ${n} heading${n === 1 ? "" : "s"}` : "No open headings to fold";
+        }
+      } else if (detail.command === "unfold:all") {
+        if (cmView) {
+          const n = unfoldAllHeadings(cmView);
+          detail.handled = true;
+          detail.message = n > 0 ? `Unfolded ${n} heading${n === 1 ? "" : "s"}` : "No folded headings to unfold";
+        }
+      } else if (detail.command === "fold:toggle-current") {
+        if (cmView) {
+          const res = toggleCurrentHeadingFold(cmView);
+          detail.handled = true;
+          detail.message =
+            res === "folded"
+              ? "Folded heading"
+              : res === "unfolded"
+                ? "Unfolded heading"
+                : "No foldable heading at cursor";
+        }
+      } else if (detail.command === "insert:date" || detail.command === "insert:time") {
+        if (cmView && canEdit()) {
+          const text = detail.command === "insert:date" ? todayIso() : currentTimeFormatted();
+          const sel = cmView.state.selection.main;
+          cmView.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: text },
+            selection: { anchor: sel.from + text.length },
+          });
+          cmView.focus();
+          detail.handled = true;
+        }
+      } else if (
+        detail.command === "link:follow" ||
+        detail.command === "link:follow-new-tab" ||
+        detail.command === "link:follow-split" ||
+        detail.command === "link:inspect"
+      ) {
+        if (cmView) {
+          const hit = findLinkAtPos(cmView.state.doc, cmView.state.selection.main.head);
+          detail.handled = true;
+          detail.linkHit = hit;
+          if (detail.command === "link:inspect") {
+            return;
+          }
+          if (!hit) {
+            detail.message = "Place the cursor on a [[wikilink]] or URL first";
+          } else if (hit.kind === "url") {
+            window.open(hit.url, "_blank", "noopener,noreferrer");
+          } else if (detail.command === "link:follow") {
+            props.onOpenWikilink?.(hit.target, false);
+          } else if (detail.command === "link:follow-new-tab") {
+            props.onOpenWikilink?.(hit.target, true);
+          }
+          // `link:follow-split` resolves & opens in split in AppModals using detail.linkHit.
+        }
+      } else if (detail.command === "jump:heading" && detail.payload?.heading) {
+        jumpToHeading(detail.payload.heading);
+        detail.handled = true;
+      } else if (detail.command === "jump:next-task") {
+        if (cmView) {
+          const ok = jumpToNextOpenTask();
+          detail.handled = true;
+          if (!ok) detail.message = "No open tasks on this page";
+        }
+      } else if (detail.command === "insert:template" && detail.payload?.template) {
+        if (cmView && props.onInsertTemplate && canEdit()) {
+          const tpl = detail.payload.template;
+          insertTemplateIntoView(cmView, tpl, cmView.state.selection.main.head, props.onInsertTemplate);
+          detail.handled = true;
+          detail.message = `Inserted template "${tpl.name}"`;
+        }
+      } else if (detail.command === "composer:extract") {
+        if (cmView && canEdit()) {
+          const docStr = cmView.state.doc.toString();
+          const sel = cmView.state.selection.main;
+          const res = !sel.empty
+            ? planSelectionExtractSafe(docStr, sel.from, sel.to)
+            : planHeadingExtractSafe(docStr, sel.head);
+          detail.handled = true;
+          if (res.ok) {
+            detail.extractPlan = res.plan;
+          } else {
+            detail.extractPlan = null;
+            detail.message = res.reason;
+          }
+        }
+      } else if (detail.command === "composer:apply-extract" && detail.payload?.extractReplace) {
+        if (cmView && canEdit()) {
+          const { from, to, replacement } = detail.payload.extractReplace;
+          const docLen = cmView.state.doc.length;
+          const safeFrom = Math.max(0, Math.min(docLen, from));
+          const safeTo = Math.max(safeFrom, Math.min(docLen, to));
+          cmView.dispatch({
+            changes: { from: safeFrom, to: safeTo, insert: replacement },
+            selection: { anchor: safeFrom + replacement.length },
+          });
+          detail.handled = true;
+        }
+      }
+    };
+    el.addEventListener(EDITOR_COMMAND_EVENT, onCmd);
+    return () => el.removeEventListener(EDITOR_COMMAND_EVENT, onCmd);
+  });
+
   return (
     <div
       ref={(el) => {
         wrapEl = el;
       }}
+      data-main-editor={!props.compact ? "true" : undefined}
       class={dropActive() ? "obsidian-wrap editor-drop-active" : "obsidian-wrap"}
       onMouseOver={hover.handleWrapMouseOver}
       onMouseOut={hover.handleWrapMouseOut}
@@ -1859,7 +2022,30 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       </Show>
 
       {/* Floating Selection Formatting Toolbar */}
-      <SelectionToolbar bar={selectionBar()} run={(command) => cmView && command(cmView)} />
+      <SelectionToolbar
+        bar={selectionBar()}
+        run={(command) => cmView && command(cmView)}
+        onExtract={
+          !props.compact && props.expanded && canEdit() && props.currentNode
+            ? () => {
+                if (!cmView || !props.currentNode) return;
+                const sel = cmView.state.selection.main;
+                const res = planSelectionExtractSafe(cmView.state.doc.toString(), sel.from, sel.to);
+                if (!res.ok) return;
+                setSelectionBar(null);
+                window.dispatchEvent(
+                  new CustomEvent<OpenExtractDetail>(OPEN_EXTRACT_EVENT, {
+                    detail: {
+                      nodeId: props.currentNode.id,
+                      plan: res.plan,
+                      fromPeek: Boolean(wrapEl?.closest(".peek-backdrop")),
+                    },
+                  }),
+                );
+              }
+            : undefined
+        }
+      />
 
       {/* Touch-Native Mobile Markdown Toolbar (CSS-shown on narrow/touch screens while focused) */}
       <TouchFormatToolbar
@@ -1877,12 +2063,29 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       {/* Caret-Anchored Floating / Slash Command Menu */}
       <SlashMenu ac={ac} />
 
+      {/* Quiet Word / Character / Reading-Time Footer */}
+      <DocStatsBar
+        visible={Boolean(!props.compact && props.expanded && props.linkPanels !== false)}
+        text={props.value}
+        selectionText={selectionText()}
+      />
+
       {/* Backlinks Footer (visible in expanded docs when references exist) */}
       <BacklinksPanel
         expanded={props.expanded && props.linkPanels !== false}
         backlinks={props.backlinks}
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
+      />
+
+      {/* Outgoing Links Footer (resolved & unresolved [[wikilinks]]) */}
+      <OutgoingLinksPanel
+        expanded={props.expanded && props.linkPanels !== false}
+        currentNode={props.currentNode}
+        allNodes={props.allNodes}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onOpenWikilink={props.onOpenWikilink}
       />
 
       {/* Unlinked Mentions Footer (computed lazily when expanded — 0ms cost on open/save) */}

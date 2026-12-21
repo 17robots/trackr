@@ -1,7 +1,12 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { BacklinkEntry, TrackrNode } from "../api";
 import type { extractDocumentHeadings } from "../markdownHelpers";
-import { findUnlinkedMentions, linkUnlinkedMentionInBody } from "../vaultGraph";
+import {
+  computeMarkdownStats,
+  extractOutgoingLinks,
+  findUnlinkedMentions,
+  linkUnlinkedMentionInBody,
+} from "../vaultGraph";
 
 /** Collapsible table of contents; shown when the document has 2+ headings. */
 export function DocOutline(props: {
@@ -68,6 +73,7 @@ export function BacklinksPanel(props: {
                 <button
                   type="button"
                   class="backlink-chip"
+                  data-target={bl.node.title}
                   title="Click to open · Ctrl/⌘-click for new tab"
                   onClick={(e) => {
                     if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
@@ -217,6 +223,140 @@ export function UnlinkedMentionsPanel(props: {
             </For>
           </div>
           </Show>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/** Outgoing links footer: resolved vault links & unresolved phantom [[targets]]. */
+export function OutgoingLinksPanel(props: {
+  expanded?: boolean;
+  currentNode?: TrackrNode;
+  allNodes?: TrackrNode[];
+  onOpenNode?: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onOpenWikilink?: (target: string, newTab?: boolean) => void;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const outgoing = createMemo(() => {
+    if (!props.expanded || !props.currentNode || !props.allNodes) {
+      return { resolved: [], unresolved: [] };
+    }
+    return extractOutgoingLinks(props.currentNode, props.allNodes);
+  });
+  const totalCount = () => outgoing().resolved.length + outgoing().unresolved.length;
+
+  return (
+    <Show when={props.expanded && totalCount() > 0}>
+      <div class="backlinks-panel outgoing-panel">
+        <button
+          type="button"
+          class="backlinks-toggle"
+          onClick={() => setOpen(!open())}
+        >
+          <span>{open() ? "▾" : "▸"}</span>
+          <span>Outgoing Links ({totalCount()})</span>
+          <Show when={outgoing().unresolved.length > 0}>
+            <span class="muted" style="text-transform: none; letter-spacing: 0">
+              · {outgoing().unresolved.length} unresolved
+            </span>
+          </Show>
+        </button>
+        <Show when={open()}>
+          <div class="backlinks-list">
+            <For each={outgoing().resolved}>
+              {(item) => (
+                <button
+                  type="button"
+                  class="backlink-chip"
+                  data-target={item.node.title}
+                  title="Click to open · Ctrl/⌘-click for new tab"
+                  onClick={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
+                      e.preventDefault();
+                      props.onOpenNodeNewTab(item.node);
+                    } else {
+                      props.onOpenNode?.(item.node);
+                    }
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1 && props.onOpenNodeNewTab) {
+                      e.preventDefault();
+                      props.onOpenNodeNewTab(item.node);
+                    }
+                  }}
+                >
+                  <span class="base-view-icon">↗</span>
+                  <span>{item.node.title}</span>
+                </button>
+              )}
+            </For>
+            <For each={outgoing().unresolved}>
+              {(target) => (
+                <button
+                  type="button"
+                  class="backlink-chip backlink-chip-unresolved"
+                  title={`Create & open "${target}"`}
+                  onClick={(e) => {
+                    props.onOpenWikilink?.(target, e.ctrlKey || e.metaKey);
+                  }}
+                >
+                  <span class="base-view-icon">+</span>
+                  <span>{target}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/** Quiet word, character, and reading-time readout at the bottom of expanded text notes. */
+export function DocStatsBar(props: {
+  visible?: boolean;
+  text: string;
+  selectionText?: string;
+}) {
+  const stats = createMemo(() => (props.visible ? computeMarkdownStats(props.text) : { words: 0, chars: 0, readingMinutes: 0 }));
+  const selStats = createMemo(() => {
+    if (!props.visible || !props.selectionText) return null;
+    const s = computeMarkdownStats(props.selectionText);
+    return s.words > 0 || s.chars > 0 ? s : null;
+  });
+
+  return (
+    <Show when={props.visible && (stats().words > 0 || stats().chars > 0)}>
+      <div class="doc-stats-bar" aria-label="Document statistics">
+        <Show
+          when={selStats()}
+          fallback={
+            <>
+              <span>
+                {stats().words.toLocaleString()} {stats().words === 1 ? "word" : "words"}
+              </span>
+              <span class="doc-stats-sep">·</span>
+              <span>
+                {stats().chars.toLocaleString()} {stats().chars === 1 ? "char" : "chars"}
+              </span>
+              <Show when={stats().readingMinutes > 0}>
+                <span class="doc-stats-sep">·</span>
+                <span>{stats().readingMinutes} min read</span>
+              </Show>
+            </>
+          }
+        >
+          {(sel) => (
+            <>
+              <span>
+                {sel().words.toLocaleString()} / {stats().words.toLocaleString()} words selected
+              </span>
+              <span class="doc-stats-sep">·</span>
+              <span>{sel().chars.toLocaleString()} chars</span>
+            </>
+          )}
         </Show>
       </div>
     </Show>

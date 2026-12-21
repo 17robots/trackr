@@ -501,3 +501,23 @@ export function parseNodeIdFromHash(hash: string): number | null {
 export function buildNodeHash(nodeId: number): string {
   return `#node/${nodeId}`;
 }
+
+const DEFAULT_EDITOR_MODE_KEY = "trackr:default-editor-mode";
+
+export function loadDefaultEditorMode(): "live" | "source" | "preview" {
+  try {
+    const raw = localStorage.getItem(DEFAULT_EDITOR_MODE_KEY);
+    if (raw === "live" || raw === "source" || raw === "preview") return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return "live";
+}
+
+export function saveDefaultEditorMode(mode: "live" | "source" | "preview"): void {
+  try {
+    localStorage.setItem(DEFAULT_EDITOR_MODE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}

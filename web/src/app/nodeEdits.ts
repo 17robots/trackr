@@ -718,8 +718,18 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     }
   }
 
+  async function rewriteIncomingWikilinks(
+    oldTitle: string,
+    newTitle: string,
+  ): Promise<{ ids: number[]; links: number; skipped: number }> {
+    const ws = workspace();
+    if (!ws) return { ids: [], links: 0, skipped: 0 };
+    return rewriteLinksOnServer(ws.id, oldTitle, newTitle);
+  }
+
   return {
     updateNodeClearProps, handlePromoteCollectionToModel, handleCreatePresetModel, handlePromoteChecklistLine,
     handleSwitchView, handleQuickPropChange, handleQuickPropsChange, handleQuickRename,
+    rewriteIncomingWikilinks,
   };
 }

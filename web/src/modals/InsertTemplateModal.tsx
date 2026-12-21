@@ -1,0 +1,352 @@
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { PageBlock, PageTemplate, PropValue, TrackrNode } from "../api";
+import { stripAllEmbedMarkers } from "../docEmbeds";
+import {
+  buildTemplatePropPatch,
+  formatTemplatePropValue,
+  planTemplateFieldMerge,
+} from "../editor/templateInsert";
+import { fuzzyMatch } from "../paletteHelpers";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
+
+export interface InsertTemplateModalState {
+  targetNode: TrackrNode;
+  fromPeek: boolean;
+  initialTemplateId?: string;
+}
+
+export interface InsertTemplateModalProps {
+  state: InsertTemplateModalState;
+  templates: PageTemplate[];
+  schemaFieldNames: ReadonlySet<string>;
+  allBlocks: PageBlock[];
+  onClose: () => void;
+  onConfirm: (opts: {
+    template: PageTemplate;
+    propPatch: Record<string, PropValue>;
+    targetNode: TrackrNode;
+    fromPeek: boolean;
+  }) => Promise<void> | void;
+}
+
+export function InsertTemplateModal(props: InsertTemplateModalProps) {
+  let dialogRef: HTMLDivElement | undefined;
+  let searchInputEl: HTMLInputElement | undefined;
+
+  const [query, setQuery] = createSignal("");
+  const [selectedId, setSelectedId] = createSignal<string>(
+    props.state.initialTemplateId ?? props.templates[0]?.id ?? "",
+  );
+  const [mergeMatching, setMergeMatching] = createSignal(true);
+  // Default ad-hoc merge: explicit opt-in on model/collection-backed pages,
+  // checked by default on plain standalone pages where ad-hoc props are the only props.
+  const [mergeAdHoc, setMergeAdHoc] = createSignal(props.schemaFieldNames.size === 0);
+  const [busy, setBusy] = createSignal(false);
+
+  useDialogA11y(() => dialogRef, { initialFocus: () => searchInputEl });
+
+  const filtered = createMemo(() => {
+    const q = query().trim();
+    if (!q) return props.templates;
+    const scored: { tpl: PageTemplate; score: number }[] = [];
+    for (const tpl of props.templates) {
+      const m = fuzzyMatch(q, tpl.name);
+      const desc = tpl.builtin?.description?.toLowerCase() ?? "";
+      if (m) {
+        scored.push({ tpl, score: m.score });
+      } else if (desc.includes(q.toLowerCase())) {
+        scored.push({ tpl, score: 10 });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((s) => s.tpl);
+  });
+
+  const selectedTemplate = createMemo<PageTemplate | null>(() => {
+    const list = filtered();
+    if (list.length === 0) return null;
+    return list.find((t) => t.id === selectedId()) ?? list[0];
+  });
+
+  createEffect(
+    () => filtered(),
+    (list) => {
+      if (list.length > 0 && !list.some((t) => t.id === selectedId())) {
+        setSelectedId(list[0].id);
+      }
+    },
+  );
+
+  const fieldCountFor = (tpl: PageTemplate): number => {
+    const plan = planTemplateFieldMerge(tpl, props.state.targetNode, props.schemaFieldNames);
+    return plan.matchingBlank.length + plan.adHocNew.length;
+  };
+
+  const selectedPlan = createMemo(() => {
+    const tpl = selectedTemplate();
+    if (!tpl) return null;
+    return planTemplateFieldMerge(tpl, props.state.targetNode, props.schemaFieldNames);
+  });
+
+  const selectedBlockCount = createMemo(() => {
+    const tpl = selectedTemplate();
+    if (!tpl) return 0;
+    if (tpl.nodeId) {
+      return props.allBlocks.filter((b) => b.container_id === tpl.nodeId).length;
+    }
+    return tpl.builtin?.blocks?.length ?? 0;
+  });
+
+  const selectedPreviewText = createMemo(() => {
+    const tpl = selectedTemplate();
+    if (!tpl) return "";
+    const clean = stripAllEmbedMarkers(tpl.body_md || "").trim();
+    if (clean) return clean.length > 420 ? `${clean.slice(0, 420)}…` : clean;
+    if (tpl.builtin?.description) return tpl.builtin.description;
+    return "";
+  });
+
+  const plannedPatchCount = createMemo(() => {
+    const plan = selectedPlan();
+    if (!plan) return 0;
+    return Object.keys(
+      buildTemplatePropPatch(plan, {
+        mergeMatching: mergeMatching(),
+        mergeAdHoc: mergeAdHoc(),
+      }),
+    ).length;
+  });
+
+  async function handleSubmit(e?: Event) {
+    e?.preventDefault();
+    const tpl = selectedTemplate();
+    const plan = selectedPlan();
+    if (!tpl || !plan || busy()) return;
+    setBusy(true);
+    try {
+      const propPatch = buildTemplatePropPatch(plan, {
+        mergeMatching: mergeMatching(),
+        mergeAdHoc: mergeAdHoc(),
+      });
+      await props.onConfirm({
+        template: tpl,
+        propPatch,
+        targetNode: props.state.targetNode,
+        fromPeek: props.state.fromPeek,
+      });
+      props.onClose();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function stepSelection(delta: 1 | -1) {
+    const list = filtered();
+    if (list.length === 0) return;
+    const idx = Math.max(0, list.findIndex((t) => t.id === selectedTemplate()?.id));
+    const next = (idx + delta + list.length) % list.length;
+    setSelectedId(list[next].id);
+  }
+
+  const badgeLabel = (tpl: PageTemplate) =>
+    tpl.collectionBlockId !== undefined ? "Row" : tpl.builtin ? "Built-in" : "Vault";
+
+  return (
+    <div
+      class="modal-backdrop"
+      {...backdropCloser(() => {
+        if (!busy()) props.onClose();
+      })}
+    >
+      <div
+        ref={dialogRef}
+        class="modal composer-modal insert-template-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Insert template"
+      >
+        <div class="modal-head">
+          <h2>Insert template</h2>
+          <button type="button" class="btn-ghost" onClick={props.onClose} aria-label="Close">
+            ×
+          </button>
+        </div>
+
+        <form class="composer-form" onSubmit={handleSubmit}>
+          <div class="composer-hint">
+            Insert into <strong>{props.state.targetNode.title || "Untitled"}</strong> at the cursor
+            without overwriting existing content or fields.
+          </div>
+
+          <input
+            ref={searchInputEl}
+            class="input"
+            type="text"
+            value={query()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                stepSelection(1);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                stepSelection(-1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                props.onClose();
+              }
+            }}
+            placeholder="Search templates…"
+          />
+
+          <div class="composer-list" role="listbox" aria-label="Available templates">
+            <For each={filtered()}>
+              {(tpl) => {
+                const count = fieldCountFor(tpl);
+                const isSel = () => selectedTemplate()?.id === tpl.id;
+                return (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSel() ? "true" : "false"}
+                    class={isSel() ? "composer-item active" : "composer-item"}
+                    onClick={() => setSelectedId(tpl.id)}
+                    onDblClick={() => void handleSubmit()}
+                  >
+                    <span class="composer-item-icon">{tpl.icon || "⊞"}</span>
+                    <span class="composer-item-title">{tpl.name}</span>
+                    <Show when={count > 0}>
+                      <span class="tpl-count-pill">
+                        {count} {count === 1 ? "field" : "fields"}
+                      </span>
+                    </Show>
+                    <span class="badge-pill">{badgeLabel(tpl)}</span>
+                  </button>
+                );
+              }}
+            </For>
+            <Show when={filtered().length === 0}>
+              <div class="empty-msg">No matching templates.</div>
+            </Show>
+          </div>
+
+          <Show when={selectedTemplate()}>
+            {(tpl) => {
+              const plan = () => selectedPlan()!;
+              const blocks = () => selectedBlockCount();
+              return (
+                <>
+                  <Show when={selectedPreviewText() || blocks() > 0}>
+                    <div class="composer-preview">
+                      <div class="composer-preview-head">
+                        <span>{tpl().name}</span>
+                        <Show when={blocks() > 0}>
+                          <span class="badge-pill">
+                            +{blocks()} {blocks() === 1 ? "block" : "blocks"}
+                          </span>
+                        </Show>
+                      </div>
+                      <Show when={selectedPreviewText()}>
+                        <pre class="composer-preview-body">{selectedPreviewText()}</pre>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  <Show
+                    when={
+                      plan().matchingBlank.length > 0 ||
+                      plan().adHocNew.length > 0 ||
+                      plan().skippedExisting.length > 0
+                    }
+                  >
+                    <div class="composer-options tpl-merge-options">
+                      <Show when={plan().matchingBlank.length > 0}>
+                        <label class="composer-option">
+                          <input
+                            type="checkbox"
+                            checked={mergeMatching()}
+                            onChange={(e) => setMergeMatching(e.currentTarget.checked)}
+                          />
+                          <span>
+                            Fill {plan().matchingBlank.length} matching{" "}
+                            {plan().matchingBlank.length === 1 ? "field" : "fields"}
+                          </span>
+                        </label>
+                        <div class="tpl-field-chips">
+                          <For each={plan().matchingBlank}>
+                            {(f) => (
+                              <span class="tpl-field-chip tpl-field-chip-schema">
+                                <strong>{f.key}:</strong> {formatTemplatePropValue(f.value)}
+                              </span>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+
+                      <Show when={plan().adHocNew.length > 0}>
+                        <label class="composer-option">
+                          <input
+                            type="checkbox"
+                            checked={mergeAdHoc()}
+                            onChange={(e) => setMergeAdHoc(e.currentTarget.checked)}
+                          />
+                          <span>
+                            {plan().hasSchema
+                              ? `Merge ${plan().adHocNew.length} extra ${plan().adHocNew.length === 1 ? "field" : "fields"} as ad-hoc properties`
+                              : `Merge ${plan().adHocNew.length} ${plan().adHocNew.length === 1 ? "field" : "fields"} into page properties`}
+                          </span>
+                        </label>
+                        <div class="tpl-field-chips">
+                          <For each={plan().adHocNew}>
+                            {(f) => (
+                              <span class="tpl-field-chip">
+                                <strong>{f.key}:</strong> {formatTemplatePropValue(f.value)}
+                              </span>
+                            )}
+                          </For>
+                        </div>
+                        <Show when={plan().hasSchema}>
+                          <div class="tpl-insert-hint">
+                            Added only to this page; won't modify the model or collection schema.
+                          </div>
+                        </Show>
+                      </Show>
+
+                      <Show when={plan().skippedExisting.length > 0}>
+                        <div class="tpl-insert-hint">
+                          Keeping {plan().skippedExisting.length} already-set{" "}
+                          {plan().skippedExisting.length === 1 ? "field" : "fields"} unchanged (
+                          {plan()
+                            .skippedExisting.map((f) => f.key)
+                            .join(", ")}
+                          ).
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+                </>
+              );
+            }}
+          </Show>
+
+          <div class="modal-actions">
+            <button type="button" class="btn" onClick={props.onClose}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={busy() || !selectedTemplate()}
+            >
+              {busy()
+                ? "Inserting…"
+                : plannedPatchCount() > 0
+                  ? `Insert & Merge ${plannedPatchCount()} ${plannedPatchCount() === 1 ? "Field" : "Fields"}`
+                  : "Insert Template"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

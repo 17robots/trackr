@@ -1,11 +1,21 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { isTemplateNode, isTrashedNode, type PageBlock, type Model, type TrackrNode } from "./api";
+import {
+  isTemplateNode,
+  isTextTemplate,
+  isTrashedNode,
+  type PageBlock,
+  type PageTemplate,
+  type Model,
+  type TrackrNode,
+} from "./api";
+import { extractDocumentHeadings } from "./markdownHelpers";
 import type { AddBlockKind, AddBlockScope } from "./app/modalState";
 import { runsByHand, type Automation } from "./automations/model";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
+import type { EditorCommand } from "./editor/editorCommands";
 import { renderUiIcon } from "./Icons";
 import {
   fuzzyMatch,
@@ -118,6 +128,8 @@ export function CommandPaletteModal(props: {
   hasActivePage: boolean;
   canAddDocBlocks?: boolean;
   sidebarCollapsed: boolean;
+  zenMode?: boolean;
+  onToggleZenMode?: () => void;
   themes: { id: string; label: string }[];
   activeTheme: string;
   activeScale: string;
@@ -125,6 +137,18 @@ export function CommandPaletteModal(props: {
   onOpenNode: (n: TrackrNode) => void;
   onOpenNodeNewTab?: (n: TrackrNode) => void;
   onOpenNodeInSplit?: (n: TrackrNode) => void;
+  onOpenNodeAtHeading?: (n: TrackrNode, heading: string, mode?: "current" | "newTab" | "split") => void;
+  activeNode?: TrackrNode | null;
+  pageTemplates?: PageTemplate[];
+  openTasksCount?: number;
+  onOpenTasksModal?: () => void;
+  unresolvedLinksCount?: number;
+  onOpenUnresolvedLinksModal?: () => void;
+  onCreateStubFromCursor?: () => void;
+  onOpenInsertTemplate?: () => void;
+  onInsertTemplate?: (tpl: PageTemplate) => void;
+  onExtractActiveNode?: () => void;
+  onMergeActiveNode?: () => void;
   onOpenCollection?: (blk: PageBlock) => void;
   onOpenCollectionNewTab?: (blk: PageBlock) => void;
   onOpenCollectionInSplit?: (blk: PageBlock) => void;
@@ -155,6 +179,10 @@ export function CommandPaletteModal(props: {
   onOpenSettings?: () => void;
   onNewBlankTab?: () => void;
   onCloseActiveTab?: () => void;
+  onDuplicateCurrentTab?: () => void;
+  onCloseOtherTabs?: () => void;
+  onCloseTabsToRight?: () => void;
+  onSwapSplitPanes?: () => void;
   onReopenClosedTab?: () => void;
   onCopyActivePageLink?: () => void;
   onToggleFocusSplitPane?: () => void;
@@ -164,6 +192,20 @@ export function CommandPaletteModal(props: {
   onSelectScale: (id: string) => void;
   onOpenQuickCapture?: () => void;
   onOpenDailyNote?: () => void;
+  onOpenYesterdayDailyNote?: () => void;
+  onOpenTomorrowDailyNote?: () => void;
+  onStepDailyNote?: (dir: -1 | 1) => void;
+  onOpenRandomNote?: () => void;
+  onRevealActiveNodeInSidebar?: () => void;
+  onRunEditorCommand?: (cmd: EditorCommand) => void;
+  onRunPageCommand?: (cmd: EditorCommand) => void;
+  canInsertDateTime?: boolean;
+  canOpenPageHistory?: boolean;
+  canToggleOutline?: boolean;
+  canToggleWidth?: boolean;
+  canAddProperty?: boolean;
+  onCopyActiveWikilink?: () => void;
+  onCopyActiveMarkdown?: () => void;
   onToggleSplitView?: () => void;
   activeNodeTitle?: string;
   activeNodePinned?: boolean;
@@ -179,6 +221,8 @@ export function CommandPaletteModal(props: {
   onOpenGlobalSearch?: (initialQuery?: string) => void;
   onSaveSearch?: (query: string) => void;
   onOpenGraph?: () => void;
+  onOpenLocalGraph?: () => void;
+  onOpenLocalGraphInSplit?: () => void;
   onOpenVaultHealth?: () => void;
   onOpenActivityFeed?: () => void;
   trashCount?: number;
@@ -424,6 +468,44 @@ export function CommandPaletteModal(props: {
       return [...pinned, ...recents, ...colEntries, ...restNodes, ...workspacePlaces];
     }
 
+    // Quick Switcher `Page#Heading` jump (non-empty page query before `#`, no leading space before `#`)
+    const pageHeadingMatch =
+      props.onOpenNodeAtHeading && rawQ.match(/^([^#]+?)#(.*)$/);
+    if (pageHeadingMatch && !/\s$/.test(pageHeadingMatch[1])) {
+      const pageQ = pageHeadingMatch[1].trim();
+      const headQ = pageHeadingMatch[2].trim();
+      const matchedPages: { node: TrackrNode; score: number }[] = [];
+      for (const n of nodesList) {
+        if (!matchesScopeNode(n) || !n.body_md || isCanvasPageNode(n)) continue;
+        const m = fuzzyMatch(pageQ, n.title || "Untitled");
+        if (m) matchedPages.push({ node: n, score: m.score });
+      }
+      matchedPages.sort((a, b) => b.score - a.score);
+
+      const headingEntries: PaletteEntry[] = [];
+      for (const { node: n, score: pScore } of matchedPages.slice(0, 15)) {
+        const headings = extractDocumentHeadings(n.body_md);
+        for (const h of headings) {
+          const hm = headQ ? fuzzyMatch(headQ, h.text) : { score: 100, indices: [] };
+          if (!hm) continue;
+          const crumb = buildBreadcrumb(n.parent_id);
+          headingEntries.push({
+            id: `heading:${n.id}:${h.lineIdx}`,
+            group: "Headings",
+            icon: `H${h.level}`,
+            label: `${n.title} › ${h.text}`,
+            hint: crumb || undefined,
+            score: pScore + hm.score,
+            run: () => props.onOpenNodeAtHeading!(n, h.text, "current"),
+            runNewTab: () => props.onOpenNodeAtHeading!(n, h.text, "newTab"),
+            runSplit: () => props.onOpenNodeAtHeading!(n, h.text, "split"),
+          });
+        }
+      }
+      headingEntries.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+      return headingEntries.slice(0, 28);
+    }
+
     const parsed = parseSearchQuery(rawQ, false);
     const inFilter = parsed.inFilter;
     const modelFilter = parsed.modelFilter;
@@ -439,6 +521,29 @@ export function CommandPaletteModal(props: {
 
     const scoredEntries: PaletteEntry[] = [];
     const seenNodeIds = new Set<number>();
+
+    // In-page `#Heading` jump when starting with `#` (works alongside `#tag` page matches)
+    if (rawQ.startsWith("#") && props.activeNode?.body_md && props.onOpenNodeAtHeading) {
+      const headQ = rawQ.slice(1).trim();
+      const activeNode = props.activeNode;
+      const headings = extractDocumentHeadings(activeNode.body_md);
+      for (const h of headings) {
+        const hm = headQ ? fuzzyMatch(headQ, h.text) : { score: 200, indices: [] };
+        if (!hm) continue;
+        scoredEntries.push({
+          id: `cur-heading:${activeNode.id}:${h.lineIdx}`,
+          group: `Headings in ${activeNode.title || "Current Page"}`,
+          icon: `H${h.level}`,
+          label: h.text,
+          hint: `Line ${h.lineIdx + 1}`,
+          matchIndices: hm.indices,
+          score: hm.score + 500,
+          run: () => props.onOpenNodeAtHeading!(activeNode, h.text, "current"),
+          runNewTab: () => props.onOpenNodeAtHeading!(activeNode, h.text, "newTab"),
+          runSplit: () => props.onOpenNodeAtHeading!(activeNode, h.text, "split"),
+        });
+      }
+    }
 
     // Built-in workspace destinations (e.g., Trash) searchable via Ctrl+O
     if (scope === "all" && props.onOpenTrash && !hasStructured) {
@@ -612,11 +717,10 @@ export function CommandPaletteModal(props: {
         id: "cmd:move-to-collection",
         group: "Actions",
         icon: "⊞",
-        label: props.activeNodeTitle
-          ? `Move "${props.activeNodeTitle}"…`
-          : "Move page…",
+        label: "Move current page…",
+        hint: props.activeNodeTitle || undefined,
         shortcut: COMMAND_SHORTCUTS.move,
-        keywords: "move assign file collection base table organize",
+        keywords: "move assign file parent folder collection base table organize current page note active",
         run: props.onMoveActiveNode,
       });
     }
@@ -691,6 +795,255 @@ export function CommandPaletteModal(props: {
         run: props.onOpenDailyNote,
       });
     }
+    if (props.onOpenYesterdayDailyNote) {
+      cmds.push({
+        id: "cmd:daily-yesterday",
+        group: "Actions",
+        icon: "◷",
+        label: "Open Yesterday's Daily Note",
+        keywords: "yesterday daily journal previous day",
+        run: props.onOpenYesterdayDailyNote,
+      });
+    }
+    if (props.onOpenTomorrowDailyNote) {
+      cmds.push({
+        id: "cmd:daily-tomorrow",
+        group: "Actions",
+        icon: "◷",
+        label: "Open Tomorrow's Daily Note",
+        keywords: "tomorrow daily journal next day",
+        run: props.onOpenTomorrowDailyNote,
+      });
+    }
+    if (props.onStepDailyNote) {
+      const stepDaily = props.onStepDailyNote;
+      cmds.push(
+        {
+          id: "cmd:daily-prev",
+          group: "Navigation",
+          icon: "←",
+          label: "Open Previous Daily Note",
+          keywords: "previous earlier daily note journal step back",
+          run: () => stepDaily(-1),
+        },
+        {
+          id: "cmd:daily-next",
+          group: "Navigation",
+          icon: "→",
+          label: "Open Next Daily Note",
+          keywords: "next later daily note journal step forward",
+          run: () => stepDaily(1),
+        },
+      );
+    }
+    if (props.onRevealActiveNodeInSidebar) {
+      cmds.push({
+        id: "cmd:reveal-sidebar",
+        group: "Navigation",
+        icon: "◎",
+        label: "Reveal current page in sidebar",
+        hint: props.activeNodeTitle || undefined,
+        keywords: "reveal locate show find active file note page sidebar explorer tree",
+        run: props.onRevealActiveNodeInSidebar,
+      });
+    }
+    if (props.onOpenRandomNote) {
+      cmds.push({
+        id: "cmd:random-note",
+        group: "Navigation",
+        icon: "⚄",
+        label: "Open Random Note",
+        keywords: "random note shuffle surprise serendipity explore",
+        run: props.onOpenRandomNote,
+      });
+    }
+    if (props.onRunEditorCommand) {
+      const runEd = props.onRunEditorCommand;
+      cmds.push(
+        {
+          id: "cmd:mode-toggle",
+          group: "Editor",
+          icon: "◐",
+          label: "Toggle Reading / Live Preview Mode",
+          shortcut: COMMAND_SHORTCUTS.toggleReadingMode,
+          keywords: "reading preview edit live mode toggle markdown view",
+          run: () => runEd("mode:toggle"),
+        },
+        {
+          id: "cmd:mode-live",
+          group: "Editor",
+          icon: "¶",
+          label: "Switch to Live Preview Mode",
+          keywords: "live preview edit markdown mode",
+          run: () => runEd("mode:live"),
+        },
+        {
+          id: "cmd:mode-source",
+          group: "Editor",
+          icon: "⌘",
+          label: "Switch to Source Mode",
+          keywords: "source raw markdown mode editor",
+          run: () => runEd("mode:source"),
+        },
+        {
+          id: "cmd:mode-preview",
+          group: "Editor",
+          icon: "◉",
+          label: "Switch to Reading Mode",
+          keywords: "reading preview read only view mode",
+          run: () => runEd("mode:preview"),
+        },
+        {
+          id: "cmd:fold-all",
+          group: "Editor",
+          icon: "▸",
+          label: "Fold All Headings",
+          keywords: "fold collapse all headings sections outline",
+          run: () => runEd("fold:all"),
+        },
+        {
+          id: "cmd:unfold-all",
+          group: "Editor",
+          icon: "▾",
+          label: "Unfold All Headings",
+          keywords: "unfold expand all headings sections outline",
+          run: () => runEd("unfold:all"),
+        },
+        {
+          id: "cmd:fold-toggle-current",
+          group: "Editor",
+          icon: "▸",
+          label: "Toggle Fold on Current Heading",
+          keywords: "fold unfold toggle collapse expand current heading section",
+          run: () => runEd("fold:toggle-current"),
+        },
+        {
+          id: "cmd:follow-link",
+          group: "Editor",
+          icon: "↗",
+          label: "Follow Link Under Cursor",
+          shortcut: "Alt+↵",
+          keywords: "follow open link wikilink url cursor caret navigate jump",
+          run: () => runEd("link:follow"),
+        },
+        {
+          id: "cmd:follow-link-tab",
+          group: "Editor",
+          icon: "⧉",
+          label: "Open Link Under Cursor in New Tab",
+          shortcut: "Alt+⇧↵",
+          keywords: "follow open link wikilink url cursor new tab",
+          run: () => runEd("link:follow-new-tab"),
+        },
+        {
+          id: "cmd:follow-link-split",
+          group: "Editor",
+          icon: "◫",
+          label: "Open Link Under Cursor in Split",
+          keywords: "follow open link wikilink cursor split side pane",
+          run: () => runEd("link:follow-split"),
+        },
+        ...(props.onCreateStubFromCursor
+          ? [
+              {
+                id: "cmd:create-stub-cursor",
+                group: "Editor",
+                icon: "✦",
+                label: "Create Stub Note from [[Link]] Under Cursor",
+                keywords:
+                  "create stub unresolved phantom missing wikilink link cursor convert note",
+                run: props.onCreateStubFromCursor,
+              },
+            ]
+          : []),
+        ...(props.canInsertDateTime
+          ? [
+              {
+                id: "cmd:insert-date",
+                group: "Editor",
+                icon: "◷",
+                label: "Insert Current Date",
+                keywords: "insert date today iso timestamp calendar",
+                run: () => runEd("insert:date"),
+              },
+              {
+                id: "cmd:insert-time",
+                group: "Editor",
+                icon: "◷",
+                label: "Insert Current Time",
+                keywords: "insert time clock now timestamp hour minute",
+                run: () => runEd("insert:time"),
+              },
+            ]
+          : []),
+        {
+          id: "cmd:next-task",
+          group: "Editor",
+          icon: "☐",
+          label: "Jump to Next Open Task",
+          hint: props.activeNodeTitle || undefined,
+          keywords: "task checkbox todo open unchecked next jump checklist",
+          run: () => runEd("jump:next-task"),
+        },
+      );
+    }
+    if (props.onOpenInsertTemplate) {
+      cmds.push({
+        id: "cmd:insert-template",
+        group: "Editor",
+        icon: "⊞",
+        label: "Insert template…",
+        hint: "Pick template & optional fields",
+        keywords: "insert template snippet boilerplate fields adhoc properties merge",
+        run: props.onOpenInsertTemplate,
+      });
+    }
+    if (props.onExtractActiveNode) {
+      cmds.push({
+        id: "cmd:extract-to-page",
+        group: "Editor",
+        icon: "⧉",
+        label: "Extract selection or heading to new page",
+        hint: props.activeNodeTitle || undefined,
+        keywords: "note composer extract split refactor selection heading new page wikilink transclude",
+        run: props.onExtractActiveNode,
+      });
+    }
+    if (props.onMergeActiveNode) {
+      cmds.push({
+        id: "cmd:merge-page",
+        group: "Actions",
+        icon: "⇶",
+        label: "Merge current page into another page…",
+        hint: props.activeNodeTitle || undefined,
+        keywords: "note composer merge combine consolidate refactor page wikilinks",
+        run: props.onMergeActiveNode,
+      });
+    }
+    if (props.onOpenTasksModal) {
+      const n = props.openTasksCount ?? 0;
+      cmds.push({
+        id: "cmd:open-tasks",
+        group: "Workspace",
+        icon: "☐",
+        label: "Open Tasks Across Vault",
+        hint: n > 0 ? `${n} open` : "none",
+        keywords: "tasks todos checkboxes open unchecked rollup vault checklist",
+        run: props.onOpenTasksModal,
+      });
+    }
+    if (props.onOpenUnresolvedLinksModal) {
+      const n = props.unresolvedLinksCount ?? 0;
+      cmds.push({
+        id: "cmd:unresolved-links",
+        group: "Workspace",
+        icon: "⊘",
+        label: "Unresolved [[Links]] Across Vault",
+        hint: n > 0 ? `${n} unresolved` : "none",
+        keywords: "unresolved phantom missing broken wikilinks links stub batch create vault",
+        run: props.onOpenUnresolvedLinksModal,
+      });
+    }
     if (props.onToggleSplitView) {
       cmds.push({
         id: "cmd:split",
@@ -713,6 +1066,17 @@ export function CommandPaletteModal(props: {
         run: props.onToggleFocusSplitPane,
       });
     }
+    if (props.onSwapSplitPanes) {
+      cmds.push({
+        id: "cmd:swap-split",
+        group: "Navigation",
+        icon: "⇄",
+        label: "Swap Split Panes",
+        shortcut: COMMAND_SHORTCUTS.swapSplit,
+        keywords: "swap flip left right split panes",
+        run: props.onSwapSplitPanes,
+      });
+    }
     if (props.onNewBlankTab) {
       cmds.push({
         id: "cmd:new-tab",
@@ -722,6 +1086,16 @@ export function CommandPaletteModal(props: {
         shortcut: COMMAND_SHORTCUTS.newTab,
         keywords: "tab open new blank",
         run: props.onNewBlankTab,
+      });
+    }
+    if (props.onDuplicateCurrentTab) {
+      cmds.push({
+        id: "cmd:dup-tab",
+        group: "Navigation",
+        icon: "⧉",
+        label: "Duplicate Current Tab",
+        keywords: "duplicate clone copy tab",
+        run: props.onDuplicateCurrentTab,
       });
     }
     if (props.onCloseActiveTab) {
@@ -735,6 +1109,26 @@ export function CommandPaletteModal(props: {
         run: props.onCloseActiveTab,
       });
     }
+    if (props.onCloseOtherTabs) {
+      cmds.push({
+        id: "cmd:close-other-tabs",
+        group: "Navigation",
+        icon: "×",
+        label: "Close Other Tabs",
+        keywords: "close other tabs keep current only",
+        run: props.onCloseOtherTabs,
+      });
+    }
+    if (props.onCloseTabsToRight) {
+      cmds.push({
+        id: "cmd:close-tabs-right",
+        group: "Navigation",
+        icon: "×",
+        label: "Close Tabs to the Right",
+        keywords: "close tabs right after current",
+        run: props.onCloseTabsToRight,
+      });
+    }
     if (props.onReopenClosedTab) {
       cmds.push({
         id: "cmd:reopen-tab",
@@ -744,6 +1138,84 @@ export function CommandPaletteModal(props: {
         shortcut: COMMAND_SHORTCUTS.reopenTab,
         keywords: "tab reopen undo restore closed",
         run: props.onReopenClosedTab,
+      });
+    }
+    if (props.onRunPageCommand) {
+      const runPage = props.onRunPageCommand;
+      if (props.canOpenPageHistory) {
+        cmds.push({
+          id: "cmd:page-history",
+          group: "Actions",
+          icon: "◷",
+          label: "Open Page History",
+          hint: props.activeNodeTitle || undefined,
+          keywords: "history snapshots versions restore revisions rollback current page",
+          run: () => runPage("page:history"),
+        });
+      }
+      if (props.canToggleOutline) {
+        cmds.push({
+          id: "cmd:toggle-outline",
+          group: "Navigation",
+          icon: "≡",
+          label: "Toggle Document Outline",
+          shortcut: "⌘⇧O",
+          keywords: "outline toc table of contents headings sidebar panel toggle",
+          run: () => runPage("page:toggle-outline"),
+        });
+      }
+      if (props.canToggleWidth) {
+        cmds.push({
+          id: "cmd:toggle-width",
+          group: "View",
+          icon: "↔",
+          label: "Toggle Full Width",
+          shortcut: "⇧W",
+          keywords: "full width standard readable line length layout page",
+          run: () => runPage("page:toggle-width"),
+        });
+      }
+      cmds.push({
+        id: "cmd:toggle-properties",
+        group: "View",
+        icon: "⊞",
+        label: "Toggle Page Properties",
+        shortcut: "P",
+        keywords: "properties fields metadata frontmatter show hide collapse expand",
+        run: () => runPage("page:toggle-props"),
+      });
+      if (props.canAddProperty) {
+        cmds.push({
+          id: "cmd:add-property",
+          group: "Actions",
+          icon: "+",
+          label: "Add Property to Current Page",
+          hint: props.activeNodeTitle || undefined,
+          keywords: "add property field metadata frontmatter adhoc custom current page",
+          run: () => runPage("page:add-prop"),
+        });
+      }
+    }
+    if (props.onCopyActiveWikilink) {
+      cmds.push({
+        id: "cmd:copy-wikilink",
+        group: "Actions",
+        icon: "⟦",
+        label: "Copy [[Wikilink]] to Current Page",
+        hint: props.activeNodeTitle ? `[[${props.activeNodeTitle}]]` : undefined,
+        keywords: "copy wikilink internal link brackets reference clipboard current page",
+        run: props.onCopyActiveWikilink,
+      });
+    }
+    if (props.onCopyActiveMarkdown) {
+      cmds.push({
+        id: "cmd:copy-markdown",
+        group: "Actions",
+        icon: "¶",
+        label: "Copy Current Page as Markdown",
+        hint: props.activeNodeTitle || undefined,
+        keywords: "copy markdown md plain text export clipboard current page",
+        run: props.onCopyActiveMarkdown,
       });
     }
     if (props.onCopyActivePageLink) {
@@ -919,6 +1391,20 @@ export function CommandPaletteModal(props: {
         keywords: "sidebar explorer toggle",
         run: props.onToggleSidebar,
       },
+      ...(props.onToggleZenMode
+        ? [
+            {
+              id: "cmd:zen-mode",
+              group: "Workspace",
+              icon: props.zenMode ? "⤢" : "◎",
+              label: props.zenMode ? "Exit Focus / Zen Mode" : "Enter Focus / Zen Mode",
+              shortcut: COMMAND_SHORTCUTS.toggleZenMode,
+              keywords:
+                "focus zen mode distraction free fullscreen quiet minimal chrome writing",
+              run: props.onToggleZenMode,
+            },
+          ]
+        : []),
       ...(props.onOpenSettings
         ? [
             {
@@ -951,10 +1437,36 @@ export function CommandPaletteModal(props: {
               id: "cmd:graph",
               group: "Workspace",
               icon: "◈",
-              label: "Knowledge Graph",
+              label: "Knowledge Graph (Global)",
               shortcut: COMMAND_SHORTCUTS.graph,
-              keywords: "graph network links map connections visual web",
+              keywords: "graph network links map connections visual web global",
               run: props.onOpenGraph,
+            },
+          ]
+        : []),
+      ...(props.onOpenLocalGraph
+        ? [
+            {
+              id: "cmd:local-graph",
+              group: "Navigation",
+              icon: "◈",
+              label: "Open Local Graph",
+              hint: props.activeNodeTitle || undefined,
+              keywords: "local graph neighbors connections current page note",
+              run: props.onOpenLocalGraph,
+            },
+          ]
+        : []),
+      ...(props.onOpenLocalGraphInSplit
+        ? [
+            {
+              id: "cmd:local-graph-split",
+              group: "Navigation",
+              icon: "◫",
+              label: "Open Local Graph in Split",
+              hint: props.activeNodeTitle || undefined,
+              keywords: "local graph split side pane neighbors connections current page",
+              run: props.onOpenLocalGraphInSplit,
             },
           ]
         : []),
@@ -1129,6 +1641,23 @@ export function CommandPaletteModal(props: {
       });
     }
 
+    if (props.onInsertTemplate && (props.pageTemplates?.length ?? 0) > 0) {
+      const insertTpl = props.onInsertTemplate;
+      for (const tpl of props.pageTemplates!) {
+        if ((tpl.view ?? "") === "canvas" || tpl.view === "collection") continue;
+        if (tpl.collectionBlockId === undefined && !isTextTemplate(tpl)) continue;
+        cmds.push({
+          id: `tpl:insert:${tpl.id}`,
+          group: "Templates",
+          icon: "⊞",
+          label: `Insert template: ${tpl.name}`,
+          hint: tpl.collectionBlockId !== undefined ? "Row" : tpl.builtin ? "Built-in" : "Vault",
+          keywords: `insert template snippet boilerplate fields ${tpl.name}`,
+          run: () => insertTpl(tpl),
+        });
+      }
+    }
+
     for (const t of props.themes) {
       cmds.push({
         id: `theme:${t.id}`,
@@ -1145,12 +1674,12 @@ export function CommandPaletteModal(props: {
     const recent = recentCmdIds();
 
     if (!q) {
-      // Pin the last-used command(s) at the very top (even from Appearance),
+      // Pin the last-used command(s) at the very top (even from Appearance / Templates),
       // then show the primary commands below.
       const ordered = orderCommandsWithMru(cmds, recent, false);
       const recentSet = new Set(recent.slice(0, 4));
       return ordered
-        .filter((c) => recentSet.has(c.id) || c.group !== "Appearance")
+        .filter((c) => recentSet.has(c.id) || (c.group !== "Appearance" && c.group !== "Templates"))
         .slice(0, 20);
     }
 
@@ -1323,7 +1852,7 @@ export function CommandPaletteModal(props: {
             }}
             placeholder={
               mode() === "open"
-                ? "Open page, collection, or canvas… (fuzzy, in:, model:, #tag)"
+                ? "Open page, Page#Heading, collection, or canvas… (in:, model:, #tag)"
                 : "Type a command… (Enter repeats last command)"
             }
           />

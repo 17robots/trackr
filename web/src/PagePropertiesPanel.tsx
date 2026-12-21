@@ -1120,6 +1120,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           <Show when={canEdit()}>
             <button
               type="button"
+              data-add-prop-btn="true"
               data-prop-slot={footerSlot()}
               data-item-slot={slotAttr(footerSlot())}
               class={

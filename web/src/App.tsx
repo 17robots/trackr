@@ -81,6 +81,7 @@ import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import type { PaneContentCtx } from "./PaneContent";
 import { isCollectionPage } from "./pageView";
+import { createNoteComposerActions } from "./app/noteComposerActions";
 import { isPageTile, pageTileTargetId } from "./pageTile";
 import { shallowArrayEqual } from "./reactive";
 import { Sidebar } from "./Sidebar";
@@ -129,8 +130,17 @@ const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "Au
 const ServerAccountsModal = lazy(() => import("./modals/ServerAccountsModal"), { export: "ServerAccountsModal" });
 
 export function App() {
-  const { sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, scale, selectScale } =
-    createDisplayPrefs();
+  const {
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    zenMode,
+    setZenMode,
+    toggleZenMode,
+    theme,
+    selectTheme,
+    scale,
+    selectScale,
+  } = createDisplayPrefs();
   const { isMobile, touchOnly, isOnline, offlineQueue, pushOfflineCapture, replaceOfflineQueue } =
     createMobileEnv();
 
@@ -727,7 +737,8 @@ export function App() {
   });
 
   const {
-    openDailyNote, createFirstPage, handleBulkImport, openBlueprint,
+    openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote, stepDailyNote,
+    openRandomNote, createFirstPage, handleBulkImport, openBlueprint,
     handleAddCollectionPropertyFromPage, handleReopenClosedTab, copyNodeDirectLink,
     stepTopLevelPage,
   } = createQuickActions({
@@ -1132,7 +1143,7 @@ export function App() {
 
   const {
     updateNodeClearProps, handlePromoteCollectionToModel, handleCreatePresetModel, handlePromoteChecklistLine,
-    handleSwitchView, handleQuickPropChange, handleQuickRename,
+    handleSwitchView, handleQuickPropChange, handleQuickPropsChange, handleQuickRename, rewriteIncomingWikilinks,
   } = createNodeEditActions({
     client, workspace, models, setModels, setFormsByModelId, commitBlock, showToast, setGlobalError,
     allBlocks, formsByModel, setNodes, handleQuickBodyChange,
@@ -1246,6 +1257,40 @@ export function App() {
       });
     }
   }
+
+  const {
+    composerModal,
+    setComposerModal,
+    openTasksOpen,
+    setOpenTasksOpen,
+    unresolvedLinksOpen,
+    setUnresolvedLinksOpen,
+    revealNodeInSidebar,
+    handleExtractToPage,
+    handleMergeIntoPage,
+    createStubNotes,
+    createStubFromCursor,
+  } = createNoteComposerActions({
+    workspace,
+    client,
+    nodes,
+    nodesById,
+    allBlocks,
+    setNodes,
+    bodyOf,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    zenMode,
+    setZenMode,
+    expandAncestorsInSidebar,
+    markLocalMutation,
+    openNode: (n) => openNode(n),
+    clearPeek: () => setPeekState(null),
+    handleQuickBodyChange,
+    handleDeletePageNode,
+    rewriteIncomingWikilinks,
+    showToast,
+  });
 
   async function handleCreateSourceCollection(
     host: TrackrNode,
@@ -1370,13 +1415,14 @@ export function App() {
     handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
     handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
+    revealNodeInSidebar,
   });
 
   const onKeyDown = createAppKeyHandler({
     confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
     accountsModal, setAccountsModal, importModalSource, setImportModalSource,
     activityFeedOpen, setActivityFeedOpen,
-    intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
+    intakeFormId, sidebarCollapsed, setSidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
@@ -1713,18 +1759,23 @@ export function App() {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, sidebarCollapsed, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
-    openBlankTab, activeTab, closeTab, canReopenClosedTab, handleReopenClosedTab,
-    copyNodeDirectLink, splitTabId, toggleActivePaneFocus, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, toggleSplitView,
+    openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
+    canReopenClosedTab, handleReopenClosedTab,
+    copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView,
+    composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
+    unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
+    handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange,
     setMoveNodeTarget, quickCaptureOpen, capturePrefill, setCapturePrefill, allCollectionTargets, expandedBlockId,
     handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, handleUploadFile, moveNodeTarget,
-    owningCollectionsForNode, handleAssignNodeToCollection, movePageUnder,
+    owningCollectionsForNode, collectionFieldsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
     setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, handleToggleSidebarHidden, setSidebarRenameId,
@@ -1902,6 +1953,7 @@ export function App() {
         class={[
           "shell",
           sidebarCollapsed() ? "collapsed" : "",
+          zenMode() ? "zen-mode" : "",
           canEdit() ? "" : "view-only",
         ]
           .filter(Boolean)
@@ -2277,6 +2329,21 @@ export function App() {
             />
           </Loading>
         )}
+      </Show>
+
+      <Show when={zenMode()}>
+        <button
+          type="button"
+          class="zen-exit-pill"
+          title="Exit Focus / Zen Mode (Alt+Z)"
+          onClick={() => {
+            setZenMode(false);
+            showToast("Focus Mode off");
+          }}
+        >
+          <span>Exit Focus</span>
+          <span class="zen-exit-kbd">Alt+Z</span>
+        </button>
       </Show>
 
       <AppModals ctx={modalsCtx} />

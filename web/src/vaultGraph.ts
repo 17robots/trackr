@@ -1,5 +1,7 @@
-import { isTemplateNode, isTrashedNode, parseMultiValue, type ModelForm, type TrackrNode } from "./api";
-import { isCollectionPage } from "./pageView";
+import { isBackingList, isTemplateNode, isTrashedNode, parseMultiValue, type ModelForm, type TrackrNode } from "./api";
+import { isCanvasPageNode } from "./canvasDiagram";
+import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
+import { isCollectionPage, isRow } from "./pageView";
 
 export interface GraphVertex {
   id: number;
@@ -23,7 +25,7 @@ interface WorkspaceGraph {
   byId: Map<number, GraphVertex>;
 }
 
-interface UnresolvedLinkReport {
+export interface UnresolvedLinkReport {
   target: string;
   count: number;
   sources: { nodeId: number; title: string; snippet: string }[];
@@ -225,13 +227,54 @@ function makeLineSnippet(text: string, matchIndex: number): string {
   return line.length > 110 ? `${line.slice(0, 107)}…` : line;
 }
 
-export function analyzeVaultHealth(
+const WIKILINK_EXCLUDED_RE =
+  /```[\s\S]*?```|`[^`\n]+`|:::trackr-(?:embed|row)\b[^\n]*:::|^:::trackr-row\b[^\n]*$|^:::$/gm;
+
+/** True if a wikilink target name is a valid stub page title (not empty or media/canvas file). */
+export function isValidWikilinkStubTitle(title: string): boolean {
+  const clean = title.trim();
+  return clean.length > 0 && !IGNORED_LINK_EXT_RE.test(clean);
+}
+
+/**
+ * Resolves a safe parent page ID for a newly created stub note referenced from
+ * `sourceNode`: walks up past Collection pages, Collection rows, Canvas diagrams,
+ * and private backing lists so stubs never leak into a collection or hidden list.
+ * Returns `null` (workspace root) if no standard ancestor page exists.
+ */
+export function resolveSafeStubParentId(
+  sourceNode: TrackrNode | null | undefined,
   allNodes: TrackrNode[],
-  formsByModel?: Record<string, ModelForm>,
-): VaultHealthReport {
+): number | null {
+  if (!sourceNode) return null;
+  const byId = new Map(allNodes.map((n) => [n.id, n]));
+  let walk: TrackrNode | undefined = sourceNode;
+  let guard = 0;
+  while (walk && guard < 32) {
+    if (
+      !isTrashedNode(walk) &&
+      !isTemplateNode(walk) &&
+      !isBackingList(walk) &&
+      !isCollectionPage(walk) &&
+      !isRow(walk) &&
+      !isCanvasPageNode(walk)
+    ) {
+      return walk.id;
+    }
+    walk = walk.parent_id !== null ? byId.get(walk.parent_id) : undefined;
+    guard++;
+  }
+  return null;
+}
+
+/**
+ * Extracts all unresolved (phantom) `[[wikilinks]]` across the vault, skipping
+ * trashed pages, templates, private backing lists, Canvas diagrams, code fences,
+ * inline code, and Trackr embed directives.
+ */
+export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedLinkReport[] {
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
-  const graph = buildWorkspaceGraph(active, formsByModel);
 
   const unresolvedMap = new Map<
     string,
@@ -251,28 +294,25 @@ export function analyzeVaultHealth(
     }
   };
 
-  const statusCounts = { canon: 0, draft: 0, stub: 0, other: 0 };
-  const typeCounts: Record<string, number> = {};
-
-  // Articles are the text and canvas pages; collections hold them.
   for (const n of active) {
-    if (!isCollectionPage(n)) {
-      const st = String(n.props.status ?? "").trim().toLowerCase();
-      if (st === "canon") statusCounts.canon += 1;
-      else if (st === "draft") statusCounts.draft += 1;
-      else if (st === "stub") statusCounts.stub += 1;
-      else statusCounts.other += 1;
-
-      const tp = String(n.props.type ?? "").trim().toLowerCase();
-      if (tp) typeCounts[tp] = (typeCounts[tp] ?? 0) + 1;
-    }
+    if (isBackingList(n) || isCanvasPageNode(n)) continue;
 
     if (n.body_md) {
+      const excluded: [number, number][] = [];
+      WIKILINK_EXCLUDED_RE.lastIndex = 0;
+      let ex: RegExpExecArray | null;
+      while ((ex = WIKILINK_EXCLUDED_RE.exec(n.body_md)) !== null) {
+        excluded.push([ex.index, ex.index + ex[0].length]);
+      }
+      const isExcluded = (start: number, end: number) =>
+        excluded.some(([a, b]) => start < b && end > a);
+
       WIKILINK_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = WIKILINK_RE.exec(n.body_md)) !== null) {
+        if (isExcluded(m.index, m.index + m[0].length)) continue;
         const target = m[1].trim();
-        if (!target || IGNORED_LINK_EXT_RE.test(target)) continue;
+        if (!isValidWikilinkStubTitle(target)) continue;
         if (!titleIdx.has(target.toLowerCase())) {
           recordUnresolved(target, n, makeLineSnippet(n.body_md, m.index));
         }
@@ -289,9 +329,43 @@ export function analyzeVaultHealth(
     }
   }
 
-  const unresolvedLinks: UnresolvedLinkReport[] = Array.from(unresolvedMap.values())
+  return Array.from(unresolvedMap.values())
     .map((v) => ({ target: v.display, count: v.count, sources: v.sources }))
     .sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
+}
+
+/** True when `target` matches any active page's title or alias (case-insensitive). */
+export function hasMatchingVaultTitle(target: string, allNodes: TrackrNode[]): boolean {
+  const key = target.trim().toLowerCase();
+  if (!key) return false;
+  const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+  return buildTitleIndex(active).has(key);
+}
+
+export function analyzeVaultHealth(
+  allNodes: TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
+): VaultHealthReport {
+  const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+  const graph = buildWorkspaceGraph(active, formsByModel);
+  const unresolvedLinks = extractVaultUnresolvedLinks(allNodes);
+
+  const statusCounts = { canon: 0, draft: 0, stub: 0, other: 0 };
+  const typeCounts: Record<string, number> = {};
+
+  // Articles are the text and canvas pages; collections hold them.
+  for (const n of active) {
+    if (!isCollectionPage(n)) {
+      const st = String(n.props.status ?? "").trim().toLowerCase();
+      if (st === "canon") statusCounts.canon += 1;
+      else if (st === "draft") statusCounts.draft += 1;
+      else if (st === "stub") statusCounts.stub += 1;
+      else statusCounts.other += 1;
+
+      const tp = String(n.props.type ?? "").trim().toLowerCase();
+      if (tp) typeCounts[tp] = (typeCounts[tp] ?? 0) + 1;
+    }
+  }
 
   const orphans = active
     .filter((n) => !isCollectionPage(n) && (graph.byId.get(n.id)?.degree ?? 0) === 0)
@@ -394,4 +468,136 @@ export function linkUnlinkedMentionInBody(
   const replacement =
     actual === targetTitle ? `[[${targetTitle}]]` : `[[${targetTitle}|${actual}]]`;
   return `${body.slice(0, mention.index)}${replacement}${body.slice(mention.index + mention.length)}`;
+}
+
+export interface OutgoingLinkItem {
+  target: string;
+  node: TrackrNode;
+}
+
+export interface OutgoingLinksResult {
+  resolved: OutgoingLinkItem[];
+  unresolved: string[];
+}
+
+/**
+ * Extracts all unique outgoing [[wikilinks]] from a note's body and string properties,
+ * partitioned into resolved vault pages (matching title or alias) and unresolved phantom targets.
+ */
+export function extractOutgoingLinks(
+  node: TrackrNode,
+  allNodes: TrackrNode[],
+): OutgoingLinksResult {
+  const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+  const titleIdx = buildTitleIndex(active);
+  const rawTargets: string[] = [];
+  if (node.body_md) rawTargets.push(...extractWikilinkTargets(node.body_md));
+  for (const [k, v] of Object.entries(node.props || {})) {
+    if (k.startsWith("_") || typeof v !== "string") continue;
+    rawTargets.push(...extractWikilinkTargets(v));
+  }
+
+  const seenResolved = new Set<number>();
+  const seenUnresolved = new Set<string>();
+  const resolved: OutgoingLinkItem[] = [];
+  const unresolved: string[] = [];
+
+  for (const target of rawTargets) {
+    const key = target.toLowerCase();
+    const hit = titleIdx.get(key);
+    if (hit) {
+      if (hit.id === node.id || seenResolved.has(hit.id)) continue;
+      seenResolved.add(hit.id);
+      resolved.push({ target, node: hit });
+    } else {
+      if (seenUnresolved.has(key)) continue;
+      seenUnresolved.add(key);
+      unresolved.push(target);
+    }
+  }
+  return { resolved, unresolved };
+}
+
+export interface MarkdownStats {
+  words: number;
+  chars: number;
+  readingMinutes: number;
+}
+
+/**
+ * Computes word count, character count (stripping Trackr embed/row directives via
+ * `stripAllEmbedMarkers` while preserving text inside row cells), and estimated
+ * reading time (~200 wpm) for a Markdown body or selection.
+ */
+export function computeMarkdownStats(raw: string): MarkdownStats {
+  if (!raw) return { words: 0, chars: 0, readingMinutes: 0 };
+  const cleaned = stripAllEmbedMarkers(raw).trim();
+  if (!cleaned) return { words: 0, chars: 0, readingMinutes: 0 };
+  const chars = cleaned.length;
+  const words = cleaned
+    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[^\n]*/g, " "))
+    .replace(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias || target)
+    .replace(/[#*_~`>]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean).length;
+  const readingMinutes = words > 0 ? Math.max(1, Math.round(words / 200)) : 0;
+  return { words, chars, readingMinutes };
+}
+
+export interface VaultOpenTask {
+  node: TrackrNode;
+  lineIdx: number;
+  text: string;
+  heading: string | null;
+}
+
+const OPEN_TASK_LINE_RE = /^\s*[-*+]\s+\[ \]\s+(.+)$/;
+const HEADING_CTX_RE = /^#{1,6}\s+(.+?)\s*#*\s*$/;
+const CODE_FENCE_RE = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * Extracts all unchecked `- [ ]` tasks across active vault pages (skipping Canvas
+ * diagrams, private backing lists, templates, trash, code fences, and block markers),
+ * preserving 0-based line index and enclosing Markdown heading for context.
+ */
+export function extractVaultOpenTasks(allNodes: TrackrNode[]): VaultOpenTask[] {
+  const out: VaultOpenTask[] = [];
+  for (const node of allNodes) {
+    if (
+      isTrashedNode(node) ||
+      isTemplateNode(node) ||
+      isBackingList(node) ||
+      isCanvasPageNode(node)
+    ) {
+      continue;
+    }
+    const body = node.body_md;
+    if (!body || !body.includes("[ ]")) continue;
+    const lines = body.split(/\r?\n/);
+    let fence = "";
+    let heading: string | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (isBlockMarkerLine(line)) continue;
+      const fm = line.match(CODE_FENCE_RE);
+      if (fm) {
+        if (!fence) fence = fm[1][0];
+        else if (line.trim().startsWith(fence.repeat(3))) fence = "";
+        continue;
+      }
+      if (fence) continue;
+      const hm = line.match(HEADING_CTX_RE);
+      if (hm) {
+        heading = hm[1].trim();
+        continue;
+      }
+      const tm = line.match(OPEN_TASK_LINE_RE);
+      if (tm) {
+        const text = tm[1].trim();
+        if (text) out.push({ node, lineIdx: i, text, heading });
+      }
+    }
+  }
+  return out;
 }

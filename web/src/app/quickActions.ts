@@ -4,7 +4,9 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
+  isSidebarHidden,
   isTemplateNode,
+  isTrashedNode,
   parseFlatDcf,
   type CollectionFieldSpec,
   type PageBlock,
@@ -13,7 +15,7 @@ import {
   type Workspace,
 } from "../api";
 import { writeClipboardText } from "../clipboardText";
-import { todayIso } from "../dates";
+import { parseIsoDay, shiftIsoDay, todayIso } from "../dates";
 import { buildNodeHash } from "../workspacePrefs";
 import { isRow } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
@@ -47,6 +49,90 @@ export interface QuickActionDeps {
   setGlobalError: Setter<string>;
 }
 
+const DAILY_NOTE_TITLE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Returns all active daily note pages (`YYYY-MM-DD`) sorted chronologically ascending. */
+export function findDailyNotes(allNodes: TrackrNode[]): TrackrNode[] {
+  return allNodes
+    .filter(
+      (n) =>
+        !isTemplateNode(n) &&
+        !isTrashedNode(n) &&
+        DAILY_NOTE_TITLE_RE.test(n.title.trim()),
+    )
+    .sort((a, b) => a.title.trim().localeCompare(b.title.trim()));
+}
+
+/**
+ * Resolves the target ISO date when stepping to the previous (`-1`) or next (`1`) daily note.
+ * - If currently viewing a daily note: steps to the adjacent existing daily note in that
+ *   direction, or falls back to the adjacent calendar day (`date ± 1`) when at the edge.
+ * - If not viewing a daily note: jumps to the nearest existing daily note on or before
+ *   today (`-1`), or today (`+1`), falling back to `today ± 1`.
+ */
+export function resolveDailyStepTarget(
+  allNodes: TrackrNode[],
+  activeNode: TrackrNode | null | undefined,
+  dir: -1 | 1,
+  today = todayIso(),
+): { node: TrackrNode | null; iso: string } {
+  const daily = findDailyNotes(allNodes);
+  const activeIso =
+    activeNode && DAILY_NOTE_TITLE_RE.test(activeNode.title.trim())
+      ? activeNode.title.trim()
+      : null;
+
+  if (activeIso) {
+    if (dir < 0) {
+      for (let i = daily.length - 1; i >= 0; i--) {
+        if (daily[i].title.trim() < activeIso) {
+          return { node: daily[i], iso: daily[i].title.trim() };
+        }
+      }
+      return { node: null, iso: shiftIsoDay(activeIso, -1).iso };
+    }
+    for (let i = 0; i < daily.length; i++) {
+      if (daily[i].title.trim() > activeIso) {
+        return { node: daily[i], iso: daily[i].title.trim() };
+      }
+    }
+    return { node: null, iso: shiftIsoDay(activeIso, 1).iso };
+  }
+
+  if (dir < 0) {
+    for (let i = daily.length - 1; i >= 0; i--) {
+      if (daily[i].title.trim() < today) {
+        return { node: daily[i], iso: daily[i].title.trim() };
+      }
+    }
+    return { node: null, iso: shiftIsoDay(today, -1).iso };
+  }
+  for (let i = 0; i < daily.length; i++) {
+    if (daily[i].title.trim() > today) {
+      return { node: daily[i], iso: daily[i].title.trim() };
+    }
+  }
+  return { node: null, iso: shiftIsoDay(today, 1).iso };
+}
+
+/** Picks a random visible, active note from the vault (avoiding `excludeId` when >1 exists). */
+export function pickRandomNote(
+  allNodes: TrackrNode[],
+  excludeId?: number | null,
+  rng: () => number = Math.random,
+): TrackrNode | null {
+  const pool = allNodes.filter(
+    (n) => !isTemplateNode(n) && !isTrashedNode(n) && !isSidebarHidden(n),
+  );
+  if (pool.length === 0) return null;
+  const filtered =
+    excludeId != null && pool.length > 1
+      ? pool.filter((n) => n.id !== excludeId)
+      : pool;
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * filtered.length);
+  return filtered[idx] ?? filtered[0] ?? null;
+}
+
 export function createQuickActions(deps: QuickActionDeps) {
   const {
     workspace, client, nodes, nodesById, setNodes, allBlocks, addBlock, rootPages, focusedTab,
@@ -55,16 +141,16 @@ export function createQuickActions(deps: QuickActionDeps) {
     openNode, showToast, setGlobalError,
   } = deps;
 
-  async function openDailyNote() {
+  async function openDailyNote(targetIso?: string) {
     const ws = workspace();
     if (!ws) return;
-    const today = todayIso();
+    const dayIso = targetIso && DAILY_NOTE_TITLE_RE.test(targetIso) ? targetIso : todayIso();
     const existingNote = nodes().find(
-      (n) => !isTemplateNode(n) && n.title.trim() === today,
+      (n) => !isTemplateNode(n) && !isTrashedNode(n) && n.title.trim() === dayIso,
     );
     if (existingNote) {
       openNode(existingNote);
-      showToast(`Opened Daily Note · ${today}`);
+      showToast(`Opened Daily Note · ${dayIso}`);
       return;
     }
     try {
@@ -72,6 +158,7 @@ export function createQuickActions(deps: QuickActionDeps) {
         (n) =>
           !isRow(n) &&
           !isTemplateNode(n) &&
+          !isTrashedNode(n) &&
           (n.title.toLowerCase() === "daily notes" || n.title.toLowerCase() === "journal"),
       );
       if (!dailyPage) {
@@ -85,26 +172,60 @@ export function createQuickActions(deps: QuickActionDeps) {
         dailyPage = created;
         setNodes((prev) => [...prev, created]);
       }
-      const weekday = new Date().toLocaleDateString(undefined, {
+      const dateObj = parseIsoDay(dayIso) ?? new Date();
+      const weekday = dateObj.toLocaleDateString(undefined, {
         weekday: "long",
         month: "long",
         day: "numeric",
       });
       const created = await client().createNode(ws.id, {
-        title: today,
+        title: dayIso,
         parent_id: dailyPage.id,
         body_md: `# ${weekday}\n\n## Focus\n- [ ] \n\n## Notes\n`,
         models: [],
-        props: { date: today },
+        props: { date: dayIso },
       });
       setNodes((prev) => [...prev, created]);
       // Its tile goes at the end of the daily page's text (core add_block).
-      await addBlock(dailyPage, PAGE_TILE, { title: today, node_id: String(created.id) }, {});
+      await addBlock(dailyPage, PAGE_TILE, { title: dayIso, node_id: String(created.id) }, {});
       openNode(created);
-      showToast(`Created Daily Note · ${today}`);
+      showToast(`Created Daily Note · ${dayIso}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  async function openYesterdayDailyNote() {
+    await openDailyNote(shiftIsoDay(todayIso(), -1).iso);
+  }
+
+  async function openTomorrowDailyNote() {
+    await openDailyNote(shiftIsoDay(todayIso(), 1).iso);
+  }
+
+  async function stepDailyNote(dir: -1 | 1) {
+    const ft = focusedTab();
+    const activeId = ft && ft.containerId > 0 ? ft.containerId : currentPageId();
+    const active = activeId != null ? (nodesById().get(activeId) ?? null) : null;
+    const step = resolveDailyStepTarget(nodes(), active, dir);
+    if (step.node) {
+      openNode(step.node);
+      showToast(`Opened Daily Note · ${step.iso}`);
+      return;
+    }
+    await openDailyNote(step.iso);
+  }
+
+  function openRandomNote() {
+    const ft = focusedTab();
+    const curId = ft && ft.containerId > 0 ? ft.containerId : currentPageId();
+    const picked = pickRandomNote(nodes(), curId);
+    if (!picked) {
+      showToast("No notes available to open");
+      return;
+    }
+    openNode(picked);
+    showToast(`Opened random note · ${picked.title || "Untitled"}`);
   }
 
   // A vault with no pages starts with one top-level text page.
@@ -198,7 +319,8 @@ export function createQuickActions(deps: QuickActionDeps) {
   }
 
   return {
-    openDailyNote, createFirstPage, handleBulkImport, openBlueprint,
+    openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote, stepDailyNote,
+    openRandomNote, createFirstPage, handleBulkImport, openBlueprint,
     handleAddCollectionPropertyFromPage, handleReopenClosedTab, copyNodeDirectLink,
     stepTopLevelPage,
   };

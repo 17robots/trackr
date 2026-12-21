@@ -44,6 +44,7 @@ import {
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
 import type { BodyChangeHow } from "./app/modalState";
+import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import { findConflictsForNode } from "./conflicts";
 const ConflictDiffModal = lazy(() => import("./modals/ConflictDiffModal"), {
   export: "ConflictDiffModal",
@@ -159,6 +160,7 @@ export interface NodePageViewProps {
   /** Saves the views of a collection page that has no collection block yet as its block. */
   onDropNodesToHostPage?: (nodeIds: number[], hostNode: TrackrNode, place?: BlockPlace) => Promise<number[]>;
   onOpenLocalGraph?: (node: TrackrNode) => void;
+  onRevealInSidebar?: (node: TrackrNode) => void;
   onDelete: (node: TrackrNode) => Promise<void>;
   /** Public read-only share link actions for this page. */
   shareActions?: PageShareActions;
@@ -723,9 +725,45 @@ export function NodePageView(props: NodePageViewProps) {
       e.preventDefault();
       void newChildPage();
     };
+    const onPageEditorCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
+      if (!detail || detail.handled) return;
+      if (detail.command === "page:history") {
+        body.openHistory();
+        detail.handled = true;
+      } else if (detail.command === "page:toggle-outline") {
+        const next = !outlineOpen();
+        setOutlineOpen(next);
+        detail.handled = true;
+        detail.message = next ? "Outline shown" : "Outline hidden";
+      } else if (detail.command === "page:toggle-width") {
+        if (!isCollectionPage(props.node)) {
+          const next = !isFullWidth();
+          setItemFullWidth(next);
+          detail.handled = true;
+          detail.message = next ? "Full width" : "Standard width";
+        }
+      } else if (detail.command === "page:toggle-props") {
+        const next = !propsCollapsed();
+        setPropsCollapsed(next);
+        detail.handled = true;
+        detail.message = next ? "Properties hidden" : "Properties shown";
+      } else if (detail.command === "page:add-prop") {
+        if (canEdit()) {
+          if (propsCollapsed()) setPropsCollapsed(false);
+          detail.handled = true;
+          requestAnimationFrame(() => {
+            pageRootEl?.querySelector<HTMLButtonElement>('[data-add-prop-btn="true"]')?.click();
+          });
+        }
+      }
+    };
+    const rootEl = pageRootEl;
+    rootEl?.addEventListener(EDITOR_COMMAND_EVENT, onPageEditorCommand);
     window.addEventListener("keydown", onPageKeyDown);
     window.addEventListener("trackr:new-child-page", onNewChildRequest);
     return () => {
+      rootEl?.removeEventListener(EDITOR_COMMAND_EVENT, onPageEditorCommand);
       window.removeEventListener("trackr:new-child-page", onNewChildRequest);
       window.removeEventListener("keydown", onPageKeyDown);
     };
@@ -1028,6 +1066,7 @@ export function NodePageView(props: NodePageViewProps) {
         onChangeView={props.onChangeView ? changeView : undefined}
         viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, displayBody())}
         onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(props.node) : undefined}
+        onRevealInSidebar={props.onRevealInSidebar ? () => props.onRevealInSidebar?.(props.node) : undefined}
         onOpenSettings={props.onOpenNodeSettings ? () => props.onOpenNodeSettings?.(props.node) : undefined}
         settingsCount={props.nodeWorkflowCount}
         onOpenGraph={props.onOpenLocalGraph ? () => props.onOpenLocalGraph?.(props.node) : undefined}

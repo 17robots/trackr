@@ -40,6 +40,9 @@ export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
   sidebarCollapsed: Accessor<boolean>;
   setSidebarCollapsed: (next: boolean) => void;
+  zenMode: Accessor<boolean>;
+  setZenMode: (next: boolean) => void;
+  toggleZenMode: () => void;
   theme: Accessor<ThemeId>;
   selectTheme: (next: ThemeId) => void;
   setVaultOpen: Setter<boolean>;
@@ -137,7 +140,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
     accountsModal, setAccountsModal, importModalSource, setImportModalSource,
     activityFeedOpen, setActivityFeedOpen,
-    intakeFormId, sidebarCollapsed, setSidebarCollapsed, theme, selectTheme, setVaultOpen,
+    intakeFormId, sidebarCollapsed, setSidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
@@ -393,10 +396,24 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setQuickCaptureOpen(!quickCaptureOpen());
       return;
     }
+    // Alt+Z -> Toggle Focus / Zen Mode (hides sidebar & tab bar for distraction-free writing)
+    if (e.altKey && !mod && !e.shiftKey && (low === "z" || e.code === "KeyZ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = !zenMode();
+      toggleZenMode();
+      showToast(next ? "Focus Mode on (Alt+Z to exit)" : "Focus Mode off");
+      return;
+    }
     if (mod && !e.altKey && (e.key === "\\" || e.code === "Backslash")) {
       e.preventDefault();
       e.stopPropagation();
-      setSidebarCollapsed(!sidebarCollapsed());
+      if (zenMode()) {
+        setZenMode(false);
+        setSidebarCollapsed(false);
+      } else {
+        setSidebarCollapsed(!sidebarCollapsed());
+      }
       return;
     }
     // Ctrl/⌘+Shift+, -> Trackr Settings (app-wide: theme, size, servers, shortcuts)

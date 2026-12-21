@@ -82,6 +82,83 @@ function toggleHeading(view: EditorView, lineFrom: number): boolean {
   return true;
 }
 
+const FENCE_RE = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * Folds or unfolds the Markdown heading at or enclosing the current cursor line
+ * (skipping fenced code blocks). Moves the cursor to the heading end if folding
+ * collapses the cursor's current line.
+ */
+export function toggleCurrentHeadingFold(view: EditorView): "folded" | "unfolded" | null {
+  const state = view.state;
+  const curLineNum = state.doc.lineAt(state.selection.main.head).number;
+  // Walk top-down to track fenced code blocks accurately up to curLineNum.
+  let inFence = false;
+  let fenceChar = "";
+  let headingLineNum = -1;
+  for (let i = 1; i <= curLineNum; i++) {
+    const text = state.doc.line(i).text;
+    const fm = text.match(FENCE_RE);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+      } else if (fm[1][0] === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      continue;
+    }
+    if (!inFence && HEADING.test(text)) {
+      headingLineNum = i;
+    }
+  }
+  if (headingLineNum < 1) return null;
+  const line = state.doc.line(headingLineNum);
+  const folded = foldedAt(state, line.to);
+  if (folded) {
+    view.dispatch({ effects: unfoldEffect.of(folded) });
+    return "unfolded";
+  }
+  const range = foldable(state, line.from, line.to);
+  if (!range) return null;
+  const head = state.selection.main.head;
+  view.dispatch({
+    effects: foldEffect.of(range),
+    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
+  });
+  return "folded";
+}
+
+/** Folds every foldable Markdown heading in the document. Returns the number folded. */
+export function foldAllHeadings(view: EditorView): number {
+  const state = view.state;
+  const effects = [];
+  for (let i = 1; i <= state.doc.lines; i++) {
+    const line = state.doc.line(i);
+    if (!HEADING.test(line.text)) continue;
+    if (foldedAt(state, line.to)) continue;
+    const range = foldable(state, line.from, line.to);
+    if (range) effects.push(foldEffect.of(range));
+  }
+  if (effects.length > 0) view.dispatch({ effects });
+  return effects.length;
+}
+
+/** Unfolds every folded Markdown heading in the document. Returns the number unfolded. */
+export function unfoldAllHeadings(view: EditorView): number {
+  const state = view.state;
+  const effects = [];
+  for (let i = 1; i <= state.doc.lines; i++) {
+    const line = state.doc.line(i);
+    if (!HEADING.test(line.text)) continue;
+    const folded = foldedAt(state, line.to);
+    if (folded) effects.push(unfoldEffect.of(folded));
+  }
+  if (effects.length > 0) view.dispatch({ effects });
+  return effects.length;
+}
+
 /** Toggles for the heading lines in view. */
 function toggles(view: EditorView): DecorationSet {
   const state = view.state;

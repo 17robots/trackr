@@ -1,4 +1,5 @@
 import { todayIso } from "../dates";
+import { currentTimeFormatted } from "./editorHelpers";
 
 // Built-in `/` menu entries. The editor appends embed, media and template items.
 
@@ -37,4 +38,5 @@ export const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "footnote", category: "Blocks", label: "Footnote", hint: "[^1]", icon: "¹", keywords: "footnote reference note citation", insert: () => ({ text: "[^1]\n\n[^1]: " }) },
   { id: "comment", category: "Blocks", label: "Hidden comment", hint: "%%", icon: "◌", keywords: "comment hidden author note", insert: () => ({ text: "%%  %%", cursorOffset: 3 }) },
   { id: "today", category: "Blocks", label: "Today's date", hint: todayIso(), icon: "◷", keywords: "today date now", insert: () => ({ text: todayIso() }) },
+  { id: "time", category: "Blocks", label: "Current time", hint: currentTimeFormatted(), icon: "◷", keywords: "time clock now hour minute timestamp", insert: () => ({ text: currentTimeFormatted() }) },
 ];

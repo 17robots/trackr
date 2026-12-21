@@ -170,6 +170,7 @@ export interface PagePropsDeps {
     mode: "here" | "root" | "private",
   ) => Promise<void>;
   discardUnusedBackingList: (sourceBlockId: number) => Promise<void>;
+  revealNodeInSidebar?: (node: TrackrNode) => void;
 }
 
 export function createPageProps(deps: PagePropsDeps) {
@@ -286,6 +287,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get onTogglePin() {
         return canEdit() ? (n: TrackrNode) => togglePin(n.id, n.title) : undefined;
       },
+      onRevealInSidebar: deps.revealNodeInSidebar,
       onToast: showToast,
       get onPromoteChecklistLine() {
         return canEdit() ? (((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies NodePageViewProps["onPromoteChecklistLine"]) : undefined;

@@ -11,6 +11,7 @@ import {
   toggleWrapSelection,
   wrapAsLink,
 } from "./commands";
+import { findLinkAtPos } from "./editorHelpers";
 import { docRows, rowAtLine, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { createEmbedSlots } from "./embedSlots";
 import type { FindReplace } from "./findReplace";
@@ -34,6 +35,7 @@ export function createEditorKeymap(
     | "onExitUp"
     | "onExitDown"
     | "onModeChange"
+    | "onOpenWikilink"
     | "onSave"
     | "onEscape"
     | "onMoveTextSideways"
@@ -442,6 +444,32 @@ export function createEditorKeymap(
       {
         key: "Mod-Enter",
         run: (view) => toggleTaskLine(view),
+      },
+      {
+        key: "Alt-Enter",
+        run: (view) => {
+          const hit = findLinkAtPos(view.state.doc, view.state.selection.main.head);
+          if (!hit) return false;
+          if (hit.kind === "wikilink") {
+            props.onOpenWikilink?.(hit.target, false);
+          } else {
+            window.open(hit.url, "_blank", "noopener,noreferrer");
+          }
+          return true;
+        },
+      },
+      {
+        key: "Alt-Shift-Enter",
+        run: (view) => {
+          const hit = findLinkAtPos(view.state.doc, view.state.selection.main.head);
+          if (!hit) return false;
+          if (hit.kind === "wikilink") {
+            props.onOpenWikilink?.(hit.target, true);
+          } else {
+            window.open(hit.url, "_blank", "noopener,noreferrer");
+          }
+          return true;
+        },
       },
       {
         key: "Mod-s",
