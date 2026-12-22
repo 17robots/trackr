@@ -5,8 +5,8 @@
 // touching lines, the merge is clean only if they made the same change;
 // otherwise it reports a conflict and the caller picks a winner.
 
-use "heap/strings"
-use linediff "heap/text/diff"
+use "core/strings"
+use linediff "core/text/diff"
 
 // Past this many changed lines on either side the merge gives up and reports
 // a conflict instead of searching on.
@@ -35,12 +35,12 @@ fn shift(line: usize, delta: i64) usize {
 
 // Merges ours and theirs, which both started from base.
 pub fn merge_text(base: str, ours: str, theirs: str) TextMerge in region {
-  if ours == theirs { return TextMerge{ text: ours, clean: true } }
-  if base == ours { return TextMerge{ text: theirs, clean: true } }
-  if base == theirs { return TextMerge{ text: ours, clean: true } }
+  if ours == theirs { return .{ text: ours, clean: true } }
+  if base == ours { return .{ text: theirs, clean: true } }
+  if base == theirs { return .{ text: ours, clean: true } }
   da := linediff.lines(base, ours, MergeMaxEdits)
   db := linediff.lines(base, theirs, MergeMaxEdits)
-  if !da.exact || !db.exact { return TextMerge{ text: "", clean: false } }
+  if !da.exact || !db.exact { return .{ text: "", clean: false } }
   bs := line_starts(base)
   os := line_starts(ours)
   ts := line_starts(theirs)
@@ -88,12 +88,12 @@ pub fn merge_text(base: str, ours: str, theirs: str) TextMerge in region {
     } else if a_text == b_text {
       strings.push(&out, a_text)
     } else {
-      return TextMerge{ text: "", clean: false }
+      return .{ text: "", clean: false }
     }
     a_delta += a_in
     b_delta += b_in
     pos = hi
   }
   strings.push(&out, base[bs[pos]..])
-  return TextMerge{ text: strings.text(&out), clean: true }
+  return .{ text: strings.text(&out), clean: true }
 }

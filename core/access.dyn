@@ -7,8 +7,8 @@
 
 use "core/crypto/sha256"
 use "core/io"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/hex"
+use "core/strings"
 use random "std/crypto/random"
 use orm "../deps/dyn_orm/orm"
 

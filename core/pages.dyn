@@ -8,7 +8,7 @@
 // (`display = page`).
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 

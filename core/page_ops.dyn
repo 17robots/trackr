@@ -42,7 +42,7 @@
 
 use "core/io"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
 pub const EmptyCanvas: str = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}"
@@ -187,7 +187,7 @@ fn has_collection_block(eng: *const Engine, workspace_id: i64, page_id: i64) boo
 fn give_collection_table(eng: *Engine, workspace_id: i64, node: Node, actor: str) !io.IoErr in region {
   if node.view_mode != "collection" { return }
   if has_collection_block(eng, workspace_id, node.id) { return }
-  _ = try upsert_block(eng, UpsertBlock{
+  _ = try upsert_block(eng, .{
     workspace_id: workspace_id,
     container_id: node.id,
     kind: "collection",
@@ -221,7 +221,7 @@ pub fn create_page(eng: *Engine, in: NewPage) MadePage!io.IoErr in region {
     if !parent.valid { parent = orm.some<i64>(blk.container_id) }
     tag := strings.trim(config_text(blk.config_dcf, "collection_tag"))
     if tag.len > 0 && !prop_inputs_have(props[..], "_collection") {
-      #push(&props, PropInput{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag })
+      #push(&props, .{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag })
     }
     own_models := block_models(blk.config_dcf)
     if models.len == 0 && own_models.len > 0 { #push(&models, own_models[0]) }
@@ -253,7 +253,7 @@ pub fn create_page(eng: *Engine, in: NewPage) MadePage!io.IoErr in region {
   }
   if view == "canvas" && strings.trim(body).len == 0 { body = EmptyCanvas }
 
-  node := try create_node(eng, CreateNode{
+  node := try create_node(eng, .{
     workspace_id: in.workspace_id,
     parent_id: parent,
     title: title,
@@ -272,7 +272,7 @@ pub fn create_page(eng: *Engine, in: NewPage) MadePage!io.IoErr in region {
     node = try point_markers(eng, &ctx, node)
   }
   if view == "collection" && !in.own_blocks && !has_collection_block(eng, in.workspace_id, node.id) {
-    table := try upsert_block(eng, UpsertBlock{
+    table := try upsert_block(eng, .{
       workspace_id: in.workspace_id,
       container_id: node.id,
       kind: "collection",
@@ -280,7 +280,7 @@ pub fn create_page(eng: *Engine, in: NewPage) MadePage!io.IoErr in region {
     }, in.actor)
     #push(&ctx.blocks, table)
   }
-  return MadePage{ node: node, blocks: ctx.blocks[..], pages: ctx.pages[..] }
+  return .{ node: node, blocks: ctx.blocks[..], pages: ctx.pages[..] }
 }
 
 // --- Copying a template's blocks ---
@@ -352,7 +352,7 @@ fn point_markers(eng: *Engine, ctx: *CloneCtx, page: Node) Node!io.IoErr in regi
   body := remap_body_markers(page.body_md, &ctx.ids)
   if is_text_view(page.view_mode) { body = place_copies(body, ctx, page.id) }
   if body == page.body_md { return page }
-  return try update_node(eng, UpdateNode{ workspace_id: ctx.workspace_id, id: page.id, body_md: orm.some<str>(body), actor: ctx.actor })
+  return try update_node(eng, .{ workspace_id: ctx.workspace_id, id: page.id, body_md: orm.some<str>(body), actor: ctx.actor })
 }
 
 // source_containers naming the source page name the target instead.
@@ -383,7 +383,7 @@ fn copy_page(eng: *Engine, ctx: *CloneCtx, page: Node, parent_id: i64, props: []
   if strings.trim(title).len == 0 { title = "Page" }
   models: []const str
   if page.id > 0 { models = try list_node_models(eng, page.id) }
-  created := try create_node(eng, CreateNode{
+  created := try create_node(eng, .{
     workspace_id: ctx.workspace_id,
     parent_id: orm.some<i64>(parent_id),
     title: title,
@@ -431,22 +431,22 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
       }
     }
     if src.kind == "page" {
-      shown := get_node(eng, ctx.workspace_id, config_int(cfg, "node_id")) catch { break Node{} }
+      shown := get_node(eng, ctx.workspace_id, config_int(cfg, "node_id")) catch (.{})
       lives_elsewhere := shown.id > 0 && (!shown.parent_id.valid || shown.parent_id.value != source_id)
       if !lives_elsewhere {
         page := shown
         if page.id == 0 {
-          page = Node{ workspace_id: ctx.workspace_id, title: config_text(cfg, "title") }
+          page = .{ workspace_id: ctx.workspace_id, title: config_text(cfg, "title") }
         }
         icon := ""
         if page.id > 0 { icon = strings.trim(current_prop_text(eng, page.id, "icon")) }
         icon_props: [..]PropInput
-        if icon.len > 0 { #push(&icon_props, PropInput{ key: "icon", val_type: .String, val_text: icon, val_dcf: icon }) }
+        if icon.len > 0 { #push(&icon_props, .{ key: "icon", val_type: .String, val_text: icon, val_dcf: icon }) }
         copy := try copy_page(eng, ctx, page, target_id, icon_props[..], depth)
         cfg = config_with(cfg, "node_id", strings.format("{}", copy.id))
       }
     }
-    created := try upsert_block(eng, UpsertBlock{
+    created := try upsert_block(eng, .{
       workspace_id: ctx.workspace_id,
       container_id: target_id,
       kind: src.kind,
@@ -461,7 +461,7 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
     next := remap_spec_refs(blk.config_dcf, &ctx.ids)
     next = remap_source_page(next, source_id, target_id)
     if next == blk.config_dcf { continue }
-    made[i] = try upsert_block(eng, UpsertBlock{
+    made[i] = try upsert_block(eng, .{
       id: blk.id,
       workspace_id: ctx.workspace_id,
       container_id: target_id,
@@ -495,7 +495,7 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
             #push(&tpl_props, stored_prop_to_input(p))
           }
           id_text := strings.format("{}", copy_id)
-          #push(&tpl_props, PropInput{ key: "_template_collection", val_type: .String, val_text: id_text, val_dcf: id_text })
+          #push(&tpl_props, .{ key: "_template_collection", val_type: .String, val_text: id_text, val_dcf: id_text })
           in dst {
             _ = try copy_page(eng, ctx, tpl, target_id, tpl_props[..], depth)
           }
@@ -636,7 +636,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
   #reserve(&befores, going.len)
   for id in going[..] {
     n := try get_node(eng, workspace_id, id)
-    #push(&befores, PageBefore{
+    #push(&befores, .{
       id: id,
       parent_id: n.parent_id,
       models: try list_node_models(eng, id),
@@ -663,7 +663,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
       if p.key == "_collection" { had_tag = true }
     }
     if tag.len > 0 {
-      #push(&sets, PropInput{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag })
+      #push(&sets, .{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag })
     } else if had_tag {
       #push(&deletes, "_collection")
     }
@@ -690,13 +690,13 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
       cfg := strings.format("{}\nnode_id = {}\n{}", flat_line("title", moved.title), moved.id, flat_line("display", "card"))
       at := to.place
       if made.len > 0 {
-        at = BlockPlace{ after_block: made[made.len - 1].id }
+        at = .{ after_block: made[made.len - 1].id }
       }
-      added := try add_block(eng, NewBlock{ workspace_id: workspace_id, page: host, kind: "page", config_dcf: cfg, place: at }, actor)
+      added := try add_block(eng, .{ workspace_id: workspace_id, page: host, kind: "page", config_dcf: cfg, place: at }, actor)
       #push(&made, added.block)
     }
   }
-  return MoveResult{ pages: befores[..], step: step, made: made[..] }
+  return .{ pages: befores[..], step: step, made: made[..] }
 }
 
 // --- Adding a block ---
@@ -834,7 +834,7 @@ pub fn add_block(eng: *Engine, in: NewBlock, actor: str) AddedBlock!io.IoErr in 
     try emit_event(eng, in.workspace_id, "node.updated", orm.some<i64>(page.id), actor, "{}")
   }
   try orm.commit(&tx)
-  return AddedBlock{
+  return .{
     block: try get_block(eng, in.workspace_id, id),
     page: try get_node(eng, in.workspace_id, page.id),
   }
@@ -886,7 +886,7 @@ fn place_copies(body: str, ctx: *const CloneCtx, page_id: i64) str in region {
 // a row: after that row).
 pub fn splice_text(body: str, offset: i64, text: str) str in region {
   if text.len == 0 { return body }
-  at := place_offset(body, BlockPlace{ at_offset: true, offset: offset })
+  at := place_offset(body, .{ at_offset: true, offset: offset })
   before: str = ""
   if at > 0 && body[at - 1] != '\n' { before = "\n" }
   after: str = ""
@@ -926,7 +926,7 @@ pub fn insert_template(eng: *Engine, workspace_id: i64, page_id: i64, template: 
   }
   node := page
   if body != page.body_md {
-    node = try update_node(eng, UpdateNode{ workspace_id: workspace_id, id: page.id, body_md: orm.some<str>(body), actor: actor })
+    node = try update_node(eng, .{ workspace_id: workspace_id, id: page.id, body_md: orm.some<str>(body), actor: actor })
   }
-  return MadePage{ node: node, blocks: ctx.blocks[..], pages: ctx.pages[..] }
+  return .{ node: node, blocks: ctx.blocks[..], pages: ctx.pages[..] }
 }

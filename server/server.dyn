@@ -9,9 +9,9 @@
 use "core/io"
 use "core/parse"
 use "core/sync/atomic"
-use "heap/compress/gzip"
-use json "heap/encoding/json"
-use "heap/strings"
+use "core/compress/gzip"
+use json "core/encoding/json"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.25.1"
+pub const Version: str = "0.25.2"
 
 const MaxPresence: usize = 64
 
@@ -85,7 +85,8 @@ ui_root_buf: [4096]u8
 ui_root_len: usize = 0
 
 pub fn set_ui_root(path: str) {
-  n := if path.len < ui_root_buf.len { path.len } else { ui_root_buf.len }
+  n := path.len
+  if ui_root_buf.len < n { n = ui_root_buf.len }
   for i in 0..n { ui_root_buf[i] = path[i] }
   ui_root_len = n
 }
@@ -356,12 +357,12 @@ fn origin_allowed_for_req(origin: str, host: str, req: *const http.Request) bool
 // Appends the CORS headers for the current request to headers[n..].
 fn add_cors_headers(headers: []http.Header, n: usize) usize {
   count := n
-  headers[count] = http.Header{ name: "Vary", value: "Origin" }
+  headers[count] = .{ name: "Vary", value: "Origin" }
   count += 1
   if cors_origin.len > 0 {
-    headers[count] = http.Header{ name: "Access-Control-Allow-Origin", value: cors_origin }
-    headers[count + 1] = http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, PATCH, DELETE, OPTIONS" }
-    headers[count + 2] = http.Header{ name: "Access-Control-Allow-Headers", value: "Content-Type, Authorization, X-Trackr-Actor, X-Trackr-Token" }
+    headers[count] = .{ name: "Access-Control-Allow-Origin", value: cors_origin }
+    headers[count + 1] = .{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, PATCH, DELETE, OPTIONS" }
+    headers[count + 2] = .{ name: "Access-Control-Allow-Headers", value: "Content-Type, Authorization, X-Trackr-Actor, X-Trackr-Token" }
     count += 3
   }
   return count
@@ -374,18 +375,18 @@ fn send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
     code = 500
   }
   headers: [7]http.Header
-  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+  headers[0] = .{ name: "Cache-Control", value: "no-store" }
   n := add_cors_headers(headers[..], 1)
   if req_accepts_gzip && current_req != nil && body.len >= 1024 {
     // Reuses the evented worker's pre-allocated deflate.Encoder (zero per-request 300 KiB arena / page faults).
-    try evented.respond_gzip(res, current_req, body, http.ResponseOptions{
+    try evented.respond_gzip(res, current_req, body, .{
       status: code,
       content_type: "application/json",
       headers: headers[..n],
     })
     return
   }
-  try http.respond_str(res, body, http.ResponseOptions{
+  try http.respond_str(res, body, .{
     status: code,
     content_type: "application/json",
     headers: headers[..n],
@@ -452,11 +453,11 @@ fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: s
     inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
     if inm.len > 0 && (inm == etag || inm == strings.format("W/{}", etag)) {
       headers_304: [3]http.Header = [
-        http.Header{ name: "ETag", value: etag },
-        http.Header{ name: "Cache-Control", value: cache },
-        http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
+        .{ name: "ETag", value: etag },
+        .{ name: "Cache-Control", value: cache },
+        .{ name: "X-Content-Type-Options", value: "nosniff" },
       ]
-      try http.respond(res, "", http.ResponseOptions{
+      try http.respond(res, "", .{
         status: 304,
         content_type: "",
         headers: headers_304[..],
@@ -466,20 +467,20 @@ fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: s
     data := fs.read_all(fpath, max_bytes) catch { return false }
     mime := static_mime_for_path(fpath)
     headers: [4]http.Header = [
-      http.Header{ name: "ETag", value: etag },
-      http.Header{ name: "Cache-Control", value: cache },
-      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-      http.Header{ name: "Vary", value: "Accept-Encoding" },
+      .{ name: "ETag", value: etag },
+      .{ name: "Cache-Control", value: cache },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+      .{ name: "Vary", value: "Accept-Encoding" },
     ]
     if req_accepts_gzip && is_compressible_mime(mime) && data.len >= 1024 {
-      try evented.respond_gzip(res, req, data, http.ResponseOptions{
+      try evented.respond_gzip(res, req, data, .{
         status: 200,
         content_type: mime,
         headers: headers[..],
       })
       return true
     }
-    try http.respond(res, data, http.ResponseOptions{
+    try http.respond(res, data, .{
       status: 200,
       content_type: mime,
       headers: headers[..],
@@ -680,11 +681,11 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
     }
     disp := strings.format("attachment; filename=\"{}\"", name)
     headers: [6]http.Header
-    headers[0] = http.Header{ name: "Content-Disposition", value: disp }
-    headers[1] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
-    headers[2] = http.Header{ name: "Cache-Control", value: "no-store" }
+    headers[0] = .{ name: "Content-Disposition", value: disp }
+    headers[1] = .{ name: "X-Content-Type-Options", value: "nosniff" }
+    headers[2] = .{ name: "Cache-Control", value: "no-store" }
     n := add_cors_headers(headers[..], 3)
-    stream_file_response(res, fpath, http.ResponseOptions{
+    stream_file_response(res, fpath, .{
       status: 200,
       content_type: "application/octet-stream",
       headers: headers[..n],
@@ -706,12 +707,14 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      info = core.create_backup_kind(app.engine, .Manual, BackupsKept) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "failed to create backup" }
-        err_msg = #clone(msg)
-        break core.BackupInfo{}
+      for _ in 0..1 {
+        info = core.create_backup_kind(app.engine, .Manual, BackupsKept) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to create backup" }
+          err_msg = #clone(msg)
+          break
+        }
       }
     }
     if !ok {
@@ -730,9 +733,11 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      workspaces = core.list_workspaces(app.engine) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        workspaces = core.list_workspaces(app.engine) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -761,12 +766,14 @@ fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      ws = core.create_workspace(app.engine, name, slug) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "failed to create workspace" }
-        err_msg = #clone(msg)
-        break core.Workspace{}
+      for _ in 0..1 {
+        ws = core.create_workspace(app.engine, name, slug) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to create workspace" }
+          err_msg = #clone(msg)
+          break
+        }
       }
     }
     if !ok {
@@ -807,7 +814,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
     if has_settings {
       settings_dcf = json.get<str>(doc, "settings_dcf") catch ""
     }
-    ws: core.Workspace = core.Workspace{}
+    ws: core.Workspace = .{}
     err_status: u16 = 0
     err_msg: str = ""
     {
@@ -832,35 +839,41 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
             err_status = 403
             err_msg = "only vault owners can change folder mirror settings"
           } else if new_mirror.len > 0 {
-            _ = core.validate_mirror_dir(new_mirror, server_is_exposed(), mirror_root_env(), core.backups_dir(app.engine)) catch err {
-              if err == .PermissionDenied {
-                err_status = 403
-                err_msg = "mirror_dir is disabled on exposed servers or outside TRACKR_MIRROR_ROOT"
-              } else {
-                err_status = 400
-                err_msg = "invalid mirror_dir path"
+            for _ in 0..1 {
+              _ = core.validate_mirror_dir(new_mirror, server_is_exposed(), mirror_root_env(), core.backups_dir(app.engine)) catch err {
+                if err == .PermissionDenied {
+                  err_status = 403
+                  err_msg = "mirror_dir is disabled on exposed servers or outside TRACKR_MIRROR_ROOT"
+                } else {
+                  err_status = 400
+                  err_msg = "invalid mirror_dir path"
+                }
+                break
               }
-              break ""
             }
           }
         }
       }
       if err_status == 0 && has_name {
-        ws = core.rename_workspace(app.engine, ws_id, name) catch {
-          err_status = 404
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "workspace not found" }
-          err_msg = #clone(msg)
-          break core.Workspace{}
+        for _ in 0..1 {
+          ws = core.rename_workspace(app.engine, ws_id, name) catch {
+            err_status = 404
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "workspace not found" }
+            err_msg = #clone(msg)
+            break
+          }
         }
       }
       if err_status == 0 && has_settings {
-        ws = core.update_workspace_settings(app.engine, ws_id, settings_dcf) catch {
-          err_status = 404
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "workspace not found" }
-          err_msg = #clone(msg)
-          break core.Workspace{}
+        for _ in 0..1 {
+          ws = core.update_workspace_settings(app.engine, ws_id, settings_dcf) catch {
+            err_status = 404
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "workspace not found" }
+            err_msg = #clone(msg)
+            break
+          }
         }
       }
     }
@@ -918,9 +931,11 @@ fn handle_list_models(res: *http.Response, req: *const http.Request, app: *Serve
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      models = core.list_models(app.engine, ws_id) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        models = core.list_models(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -960,17 +975,19 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      model = core.upsert_model( app.engine, core.CreateModel{
-        workspace_id: ws_id,
-        scope_node_id: scope_node_id,
-        name: name,
-        schema_dcf: schema_dcf,
-      }) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "failed to upsert model" }
-        err_msg = #clone(msg)
-        break core.Model{}
+      for _ in 0..1 {
+        model = core.upsert_model( app.engine, .{
+          workspace_id: ws_id,
+          scope_node_id: scope_node_id,
+          name: name,
+          schema_dcf: schema_dcf,
+        }) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to upsert model" }
+          err_msg = #clone(msg)
+          break
+        }
       }
     }
     if !ok {
@@ -1009,12 +1026,14 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      form = core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
-        ok = false
-        msg := core.last_error(app.engine)
-        if msg.len == 0 { msg = "model not found" }
-        err_msg = #clone(msg)
-        break core.ModelForm{}
+      for _ in 0..1 {
+        form = core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "model not found" }
+          err_msg = #clone(msg)
+          break
+        }
       }
     }
     if !ok {
@@ -1108,9 +1127,11 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      bp = core.export_blueprint_dcf(app.engine, ws_id) catch {
-        ok = false
-        break ""
+      for _ in 0..1 {
+        bp = core.export_blueprint_dcf(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -1118,9 +1139,9 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
       return
     }
     headers: [5]http.Header
-    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
+    headers[0] = .{ name: "Cache-Control", value: "no-store" }
     n := add_cors_headers(headers[..], 1)
-    try http.respond_str(res, bp, http.ResponseOptions{
+    try http.respond_str(res, bp, .{
       status: 200,
       content_type: "text/plain; charset=utf-8",
       headers: headers[..n],
@@ -1174,9 +1195,11 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      workspaces = core.list_workspaces(app.engine) catch {
-        load_err = 1
-        break []
+      for _ in 0..1 {
+        workspaces = core.list_workspaces(app.engine) catch {
+          load_err = 1
+          break
+        }
       }
       if load_err == 0 {
         if preferred_ws_id > 0 {
@@ -1213,15 +1236,18 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
           }
           cap_bytes: i64 = 0
           if max_body_bytes > 0 { cap_bytes = max_body_bytes }
-          res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
-            workspace_id: ws_id,
-            scope: .Global,
-            omit_bodies: max_body_bytes == 0,
-            max_body_bytes: cap_bytes,
-            limit: core.NoLimit,
-          }) catch {
-            load_err = 2
-            break core.NodesWithOmitted{}
+          res_nodes := core.NodesWithOmitted{}
+          for _ in 0..1 {
+            res_nodes = core.query_collection_with_omitted( app.engine, .{
+              workspace_id: ws_id,
+              scope: .Global,
+              omit_bodies: max_body_bytes == 0,
+              max_body_bytes: cap_bytes,
+              limit: core.NoLimit,
+            }) catch {
+              load_err = 2
+              break
+            }
           }
           if load_err == 0 {
             nodes = res_nodes.nodes
@@ -1245,10 +1271,10 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     }
     if not_modified {
       headers_304: [8]http.Header
-      headers_304[0] = http.Header{ name: "ETag", value: boot_etag }
-      headers_304[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
+      headers_304[0] = .{ name: "ETag", value: boot_etag }
+      headers_304[1] = .{ name: "Cache-Control", value: "no-cache" }
       n304 := add_cors_headers(headers_304[..], 2)
-      try http.respond(res, "", http.ResponseOptions{
+      try http.respond(res, "", .{
         status: 304,
         content_type: "",
         headers: headers_304[..n304],
@@ -1271,18 +1297,18 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     )
     if payload != EncodeFailed {
       headers_ok: [8]http.Header
-      headers_ok[0] = http.Header{ name: "ETag", value: boot_etag }
-      headers_ok[1] = http.Header{ name: "Cache-Control", value: "no-cache" }
+      headers_ok[0] = .{ name: "ETag", value: boot_etag }
+      headers_ok[1] = .{ name: "Cache-Control", value: "no-cache" }
       nok := add_cors_headers(headers_ok[..], 2)
       if req_accepts_gzip && current_req != nil && payload.len >= 1024 {
-        try evented.respond_gzip(res, current_req, payload, http.ResponseOptions{
+        try evented.respond_gzip(res, current_req, payload, .{
           status: 200,
           content_type: "application/json",
           headers: headers_ok[..nok],
         })
         return
       }
-      try http.respond_str(res, payload, http.ResponseOptions{
+      try http.respond_str(res, payload, .{
         status: 200,
         content_type: "application/json",
         headers: headers_ok[..nok],
@@ -1331,15 +1357,18 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
       max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
       cap_bytes: i64 = 0
       if max_body_bytes > 0 { cap_bytes = max_body_bytes }
-      res_nodes := core.query_collection_with_omitted( app.engine, core.CollectionQuery{
-        workspace_id: ws_id,
-        scope: .Global,
-        omit_bodies: max_body_bytes == 0,
-        max_body_bytes: cap_bytes,
-        limit: core.NoLimit,
-      }) catch {
-        ok = false
-        break core.NodesWithOmitted{}
+      res_nodes := core.NodesWithOmitted{}
+      for _ in 0..1 {
+        res_nodes = core.query_collection_with_omitted( app.engine, .{
+          workspace_id: ws_id,
+          scope: .Global,
+          omit_bodies: max_body_bytes == 0,
+          max_body_bytes: cap_bytes,
+          limit: core.NoLimit,
+        }) catch {
+          ok = false
+          break
+        }
       }
       if ok {
         nodes = res_nodes.nodes
@@ -1418,7 +1447,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
           stamped: [..]core.PropInput
           #reserve(&stamped, props.len + 1)
           for p in props { #push(&stamped, p) }
-          #push(&stamped, core.PropInput{
+          #push(&stamped, .{
             key: perm.owner_field,
             val_type: .String,
             val_text: caller_user,
@@ -1426,27 +1455,30 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
           })
           create_props = stamped[..]
         }
-        made := core.create_page( app.engine, core.NewPage{
-          workspace_id: ws_id,
-          parent_id: parent_id,
-          title: title,
-          body_md: body_md,
-          view: view_mode,
-          models: models,
-          props: create_props,
-          actor: request_actor(req),
-          collection_block: collection_block,
-          template: template,
-          own_blocks: own_blocks,
-          table_model: table_model,
-          table_open_in: table_open_in,
-          table_scope: table_scope,
-        }) catch {
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "failed to create node" }
-          err_status = 422
-          err_msg = #clone(msg)
-          break core.MadePage{}
+        made := core.MadePage{}
+        for _ in 0..1 {
+          made = core.create_page( app.engine, .{
+            workspace_id: ws_id,
+            parent_id: parent_id,
+            title: title,
+            body_md: body_md,
+            view: view_mode,
+            models: models,
+            props: create_props,
+            actor: request_actor(req),
+            collection_block: collection_block,
+            template: template,
+            own_blocks: own_blocks,
+            table_model: table_model,
+            table_open_in: table_open_in,
+            table_scope: table_scope,
+          }) catch {
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "failed to create node" }
+            err_status = 422
+            err_msg = #clone(msg)
+            break
+          }
         }
         if err_status == 0 {
           preloaded = preload_made_page(app.engine, made)
@@ -1479,7 +1511,7 @@ fn preload_made_page(eng: *const core.Engine, made: core.MadePage) PreloadedMade
     pm = core.list_node_models_for_nodes(eng, pws, made.pages) catch []
     pp = core.list_props_for_nodes(eng, pws, made.pages) catch []
   }
-  return PreloadedMadePage{
+  return .{
     made: made,
     node_models: nm,
     node_props: np,
@@ -1522,9 +1554,11 @@ fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerAp
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      node = core.get_node(app.engine, ws_id, node_id) catch {
-        found = false
-        break core.Node{}
+      for _ in 0..1 {
+        node = core.get_node(app.engine, ws_id, node_id) catch {
+          found = false
+          break
+        }
       }
       if found {
         mnames = core.list_node_models(app.engine, node.id) catch []
@@ -1619,7 +1653,7 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
             stamped: [..]core.PropInput
             #reserve(&stamped, parsed_props.len + 1)
             for p in parsed_props { #push(&stamped, p) }
-            #push(&stamped, core.PropInput{
+            #push(&stamped, .{
               key: owner_field,
               val_type: .String,
               val_text: caller_user,
@@ -1633,22 +1667,24 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
         err_status = 403
         err_msg = perm_err
       } else {
-        node = core.patch_node( app.engine, core.PatchNode{
-          update: upd,
-          set_models: json.is_array(models_v),
-          models: parsed_models,
-          props: patch_props,
-          delete_keys: delete_keys,
-        }) catch {
-          msg := core.last_error(app.engine)
-          if msg.len > 0 {
-            err_status = 422
-            err_msg = #clone(msg)
-          } else {
-            err_status = 404
-            err_msg = "node not found"
+        for _ in 0..1 {
+          node = core.patch_node( app.engine, .{
+            update: upd,
+            set_models: json.is_array(models_v),
+            models: parsed_models,
+            props: patch_props,
+            delete_keys: delete_keys,
+          }) catch {
+            msg := core.last_error(app.engine)
+            if msg.len > 0 {
+              err_status = 422
+              err_msg = #clone(msg)
+            } else {
+              err_status = 404
+              err_msg = "node not found"
+            }
+            break
           }
-          break core.Node{}
         }
         if err_status == 0 {
           mnames = core.list_node_models(app.engine, node.id) catch []
@@ -1719,9 +1755,11 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      nodes = core.query_collection(app.engine, q) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        nodes = core.query_collection(app.engine, q) catch {
+          ok = false
+          break
+        }
       }
       if ok && nodes.len > 0 {
         all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
@@ -1747,9 +1785,11 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      blocks = core.list_all_blocks(app.engine, ws_id) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        blocks = core.list_all_blocks(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -1775,9 +1815,11 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      blocks = core.list_blocks(app.engine, ws_id, cid) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        blocks = core.list_blocks(app.engine, ws_id, cid) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -1829,34 +1871,38 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
         err_status = 403
         err_msg = blk_perm_err
       } else if id > 0 {
-        updated_blk = core.upsert_block( app.engine, core.UpsertBlock{
-          id: id,
-          workspace_id: ws_id,
-          container_id: cid,
-          kind: kind,
-          config_dcf: config_dcf,
-        }, actor) catch {
-          err_status = 400
-          err_msg = "failed to upsert block"
-          break core.ContainerBlock{}
+        for _ in 0..1 {
+          updated_blk = core.upsert_block( app.engine, .{
+            id: id,
+            workspace_id: ws_id,
+            container_id: cid,
+            kind: kind,
+            config_dcf: config_dcf,
+          }, actor) catch {
+            err_status = 400
+            err_msg = "failed to upsert block"
+            break
+          }
         }
       } else {
-        added = core.add_block( app.engine, core.NewBlock{
-          workspace_id: ws_id,
-          page: cid,
-          kind: kind,
-          config_dcf: config_dcf,
-          place: core.BlockPlace{
-            after_block: after_block,
-            at_offset: offset >= 0,
-            offset: offset,
-          },
-        }, actor) catch {
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "failed to add the block" }
-          err_status = 400
-          err_msg = #clone(msg)
-          break core.AddedBlock{}
+        for _ in 0..1 {
+          added = core.add_block( app.engine, .{
+            workspace_id: ws_id,
+            page: cid,
+            kind: kind,
+            config_dcf: config_dcf,
+            place: .{
+              after_block: after_block,
+              at_offset: offset >= 0,
+              offset: offset,
+            },
+          }, actor) catch {
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "failed to add the block" }
+            err_status = 400
+            err_msg = #clone(msg)
+            break
+          }
         }
         if err_status == 0 {
           page_models = core.list_node_models(app.engine, added.page.id) catch []
@@ -1897,9 +1943,11 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      nodes = core.collection_rows(app.engine, ws_id, bid) catch {
-        found = false
-        break []
+      for _ in 0..1 {
+        nodes = core.collection_rows(app.engine, ws_id, bid) catch {
+          found = false
+          break
+        }
       }
       if found && nodes.len > 0 {
         all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
@@ -1949,19 +1997,22 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
         err_status = 403
         err_msg = perm_err
       } else {
-        made := core.insert_template(
-          app.engine,
-          ws_id,
-          id,
-          tmpl_id,
-          at_offset,
-          actor,
-        ) catch {
-          err_status = 400
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "failed to insert the template" }
-          err_msg = #clone(msg)
-          break core.MadePage{}
+        made := core.MadePage{}
+        for _ in 0..1 {
+          made = core.insert_template(
+            app.engine,
+            ws_id,
+            id,
+            tmpl_id,
+            at_offset,
+            actor,
+          ) catch {
+            err_status = 400
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "failed to insert the template" }
+            err_msg = #clone(msg)
+            break
+          }
         }
         if err_status == 0 {
           preloaded = preload_made_page(app.engine, made)
@@ -2000,7 +2051,7 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
       caller_user := current_vault_username()
       perm_err := core.check_delete_block_perms(app.engine, ws_id, bid, vault_access, vault_is_admin)
       if perm_err.len == 0 {
-        blk := core.get_block(app.engine, ws_id, bid) catch { break core.ContainerBlock{} }
+        blk := core.get_block(app.engine, ws_id, bid) catch .{}
         if blk.id > 0 {
           perm_err = core.check_edit_node_collections(app.engine, ws_id, blk.container_id, [], [], false, vault_access, caller_user, vault_is_admin)
         }
@@ -2009,12 +2060,14 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
         err_status = 403
         err_msg = perm_err
       } else {
-        page = core.promote_collection_block(app.engine, ws_id, bid, actor) catch {
-          err_status = 400
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "failed to turn the block into a page" }
-          err_msg = #clone(msg)
-          break core.Node{}
+        for _ in 0..1 {
+          page = core.promote_collection_block(app.engine, ws_id, bid, actor) catch {
+            err_status = 400
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "failed to turn the block into a page" }
+            err_msg = #clone(msg)
+            break
+          }
         }
         if err_status == 0 {
           pmodels = core.list_node_models(app.engine, page.id) catch []
@@ -2048,9 +2101,11 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      nodes = core.search_nodes(app.engine, ws_id, q, limit) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        nodes = core.search_nodes(app.engine, ws_id, q, limit) catch {
+          ok = false
+          break
+        }
       }
       if ok && nodes.len > 0 {
         all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
@@ -2087,14 +2142,18 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       if order == "desc" {
-        events = core.list_recent_events(app.engine, ws_id, limit) catch {
-          ok = false
-          break []
+        for _ in 0..1 {
+          events = core.list_recent_events(app.engine, ws_id, limit) catch {
+            ok = false
+            break
+          }
         }
       } else {
-        events = core.list_events(app.engine, ws_id, since_seq, limit) catch {
-          ok = false
-          break []
+        for _ in 0..1 {
+          events = core.list_events(app.engine, ws_id, since_seq, limit) catch {
+            ok = false
+            break
+          }
         }
       }
     }
@@ -2241,12 +2300,14 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
         }
       }
       if err_status == 0 {
-        att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
-          err_status = 400
-          msg := core.last_error(app.engine)
-          if msg.len == 0 { msg = "failed to save attachment" }
-          err_msg = #clone(msg)
-          break core.Attachment{}
+        for _ in 0..1 {
+          att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
+            err_status = 400
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "failed to save attachment" }
+            err_msg = #clone(msg)
+            break
+          }
         }
       }
     }
@@ -2276,9 +2337,11 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      list = core.list_attachments(app.engine, ws_id, node_opt) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        list = core.list_attachments(app.engine, ws_id, node_opt) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -2304,15 +2367,18 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      att_row := orm.one_sql<core.Attachment>(
-        &app.engine.db,
-        "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND id = {}",
-        ws_id,
-        att_id,
-      ) catch {
-        err_status = 404
-        err_msg = "attachment not found"
-        break core.Attachment{}
+      att_row := core.Attachment{}
+      for _ in 0..1 {
+        att_row = orm.one_sql<core.Attachment>(
+          &app.engine.db,
+          "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND id = {}",
+          ws_id,
+          att_id,
+        ) catch {
+          err_status = 404
+          err_msg = "attachment not found"
+          break
+        }
       }
       if err_status == 0 && att_row.node_id.valid {
         caller_user := current_vault_username()
@@ -2362,7 +2428,7 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       fpath = core.blob_file_path(app.engine, hash) catch ""
-      meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_scope, hash, att_id) catch { break core.Attachment{} }
+      meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_scope, hash, att_id) catch .{}
       mime = core.normalize_mime_type(meta.mime_type)
       if meta.filename.len > 0 { fname = meta.filename }
     }
@@ -2390,16 +2456,16 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     if core.blob_active(mime) { disposition = "attachment" }
     disp := strings.format("{}; filename=\"{}\"", disposition, core.sanitize_blob_filename(fname))
     headers: [8]http.Header
-    headers[0] = http.Header{ name: "Cache-Control", value: "private, max-age=31536000, immutable" }
-    headers[1] = http.Header{ name: "Content-Disposition", value: disp }
-    headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
+    headers[0] = .{ name: "Cache-Control", value: "private, max-age=31536000, immutable" }
+    headers[1] = .{ name: "Content-Disposition", value: disp }
+    headers[2] = .{ name: "X-Content-Type-Options", value: "nosniff" }
     n: usize = 3
     if !core.blob_inline_safe(mime) {
-      headers[n] = http.Header{ name: "Content-Security-Policy", value: "sandbox" }
+      headers[n] = .{ name: "Content-Security-Policy", value: "sandbox" }
       n += 1
     }
     n = add_cors_headers(headers[..], n)
-    stream_file_response(res, fpath, http.ResponseOptions{
+    stream_file_response(res, fpath, .{
       status: 200,
       content_type: mime,
       headers: headers[..n],
@@ -2568,7 +2634,7 @@ fn listen_address(host: str, port: u16) socket.Ipv4Address!io.IoErr in region {
 fn start_parent_watch(app: *ServerApp) !io.IoErr in region {
   if parent_pid > 0 {
     atomic.store_u64(&parent_pid_watched, #cast(u64, parent_pid), atomic.Release)
-    _ = try thread.spawn<ServerApp>(parent_watch, app, thread.SpawnOptions{ stack_size: 256 * 1024 })
+    _ = try thread.spawn<ServerApp>(parent_watch, app, .{ stack_size: 256 * 1024 })
   }
   if !ui_enabled {
     console.println("trackr: serving the API only (--no-ui)")
@@ -2586,7 +2652,8 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   config := server_config(&spawner)
 
   workers: [8]evented.Worker
-  worker_count: usize = if desktop_mode { 4 } else { 8 }
+  worker_count: usize = 8
+  if desktop_mode { worker_count = 4 }
   address: socket.Ipv4Address
   is_dev := false
   runs_auto := false

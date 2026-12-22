@@ -39,7 +39,7 @@
 // changed.
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use "std/time"
 use orm "../deps/dyn_orm/orm"
 
@@ -83,7 +83,7 @@ fn pad_ms(ms: i64) str in region {
 
 // `ms` (since 1970) as an ISO time with milliseconds, as browsers write one.
 fn iso_ms(ms: i64) str in region {
-  dt := time.date_time(time.Instant{ seconds: ms / 1000, nanoseconds: 0 }, 0)
+  dt := time.date_time(.{ seconds: ms / 1000, nanoseconds: 0 }, 0)
   base := #cast(str, time.format_iso8601(&dt))
   if base.len == 0 || base[base.len - 1] != 'Z' { return base }
   return strings.format("{}.{}Z", base[..base.len - 1], pad_ms(ms % 1000))
@@ -164,8 +164,8 @@ fn whole_subtree(eng: *const Engine, workspace_id: i64, root: i64) []i64!io.IoEr
 
 fn set_trash_props(eng: *Engine, workspace_id: i64, node_id: i64, stamp: str, actor: str) !io.IoErr in region {
   before := current_prop_text(eng, node_id, "_trashed")
-  try upsert_prop_in_tx(eng, workspace_id, node_id, PropInput{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" })
-  try upsert_prop_in_tx(eng, workspace_id, node_id, PropInput{ key: "_trashed_at", val_type: .String, val_text: stamp, val_dcf: stamp })
+  try upsert_prop_in_tx(eng, workspace_id, node_id, .{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" })
+  try upsert_prop_in_tx(eng, workspace_id, node_id, .{ key: "_trashed_at", val_type: .String, val_text: stamp, val_dcf: stamp })
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload("_trashed", before, "true"))
 }
 
@@ -258,7 +258,7 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
       if (config_int(t.config_dcf, "node_id") in node_set) { push_unique(&blocks, &block_set, t.id) }
     }
   }
-  if nodes.len == 0 && blocks.len == 0 { return TrashStep{} }
+  if nodes.len == 0 && blocks.len == 0 { return .{} }
 
   stamp := new_stamp(eng, workspace_id)
   hosts: [..]i64
@@ -294,7 +294,7 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
     }
   }
   try orm.commit(&tx)
-  return TrashStep{ stamp: stamp, nodes: nodes[..], blocks: blocks[..], hosts: hosts[..] }
+  return .{ stamp: stamp, nodes: nodes[..], blocks: blocks[..], hosts: hosts[..] }
 }
 
 // Brings back step `stamp`: with `root` 0 all of it; else page `root`, the
@@ -309,7 +309,7 @@ pub fn restore_trash(eng: *Engine, workspace_id: i64, stamp: str, root: i64, act
 // trashed in the same step, each to its place.
 pub fn restore_block(eng: *Engine, workspace_id: i64, id: i64, actor: str) Restored!io.IoErr in region {
   rows := try orm.query_sql<StampRow>(&eng.db, "SELECT trashed AS stamp FROM container_blocks WHERE workspace_id = {} AND id = {}", workspace_id, id)
-  if rows.len == 0 || rows[0].stamp.len == 0 { return Restored{} }
+  if rows.len == 0 || rows[0].stamp.len == 0 { return .{} }
   return try restore_step(eng, workspace_id, rows[0].stamp, 0, id, actor)
 }
 
@@ -317,7 +317,7 @@ pub fn restore_block(eng: *Engine, workspace_id: i64, id: i64, actor: str) Resto
 // what comes with it (restore_trash); or with `root_block` > 0 that block
 // and the blocks inside it.
 fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_block: i64, actor: str) Restored!io.IoErr in region dst {
-  if stamp.len == 0 { return Restored{} }
+  if stamp.len == 0 { return .{} }
   nodes: [..]i64
   node_set: map[i64]bool
   if root_block > 0 {
@@ -390,7 +390,7 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
     push_unique(&hosts, &host_set, b.container_id)
   }
   try orm.commit(&tx)
-  return Restored{ nodes: nodes[..], blocks: block_ids[..], hosts: hosts[..] }
+  return .{ nodes: nodes[..], blocks: block_ids[..], hosts: hosts[..] }
 }
 
 // The step page `id` went to Trash in, or "" when it is not in Trash.
@@ -404,7 +404,7 @@ pub fn trash_stamp_of(eng: *const Engine, workspace_id: i64, id: i64) str in reg
 // back alone).
 pub fn restore_page(eng: *Engine, workspace_id: i64, id: i64, actor: str) Restored!io.IoErr in region {
   _ = try get_node(eng, workspace_id, id)
-  if !is_trashed_node(eng, workspace_id, id) { return Restored{} }
+  if !is_trashed_node(eng, workspace_id, id) { return .{} }
   stamp := current_prop_text(eng, id, "_trashed_at")
   if stamp.len > 0 { return try restore_trash(eng, workspace_id, stamp, id, actor) }
   tx := try orm.begin(&eng.db)
@@ -413,7 +413,7 @@ pub fn restore_page(eng: *Engine, workspace_id: i64, id: i64, actor: str) Restor
   try orm.commit(&tx)
   ids := #alloc([]i64, 1)
   ids[0] = id
-  return Restored{ nodes: ids }
+  return .{ nodes: ids }
 }
 
 // Deletes the tiles (in Trash or not) on pages outside `gone` that show a
@@ -556,7 +556,7 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
       bst := stamp_by_block[section] catch ""
       if bst.len > 0 && bst == r.trashed { continue }
     }
-    #push(&out, TrashedBlock{
+    #push(&out, .{
       id: r.id,
       container_id: r.container_id,
       kind: r.kind,

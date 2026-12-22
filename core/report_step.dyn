@@ -34,11 +34,11 @@ use "core/crypto/sha256"
 use "core/io"
 use "core/slice"
 use "core/sync/atomic"
-use "heap/compress/gzip"
-use base64 "heap/encoding/base64"
-use "heap/encoding/hex"
-use json "heap/encoding/json"
-use "heap/strings"
+use "core/compress/gzip"
+use base64 "core/encoding/base64"
+use "core/encoding/hex"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use "std/sync"
@@ -88,7 +88,7 @@ fn get_or_extract_embedded_renderer() str in region {
       tmp := write_temp_file("trackr-renderer-tmp", "mjs", #cast(str, inflated.value))
       if tmp.len == 0 { return "" }
       fs.rename(tmp, dest) catch {
-        _ = fs.remove(tmp) catch {}
+        fs.remove(tmp) catch {}
         if !fs.exists(dest) || is_symlink_path(dest) { return "" }
       }
     }
@@ -157,16 +157,16 @@ fn find_bun() BunLookup in region {
 fn find_js_runtime(allow_node: bool) BunLookup in region {
   custom_bun := get_report_bun_path()
   if custom_bun.len > 0 {
-    if fs.is_executable(custom_bun) { return BunLookup{ path: custom_bun } }
-    return BunLookup{ problem: strings.format("bun was not found at {}", custom_bun) }
+    if fs.is_executable(custom_bun) { return .{ path: custom_bun } }
+    return .{ problem: strings.format("bun was not found at {}", custom_bun) }
   }
   env := strings.trim(process.environment_or("TRACKR_BUN", ""))
   if env.len > 0 {
-    if fs.is_executable(env) { return BunLookup{ path: env } }
-    return BunLookup{ problem: strings.format("TRACKR_BUN is {}, which is not a program", env) }
+    if fs.is_executable(env) { return .{ path: env } }
+    return .{ problem: strings.format("TRACKR_BUN is {}, which is not a program", env) }
   }
   found: str = process.find_executable("bun") catch ""
-  if found.len > 0 { return BunLookup{ path: found } }
+  if found.len > 0 { return .{ path: found } }
   home := process.environment_or("HOME", "")
   if home.len > 0 {
     bun_paths: [3]str = [
@@ -175,24 +175,24 @@ fn find_js_runtime(allow_node: bool) BunLookup in region {
       strings.format("{}/.local/share/mise/shims/bun", home),
     ]
     for p in bun_paths {
-      if fs.is_executable(p) { return BunLookup{ path: p } }
+      if fs.is_executable(p) { return .{ path: p } }
     }
   }
   if allow_node {
     found_node: str = process.find_executable("node") catch ""
-    if found_node.len > 0 { return BunLookup{ path: found_node } }
+    if found_node.len > 0 { return .{ path: found_node } }
     if home.len > 0 {
       node_paths: [2]str = [
         strings.format("{}/.local/share/mise/installs/node/latest/bin/node", home),
         strings.format("{}/.local/share/mise/shims/node", home),
       ]
       for p in node_paths {
-        if fs.is_executable(p) { return BunLookup{ path: p } }
+        if fs.is_executable(p) { return .{ path: p } }
       }
     }
-    return BunLookup{ problem: "bun or node was not found (set TRACKR_BUN, or put bun or node on the server's PATH)" }
+    return .{ problem: "bun or node was not found (set TRACKR_BUN, or put bun or node on the server's PATH)" }
   }
-  return BunLookup{ problem: "bun was not found (set TRACKR_BUN, or put bun on the server's PATH)" }
+  return .{ problem: "bun was not found (set TRACKR_BUN, or put bun on the server's PATH)" }
 }
 
 // The child gets a small environment: what bun needs to start and the
@@ -227,7 +227,7 @@ fn write_temp_file(prefix: str, ext: str, data: str) str in region {
     fs.write(&file, data) catch { ok = false }
     fs.close(&file)
     if ok { return path }
-    _ = fs.remove(path) catch {}
+    fs.remove(path) catch {}
     return ""
   }
   return ""
@@ -249,7 +249,7 @@ struct ReportWorkspaceSnapshot {
 
 fn load_report_workspace_snapshot(eng: *Engine, workspace_id: i64) ReportWorkspaceSnapshot!io.IoErr in region {
   // Exclude trashed and template pages from report datasets (PERF-02).
-  nodes := try query_collection(eng, CollectionQuery{
+  nodes := try query_collection(eng, .{
     workspace_id: workspace_id,
     scope: .Global,
     live_only: true,
@@ -266,14 +266,14 @@ fn load_report_workspace_snapshot(eng: *Engine, workspace_id: i64) ReportWorkspa
   for m in models {
     // Compile directly from the already-loaded Model row (avoiding N+1 scope queries).
     form := describe_model_form_from_model(eng, workspace_id, &m) catch {
-      #push(&forms, ModelForm{})
+      #push(&forms, .{})
       #push(&form_ok, false)
       continue
     }
     #push(&forms, form)
     #push(&form_ok, true)
   }
-  return ReportWorkspaceSnapshot{
+  return .{
     nodes: nodes,
     all_models: all_models,
     all_props: all_props,
@@ -345,7 +345,7 @@ pub struct RenderedReport {
 }
 
 fn render_failed(msg: str) RenderedReport {
-  return RenderedReport{ ok: false, error: msg }
+  return .{ ok: false, error: msg }
 }
 
 // The last line of a program's error output, shortened, for the run log.
@@ -392,12 +392,12 @@ pub fn run_report_renderer(input: str) RenderedReport in region out {
   path := write_temp_input(input)
   if path.len == 0 { return render_failed("could not write the report's input file") }
   defer {
-    _ = fs.remove(path) catch {}
+    fs.remove(path) catch {}
   }
   args: [3]str = [bun.path, script_path, path]
-  captured := process.capture_text(bun.path, args[..], process.Options{
+  captured := process.capture_text(bun.path, args[..], .{
     environment: child_environment(),
-  }, process.CaptureOptions{
+  }, .{
     timeout: ReportTimeout,
     output_limit: ReportOutputLimit,
     error_limit: 64 * 1024,
@@ -423,7 +423,7 @@ pub fn run_report_renderer(input: str) RenderedReport in region out {
     }
   }
   if content.len > ReportFileLimit { return render_failed("the report is too large (over 16 MiB)") }
-  return RenderedReport{
+  return .{
     ok: true,
     filename: json.get<str>(doc, "filename") catch "report.txt",
     mime: json.get<str>(doc, "mime") catch "text/plain",
@@ -440,11 +440,11 @@ pub fn render_saved_report(eng: *Engine, gate: *sq.Gate, workspace_id: i64, repo
   if report_id <= 0 { return render_failed("report not found") }
   region scratch {
     sq.checkout(gate)
-    blk := get_block(eng, workspace_id, report_id) catch { break ContainerBlock{} }
+    blk := get_block(eng, workspace_id, report_id) catch (.{})
     has_snap := false
     snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) {
-      snap = load_report_workspace_snapshot(eng, workspace_id) catch { break ReportWorkspaceSnapshot{} }
+      snap = load_report_workspace_snapshot(eng, workspace_id) catch (.{})
       has_snap = true
     }
     sq.checkin(gate)
@@ -543,21 +543,23 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
   region scratch {
     sq.checkout(r.gate)
     report_name := ""
-    blk := get_block(r.eng, r.req.workspace_id, report_id) catch { break ContainerBlock{} }
+    blk := get_block(r.eng, r.req.workspace_id, report_id) catch (.{})
     target_title := ""
     target_ok := true
     if target > 0 {
-      page := get_node(r.eng, r.req.workspace_id, target) catch {
-        target_ok = false
-        break Node{}
+      for _ in 0..1 {
+        page := get_node(r.eng, r.req.workspace_id, target) catch {
+          target_ok = false
+          break
+        }
+        in out { target_title = #clone(page.title) }
       }
-      in out { target_title = #clone(page.title) }
     }
     has_snap := false
     snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) && target_ok {
       in out { report_name = #clone(report_block_name(blk)) }
-      snap = load_report_workspace_snapshot(r.eng, r.req.workspace_id) catch { break ReportWorkspaceSnapshot{} }
+      snap = load_report_workspace_snapshot(r.eng, r.req.workspace_id) catch (.{})
       has_snap = true
     }
     sq.checkin(r.gate)
@@ -594,13 +596,16 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
       err_buf: [512]u8
       err_len: usize = 0
       saved_ok := true
-      sq.checkout(r.gate)
-      att := save_blob(r.eng, r.req.workspace_id, node, rendered.filename, rendered.mime, rendered.content) catch {
-        saved_ok = false
-        err_len = slice.copy(err_buf[..], last_error(r.eng))
-        break Attachment{}
+      att: Attachment
+      for _ in 0..1 {
+        sq.checkout(r.gate)
+        defer sq.checkin(r.gate)
+        att = save_blob(r.eng, r.req.workspace_id, node, rendered.filename, rendered.mime, rendered.content) catch {
+          saved_ok = false
+          err_len = slice.copy(err_buf[..], last_error(r.eng))
+          break
+        }
       }
-      sq.checkin(r.gate)
       if !saved_ok {
         log_step(r, "generate_report", false, strings.format("Could not store {}: {}", rendered.filename, #cast(str, err_buf[..err_len])))
         return

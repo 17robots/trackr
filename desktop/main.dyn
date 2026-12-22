@@ -14,8 +14,8 @@
 // it when the window closes.
 
 use "core/io"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
@@ -75,16 +75,21 @@ fn is_safe_http_url(raw: str) bool {
     if b < 0x20 || b == 0x7f || b == ' ' || b == '\t' { return false }
   }
   // Case-insensitive http:// or https:// prefix with non-empty authority.
-  b0 := if raw[0] >= 'A' && raw[0] <= 'Z' { raw[0] + 32 } else { raw[0] }
-  b1 := if raw[1] >= 'A' && raw[1] <= 'Z' { raw[1] + 32 } else { raw[1] }
-  b2 := if raw[2] >= 'A' && raw[2] <= 'Z' { raw[2] + 32 } else { raw[2] }
-  b3 := if raw[3] >= 'A' && raw[3] <= 'Z' { raw[3] + 32 } else { raw[3] }
+  b0 := raw[0]
+  if b0 >= 'A' && b0 <= 'Z' { b0 += 32 }
+  b1 := raw[1]
+  if b1 >= 'A' && b1 <= 'Z' { b1 += 32 }
+  b2 := raw[2]
+  if b2 >= 'A' && b2 <= 'Z' { b2 += 32 }
+  b3 := raw[3]
+  if b3 >= 'A' && b3 <= 'Z' { b3 += 32 }
   if b0 != 'h' || b1 != 't' || b2 != 't' || b3 != 'p' { return false }
   rest_start: usize = 0
   if raw[4] == ':' && raw[5] == '/' && raw[6] == '/' {
     rest_start = 7
   } else {
-    b4 := if raw[4] >= 'A' && raw[4] <= 'Z' { raw[4] + 32 } else { raw[4] }
+    b4 := raw[4]
+    if b4 >= 'A' && b4 <= 'Z' { b4 += 32 }
     if b4 == 's' && raw.len > 8 && raw[5] == ':' && raw[6] == '/' && raw[7] == '/' {
       rest_start = 8
     } else {
@@ -108,7 +113,8 @@ fn usage() i32 {
 fn main() i32 {
   region {
     raw_args := process.arguments() catch { return 1 }
-    args := if raw_args.len > 1 { raw_args[1..] } else { [] }
+    args: []const str
+    if raw_args.len > 1 { args = raw_args[1..] }
 
     // Internal server mode: trackr-desktop spawns itself as the local vault server,
     // so no separate `trackr` binary or external `web/dist` folder is required.
@@ -150,12 +156,14 @@ fn main() i32 {
     if url.len == 0 {
       self_arg: str = ""
       if raw_args.len > 0 { self_arg = raw_args[0] }
-      server = start_local_server(self_arg, target) catch err {
-        if told_len == 0 { tell(strings.format("could not start the local server: {}", err)) }
-        problem = told_text()
-        break LocalServer{}
+      for _ in 0..1 {
+        server = start_local_server(self_arg, target) catch err {
+          if told_len == 0 { tell(strings.format("could not start the local server: {}", err)) }
+          problem = told_text()
+          break
+        }
+        url = server.url
       }
-      url = server.url
     }
 
     code := platform_run_window(url, problem, &server)
@@ -219,7 +227,7 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
   sharing := read_sharing_launch(opening.folder)
   if sharing.enabled && is_trackr_server(sharing.port) {
     console.println("trackr-desktop: connecting to running Trackr server on port {}", sharing.port)
-    return LocalServer{ running: false, url: strings.format("http://127.0.0.1:{}/{}", sharing.port, opening.page) }
+    return .{ running: false, url: strings.format("http://127.0.0.1:{}/{}", sharing.port, opening.page) }
   }
   if sharing.enabled && accepts_connections(sharing.port) {
     tell(strings.format("port {} is already in use by another service (not Trackr)", sharing.port))
@@ -279,20 +287,20 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
   } else {
     console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
   }
-  child := try process.spawn(self_exe, argv[..argc], process.Options{ environment: env, group: true })
+  child := try process.spawn(self_exe, argv[..argc], .{ environment: env, group: true })
   try wait_until_listening(child, port)
-  return LocalServer{ running: true, child: child, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
+  return .{ running: true, child: child, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
 }
 
 fn stop_local_server(server: *LocalServer) {
   process.terminate_tree(server.child) catch {}
-  _ = process.wait(server.child, false) catch process.Exit{}
+  _ = process.wait(server.child, false) catch .{}
   process.close(server.child)
 }
 
 fn server_has_exited(server: *LocalServer) bool {
   if !server.running { return false }
-  status := process.wait(server.child, true) catch process.Exit{ finished: true }
+  status := process.wait(server.child, true) catch .{ finished: true }
   if status.finished {
     console.eprintln("trackr-desktop: the local server stopped (exit {}, signal {})", status.code, status.signal)
     return true
@@ -303,16 +311,16 @@ fn server_has_exited(server: *LocalServer) bool {
 // The folder to serve: the default vaults folder when nothing is given,
 // FOLDER, or a vault file's folder (opening that vault).
 fn resolve_opening(given: str) Opening!io.IoErr in region {
-  if given.len == 0 { return Opening{ folder: try platform_default_folder(), page: "" } }
+  if given.len == 0 { return .{ folder: try platform_default_folder(), page: "" } }
   path := try absolute_path(given)
-  info := fs.metadata(path) catch fs.Metadata{}
+  info := fs.metadata(path) catch .{}
   is_vault_file := strings.ends_with(path, vaultname.Extension) && !fs.is_directory(info)
   if !is_vault_file {
     if fs.exists(path) && !fs.is_directory(info) {
       tell(strings.format("{} is neither a folder nor a .trackr vault.", path))
       fail .InvalidInput
     }
-    return Opening{ folder: path, page: "" }
+    return .{ folder: path, page: "" }
   }
   if !fs.exists(path) {
     tell(strings.format("{} doesn't exist. Open its folder and make it with New vault.", path))
@@ -341,7 +349,7 @@ fn resolve_opening(given: str) Opening!io.IoErr in region {
       fail .AlreadyExists
     }
   }
-  return Opening{ folder: folder, page: strings.format("v/{}/", name) }
+  return .{ folder: folder, page: strings.format("v/{}/", name) }
 }
 
 fn is_abs_path(p: str) bool {

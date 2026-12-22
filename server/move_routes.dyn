@@ -11,8 +11,8 @@
 
 use "core/io"
 use "core/slice"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/net/http"
 use core "../core"
 use sq "vendor/sqlite"
@@ -66,7 +66,7 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       tile: json.get<bool>(doc, "tile") catch false,
     }
     offset := json.get<i64>(doc, "at_offset") catch -1
-    to.place = core.BlockPlace{
+    to.place = .{
       after_block: json.get<i64>(doc, "after_block") catch 0,
       at_offset: offset >= 0,
       offset: offset,
@@ -116,10 +116,12 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
         }
       }
       if err_status == 0 {
-        moved = core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
-          err_status = 422
-          err_len = slice.copy(err_buf[..], core.last_error(app.engine))
-          break core.MoveResult{}
+        for _ in 0..1 {
+          moved = core.move_pages(app.engine, ws_id, ids, to, request_actor(req)) catch {
+            err_status = 422
+            err_len = slice.copy(err_buf[..], core.last_error(app.engine))
+            break
+          }
         }
         if err_status == 0 {
           if moved.step.stamp.len > 0 {

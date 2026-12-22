@@ -9,8 +9,8 @@
 //     body_len: u32, raw body bytes
 
 use "core/io"
-use "heap/compress/gzip"
-use "heap/strings"
+use "core/compress/gzip"
+use "core/strings"
 use "std/net/http"
 use "std/sync"
 
@@ -53,7 +53,7 @@ fn ensure_ui_index() {
         ebody := EmbeddedUiBundle[off..off + blen]
         off += blen
         if n < MaxUiEntries {
-          ui_entries[n] = UiEntry{ path: epath, body: ebody }
+          ui_entries[n] = .{ path: epath, body: ebody }
           n += 1
         }
       }
@@ -71,9 +71,7 @@ pub fn has_embedded_ui() bool {
 fn find_embedded_ui(path: str) []const u8 {
   ensure_ui_index()
   for i in 0..ui_entry_count {
-    if ui_entries[i].path == path {
-      return ui_entries[i].body
-    }
+    if ui_entries[i].path == path { return ui_entries[i].body }
   }
   return []
 }
@@ -91,11 +89,11 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, path: st
     exists := find_embedded_ui(path).len > 0 || find_embedded_ui(strings.format("{}.gz", path)).len > 0
     if exists {
       headers: [3]http.Header = [
-        http.Header{ name: "Cache-Control", value: cache },
-        http.Header{ name: "ETag", value: etag },
-        http.Header{ name: "Vary", value: "Accept-Encoding" },
+        .{ name: "Cache-Control", value: cache },
+        .{ name: "ETag", value: etag },
+        .{ name: "Vary", value: "Accept-Encoding" },
       ]
-      try http.respond(res, "", http.ResponseOptions{
+      try http.respond(res, "", .{
         status: 304,
         content_type: mime,
         headers: headers[..],
@@ -110,13 +108,13 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, path: st
     gz := find_embedded_ui(strings.format("{}.gz", path))
     if gz.len > 0 {
       headers: [5]http.Header = [
-        http.Header{ name: "Cache-Control", value: cache },
-        http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-        http.Header{ name: "Content-Encoding", value: "gzip" },
-        http.Header{ name: "ETag", value: etag },
-        http.Header{ name: "Vary", value: "Accept-Encoding" },
+        .{ name: "Cache-Control", value: cache },
+        .{ name: "X-Content-Type-Options", value: "nosniff" },
+        .{ name: "Content-Encoding", value: "gzip" },
+        .{ name: "ETag", value: etag },
+        .{ name: "Vary", value: "Accept-Encoding" },
       ]
-      try http.respond(res, gz, http.ResponseOptions{
+      try http.respond(res, gz, .{
         status: 200,
         content_type: mime,
         headers: headers[..],
@@ -135,12 +133,12 @@ fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, path: st
   }
   if data.len == 0 { return false }
   headers: [4]http.Header = [
-    http.Header{ name: "Cache-Control", value: cache },
-    http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-    http.Header{ name: "ETag", value: etag },
-    http.Header{ name: "Vary", value: "Accept-Encoding" },
+    .{ name: "Cache-Control", value: cache },
+    .{ name: "X-Content-Type-Options", value: "nosniff" },
+    .{ name: "ETag", value: etag },
+    .{ name: "Vary", value: "Accept-Encoding" },
   ]
-  try http.respond(res, data, http.ResponseOptions{
+  try http.respond(res, data, .{
     status: 200,
     content_type: mime,
     headers: headers[..],

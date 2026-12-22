@@ -2,8 +2,8 @@
 #target(kernel: windows)
 
 use "core/io"
-use "heap/c"
-use "heap/strings"
+use "core/c"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use vaultname "../core/vaultname"
@@ -40,12 +40,8 @@ fn platform_default_folder() str!io.IoErr in region {
     }
   }
   local := trimmed_slashes(process.environment_or("LOCALAPPDATA", ""))
-  if local.len > 0 {
-    return strings.format("{}/Trackr/vaults", local)
-  }
-  if home.len > 0 {
-    return strings.format("{}/Trackr", home)
-  }
+  if local.len > 0 { return strings.format("{}/Trackr/vaults", local) }
+  if home.len > 0 { return strings.format("{}/Trackr", home) }
   return "."
 }
 

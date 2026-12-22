@@ -8,9 +8,9 @@ use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
 use "core/io"
 use "core/parse"
-use "heap/encoding/hex"
-use json "heap/encoding/json"
-use "heap/strings"
+use "core/encoding/hex"
+use json "core/encoding/json"
+use "core/strings"
 
 pub const ProRelayQuotaBytes: i64 = 10 * 1024 * 1024 * 1024
 const StripeToleranceSeconds: i64 = 300
@@ -109,9 +109,7 @@ pub fn apply_stripe_webhook_event(
   if ev_type == "checkout.session.completed" || ev_type == "checkout.session.async_payment_succeeded" {
     if ev_type == "checkout.session.completed" {
       pay_status := strings.ascii_lower(strings.trim(json.get<str>(obj, "payment_status") catch ""))
-      if pay_status != "paid" && pay_status != "no_payment_required" {
-        return res
-      }
+      if pay_status != "paid" && pay_status != "no_payment_required" { return res }
     }
     try relay_set_account_plan_with_sub(st, email, target_plan, target_quota, sub_id)
     res.plan = target_plan
@@ -120,9 +118,7 @@ pub fn apply_stripe_webhook_event(
   }
   if ev_type == "customer.subscription.deleted" {
     cur_sub := relay_account_stripe_sub_id(st, email)
-    if cur_sub.len > 0 && sub_id != cur_sub {
-      return res
-    }
+    if cur_sub.len > 0 && sub_id != cur_sub { return res }
     try relay_set_account_plan_with_sub(st, email, "free", DefaultRelayQuotaBytes, "")
     res.plan = "free"
     res.updated = true
@@ -136,9 +132,7 @@ pub fn apply_stripe_webhook_event(
       res.updated = true
     } else if status == "canceled" || status == "unpaid" || status == "past_due" {
       cur_sub := relay_account_stripe_sub_id(st, email)
-      if cur_sub.len > 0 && sub_id != cur_sub {
-        return res
-      }
+      if cur_sub.len > 0 && sub_id != cur_sub { return res }
       try relay_set_account_plan_with_sub(st, email, "free", DefaultRelayQuotaBytes, "")
       res.plan = "free"
       res.updated = true

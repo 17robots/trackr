@@ -2,8 +2,8 @@
 // tiles and their places in other pages' text; Trash empties for good; and
 // a step taken on one computer reaches the others.
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -57,11 +57,11 @@ fn test_a_page_goes_to_trash_with_its_subpages_and_tiles_and_comes_back_whole() 
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    other := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Other" }) catch { break Node{} }
-    shown := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
-    child := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Child", parent_id: orm.some<i64>(shown.id) }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    other := create_node(eng, .{ workspace_id: ws.id, title: "Other" }) catch (.{})
+    shown := create_node(eng, .{ workspace_id: ws.id, title: "Shown" }) catch (.{})
+    child := create_node(eng, .{ workspace_id: ws.id, title: "Child", parent_id: orm.some<i64>(shown.id) }) catch (.{})
     board := grid_block(eng, ws.id, host.id, "collection", "title = Board", 0, 0, 6, 2)
     tile := grid_block(eng, ws.id, host.id, "page", tile_config(shown.id), 6, 0, 6, 2)
     child_tile := grid_block(eng, ws.id, other.id, "page", tile_config(child.id), 0, 0, 12, 2)
@@ -83,7 +83,7 @@ fn test_a_page_goes_to_trash_with_its_subpages_and_tiles_and_comes_back_whole() 
     testing.expect(body_of(eng, ws.id, host.id) == strings.format("Intro\n\n:::trackr-embed {}:::\n\nTail", board), "the tile's place goes from the row")
     testing.expect(body_of(eng, ws.id, other.id) == "Top\n\nBottom", "the subpage's tile goes from the other page")
     testing.expect(block_ids_of(eng, ws.id, host.id) == strings.format("{}", board), "nothing lists the tile")
-    missing := get_block(eng, ws.id, tile) catch { break ContainerBlock{ id: -1 } }
+    missing := get_block(eng, ws.id, tile) catch (.{ id: -1 })
     testing.expect(missing.id == -1, "nothing reads the tile")
     testing.expect(block_ids_of(eng, ws.id, shown.id) == strings.format("{}", inside), "the page keeps its own blocks")
 
@@ -114,9 +114,9 @@ fn test_a_tile_whose_row_is_gone_comes_back_alone_where_its_row_was() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    shown := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    shown := create_node(eng, .{ workspace_id: ws.id, title: "Shown" }) catch (.{})
     board := grid_block(eng, ws.id, host.id, "collection", "title = Board", 0, 0, 6, 2)
     tile := grid_block(eng, ws.id, host.id, "page", tile_config(shown.id), 6, 0, 6, 2)
     edit_body(eng, ws.id, host.id, strings.format("Intro\n\n:::trackr-row 6:{} 6:{}:::\n\nTail", board, tile))
@@ -149,13 +149,13 @@ fn test_blocks_come_back_with_their_ids_and_whatever_names_them_still_works() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Board page" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Board page" }) catch (.{})
     board := grid_block(eng, ws.id, page.id, "collection", "title = Board\ncollection_tag = tasks", 0, 0, 12, 2)
     overview := grid_block(eng, ws.id, page.id, "collection", strings.format("title = All\nsource_collections = {}", board), 0, 2, 12, 2)
     button := grid_block(eng, ws.id, page.id, "button", "label = Go", 0, 4, 12, 1)
-    template := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Row template", parent_id: orm.some<i64>(page.id) }) catch { break Node{} }
-    set_prop(eng, ws.id, template.id, PropInput{ key: "_template_collection", val_type: .String, val_text: strings.format("{}", board), val_dcf: strings.format("{}", board) }, "test") catch {}
+    template := create_node(eng, .{ workspace_id: ws.id, title: "Row template", parent_id: orm.some<i64>(page.id) }) catch (.{})
+    set_prop(eng, ws.id, template.id, .{ key: "_template_collection", val_type: .String, val_text: strings.format("{}", board), val_dcf: strings.format("{}", board) }, "test") catch {}
     body := strings.format("Top\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\nEnd", board, overview, button)
     edit_body(eng, ws.id, page.id, body)
 
@@ -181,19 +181,19 @@ fn test_blocks_come_back_with_their_ids_and_whatever_names_them_still_works() {
     }
     testing.expect(back.blocks.len == 2 && back.nodes.len == 1, "everything in the step comes back")
     testing.expect(body_of(eng, ws.id, page.id) == body, "the places are back as they were")
-    got := get_block(eng, ws.id, board) catch { break ContainerBlock{} }
+    got := get_block(eng, ws.id, board) catch (.{})
     testing.expect(got.id == board && strings.contains(got.config_dcf, "collection_tag = tasks"), "the collection is back with its id and config")
-    u := get_block(eng, ws.id, overview) catch { break ContainerBlock{} }
+    u := get_block(eng, ws.id, overview) catch (.{})
     testing.expect(strings.contains(u.config_dcf, strings.format("source_collections = {}", board)), "the union still names it")
     testing.expect(current_prop_text(eng, template.id, "_template_collection") == strings.format("{}", board), "the template still names it")
     testing.expect(trashed_prop(eng, template.id).len == 0, "the template is back")
 
     // Undo of undo: the same blocks go again, and a step with nothing live is none.
-    again := trash_items(eng, ws.id, [], blocks[..], "test") catch { break TrashStep{} }
+    again := trash_items(eng, ws.id, [], blocks[..], "test") catch (.{})
     // A stamp is unique among steps still in Trash: a restored step's stamp
     // may be taken again within the same millisecond.
     testing.expect(again.stamp.len > 0 && raw_trash_stamp(eng, board) == again.stamp, "a new step stamps its blocks")
-    none := trash_items(eng, ws.id, [], blocks[..], "test") catch { break TrashStep{} }
+    none := trash_items(eng, ws.id, [], blocks[..], "test") catch (.{})
     testing.expect(none.stamp.len == 0, "blocks already in Trash make no step")
   }
 }
@@ -205,31 +205,31 @@ fn test_emptying_trash_and_deleting_for_good_purge_trashed_blocks_and_tiles() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    a := create_node(eng, CreateNode{ workspace_id: ws.id, title: "A" }) catch { break Node{} }
-    b := create_node(eng, CreateNode{ workspace_id: ws.id, title: "B" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    a := create_node(eng, .{ workspace_id: ws.id, title: "A" }) catch (.{})
+    b := create_node(eng, .{ workspace_id: ws.id, title: "B" }) catch (.{})
     tile_a := grid_block(eng, ws.id, host.id, "page", tile_config(a.id), 0, 0, 12, 2)
     tile_b := grid_block(eng, ws.id, host.id, "page", tile_config(b.id), 0, 2, 12, 2)
     button := grid_block(eng, ws.id, host.id, "button", "label = Go", 0, 4, 12, 1)
     edit_body(eng, ws.id, host.id, strings.format(":::trackr-row 4:{} 4:{} 4:{}:::", tile_a, tile_b, button))
 
     only_a: [1]i64 = [a.id]
-    _ = trash_items(eng, ws.id, only_a[..], [], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, only_a[..], [], "test") catch (.{})
     only_button: [1]i64 = [button]
-    _ = trash_items(eng, ws.id, [], only_button[..], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, [], only_button[..], "test") catch (.{})
     testing.expect(body_of(eng, ws.id, host.id) == strings.format(":::trackr-embed {}:::", tile_b), "both places went")
 
     // B goes to Trash and then for good: its tile and its place go too.
     only_b: [1]i64 = [b.id]
-    _ = trash_items(eng, ws.id, only_b[..], [], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, only_b[..], [], "test") catch (.{})
     live_page: [1]i64 = [host.id]
     testing.expect((purge_trash(eng, ws.id, live_page[..], [], "test") catch -1) == 0, "a page not in Trash is not deleted for good")
     testing.expect((purge_trash(eng, ws.id, only_b[..], [], "test") catch -1) == 1, "B is deleted for good from Trash")
     testing.expect(raw_trash_stamp(eng, tile_b) == "<missing>", "the tile showing B is deleted")
     testing.expect(body_of(eng, ws.id, host.id) == "", "and its place")
 
-    deleted := empty_trash(eng, ws.id, "test") catch { break -1 }
+    deleted := empty_trash(eng, ws.id, "test") catch -1
     testing.expect(deleted == 1, "Trash held one page")
     testing.expect(body_of(eng, ws.id, a.id) == "<missing>", "A is gone for good")
     testing.expect(raw_trash_stamp(eng, tile_a) == "<missing>", "its trashed tile is gone")
@@ -248,9 +248,9 @@ fn test_trash_lists_blocks_that_went_alone_and_brings_them_back_or_deletes_them_
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    shown := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    shown := create_node(eng, .{ workspace_id: ws.id, title: "Shown" }) catch (.{})
     auto := grid_block(eng, ws.id, host.id, "automation", "name = Nightly", 0, 0, 6, 2)
     section := grid_block(eng, ws.id, host.id, "section", "title = Box", 6, 0, 6, 2)
     inner := grid_block(eng, ws.id, host.id, "button", strings.format("label = Go\nsection_id = {}", section), 0, 0, 12, 1)
@@ -259,11 +259,11 @@ fn test_trash_lists_blocks_that_went_alone_and_brings_them_back_or_deletes_them_
     edit_body(eng, ws.id, host.id, body)
 
     only_auto: [1]i64 = [auto]
-    _ = trash_items(eng, ws.id, [], only_auto[..], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, [], only_auto[..], "test") catch (.{})
     boxes: [2]i64 = [section, inner]
-    _ = trash_items(eng, ws.id, [], boxes[..], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, [], boxes[..], "test") catch (.{})
     only_shown: [1]i64 = [shown.id]
-    _ = trash_items(eng, ws.id, only_shown[..], [], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, only_shown[..], [], "test") catch (.{})
     testing.expect(body_of(eng, ws.id, host.id) == "Intro\n\nTail", "every place went from the text")
 
     listed := list_trashed_blocks(eng, ws.id) catch []
@@ -279,7 +279,7 @@ fn test_trash_lists_blocks_that_went_alone_and_brings_them_back_or_deletes_them_
     testing.expect(found_auto && found_section, "both are listed")
 
     // The automation comes back on its own, with its id and its place.
-    back := restore_block(eng, ws.id, auto, "test") catch { break Restored{} }
+    back := restore_block(eng, ws.id, auto, "test") catch (.{})
     testing.expect(back.blocks.len == 1 && back.blocks[0] == auto && back.nodes.len == 0, "only the automation comes back")
     testing.expect(raw_trash_stamp(eng, auto) == "", "it is out of Trash")
     testing.expect(body_of(eng, ws.id, host.id) == strings.format("Intro\n\n:::trackr-embed {}:::\n\nTail", auto), "in its row's place")
@@ -309,9 +309,9 @@ fn test_trash_steps_sync_between_home_and_a_device() {
       return
     }
     defer close_engine(home)
-    ws := ensure_workspace(home, "default", "Personal") catch { break Workspace{} }
-    host := create_node(home, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    shown := create_node(home, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+    ws := ensure_workspace(home, "default", "Personal") catch (.{})
+    host := create_node(home, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    shown := create_node(home, .{ workspace_id: ws.id, title: "Shown" }) catch (.{})
     board := grid_block(home, ws.id, host.id, "collection", "title = Board", 0, 0, 6, 2)
     tile := grid_block(home, ws.id, host.id, "page", tile_config(shown.id), 6, 0, 6, 2)
     body := strings.format("Intro\n\n:::trackr-row 6:{} 6:{}:::\n", board, tile)
@@ -338,7 +338,7 @@ fn test_trash_steps_sync_between_home_and_a_device() {
 
     // Home trashes the page; the device gets the step.
     ids: [1]i64 = [shown.id]
-    step := trash_items(home, ws.id, ids[..], [], "test") catch { break TrashStep{} }
+    step := trash_items(home, ws.id, ids[..], [], "test") catch (.{})
     _ = sync_round(home, dev)
     testing.expect(trashed_prop(dev, shown.id) == "true", "the device has the page in Trash")
     testing.expect(raw_trash_stamp(dev, tile) == step.stamp, "and the tile, under its id")
@@ -346,7 +346,7 @@ fn test_trash_steps_sync_between_home_and_a_device() {
     testing.expect(body_of(dev, ws.id, host.id) == strings.format("Intro\n\n:::trackr-embed {}:::\n", board), "the device has the host's text without the tile")
 
     // The device brings it back; home gets the same tile in the same place.
-    back := restore_page(dev, ws.id, shown.id, "test") catch { break Restored{} }
+    back := restore_page(dev, ws.id, shown.id, "test") catch (.{})
     testing.expect(back.blocks.len == 1, "the device restores the tile")
     _ = sync_round(home, dev)
     testing.expect(trashed_prop(home, shown.id).len == 0, "home has the page back")
@@ -357,12 +357,12 @@ fn test_trash_steps_sync_between_home_and_a_device() {
 
     // A device's own step reaches home the same way.
     board_only: [1]i64 = [board]
-    dev_step := trash_items(dev, ws.id, [], board_only[..], "test") catch { break TrashStep{} }
+    dev_step := trash_items(dev, ws.id, [], board_only[..], "test") catch (.{})
     testing.expect(dev_step.stamp.len > 0, "the device takes a step")
     _ = sync_round(home, dev)
     testing.expect(raw_trash_stamp(home, board) == dev_step.stamp, "home has the board in Trash")
     testing.expect(body_of(home, ws.id, host.id) == strings.format("Intro\n\n:::trackr-embed {}:::\n", tile), "home has the board's place gone")
-    _ = restore_trash(home, ws.id, dev_step.stamp, 0, "test") catch { break Restored{} }
+    _ = restore_trash(home, ws.id, dev_step.stamp, 0, "test") catch (.{})
     _ = sync_round(home, dev)
     testing.expect(body_of(dev, ws.id, host.id) == body, "the device gets the board back in its place")
     testing.expect(block_ids_of(dev, ws.id, host.id) == strings.format("{},{}", board, tile), "with its id")
@@ -380,22 +380,22 @@ fn test_a_block_goes_back_in_its_row_when_the_text_around_it_changed() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
     a := grid_block(eng, ws.id, host.id, "button", "label = A", 0, 0, 3, 1)
     b := grid_block(eng, ws.id, host.id, "collection", "title = B", 3, 0, 6, 4)
     c := grid_block(eng, ws.id, host.id, "button", "label = C", 9, 0, 3, 1)
     edit_body(eng, ws.id, host.id, strings.format("Intro\n\n:::trackr-row 3:{} 6:{} 3:{}:::\n\nTail", a, b, c))
     ids: [1]i64 = [b]
-    step := trash_items(eng, ws.id, [], ids[..], "test") catch { break TrashStep{} }
+    step := trash_items(eng, ws.id, [], ids[..], "test") catch (.{})
     testing.expect(body_of(eng, ws.id, host.id) == strings.format("Intro\n\n:::trackr-row 6:{} 6:{}:::\n\nTail", a, c), "the block's column goes")
     edit_body(eng, ws.id, host.id, strings.format("Intro, typed\n:::trackr-row 6:{} 6:{}:::\nTail, typed\n", a, c))
-    back := restore_trash(eng, ws.id, step.stamp, 0, "test") catch { break Restored{} }
+    back := restore_trash(eng, ws.id, step.stamp, 0, "test") catch (.{})
     testing.expect(back.blocks.len == 1 && back.hosts.len == 1, "the block comes back and its host's text changes")
     got := body_of(eng, ws.id, host.id)
     want := strings.format("Intro, typed\n:::trackr-row 3:{} 6:{} 3:{}:::\nTail, typed\n", a, b, c)
     testing.expect(got == want, strings.format("the block is back between the same blocks, widths as before: {}", got))
-    blk := get_block(eng, ws.id, b) catch { break ContainerBlock{} }
+    blk := get_block(eng, ws.id, b) catch (.{})
     testing.expect(blk.config_dcf == "title = B", "its settings are as they were")
   }
 }
@@ -410,9 +410,9 @@ fn test_two_tiles_of_one_page_go_back_in_their_rows() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    shown := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Shown" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    shown := create_node(eng, .{ workspace_id: ws.id, title: "Shown" }) catch (.{})
     a := grid_block(eng, ws.id, host.id, "button", "label = A", 0, 0, 4, 1)
     t1 := grid_block(eng, ws.id, host.id, "page", tile_config(shown.id), 4, 0, 4, 2)
     c := grid_block(eng, ws.id, host.id, "button", "label = C", 8, 0, 4, 1)
@@ -420,11 +420,11 @@ fn test_two_tiles_of_one_page_go_back_in_their_rows() {
     body := strings.format("Top\n\n:::trackr-row 2:{} 7:{} 3:{}:::\n\nMiddle\n\n:::trackr-row 8:{} 4:text\n\nBeside it\n\n:::\n\nEnd", a, t1, c, t2)
     edit_body(eng, ws.id, host.id, body)
     ids: [1]i64 = [shown.id]
-    step := trash_items(eng, ws.id, ids[..], [], "test") catch { break TrashStep{} }
+    step := trash_items(eng, ws.id, ids[..], [], "test") catch (.{})
     testing.expect(step.blocks.len == 2, "both tiles go")
     testing.expect(body_of(eng, ws.id, host.id) == strings.format("Top\n\n:::trackr-row 6:{} 6:{}:::\n\nMiddle\n\nBeside it\n\nEnd", a, c), "both places go; the second row is its text")
     edit_body(eng, ws.id, host.id, strings.format("Top\n:::trackr-row 6:{} 6:{}:::\nMiddle, typed\n\nBeside it\nEnd, typed", a, c))
-    _ = restore_page(eng, ws.id, shown.id, "test") catch { break Restored{} }
+    _ = restore_page(eng, ws.id, shown.id, "test") catch (.{})
     got := body_of(eng, ws.id, host.id)
     want := strings.format("Top\n:::trackr-row 2:{} 7:{} 3:{}:::\nMiddle, typed\n\n:::trackr-row 8:{} 4:text\n\nBeside it\n\n:::\nEnd, typed", a, t1, c, t2)
     testing.expect(got == want, strings.format("both tiles are back in their rows: {}", got))

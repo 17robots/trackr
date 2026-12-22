@@ -4,10 +4,10 @@
 // restore, and the collection rows every client shares.
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/testing"
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use orm "../deps/dyn_orm/orm"
 
 fn shape_vault() *Engine in region {
@@ -24,9 +24,9 @@ fn ask_sweeps(eng: *Engine) in region {
 }
 
 fn added(eng: *Engine, ws: i64, page: i64, kind: str, cfg: str, place: BlockPlace) AddedBlock in region {
-  return add_block(eng, NewBlock{ workspace_id: ws, page: page, kind: kind, config_dcf: cfg, place: place }, "test") catch {
+  return add_block(eng, .{ workspace_id: ws, page: page, kind: kind, config_dcf: cfg, place: place }, "test") catch {
     testing.expect(false, "add_block failed")
-    return AddedBlock{}
+    return .{}
   }
 }
 
@@ -39,45 +39,47 @@ fn test_add_block_puts_the_block_in_its_page_body() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "Intro\n\nOutro\n\n" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Plan", body_md: "Intro\n\nOutro\n\n" }) catch (.{})
 
     // At the end: after the text, blank lines trimmed.
-    a := added(eng, ws.id, page.id, "collection", "title = A", BlockPlace{})
+    a := added(eng, ws.id, page.id, "collection", "title = A", .{})
     want := strings.format("Intro\n\nOutro\n\n{}\n", embed(a.block.id))
     testing.expect(a.page.body_md == want, strings.format("at the end:\n{}", a.page.body_md))
 
     // At the cursor in the middle of a line: the line splits around its row.
-    b := added(eng, ws.id, page.id, "button", "label = Go", BlockPlace{ at_offset: true, offset: 3 })
+    b := added(eng, ws.id, page.id, "button", "label = Go", .{ at_offset: true, offset: 3 })
     want = strings.format("Int\n\n{}\n\nro\n\nOutro\n\n{}\n", embed(b.block.id), embed(a.block.id))
     testing.expect(b.page.body_md == want, strings.format("at the cursor:\n{}", b.page.body_md))
 
     // Right after the row holding another block.
-    c := added(eng, ws.id, page.id, "page", "title = C\nnode_id = 1", BlockPlace{ after_block: b.block.id })
+    c := added(eng, ws.id, page.id, "page", "title = C\nnode_id = 1", .{ after_block: b.block.id })
     want = strings.format("Int\n\n{}\n\n{}\n\nro\n\nOutro\n\n{}\n", embed(b.block.id), embed(c.block.id), embed(a.block.id))
     testing.expect(c.page.body_md == want, strings.format("after a row:\n{}", c.page.body_md))
 
     // An offset inside a row with text goes after that row.
     row_body := strings.format(":::trackr-row 6:{} 6:text\n\nside\n\n:::\n\nTail", a.block.id)
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(row_body) }) catch { break Node{} }
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(row_body) }) catch (.{})
     inside := #cast(i64, strings.format(":::trackr-row 6:{} 6:text", a.block.id).len + 3)
-    d := added(eng, ws.id, page.id, "button", "label = D", BlockPlace{ at_offset: true, offset: inside })
+    d := added(eng, ws.id, page.id, "button", "label = D", .{ at_offset: true, offset: inside })
     want = strings.format("{}\n\n{}\n\nTail", row_body[..row_body.len - 6], embed(d.block.id))
     testing.expect(d.page.body_md == want, strings.format("never inside a row:\n{}", d.page.body_md))
 
     // A block no row shows, and a page with no rows, leave the text alone.
-    auto := added(eng, ws.id, page.id, "automation", "title = Auto", BlockPlace{})
+    auto := added(eng, ws.id, page.id, "automation", "title = Auto", .{})
     testing.expect(auto.block.id > 0 && auto.page.body_md == d.page.body_md, "an automation is not placed")
-    canvas := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
-    on_canvas := added(eng, ws.id, canvas.id, "page", "title = X", BlockPlace{})
+    canvas := create_node(eng, .{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch (.{})
+    on_canvas := added(eng, ws.id, canvas.id, "page", "title = X", .{})
     testing.expect(on_canvas.block.id > 0 && on_canvas.page.body_md == "{}", "a canvas body is not touched")
 
     // Kinds that have one shape now are refused.
-    _ = add_block(eng, NewBlock{ workspace_id: ws.id, page: page.id, kind: "section" }, "test") catch {
-      testing.expect(last_error(eng).len > 0, "a section can't be added")
-      break AddedBlock{}
+    for _ in 0..1 {
+      _ = add_block(eng, .{ workspace_id: ws.id, page: page.id, kind: "section" }, "test") catch {
+        testing.expect(last_error(eng).len > 0, "a section can't be added")
+        break
+      }
     }
-    _ = add_block(eng, NewBlock{ workspace_id: ws.id, page: page.id, kind: "hoist" }, "test") catch { break AddedBlock{} }
+    _ = add_block(eng, .{ workspace_id: ws.id, page: page.id, kind: "hoist" }, "test") catch (.{})
     hoists := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('hoist', 'section')") catch []
     testing.expect(hoists.len == 0, "neither is made")
   }
@@ -88,8 +90,8 @@ fn test_hoists_and_tile_displays_take_one_shape() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
     hoist := grid_block(eng, ws.id, page.id, "hoist", "title = Rolled", 0, 0, 12, 4)
     global := grid_block(eng, ws.id, page.id, "hoist", "title = Everything\nscope = global", 0, 4, 12, 4)
     card := grid_block(eng, ws.id, page.id, "page", "title = A\nnode_id = 1\ninline = true", 0, 0, 12, 2)
@@ -102,23 +104,23 @@ fn test_hoists_and_tile_displays_take_one_shape() {
     ask_sweeps(eng)
     run_shape_sweeps(eng) catch { testing.expect(false, "the sweeps failed") }
 
-    h := get_block(eng, ws.id, hoist) catch { break ContainerBlock{} }
+    h := get_block(eng, ws.id, hoist) catch (.{})
     testing.expect(h.kind == "collection" && config_text(h.config_dcf, "scope") == "subtree", "a hoist is a collection of its page's subtree")
-    g := get_block(eng, ws.id, global) catch { break ContainerBlock{} }
+    g := get_block(eng, ws.id, global) catch (.{})
     testing.expect(g.kind == "collection" && config_text(g.config_dcf, "scope") == "global", "a hoist that named a scope keeps it")
 
     wants: [6]str = ["card", "", "card", "", "seamless", ""]
     ids: [6]i64 = [card, link, old_card, own_page, blended, plain]
     for i in 0..6 {
       region scratch {
-        b := get_block(eng, ws.id, ids[i]) catch { break ContainerBlock{} }
+        b := get_block(eng, ws.id, ids[i]) catch (.{})
         testing.expect(tile_display_of(b.config_dcf) == wants[i], strings.format("tile {} reads as {}", i, wants[i]))
         testing.expect(!has_config_key(b.config_dcf, "inline"), "no inline key is left")
         shown := strings.trim(config_raw(b.config_dcf, "display"))
         testing.expect(shown == wants[i], strings.format("tile {} writes display = {}", i, wants[i]))
       }
     }
-    p := get_block(eng, ws.id, plain) catch { break ContainerBlock{} }
+    p := get_block(eng, ws.id, plain) catch (.{})
     testing.expect(p.config_dcf == "title = F\nnode_id = 6", "a tile already in its one shape is left as it was")
 
     // Twice in a row changes nothing more.
@@ -139,8 +141,8 @@ fn test_sections_fold_into_headings_and_rows() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Trip" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Trip" }) catch (.{})
     board := grid_block(eng, ws.id, page.id, "collection", "title = Board", 0, 0, 6, 4)
     plan := grid_block(eng, ws.id, page.id, "section", "title = Plan\nbody = \"Pack the zephyrine tent\\nand maps\"\ncollapsed = true", 0, 4, 12, 4)
     second := grid_block(eng, ws.id, page.id, "button", strings.format("label = Two\nsection_id = {}", plan), 0, 2, 12, 1)
@@ -152,14 +154,14 @@ fn test_sections_fold_into_headings_and_rows() {
     _ = orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch 0
 
     // A canvas page's section keeps its blocks; its notes become a page.
-    canvas := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
+    canvas := create_node(eng, .{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch (.{})
     drawn := grid_block(eng, ws.id, canvas.id, "section", "title = Ideas\nbody = \"loose notes\"", 0, 0, 12, 4)
     drawn_kid := grid_block(eng, ws.id, canvas.id, "button", strings.format("label = K\nsection_id = {}", drawn), 0, 0, 12, 1)
 
     ask_sweeps(eng)
     run_shape_sweeps(eng) catch { testing.expect(false, "the sweeps failed") }
 
-    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    got := get_node(eng, ws.id, page.id) catch (.{})
     want := strings.format(
       "Intro\n\n:::trackr-row 6:{} 6:text,{}\n\n## Side\n\n:::\n\n## Plan\n\nPack the zephyrine tent\nand maps\n\n{}\n\n{}\n\nEnd",
       board,
@@ -173,7 +175,7 @@ fn test_sections_fold_into_headings_and_rows() {
     kept: [4]i64 = [first, second, inner, drawn_kid]
     for id in kept {
       region scratch {
-        b := get_block(eng, ws.id, id) catch { break ContainerBlock{} }
+        b := get_block(eng, ws.id, id) catch (.{})
         testing.expect(b.id == id && config_int(b.config_dcf, "section_id") == 0, "the blocks stay, without section_id")
       }
     }
@@ -186,15 +188,15 @@ fn test_sections_fold_into_headings_and_rows() {
     }
     testing.expect(found, "search finds a section's notes")
 
-    kids := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(canvas.id), limit: 10 }) catch []
+    kids := query_collection(eng, .{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(canvas.id), limit: 10 }) catch []
     testing.expect(kids.len == 1 && kids[0].title == "Ideas" && kids[0].body_md == "loose notes", "a canvas section's notes go to a page under it")
-    drawn_after := get_node(eng, ws.id, canvas.id) catch { break Node{} }
+    drawn_after := get_node(eng, ws.id, canvas.id) catch (.{})
     testing.expect(drawn_after.body_md == "{}", "a canvas body is not touched")
 
     // Twice in a row changes nothing more.
     ask_sweeps(eng)
     run_shape_sweeps(eng) catch { testing.expect(false, "the second sweeps failed") }
-    again := get_node(eng, ws.id, page.id) catch { break Node{} }
+    again := get_node(eng, ws.id, page.id) catch (.{})
     testing.expect(again.body_md == want, "the fold runs once")
   }
 }
@@ -204,8 +206,8 @@ fn test_a_section_in_trash_folds_when_it_comes_back() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Notes", body_md: "Top\n\nEnd" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Notes", body_md: "Top\n\nEnd" }) catch (.{})
     section := grid_block(eng, ws.id, page.id, "section", "title = Later\nbody = \"someday\"", 0, 0, 12, 4)
     kid := grid_block(eng, ws.id, page.id, "button", strings.format("label = Go\nsection_id = {}", section), 0, 0, 12, 1)
     // As a delete before sections folded left it: both in one step, the
@@ -223,7 +225,7 @@ fn test_a_section_in_trash_folds_when_it_comes_back() {
       return
     }
     testing.expect(back.blocks.len == 2 && back.hosts.len == 1, "the section and its block come back, and the page's text changed")
-    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    got := get_node(eng, ws.id, page.id) catch (.{})
     want := strings.format("Top\n\n## Later\n\nsomeday\n\n{}\n\nEnd", embed(kid))
     testing.expect(got.body_md == want, strings.format("it comes back as a heading and rows:\n{}", got.body_md))
     gone := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind = 'section'") catch []
@@ -236,17 +238,17 @@ fn test_every_collection_page_owns_a_collection_block() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    _ = upsert_model(eng, CreateModel{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch { break Model{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch (.{})
     // As MCP, the CLI and automations made them before: no block.
-    bare := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Reading", view_mode: "collection" }) catch { break Node{} }
+    bare := create_node(eng, .{ workspace_id: ws.id, title: "Reading", view_mode: "collection" }) catch (.{})
     tasks: [1]str = ["task"]
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Book", parent_id: orm.some<i64>(bare.id), models: tasks[..] }) catch { break Node{} }
-    mixed := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Mixed", view_mode: "collection" }) catch { break Node{} }
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Task", parent_id: orm.some<i64>(mixed.id), models: tasks[..] }) catch { break Node{} }
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Note", parent_id: orm.some<i64>(mixed.id) }) catch { break Node{} }
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Book", parent_id: orm.some<i64>(bare.id), models: tasks[..] }) catch (.{})
+    mixed := create_node(eng, .{ workspace_id: ws.id, title: "Mixed", view_mode: "collection" }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Task", parent_id: orm.some<i64>(mixed.id), models: tasks[..] }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Note", parent_id: orm.some<i64>(mixed.id) }) catch (.{})
     // A block another page links to, shown as a page, that can't become one.
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
     stuck := grid_block(eng, ws.id, host.id, "collection", "title = Wide\nscope = subtree\ndisplay = page\ninline = true", 0, 0, 12, 4)
 
     ask_sweeps(eng)
@@ -271,7 +273,7 @@ fn test_every_collection_page_owns_a_collection_block() {
       rows := collection_rows(eng, ws.id, mb[0].id) catch []
       testing.expect(rows.len == 2, "every row is listed")
     }
-    s := get_block(eng, ws.id, stuck) catch { break ContainerBlock{} }
+    s := get_block(eng, ws.id, stuck) catch (.{})
     testing.expect(s.container_id == host.id && !has_config_key(s.config_dcf, "display") && !has_config_key(s.config_dcf, "inline"), "a block that can't be its own page stays a block")
   }
 }
@@ -281,17 +283,17 @@ fn test_after_a_push_older_shapes_are_rewritten_but_rows_are_left() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host", body_md: "Text" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Host", body_md: "Text" }) catch (.{})
     // What an older computer could send: a hoist, an inline tile, and a
     // block whose row comes in its next push.
     hoist := grid_block(eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
     tile := grid_block(eng, ws.id, page.id, "page", "title = T\nnode_id = 1\ninline = true", 0, 0, 12, 2)
     reshape_after_push(eng) catch { testing.expect(false, "reshape failed") }
-    h := get_block(eng, ws.id, hoist) catch { break ContainerBlock{} }
-    t := get_block(eng, ws.id, tile) catch { break ContainerBlock{} }
+    h := get_block(eng, ws.id, hoist) catch (.{})
+    t := get_block(eng, ws.id, tile) catch (.{})
     testing.expect(h.kind == "collection" && tile_display_of(t.config_dcf) == "card" && !has_config_key(t.config_dcf, "inline"), "the shapes are rewritten")
-    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    got := get_node(eng, ws.id, page.id) catch (.{})
     testing.expect(got.body_md == "Text", "the blocks' rows are left to the computer that made them")
   }
 }
@@ -299,13 +301,13 @@ fn test_after_a_push_older_shapes_are_rewritten_but_rows_are_left() {
 fn test_an_older_vault_file_opens_in_one_shape_twice() {
   region {
     path := "/tmp/trackr_one_shape_test.trackr"
-    _ = fs.remove(path) catch {}
-    _ = fs.remove(strings.format("{}-wal", path)) catch {}
-    _ = fs.remove(strings.format("{}-shm", path)) catch {}
+    fs.remove(path) catch {}
+    fs.remove(strings.format("{}-wal", path)) catch {}
+    fs.remove(strings.format("{}-shm", path)) catch {}
     defer {
-      _ = fs.remove(path) catch {}
-      _ = fs.remove(strings.format("{}-wal", path)) catch {}
-      _ = fs.remove(strings.format("{}-shm", path)) catch {}
+      fs.remove(path) catch {}
+      fs.remove(strings.format("{}-wal", path)) catch {}
+      fs.remove(strings.format("{}-shm", path)) catch {}
     }
     ws_id: i64 = 0
     page_id: i64 = 0
@@ -314,14 +316,14 @@ fn test_an_older_vault_file_opens_in_one_shape_twice() {
         testing.expect(false, "open failed")
         return
       }
-      ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+      ws := ensure_workspace(eng, "default", "Personal") catch (.{})
       ws_id = ws.id
-      page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "Hello" }) catch { break Node{} }
+      page := create_node(eng, .{ workspace_id: ws.id, title: "Old", body_md: "Hello" }) catch (.{})
       page_id = page.id
       sec := grid_block(eng, ws.id, page.id, "section", "title = S\nbody = notes", 0, 1, 12, 4)
       _ = grid_block(eng, ws.id, page.id, "button", strings.format("label = B\nsection_id = {}", sec), 0, 0, 12, 1)
       _ = grid_block(eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
-      _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Coll", view_mode: "collection" }) catch { break Node{} }
+      _ = create_node(eng, .{ workspace_id: ws.id, title: "Coll", view_mode: "collection" }) catch (.{})
       ask_sweeps(eng)
       close_engine(eng)
     }
@@ -331,7 +333,7 @@ fn test_an_older_vault_file_opens_in_one_shape_twice() {
         testing.expect(false, "reopen failed")
         return
       }
-      got := get_node(eng, ws_id, page_id) catch { break Node{} }
+      got := get_node(eng, ws_id, page_id) catch (.{})
       bodies[round] = got.body_md
       region scratch {
         old := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('section', 'hoist')") catch []
@@ -377,7 +379,7 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
     }
     for i in 0..json.count(blocks) {
       b := json.at(blocks, i)
-      g.blocks[i] = ContainerBlock{ id: json.get<i64>(b, "id") catch 0, container_id: json.get<i64>(b, "container_id") catch 0, kind: json.get<str>(b, "kind") catch "", config_dcf: json.get<str>(b, "config_dcf") catch "" }
+      g.blocks[i] = .{ id: json.get<i64>(b, "id") catch 0, container_id: json.get<i64>(b, "container_id") catch 0, kind: json.get<str>(b, "kind") catch "", config_dcf: json.get<str>(b, "config_dcf") catch "" }
     }
     for i in 0..g.blocks.len {
       if g.blocks[i].kind != "page" { continue }
@@ -417,22 +419,22 @@ fn test_a_page_switched_to_collection_gets_its_table_once() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Reading", body_md: "Some text" }) catch { break Node{} }
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Reading", body_md: "Some text" }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") }) catch (.{})
     blocks := list_blocks(eng, ws.id, page.id) catch []
     testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "the switch makes the page's table")
     if blocks.len == 1 {
       testing.expect(config_text(blocks[0].config_dcf, "scope") == "local", "it lists the page's own rows")
     }
     // Back to text and to collection again (patch_node, as the server's PATCH does): still one table.
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("text") }) catch { break Node{} }
-    _ = patch_node(eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") } }) catch { break Node{} }
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("text") }) catch (.{})
+    _ = patch_node(eng, .{ update: .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") } }) catch (.{})
     again := list_blocks(eng, ws.id, page.id) catch []
     testing.expect(again.len == 1, "a page that has its table gets no second one")
     // A rename alone never makes one.
-    other := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Plain" }) catch { break Node{} }
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: other.id, title: orm.some<str>("Plainer") }) catch { break Node{} }
+    other := create_node(eng, .{ workspace_id: ws.id, title: "Plain" }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: other.id, title: orm.some<str>("Plainer") }) catch (.{})
     none := list_blocks(eng, ws.id, other.id) catch []
     testing.expect(none.len == 0, "a text page gets no table")
   }
@@ -443,29 +445,29 @@ fn test_a_block_moved_to_another_page_moves_its_row() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    a := create_node(eng, CreateNode{ workspace_id: ws.id, title: "A", body_md: "A text" }) catch { break Node{} }
-    b := create_node(eng, CreateNode{ workspace_id: ws.id, title: "B", body_md: "B text" }) catch { break Node{} }
-    c := create_node(eng, CreateNode{ workspace_id: ws.id, title: "C", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
-    blk := added(eng, ws.id, a.id, "button", "label = Go", BlockPlace{})
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    a := create_node(eng, .{ workspace_id: ws.id, title: "A", body_md: "A text" }) catch (.{})
+    b := create_node(eng, .{ workspace_id: ws.id, title: "B", body_md: "B text" }) catch (.{})
+    c := create_node(eng, .{ workspace_id: ws.id, title: "C", view_mode: "canvas", body_md: "{}" }) catch (.{})
+    blk := added(eng, ws.id, a.id, "button", "label = Go", .{})
     marker := embed(blk.block.id)
     testing.expect(has_text(blk.page.body_md, marker), "the block starts in A's text")
 
-    _ = upsert_block(eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Go" }, "test") catch { break ContainerBlock{} }
-    a2 := get_node(eng, ws.id, a.id) catch { break Node{} }
-    b2 := get_node(eng, ws.id, b.id) catch { break Node{} }
+    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Go" }, "test") catch (.{})
+    a2 := get_node(eng, ws.id, a.id) catch (.{})
+    b2 := get_node(eng, ws.id, b.id) catch (.{})
     testing.expect(strings.trim(a2.body_md) == "A text", strings.format("its row leaves A:\n{}", a2.body_md))
     testing.expect(b2.body_md == strings.format("B text\n\n{}\n", marker), strings.format("it goes on at the end of B:\n{}", b2.body_md))
 
     // Saved again on B (its settings): its place stays.
-    _ = upsert_block(eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Again" }, "test") catch { break ContainerBlock{} }
-    b3 := get_node(eng, ws.id, b.id) catch { break Node{} }
+    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Again" }, "test") catch (.{})
+    b3 := get_node(eng, ws.id, b.id) catch (.{})
     testing.expect(b3.body_md == b2.body_md, "a save in place leaves the text")
 
     // Onto a canvas: B loses the row, the canvas body is left alone.
-    _ = upsert_block(eng, UpsertBlock{ id: blk.block.id, workspace_id: ws.id, container_id: c.id, kind: "button", config_dcf: "label = Go" }, "test") catch { break ContainerBlock{} }
-    b4 := get_node(eng, ws.id, b.id) catch { break Node{} }
-    c2 := get_node(eng, ws.id, c.id) catch { break Node{} }
+    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: c.id, kind: "button", config_dcf: "label = Go" }, "test") catch (.{})
+    b4 := get_node(eng, ws.id, b.id) catch (.{})
+    c2 := get_node(eng, ws.id, c.id) catch (.{})
     testing.expect(!has_text(b4.body_md, marker) && c2.body_md == "{}", "a canvas takes the block without text")
   }
 }
@@ -484,16 +486,19 @@ fn test_insert_template_puts_its_text_and_block_copies_at_the_offset() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    tpl := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Kit", body_md: "Kit intro" }) catch { break Node{} }
-    placed := added(eng, ws.id, tpl.id, "button", "label = Placed", BlockPlace{})
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    tpl := create_node(eng, .{ workspace_id: ws.id, title: "Kit", body_md: "Kit intro" }) catch (.{})
+    placed := added(eng, ws.id, tpl.id, "button", "label = Placed", .{})
     // A block its text never placed (an older template).
-    loose := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: tpl.id, kind: "button", config_dcf: "label = Loose" }, "test") catch { break ContainerBlock{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Day", body_md: "Hello\nWorld" }) catch { break Node{} }
+    loose := upsert_block(eng, .{ workspace_id: ws.id, container_id: tpl.id, kind: "button", config_dcf: "label = Loose" }, "test") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Day", body_md: "Hello\nWorld" }) catch (.{})
 
-    made := insert_template(eng, ws.id, page.id, tpl.id, 6, "test") catch {
-      testing.expect(false, strings.format("insert_template failed: {}", last_error(eng)))
-      break MadePage{}
+    made := MadePage{}
+    for _ in 0..1 {
+      made = insert_template(eng, ws.id, page.id, tpl.id, 6, "test") catch {
+        testing.expect(false, strings.format("insert_template failed: {}", last_error(eng)))
+        break
+      }
     }
     blocks := list_blocks(eng, ws.id, page.id) catch []
     testing.expect(blocks.len == 2 && made.blocks.len == 2, "both blocks are copied onto the page")
@@ -506,20 +511,22 @@ fn test_insert_template_puts_its_text_and_block_copies_at_the_offset() {
         testing.expect(has_text(body, m) && at_of(body, m) < at_of(body, "World"), strings.format("each copy is placed before the text after it: {}", b.config_dcf))
       }
     }
-    tpl_after := get_node(eng, ws.id, tpl.id) catch { break Node{} }
+    tpl_after := get_node(eng, ws.id, tpl.id) catch (.{})
     testing.expect(tpl_after.body_md == placed.page.body_md, "the template is left as it was")
 
     // A page made from it with edited text: the copies the text lost go at its end.
-    made_page := create_page(eng, NewPage{ workspace_id: ws.id, title: "Day two", body_md: "Edited text", template: tpl.id, actor: "test" }) catch { break MadePage{} }
+    made_page := create_page(eng, .{ workspace_id: ws.id, title: "Day two", body_md: "Edited text", template: tpl.id, actor: "test" }) catch (.{})
     copies := list_blocks(eng, ws.id, made_page.node.id) catch []
     testing.expect(copies.len == 2 && strings.starts_with(made_page.node.body_md, "Edited text"), "the made page has its copies and its text")
     for b in copies {
       testing.expect(has_text(made_page.node.body_md, embed(b.id)), strings.format("each copy is placed in the made page: {}", made_page.node.body_md))
     }
 
-    _ = insert_template(eng, ws.id, page.id, page.id, 0, "test") catch {
-      testing.expect(last_error(eng).len > 0, "a page can't take itself")
-      break MadePage{}
+    for _ in 0..1 {
+      _ = insert_template(eng, ws.id, page.id, page.id, 0, "test") catch {
+        testing.expect(last_error(eng).len > 0, "a page can't take itself")
+        break
+      }
     }
   }
 }
@@ -529,18 +536,21 @@ fn test_a_page_moved_onto_a_page_as_a_tile_lands_at_the_place() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host", body_md: "One\nTwo" }) catch { break Node{} }
-    x := create_node(eng, CreateNode{ workspace_id: ws.id, title: "X" }) catch { break Node{} }
-    y := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Y" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host", body_md: "One\nTwo" }) catch (.{})
+    x := create_node(eng, .{ workspace_id: ws.id, title: "X" }) catch (.{})
+    y := create_node(eng, .{ workspace_id: ws.id, title: "Y" }) catch (.{})
     ids: [2]i64 = [x.id, y.id]
-    moved := move_pages(eng, ws.id, ids[..], MoveTarget{ page: host.id, tile: true, place: BlockPlace{ at_offset: true, offset: 4 } }, "test") catch {
-      testing.expect(false, strings.format("move_pages failed: {}", last_error(eng)))
-      break MoveResult{}
+    moved := MoveResult{}
+    for _ in 0..1 {
+      moved = move_pages(eng, ws.id, ids[..], .{ page: host.id, tile: true, place: .{ at_offset: true, offset: 4 } }, "test") catch {
+        testing.expect(false, strings.format("move_pages failed: {}", last_error(eng)))
+        break
+      }
     }
     testing.expect(moved.made.len == 2, "a tile for each page")
     if moved.made.len != 2 { return }
-    got := get_node(eng, ws.id, host.id) catch { break Node{} }
+    got := get_node(eng, ws.id, host.id) catch (.{})
     first := embed(moved.made[0].id)
     second := embed(moved.made[1].id)
     body := got.body_md
@@ -565,7 +575,7 @@ fn test_a_row_put_in_between_lines_never_doubles_a_blank_line() {
 }
 
 fn placed_at(body: str, offset: i64) str in region {
-  return place_new_block(body, 7, BlockPlace{ at_offset: true, offset: offset })
+  return place_new_block(body, 7, .{ at_offset: true, offset: offset })
 }
 
 fn test_search_excludes_trashed_and_template_pages() {
@@ -573,15 +583,15 @@ fn test_search_excludes_trashed_and_template_pages() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
 
-    live := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Live", body_md: "quasartoken body" }) catch { break Node{} }
-    trashed_props: [1]PropInput = [PropInput{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" }]
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch { break Node{} }
-    tpl_props: [1]PropInput = [PropInput{ key: "_page_template", val_type: .String, val_text: "true", val_dcf: "true" }]
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch { break Node{} }
-    row_tpl_props: [1]PropInput = [PropInput{ key: "_template_collection", val_type: .String, val_text: "99", val_dcf: "99" }]
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: "Quasar Row Template", body_md: "quasartoken body", props: row_tpl_props[..] }) catch { break Node{} }
+    live := create_node(eng, .{ workspace_id: ws.id, title: "Quasar Live", body_md: "quasartoken body" }) catch (.{})
+    trashed_props: [1]PropInput = [.{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" }]
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch (.{})
+    tpl_props: [1]PropInput = [.{ key: "_page_template", val_type: .String, val_text: "true", val_dcf: "true" }]
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch (.{})
+    row_tpl_props: [1]PropInput = [.{ key: "_template_collection", val_type: .String, val_text: "99", val_dcf: "99" }]
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Quasar Row Template", body_md: "quasartoken body", props: row_tpl_props[..] }) catch (.{})
 
     hits := search_nodes(eng, ws.id, "quasartoken", 10) catch []
     testing.expect(hits.len == 1 && hits[0].id == live.id, strings.format("search returns only the live page, got {}", hits.len))
@@ -594,7 +604,7 @@ fn test_model_scope_vectors_match_the_web_client() {
     eng := shape_vault()
     if eng == nil { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
 
     doc := json.parse_borrowed_bytes(#load("testdata/model_scope_vectors.json")) catch &json.Nil
     nodes_j := json.object_get(doc, "nodes")
@@ -612,11 +622,11 @@ fn test_model_scope_vectors_match_the_web_client() {
       if vpid > 0 { parent = orm.some<i64>((node_ids[vpid] catch 0)) }
       created_id: i64 = 0
       region scratch {
-        created := create_node(eng, CreateNode{
+        created := create_node(eng, .{
           workspace_id: ws.id,
           parent_id: parent,
           title: json.get<str>(nj, "title") catch "",
-        }) catch { break Node{} }
+        }) catch (.{})
         created_id = created.id
       }
       node_ids[vid] = created_id
@@ -632,12 +642,12 @@ fn test_model_scope_vectors_match_the_web_client() {
       if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
       m_id: i64 = 0
       region scratch {
-        m := upsert_model(eng, CreateModel{
+        m := upsert_model(eng, .{
           workspace_id: ws.id,
           scope_node_id: scope,
           name: json.get<str>(mj, "name") catch "",
           schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
-        }) catch { break Model{} }
+        }) catch (.{})
         m_id = m.id
       }
       model_key_by_id[m_id] = key

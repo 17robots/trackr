@@ -9,7 +9,7 @@
 // would be the same vault: the one already in lowercase is opened, else the
 // first in byte order, and the other is left alone with a message (wins).
 
-use "heap/strings"
+use "core/strings"
 
 pub const MaxLength: usize = 48
 pub const Extension: str = ".trackr"

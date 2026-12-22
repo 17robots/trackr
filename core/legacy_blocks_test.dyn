@@ -3,7 +3,7 @@
 // document reports stay, and a block an earlier upgrade replaced is only
 // removed; a page tile that kept its own text gets a page.
 
-use "heap/strings"
+use "core/strings"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
 
@@ -22,7 +22,7 @@ fn legacy_block(eng: *Engine, ws: i64, page: i64, kind: str, key: str, doc: str)
 
 fn button_to(eng: *Engine, ws: i64, page: i64, action: str, key: str, target: i64) i64 in region {
   cfg := strings.format("label = Go\naction = {}\n{} = {}", action, key, target)
-  blk := upsert_block(eng, UpsertBlock{ workspace_id: ws, container_id: page, kind: "button", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
+  blk := upsert_block(eng, .{ workspace_id: ws, container_id: page, kind: "button", config_dcf: cfg }, "test") catch (.{})
   return blk.id
 }
 
@@ -58,8 +58,8 @@ fn test_legacy_blocks_become_automations() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Ops" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Ops" }) catch (.{})
     set_secret(eng, ws.id, "gh_token", "someone else's") catch { testing.expect(false, "secret set") }
     // As an earlier, interrupted upgrade left it: the same URL under the name the sweep picks.
     set_secret(eng, ws.id, "ping_url", "https://hooks.test/x") catch { testing.expect(false, "secret set") }
@@ -76,7 +76,7 @@ fn test_legacy_blocks_become_automations() {
     // A form an earlier client upgrade already turned into an automation.
     done := legacy_block(eng, ws.id, page.id, "input", "input_json", "{'name':'Done before'}")
     made_cfg := strings.format("title = Earlier\nautomation_json = {}", dcf_str_lit(strings.format("{{\"version\":2,\"name\":\"Earlier\",\"enabled\":true,\"trigger\":{{\"kind\":\"form\"}},\"inputs\":[],\"steps\":[],\"migratedFrom\":{}}}", done)))
-    earlier := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: page.id, kind: "automation", config_dcf: made_cfg }, "test") catch { break ContainerBlock{} }
+    earlier := upsert_block(eng, .{ workspace_id: ws.id, container_id: page.id, kind: "automation", config_dcf: made_cfg }, "test") catch (.{})
     done_btn := button_to(eng, ws.id, page.id, "integration", "integration_id", done)
 
     _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('legacy_blocks')") catch 0
@@ -99,11 +99,11 @@ fn test_legacy_blocks_become_automations() {
 
     ping_id := automation_id_named(eng, page.id, "Ping")
     gh_id := automation_id_named(eng, page.id, "GH")
-    pb := get_block(eng, ws.id, hook_btn) catch { break ContainerBlock{} }
+    pb := get_block(eng, ws.id, hook_btn) catch (.{})
     testing.expect(config_raw(pb.config_dcf, "action") == "automation" && config_int(pb.config_dcf, "automation_id") == ping_id && config_raw(pb.config_dcf, "report_id").len == 0, "a button that sent the output runs its automation")
-    gb := get_block(eng, ws.id, gh_btn) catch { break ContainerBlock{} }
+    gb := get_block(eng, ws.id, gh_btn) catch (.{})
     testing.expect(config_int(gb.config_dcf, "automation_id") == gh_id && config_raw(gb.config_dcf, "integration_id").len == 0, "a button that ran the integration runs its automation")
-    db := get_block(eng, ws.id, done_btn) catch { break ContainerBlock{} }
+    db := get_block(eng, ws.id, done_btn) catch (.{})
     testing.expect(config_int(db.config_dcf, "automation_id") == earlier.id, "a block upgraded before points its buttons at the automation it became")
     testing.expect(automation_named(eng, page.id, "Done before").len == 0, "and is not upgraded twice")
 
@@ -114,7 +114,7 @@ fn test_legacy_blocks_become_automations() {
 
     pending := orm.query_sql<SweepRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'legacy_blocks'") catch []
     testing.expect(pending.len == 0, "the sweep runs once")
-    bad := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: page.id, kind: "integration", config_dcf: "" }, "test") catch { break ContainerBlock{} }
+    bad := upsert_block(eng, .{ workspace_id: ws.id, container_id: page.id, kind: "integration", config_dcf: "" }, "test") catch (.{})
     testing.expect(bad.id == 0, "an integration block is refused after the sweep")
   }
 }
@@ -138,9 +138,9 @@ fn test_a_page_tile_that_kept_its_text_gets_a_page() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    named := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Named", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    named := create_node(eng, .{ workspace_id: ws.id, title: "Named", parent_id: orm.some<i64>(host.id) }) catch (.{})
     inline_id := next_id(eng, "container_blocks") catch 0
     _ = orm.exec_sql(&eng.db, "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, 'page', {}, 0, 0, 12, 2)", inline_id, ws.id, host.id, "title = Plan\nbody = \"# Plan\\nsteps\"") catch 0
     linked_cfg := strings.format("title = Named\nnode_id = {}", named.id)
@@ -150,13 +150,13 @@ fn test_a_page_tile_that_kept_its_text_gets_a_page() {
     _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('legacy_blocks')") catch 0
     upgrade_legacy_blocks(eng) catch { testing.expect(false, "the sweep failed") }
 
-    tile := get_block(eng, ws.id, inline_id) catch { break ContainerBlock{} }
+    tile := get_block(eng, ws.id, inline_id) catch (.{})
     made := config_int(tile.config_dcf, "node_id")
     testing.expect(made > 0 && config_raw(tile.config_dcf, "body").len == 0 && config_text(tile.config_dcf, "title") == "Plan", "the tile names a page and keeps no text")
-    page := get_node(eng, ws.id, made) catch { break Node{} }
+    page := get_node(eng, ws.id, made) catch (.{})
     testing.expect(page.title == "Plan" && page.body_md == "# Plan\nsteps", "the page holds the tile's title and text")
     testing.expect(page.parent_id.valid && page.parent_id.value == host.id, "the page is a child of the tile's page")
-    kept := get_block(eng, ws.id, linked_id) catch { break ContainerBlock{} }
+    kept := get_block(eng, ws.id, linked_id) catch (.{})
     testing.expect(kept.config_dcf == linked_cfg, "a tile that names a page is left as it was")
   }
 }

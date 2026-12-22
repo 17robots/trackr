@@ -1,8 +1,8 @@
 // Tests for the one filter evaluator (core/filters.dyn). The web app
 // (web/tests/filters.test.ts) runs the same vectors.
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/testing"
 use "std/time"
 use zone "std/time/zone"
@@ -11,7 +11,7 @@ fn vector_clock(clocks: *const json.Value, name: str) Clock in region {
   c := json.object_get(clocks, name)
   tz := #alloc(zone.Zone)
   tz.* = zone.parse_posix(json.get<str>(c, "posix") catch "UTC0") catch zone.utc()
-  return Clock{ now: json.get<i64>(c, "now") catch 0, tz: tz }
+  return .{ now: json.get<i64>(c, "now") catch 0, tz: tz }
 }
 
 fn vector_facts(v: *const json.Value) ItemFacts in region {
@@ -20,7 +20,7 @@ fn vector_facts(v: *const json.Value) ItemFacts in region {
   if json.is_object(obj) {
     ch := obj.first
     for ch != nil {
-      #push(&props, NodeProp{ key: ch.key, val_type: "string", val_text: json_value_text(ch) })
+      #push(&props, .{ key: ch.key, val_type: "string", val_text: json_value_text(ch) })
       ch = ch.next
     }
   }
@@ -29,11 +29,11 @@ fn vector_facts(v: *const json.Value) ItemFacts in region {
   if json.is_object(tobj) {
     ch := tobj.first
     for ch != nil {
-      #push(&times, PropTime{ key: ch.key, at: json_value_text(ch) })
+      #push(&times, .{ key: ch.key, at: json_value_text(ch) })
       ch = ch.next
     }
   }
-  return ItemFacts{
+  return .{
     id: json.get<i64>(v, "id") catch 0,
     title: json.get<str>(v, "title") catch "",
     created_at: json.get<str>(v, "created_at") catch "",
@@ -98,9 +98,9 @@ fn test_relative_dates_across_daylight_saving() {
 
     // Yesterday 12:00 local is 23 hours ago: more than 1 day ago by the calendar, not by 24 hours.
     facts := ItemFacts{ title: "x", updated_at: "2026-03-07T12:00" }
-    day_rows: [1]FilterRow = [FilterRow{ field: "updated_at", op: "ago_more", value: "1 day" }]
+    day_rows: [1]FilterRow = [.{ field: "updated_at", op: "ago_more", value: "1 day" }]
     testing.expect(item_matches(&facts, day_rows[..], &clock), "a calendar day ago")
-    hour_rows: [1]FilterRow = [FilterRow{ field: "updated_at", op: "ago_more", value: "24 hours" }]
+    hour_rows: [1]FilterRow = [.{ field: "updated_at", op: "ago_more", value: "24 hours" }]
     testing.expect(!item_matches(&facts, hour_rows[..], &clock), "but not 24 hours ago")
   }
 }

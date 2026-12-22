@@ -10,8 +10,8 @@
 
 use "core/io"
 use "core/sync/atomic"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
@@ -221,7 +221,7 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
     hdrs: [1]http.Header
     hdr_count: usize = 0
     if token.len > 0 {
-      hdrs[0] = http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) }
+      hdrs[0] = .{ name: "Authorization", value: strings.format("Bearer {}", token) }
       hdr_count = 1
     }
     reply := http.client_request(url, "GET", hdrs[..hdr_count], "") catch {
@@ -241,12 +241,12 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
       disp = "attachment"
     }
     out_hdrs: [4]http.Header = [
-      http.Header{ name: "Cache-Control", value: "private, max-age=3600" },
-      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-      http.Header{ name: "Content-Disposition", value: disp },
-      http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; sandbox" },
+      .{ name: "Cache-Control", value: "private, max-age=3600" },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+      .{ name: "Content-Disposition", value: disp },
+      .{ name: "Content-Security-Policy", value: "default-src 'none'; sandbox" },
     ]
-    try http.respond(res, reply.body, http.ResponseOptions{
+    try http.respond(res, reply.body, .{
       status: 200,
       content_type: ctype,
       headers: out_hdrs[..],
@@ -344,7 +344,7 @@ fn open_or_find_external_vault(full_path: str, allow_create: bool) usize!io.IoEr
   if !strings.ends_with(full_path, vaultname.Extension) { fail .InvalidInput }
   if !allow_create && !fs.exists(full_path) { fail .NotFound }
   if fs.exists(full_path) {
-    info := fs.metadata(full_path) catch fs.Metadata{}
+    info := fs.metadata(full_path) catch .{}
     if fs.is_directory(info) { fail .InvalidInput }
   }
 
@@ -428,7 +428,7 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     try send_json(res, 400, "{\"error\":\"give a .trackr file or folder path\"}")
     return
   }
-  info := fs.metadata(full_path) catch fs.Metadata{}
+  info := fs.metadata(full_path) catch .{}
   if fs.exists(full_path) && fs.is_directory(info) {
     entries := fs.list(full_path) catch {
       try send_json(res, 400, "{\"error\":\"could not read that folder\"}")
@@ -554,22 +554,22 @@ fn picker_environment() []str in region {
 
 fn pick_via_command(bin: str, argv: []const str) PickResult in region {
   exe: str = process.find_executable(bin) catch ""
-  if exe.len == 0 { return PickResult{} }
-  captured := process.capture_text( exe, argv, process.Options{
+  if exe.len == 0 { return .{} }
+  captured := process.capture_text( exe, argv, .{
     environment: picker_environment(),
-  }, process.CaptureOptions{
+  }, .{
     timeout: 120 * time.Second,
     output_limit: 16 * 1024,
     error_limit: 16 * 1024,
-  }) catch { return PickResult{} }
+  }) catch { return .{} }
   if captured.exit.code != 0 {
     err_txt := strings.trim(captured.errors)
     if err_txt.len > 0 {
       console.eprintln("trackr: {} exited {}: {}", bin, captured.exit.code, err_txt)
     }
-    return PickResult{ ran: true }
+    return .{ ran: true }
   }
-  return PickResult{ ran: true, path: strings.trim(captured.output) }
+  return .{ ran: true, path: strings.trim(captured.output) }
 }
 
 fn handle_desktop_pick(res: *http.Response, req: *const http.Request) !io.IoErr in region {
@@ -854,7 +854,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
       }
       tok := core.random_token() catch "tmp"
       tmp_path := strings.format("{}.{}.tmp", state_path, tok)
-      f := fs.create_private(tmp_path) catch fs.File{}
+      f := fs.create_private(tmp_path) catch .{}
       if !fs.is_open(&f) {
         write_ok = false
         break
@@ -945,7 +945,7 @@ fn save_sharing_config(cfg: DesktopSharingConfig) !io.IoErr in region {
 fn quick_capture_stdout(bin: str, argv: []const str) str in region {
   exe: str = process.find_executable(bin) catch ""
   if exe.len == 0 { return "" }
-  captured := process.capture_text( exe, argv, process.Options{}, process.CaptureOptions{
+  captured := process.capture_text( exe, argv, .{}, .{
     timeout: 2 * time.Second,
     output_limit: 64 * 1024,
     error_limit: 4 * 1024,
@@ -1121,7 +1121,7 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request) !io.IoE
 
   payload := encode_sharing_status(cfg, new_token)
   if new_token.len > 0 {
-    try send_with_cookie(res, payload, http.Cookie{
+    try send_with_cookie(res, payload, .{
       name: SessionCookie,
       value: new_token,
       path: "/",

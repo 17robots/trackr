@@ -3,7 +3,7 @@
 // pages, the unread views table is gone, and version-1 automations are
 // version 2.
 
-use "heap/strings"
+use "core/strings"
 use "std/testing"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
@@ -46,7 +46,7 @@ fn stored_prop(rows: []const PropKeyRow, key: str) str {
 }
 
 fn run_migration_8(eng: *Engine) bool {
-  _ = orm.exec_compiled(&eng.db, orm.Compiled{ sql: #load("migrations/008_one_template.sql") }) catch {
+  _ = orm.exec_compiled(&eng.db, .{ sql: #load("migrations/008_one_template.sql") }) catch {
     testing.expect(false, "migration 8 runs")
     return false
   }
@@ -60,14 +60,14 @@ fn test_row_templates_become_scoped_page_templates() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Worlds" }) catch { break Node{} }
-    row_tpl := create_node(eng, CreateNode{ workspace_id: ws.id, title: "World", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
-    cleared := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Cleared", parent_id: orm.some<i64>(host.id) }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Worlds" }) catch (.{})
+    row_tpl := create_node(eng, .{ workspace_id: ws.id, title: "World", parent_id: orm.some<i64>(host.id) }) catch (.{})
+    cleared := create_node(eng, .{ workspace_id: ws.id, title: "Cleared", parent_id: orm.some<i64>(host.id) }) catch (.{})
     // As the old client marked them: a row template of block 113, and one whose
     // marker was emptied.
-    set_prop(eng, ws.id, row_tpl.id, PropInput{ key: "_collection_template", val_type: .String, val_text: "113" }, "test") catch {}
-    set_prop(eng, ws.id, cleared.id, PropInput{ key: "_collection_template", val_type: .String, val_text: "" }, "test") catch {}
+    set_prop(eng, ws.id, row_tpl.id, .{ key: "_collection_template", val_type: .String, val_text: "113" }, "test") catch {}
+    set_prop(eng, ws.id, cleared.id, .{ key: "_collection_template", val_type: .String, val_text: "" }, "test") catch {}
 
     if !run_migration_8(eng) { return }
 
@@ -115,14 +115,14 @@ fn test_row_presets_become_template_pages() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Campaign" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Campaign" }) catch (.{})
 
     presets := strings.replace("[{'id':'tpl_session','name':'Session','titlePrefix':'Session ','icon':'◷','props':{'type':'session','campaign':'[[Summer 2026]]','round':3,'_collection':'x'},'body_md':'# Agenda\\n- '},{'id':'tpl_note','name':'Note','body_md':'','view':'canvas'},{'id':'tpl_blank','name':' '}]", "'", "\"")
     cfg := strings.format("title = Sessions\nscope = local\ncollection_tag = col_s\nitem_templates_json = {}\ndefault_template_id = tpl_session\nopen_in = center", dcf_str_lit(presets))
-    col := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
+    col := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: cfg }, "test") catch (.{})
     // A collection whose default names a preset that is not there.
-    stale := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Other\nitem_templates_json = \"[]\"\ndefault_template_id = tpl_gone" }, "test") catch { break ContainerBlock{} }
+    stale := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Other\nitem_templates_json = \"[]\"\ndefault_template_id = tpl_gone" }, "test") catch (.{})
     _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('row_presets')") catch 0
 
     fold_row_presets(eng) catch { testing.expect(false, "the sweep failed") }
@@ -144,12 +144,12 @@ fn test_row_presets_become_template_pages() {
     testing.expect(stored_prop(sp, "_collection") == "<none>", "it is not a row of the collection")
     testing.expect(pages[1].view_mode == "canvas", "a preset's view is the page's view")
 
-    after := get_block(eng, ws.id, col.id) catch { break ContainerBlock{} }
+    after := get_block(eng, ws.id, col.id) catch (.{})
     testing.expect(!text_has(after.config_dcf, "item_templates_json"), "the presets are gone from the config")
     want_default := strings.format("default_template_id = node_{}", s.id)
     testing.expect(text_has(after.config_dcf, want_default), "the default template is the page its preset became")
     testing.expect(text_has(after.config_dcf, "open_in = center") && text_has(after.config_dcf, "collection_tag = col_s"), "other settings stay")
-    o := get_block(eng, ws.id, stale.id) catch { break ContainerBlock{} }
+    o := get_block(eng, ws.id, stale.id) catch (.{})
     testing.expect(o.config_dcf == "title = Other", "a default naming a missing preset goes")
 
     // Once: a second run finds nothing to do.
@@ -166,23 +166,23 @@ fn test_v1_automations_become_version_2() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Ops" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Ops" }) catch (.{})
 
     // A v1 automation: a container step, an item step inside it naming the
     // first item made, an update of the trigger page, a bulk update (dropped),
     // a webhook and a notify.
     v1 := strings.replace("{'name':'Kickoff','enabled':false,'trigger':{'kind':'prop.changed','model':'task','field':'Status','equals':'Done'},'inputs':[{'name':'who','label':'Who','type':'select','choices':'a, b,,c','defaultVal':'a'},{'id':'x','type':'weird'}],'steps':[{'kind':'create_container','title':'Room for {{trigger.title}}','templateId':4},{'kind':'create_item','title':'','body':'by {{ step.1.title }} in {{container.title}}','props':{'n':5,'who':'{{input.who}}','gone':'{{step.9.id}}'},'model':'task'},{'kind':'update_prop','target':'trigger','propKey':'Seen','propValue':'{{step.2.id}}'},{'kind':'update_prop','target':'all','propKey':'X','propValue':'1'},{'kind':'webhook','url':'https://x.test/h','payloadJson':'{\\\"t\\\":\\\"{{trigger.title}}\\\"}'},{'kind':'notify','message':'done {{step.1.title}}'}]}", "'", "\"")
     cfg := strings.format("title = Old\nautomation_json = {}", dcf_str_lit(v1))
-    blk := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
+    blk := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: cfg }, "test") catch (.{})
     v2 := "{\"version\":2,\"name\":\"New\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}"
     kept_cfg := strings.format("title = New\nautomation_json = {}", dcf_str_lit(v2))
-    kept := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: kept_cfg }, "test") catch { break ContainerBlock{} }
+    kept := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: kept_cfg }, "test") catch (.{})
     _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_automations')") catch 0
 
     upgrade_v1_automations(eng) catch { testing.expect(false, "the sweep failed") }
 
-    after := get_block(eng, ws.id, blk.id) catch { break ContainerBlock{} }
+    after := get_block(eng, ws.id, blk.id) catch (.{})
     def := parse_automation(after) catch {
       testing.expect(false, "the upgraded block parses as version 2")
       return
@@ -195,7 +195,7 @@ fn test_v1_automations_become_version_2() {
       testing.expect(false, got)
     }
     testing.expect(config_text(after.config_dcf, "title") == "Kickoff", "the block's title is the automation's name")
-    k := get_block(eng, ws.id, kept.id) catch { break ContainerBlock{} }
+    k := get_block(eng, ws.id, kept.id) catch (.{})
     testing.expect(k.config_dcf == kept_cfg, "a version-2 automation is left alone")
     left := orm.query_sql<TableNameRow>(&eng.db, "SELECT name FROM pending_sweeps WHERE name = 'v1_automations'") catch []
     testing.expect(left.len == 0, "the sweep runs once")

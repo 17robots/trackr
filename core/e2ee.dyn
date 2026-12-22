@@ -20,9 +20,9 @@ use "core/crypto/kdf"
 use "core/crypto/password"
 use "core/io"
 use "core/slice"
-use "heap/encoding/base64"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/base64"
+use "core/encoding/hex"
+use "core/strings"
 use "std/crypto/random"
 
 pub const E2eeEnvelopeVersion: u8 = 1

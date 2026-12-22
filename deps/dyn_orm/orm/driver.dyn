@@ -97,7 +97,7 @@ pub fn exec_sql(db: *const Db, template: str, args: ...any) i64!io.IoErr in regi
   for i in 0..args.len {
     params[i] = val(args[i])
   }
-  compiled := compile_raw(db.dialect, Expr{ sql: template, params: params })
+  compiled := compile_raw(db.dialect, .{ sql: template, params: params })
   return try exec_compiled(db, compiled)
 }
 
@@ -139,7 +139,7 @@ pub fn one_expr<T>(db: *const Db, expr: Expr) T!io.IoErr in region {
 // Creates a table from struct T and optional column constraints.
 pub fn create_table<T>(db: *const Db, table: Table) !io.IoErr in region {
   ddl := compile_create_table<T>(db.dialect, table)
-  _ = try exec_compiled(db, Compiled{ sql: ddl })
+  _ = try exec_compiled(db, .{ sql: ddl })
 }
 
 // Batched 1-to-many eager loader (2 queries, zero N+1):
@@ -201,20 +201,20 @@ pub struct Tx {
 }
 
 pub fn begin(db: *const Db) Tx!io.IoErr {
-  _ = try exec_compiled(db, Compiled{ sql: "BEGIN" })
-  return Tx{ db: db, open: true }
+  _ = try exec_compiled(db, .{ sql: "BEGIN" })
+  return .{ db: db, open: true }
 }
 
 pub fn commit(tx: *Tx) !io.IoErr {
   if !tx.open { return }
   tx.open = false
-  _ = try exec_compiled(tx.db, Compiled{ sql: "COMMIT" })
+  _ = try exec_compiled(tx.db, .{ sql: "COMMIT" })
 }
 
 pub fn rollback_if_open(tx: *Tx) {
   if !tx.open { return }
   tx.open = false
-  _ = exec_compiled(tx.db, Compiled{ sql: "ROLLBACK" }) catch 0
+  _ = exec_compiled(tx.db, .{ sql: "ROLLBACK" }) catch 0
 }
 
 struct AppliedMigration {
@@ -225,12 +225,12 @@ struct AppliedMigration {
 // Applies ordered versioned migrations tracked in `_dyn_migrations`.
 // Returns the number of newly applied migrations.
 pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr in region {
-  try create_table<AppliedMigration>(db, Table{
+  try create_table<AppliedMigration>(db, .{
     name: "_dyn_migrations",
-    columns: [ColumnDef{ name: "version", primary_key: true }],
+    columns: [.{ name: "version", primary_key: true }],
     if_not_exists: true,
   })
-  applied := try find<AppliedMigration>(db, Q{ from: "_dyn_migrations" })
+  applied := try find<AppliedMigration>(db, .{ from: "_dyn_migrations" })
   seen: map[i64]bool
   #reserve(&seen, applied.len)
   for m in applied {
@@ -242,8 +242,8 @@ pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr in r
     region scratch {
       tx := try begin(db)
       defer rollback_if_open(&tx)
-      _ = try exec_compiled(db, Compiled{ sql: m.sql })
-      _ = try insert<AppliedMigration>(db, "_dyn_migrations", AppliedMigration{
+      _ = try exec_compiled(db, .{ sql: m.sql })
+      _ = try insert<AppliedMigration>(db, "_dyn_migrations", .{
         version: m.version,
         name: m.name,
       })

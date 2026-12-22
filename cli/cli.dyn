@@ -2,13 +2,13 @@
 
 use "core/io"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
 use "std/process"
 use "std/time"
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use core "../core"
 use orm "../deps/dyn_orm/orm"
 use srv "../server"
@@ -143,21 +143,21 @@ fn parse_prop_flags(args: []const str) []core.PropInput in region {
         v := strings.trim(pair[eq_idx + 1..])
         if k.len > 0 {
           if v == "true" {
-            #push(&out, core.PropInput{
+            #push(&out, .{
               key: k,
               val_type: .Bool,
               val_text: "true",
               val_bool: orm.some<bool>(true),
             })
           } else if v == "false" {
-            #push(&out, core.PropInput{
+            #push(&out, .{
               key: k,
               val_type: .Bool,
               val_text: "false",
               val_bool: orm.some<bool>(false),
             })
           } else {
-            #push(&out, core.PropInput{
+            #push(&out, .{
               key: k,
               val_type: .String,
               val_text: v,
@@ -174,17 +174,17 @@ fn parse_prop_flags(args: []const str) []core.PropInput in region {
 }
 
 fn seed_page(eng: *core.Engine, in: core.NewPage) core.Node in region {
-  made := core.create_page(eng, in) catch { return core.Node{} }
+  made := core.create_page(eng, in) catch { return .{} }
   return made.node
 }
 
 fn seed_block(eng: *core.Engine, ws_id: i64, page_id: i64, kind: str, config_dcf: str) core.ContainerBlock in region {
-  added := core.add_block(eng, core.NewBlock{ workspace_id: ws_id, page: page_id, kind: kind, config_dcf: config_dcf }, "cli") catch { return core.ContainerBlock{} }
+  added := core.add_block(eng, .{ workspace_id: ws_id, page: page_id, kind: kind, config_dcf: config_dcf }, "cli") catch { return .{} }
   return added.block
 }
 
 fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
-  existing := core.query_collection( eng, core.CollectionQuery{
+  existing := core.query_collection( eng, .{
     workspace_id: ws_id,
     scope: .Global,
     limit: 1,
@@ -192,13 +192,13 @@ fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
 
   if existing.len != 0 { return }
 
-  _ = core.upsert_model( eng, core.CreateModel{
+  _ = core.upsert_model( eng, .{
     workspace_id: ws_id,
     name: "task",
     schema_dcf: "/// Current workflow state\nstatus: todo | in_progress | done = todo\n/// Urgency level\npriority: low | medium | high = medium\n/// Optional target date (YYYY-MM-DD)\ndue?: string format date",
-  }) catch core.Model{}
+  }) catch .{}
 
-  home := seed_page( eng, core.NewPage{
+  home := seed_page( eng, .{
     workspace_id: ws_id,
     title: "Home",
     body_md: "# Welcome to Trackr\n\nDrag a block beside another to put them in a row, or between paragraphs to move it in the text.",
@@ -206,7 +206,7 @@ fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
   })
 
   if home.id > 0 {
-    notes_doc := seed_page( eng, core.NewPage{
+    notes_doc := seed_page( eng, .{
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
       title: "Notes",
@@ -214,7 +214,7 @@ fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
       actor: "cli",
     })
 
-    projects_sub := seed_page( eng, core.NewPage{
+    projects_sub := seed_page( eng, .{
       workspace_id: ws_id,
       parent_id: orm.some<i64>(home.id),
       title: "Projects",
@@ -245,7 +245,7 @@ fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
       projects_tile.id,
       tasks.id,
     )
-    _ = core.update_node(eng, core.UpdateNode{ workspace_id: ws_id, id: home.id, body_md: orm.some<str>(rows), actor: "cli" }) catch core.Node{}
+    _ = core.update_node(eng, .{ workspace_id: ws_id, id: home.id, body_md: orm.some<str>(rows), actor: "cli" }) catch .{}
   }
 }
 
@@ -277,8 +277,10 @@ fn env_truthy(name: str) bool in region {
 fn ascii_eq_icase(a: str, b: str) bool {
   if a.len != b.len { return false }
   for i in 0..a.len {
-    ca := if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }
-    cb := if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }
+    ca := a[i]
+    if ca >= 'A' && ca <= 'Z' { ca += 32 }
+    cb := b[i]
+    if cb >= 'A' && cb <= 'Z' { cb += 32 }
     if ca != cb { return false }
   }
   return true
@@ -530,7 +532,7 @@ fn cmd_model(args: []const str) i32 in region {
   }
 
   if sub == "add" {
-    m := core.upsert_model( eng, core.CreateModel{
+    m := core.upsert_model( eng, .{
       workspace_id: ws.id,
       name: add_name,
       schema_dcf: add_schema,
@@ -641,7 +643,7 @@ fn cmd_node_add(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_jso
   if model_f.len > 0 { #push(&models_arr, model_f) }
   props := parse_prop_flags(rest)
 
-  made := core.create_page( eng, core.NewPage{
+  made := core.create_page( eng, .{
     workspace_id: ws.id,
     parent_id: parent_id,
     title: title,
@@ -858,7 +860,7 @@ fn cmd_sync(args: []const str) i32 in region {
     // Initial handshake: if folder already has .md/.dcf files, import external edits first,
     // then export so both SQLite and disk start in lockstep.
     if fs.exists(dir_path) && core.sync_dir_fingerprint(dir_path) != 0 {
-      irep := core.import_workspace_dir(eng, ws.id, dir_path) catch { break core.SyncReport{} }
+      irep := core.import_workspace_dir(eng, ws.id, dir_path) catch .{}
       if irep.nodes_updated > 0 || irep.nodes_created > 0 {
         console.println(
           "trackr sync watch: imported {} updated, {} created from {}",
@@ -1225,7 +1227,7 @@ fn cmd_capture(args: []const str) i32 in region {
         // Resolve workspace slug or name via GET /api/v1/workspaces.
         ws_hdrs: [..]http.Header
         if token.len > 0 {
-          #push(&ws_hdrs, http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) })
+          #push(&ws_hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", token) })
         }
         ws_reply := http.client_request(strings.format("{}/api/v1/workspaces", base), "GET", ws_hdrs[..], "") catch err {
           console.eprintln("trackr: could not resolve workspace \"{}\" on {} ({})", ws_flag, base, err)
@@ -1297,9 +1299,9 @@ fn cmd_capture(args: []const str) i32 in region {
 
     url := strings.format("{}/api/v1/workspaces/{}/nodes", base, ws_id)
     hdrs: [..]http.Header
-    #push(&hdrs, http.Header{ name: "Content-Type", value: "application/json" })
+    #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
     if token.len > 0 {
-      #push(&hdrs, http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) })
+      #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", token) })
     }
     reply := http.client_request(url, "POST", hdrs[..], payload) catch err {
       console.eprintln("trackr: could not reach {} ({})", base, err)
@@ -1343,7 +1345,7 @@ fn cmd_capture(args: []const str) i32 in region {
   if model_f.len > 0 { #push(&models_arr, model_f) }
   props := parse_prop_flags(args)
 
-  made := core.create_page( eng, core.NewPage{
+  made := core.create_page( eng, .{
     workspace_id: ws.id,
     parent_id: parent_id,
     title: title,

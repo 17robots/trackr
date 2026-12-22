@@ -38,8 +38,8 @@
 
 use "core/bytes"
 use "core/parse"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/time"
 use zone "std/time/zone"
 
@@ -110,7 +110,7 @@ pub fn parse_filters(list: *const json.Value) []FilterRow in region {
     field := strings.trim(json.get<str>(row, "field") catch "")
     op := strings.trim(json.get<str>(row, "op") catch "")
     if field.len == 0 || op.len == 0 { continue }
-    #push(&out, FilterRow{ field: field, op: op, value: json_value_text(json.object_get(row, "value")) })
+    #push(&out, .{ field: field, op: op, value: json_value_text(json.object_get(row, "value")) })
   }
   return out[..]
 }
@@ -126,11 +126,11 @@ pub fn op_needs_no_value(op: str) bool {
 pub fn system_clock() Clock in region {
   tz := #alloc(zone.Zone)
   tz.* = zone.system() catch zone.utc()
-  return Clock{ now: time.realtime_now().seconds, tz: tz }
+  return .{ now: time.realtime_now().seconds, tz: tz }
 }
 
 fn local_of(clock: *const Clock, at: i64) time.DateTime {
-  return zone.local(clock.tz, time.Instant{ seconds: at }).value
+  return zone.local(clock.tz, .{ seconds: at }).value
 }
 
 fn day_of(dt: *const time.DateTime) i64 {
@@ -167,10 +167,10 @@ pub fn parse_amount(text: str) Amount {
   t := strings.trim(text)
   i: usize = 0
   for i < t.len && bytes.ascii_is_digit(t[i]) { i += 1 }
-  if i == 0 || i > 9 { return Amount{} }
-  n := parse.value<i64>(t[..i]) catch { return Amount{} }
-  unit := unit_of(strings.trim(t[i..])) catch { return Amount{} }
-  return Amount{ valid: true, n: n, unit: unit }
+  if i == 0 || i > 9 { return .{} }
+  n := parse.value<i64>(t[..i]) catch { return .{} }
+  unit := unit_of(strings.trim(t[i..])) catch { return .{} }
+  return .{ valid: true, n: n, unit: unit }
 }
 
 fn days_in_month(year: i64, month: i64) i64 {
@@ -250,17 +250,17 @@ fn num_at(t: str, from: usize, count: usize) i64 {
 // (only needed when comparing a date-only moment against a timed moment).
 fn parse_moment_opts(text: str, clock: *const Clock, need_at: bool) Moment {
   t := strings.trim(text)
-  if t.len < 10 || !digits_at(t, 0, 4) || t[4] != '-' || !digits_at(t, 5, 2) || t[7] != '-' || !digits_at(t, 8, 2) { return Moment{} }
+  if t.len < 10 || !digits_at(t, 0, 4) || t[4] != '-' || !digits_at(t, 5, 2) || t[7] != '-' || !digits_at(t, 8, 2) { return .{} }
   year := num_at(t, 0, 4)
   month := num_at(t, 5, 2)
   d := num_at(t, 8, 2)
-  if month < 1 || month > 12 || d < 1 || d > days_in_month(year, month) { return Moment{} }
+  if month < 1 || month > 12 || d < 1 || d > days_in_month(year, month) { return .{} }
   day := time.days_from_civil(#cast(i32, year), #cast(u8, month), #cast(u8, d))
   timed := t.len >= 16 && (t[10] == 'T' || t[10] == 't' || t[10] == ' ') && digits_at(t, 11, 2) && t[13] == ':' && digits_at(t, 14, 2)
   if !timed {
     at: i64 = 0
     if need_at { at = local_midnight(clock, day) }
-    return Moment{ valid: true, date_only: true, day: day, at: at }
+    return .{ valid: true, date_only: true, day: day, at: at }
   }
   hour := num_at(t, 11, 2)
   minute := num_at(t, 14, 2)
@@ -274,7 +274,7 @@ fn parse_moment_opts(text: str, clock: *const Clock, need_at: bool) Moment {
     at += 1
     for at < t.len && bytes.ascii_is_digit(t[at]) { at += 1 }
   }
-  if hour > 23 || minute > 59 || second > 60 { return Moment{} }
+  if hour > 23 || minute > 59 || second > 60 { return .{} }
   dt := time.civil_from_days(day)
   dt.hour = #cast(u8, hour)
   dt.minute = #cast(u8, minute)
@@ -291,11 +291,11 @@ fn parse_moment_opts(text: str, clock: *const Clock, need_at: bool) Moment {
     secs = time.instant_of(&dt, offset).seconds
   } else {
     // Anything after the time but a zone (a range's " -> ...") reads as local.
-    if rest[0] != ' ' { return Moment{} }
+    if rest[0] != ' ' { return .{} }
     secs = zone.instant_of_local(clock.tz, &dt).seconds
   }
   local := local_of(clock, secs)
-  return Moment{ valid: true, day: day_of(&local), at: secs }
+  return .{ valid: true, day: day_of(&local), at: secs }
 }
 
 // The moment a field's text names, or an invalid one.
@@ -304,14 +304,14 @@ pub fn parse_moment(text: str, clock: *const Clock) Moment {
 }
 
 fn moment_now(clock: *const Clock) Moment {
-  return Moment{ valid: true, day: today_of(clock), at: clock.now }
+  return .{ valid: true, day: today_of(clock), at: clock.now }
 }
 
 fn moment_today_opts(clock: *const Clock, need_at: bool) Moment {
   day := today_of(clock)
   at: i64 = 0
   if need_at { at = local_midnight(clock, day) }
-  return Moment{ valid: true, date_only: true, day: day, at: at }
+  return .{ valid: true, date_only: true, day: day, at: at }
 }
 
 fn shift_moment_opts(clock: *const Clock, m: Moment, n: i64, unit: Unit, need_at: bool) Moment {
@@ -320,13 +320,13 @@ fn shift_moment_opts(clock: *const Clock, m: Moment, n: i64, unit: Unit, need_at
     day := shift_day(m.day, n, unit)
     at: i64 = 0
     if need_at { at = local_midnight(clock, day) }
-    return Moment{ valid: true, date_only: true, day: day, at: at }
+    return .{ valid: true, date_only: true, day: day, at: at }
   }
   base_at := m.at
   if m.date_only && !need_at { base_at = local_midnight(clock, m.day) }
   at := shift_at(clock, base_at, n, unit)
   local := local_of(clock, at)
-  return Moment{ valid: true, day: day_of(&local), at: at }
+  return .{ valid: true, day: day_of(&local), at: at }
 }
 
 // A moment moved by an amount: a whole day by whole days stays a day.
@@ -360,9 +360,9 @@ fn parse_date_expr_opts(text: str, clock: *const Clock, need_at: bool) Moment {
     rest = strings.trim(t[cut..])
   }
   if !base.valid || rest.len == 0 { return base }
-  if rest[0] != '+' && rest[0] != '-' { return Moment{} }
+  if rest[0] != '+' && rest[0] != '-' { return .{} }
   amt := parse_amount(rest[1..])
-  if !amt.valid { return Moment{} }
+  if !amt.valid { return .{} }
   n := amt.n
   if rest[0] == '-' { n = -n }
   return shift_moment_opts(clock, base, n, amt.unit, need_at)
@@ -541,9 +541,9 @@ struct NumberText {
 fn number_of(text: str) NumberText {
   t := strings.trim(text)
   if t.len > 0 && t[t.len - 1] == '%' { t = t[..t.len - 1] }
-  if t.len == 0 { return NumberText{} }
-  v := parse.value<f64>(t) catch { return NumberText{} }
-  return NumberText{ ok: true, v: v }
+  if t.len == 0 { return .{} }
+  v := parse.value<f64>(t) catch { return .{} }
+  return .{ ok: true, v: v }
 }
 
 // The leading YYYY-MM-DD as written, or "".
@@ -629,9 +629,7 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
     if expected == "false" && actual.len == 0 { return false }
     return !strings.equal_ascii_fold(actual, expected)
   }
-  if op == "contains" {
-    return contains_ascii_fold(strings.trim(raw), strings.trim(row.value))
-  }
+  if op == "contains" { return contains_ascii_fold(strings.trim(raw), strings.trim(row.value)) }
   if op == "gt" || op == "lt" {
     a_trim := strings.trim(raw)
     if a_trim.len == 0 { return false }

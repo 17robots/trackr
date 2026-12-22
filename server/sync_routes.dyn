@@ -18,8 +18,8 @@ use "core/io"
 use "core/parse"
 use "core/slice"
 use "core/sync/atomic"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
@@ -44,7 +44,9 @@ fn is_require_login() bool {
 }
 
 fn set_require_login(v: bool) {
-  atomic.store_u32(&require_login_flag, if v { 1 } else { 0 }, atomic.Release)
+  val: u32 = 0
+  if v { val = 1 }
+  atomic.store_u32(&require_login_flag, val, atomic.Release)
 }
 
 // --- Tokens ---
@@ -108,10 +110,10 @@ fn send_with_cookie(res: *http.Response, body: str, cookie: http.Cookie) !io.IoE
   buf: [http.CookieLength]u8
   value := try http.set_cookie(buf[..], cookie)
   headers: [6]http.Header
-  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-  headers[1] = http.Header{ name: "Set-Cookie", value: value }
+  headers[0] = .{ name: "Cache-Control", value: "no-store" }
+  headers[1] = .{ name: "Set-Cookie", value: value }
   n := add_cors_headers(headers[..], 2)
-  try http.respond_str(res, body, http.ResponseOptions{ status: 200, content_type: "application/json", headers: headers[..n] })
+  try http.respond_str(res, body, .{ status: 200, content_type: "application/json", headers: headers[..n] })
 }
 
 fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -137,7 +139,7 @@ fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) 
       try send_json(res, 401, encode_error("that token is not valid here"))
       return
     }
-    try send_with_cookie(res, "{\"ok\":true}", http.Cookie{
+    try send_with_cookie(res, "{\"ok\":true}", .{
       name: AuthCookie,
       value: token,
       path: "/",
@@ -151,7 +153,7 @@ fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) 
 
 fn handle_logout(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = app
-  try send_with_cookie(res, "{\"ok\":true}", http.Cookie{
+  try send_with_cookie(res, "{\"ok\":true}", .{
     name: AuthCookie,
     value: "",
     path: "/",
@@ -341,9 +343,11 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      joined = core.add_device(app.engine, name, account) catch {
-        err_msg = "could not add the device"
-        break core.JoinedDevice{}
+      for _ in 0..1 {
+        joined = core.add_device(app.engine, name, account) catch {
+          err_msg = "could not add the device"
+          break
+        }
       }
       if err_msg.len == 0 {
         path = snapshot_path_for(app, joined.device)
@@ -359,12 +363,12 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
       return
     }
     if snap_failed {
-      _ = fs.remove(path) catch {}
+      fs.remove(path) catch {}
       try send_json(res, 500, encode_error(strings.format("could not copy the vault: {}", snap_err)))
       return
     }
     info := fs.metadata(path) catch {
-      _ = fs.remove(path) catch {}
+      fs.remove(path) catch {}
       try send_json(res, 500, encode_error("could not read the vault copy"))
       return
     }
@@ -420,11 +424,11 @@ fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *Ser
         got += n
       }
     }
-    headers: [1]http.Header = [http.Header{ name: "Cache-Control", value: "no-store" }]
-    try http.respond(res, buf[..got], http.ResponseOptions{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
+    headers: [1]http.Header = [.{ name: "Cache-Control", value: "no-store" }]
+    try http.respond(res, buf[..got], .{ status: 200, content_type: "application/octet-stream", headers: headers[..] })
     // Clean up per-device snapshot file once the final chunk has been delivered (API-BUG-06).
     if is_per_device && offset + got >= file_len {
-      _ = fs.remove(spath) catch {}
+      fs.remove(spath) catch {}
     }
   }
 }
@@ -441,14 +445,17 @@ fn handle_sync_push(res: *http.Response, req: *const http.Request, app: *ServerA
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       core.touch_device(app.engine, device)
-      out = core.merge_push_as(app.engine, device, body_str, vault_access, current_vault_username(), vault_is_admin) catch err {
-        merge_failed = true
-        merge_err = err
-        break core.PushOutcome{}
+      for _ in 0..1 {
+        out = core.merge_push_as(app.engine, device, body_str, vault_access, current_vault_username(), vault_is_admin) catch err {
+          merge_failed = true
+          merge_err = err
+          break
+        }
       }
     }
     if merge_failed {
-      status: u16 = if merge_err == .PermissionDenied { 403 } else { 400 }
+      status: u16 = 400
+      if merge_err == .PermissionDenied { status = 403 }
       try send_json(res, status, encode_error(strings.format("could not merge the changes: {}", merge_err)))
       return
     }
@@ -471,9 +478,11 @@ fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerA
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       core.touch_device(app.engine, device)
-      page = core.pull_page(app.engine, since, limit) catch {
-        ok = false
-        break core.PullPage{}
+      for _ in 0..1 {
+        page = core.pull_page(app.engine, since, limit) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -536,8 +545,8 @@ fn proxy_to_home(res: *http.Response, req: *const http.Request, app: *ServerApp)
     }
     url := strings.format("{}{}", me.remote, req.target)
     headers: [2]http.Header = [
-      http.Header{ name: "Authorization", value: strings.format("Bearer {}", me.token) },
-      http.Header{ name: "Content-Type", value: "application/json" },
+      .{ name: "Authorization", value: strings.format("Bearer {}", me.token) },
+      .{ name: "Content-Type", value: "application/json" },
     ]
     allow_priv := sync_allow_private(me.remote)
     reply := core.safe_http_request_opts(url, req.method, headers[..], req.body, allow_priv, 3) catch err {
@@ -583,8 +592,8 @@ struct SyncRound {
 
 fn home_call(me: *const core.SyncSelf, method: str, path: str, body: []const u8) http.ClientResponse!io.IoErr in region {
   headers: [2]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format("Bearer {}", me.token) },
-    http.Header{ name: "Content-Type", value: "application/json" },
+    .{ name: "Authorization", value: strings.format("Bearer {}", me.token) },
+    .{ name: "Content-Type", value: "application/json" },
   ]
   allow_priv := sync_allow_private(me.remote)
   return try core.safe_http_request_opts(strings.format("{}{}", me.remote, path), method, headers[..], body, allow_priv, 3)
@@ -598,7 +607,7 @@ fn reply_error(what: str, reply: *const http.ClientResponse) str in region {
 }
 
 fn round_problem(problem: str) SyncRound {
-  return SyncRound{ problem: problem, refused: false }
+  return .{ problem: problem, refused: false }
 }
 
 // One ping, push, pull and file round. The ping tells whether home still
@@ -616,7 +625,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
     return round_problem(strings.format("can't reach home ({})", err))
   }
   if ping.status == 401 || ping.status == 403 {
-    return SyncRound{ problem: reply_error("home refused this copy", &ping), refused: true }
+    return .{ problem: reply_error("home refused this copy", &ping), refused: true }
   }
   if ping.status != 200 { return round_problem(reply_error("checking in with home", &ping)) }
   pinged := json.parse_borrowed_bytes(ping.body) catch &json.Nil
@@ -753,7 +762,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
       return round_problem(strings.format("your account can only view this vault, so {} changes made here are not sent", pending))
     }
   }
-  return SyncRound{}
+  return .{}
 }
 
 // Runs one round and records it in the vault's sync state.
@@ -809,7 +818,7 @@ pub fn start_sync_worker(app: *ServerApp) !io.IoErr in region {
     app.sync.running = true
     sync.unlock(&app.lock)
   }
-  t := thread.spawn<ServerApp>(sync_worker, app, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) }) catch err {
+  t := thread.spawn<ServerApp>(sync_worker, app, .{ stack_size: 1 * (1024 * 1024) }) catch err {
     sync.lock(&app.lock)
     app.sync.running = false
     sync.unlock(&app.lock)
@@ -859,7 +868,7 @@ pub struct JoinOutcome {
 }
 
 fn join_failed(error: str) JoinOutcome {
-  return JoinOutcome{ error: error }
+  return .{ error: error }
 }
 
 fn join_reply_message(reply: *const http.ClientResponse) str in region {
@@ -876,8 +885,8 @@ fn join_reply_message(reply: *const http.ClientResponse) str in region {
 pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in region {
   if fs.exists(db_path) { return join_failed(strings.format("{} already exists; join into a new file so nothing here is overwritten", db_path)) }
   headers: [2]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) },
-    http.Header{ name: "Content-Type", value: "application/json" },
+    .{ name: "Authorization", value: strings.format("Bearer {}", token) },
+    .{ name: "Content-Type", value: "application/json" },
   ]
   allow_priv := sync_allow_private(url)
   max_bytes := max_copy_snapshot_bytes()
@@ -900,7 +909,7 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   if size > max_bytes {
     return join_failed(strings.format("vault snapshot size ({} bytes) exceeds maximum allowed ({} bytes)", size, max_bytes))
   }
-  dev_headers: [1]http.Header = [http.Header{ name: "Authorization", value: strings.format("Bearer {}", device_token) }]
+  dev_headers: [1]http.Header = [.{ name: "Authorization", value: strings.format("Bearer {}", device_token) }]
   out_file := fs.create_private(db_path) catch err {
     return join_failed(strings.format("creating {}: {}", db_path, err))
   }
@@ -932,7 +941,7 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   }
   fs.close(&out_file)
   if err_len > 0 {
-    _ = fs.remove(db_path) catch {}
+    fs.remove(db_path) catch {}
     return join_failed(#clone(#cast(str, err_buf[..err_len])))
   }
   eng := core.open_sqlite(db_path) catch err {
@@ -942,5 +951,5 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   core.become_device(eng, device, url, device_token, name, seq, access) catch err {
     return join_failed(strings.format("setting up {}: {}", db_path, err))
   }
-  return JoinOutcome{ device: device, access: access }
+  return .{ device: device, access: access }
 }

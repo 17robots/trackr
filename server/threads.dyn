@@ -18,7 +18,7 @@ fn server_worker_spawn(data: rawptr, stack_size: usize, entry: fn(rawptr) isize,
   box := #alloc(WorkerBox)
   box.entry = entry
   box.ctx = ctx
-  t := thread.spawn<WorkerBox>(run_worker_box, box, thread.SpawnOptions{ stack_size: stack_size }) catch { return nil }
+  t := thread.spawn<WorkerBox>(run_worker_box, box, .{ stack_size: stack_size }) catch { return nil }
   return #cast(rawptr, t)
 }
 
@@ -30,7 +30,7 @@ fn server_worker_join(data: rawptr, handle: rawptr) bool {
 }
 
 fn server_spawner() thread.Spawner {
-  return thread.Spawner{
+  return .{
     data: nil,
     spawn: server_worker_spawn,
     join: server_worker_join,

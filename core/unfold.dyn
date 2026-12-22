@@ -3,7 +3,7 @@
 
 use "core/io"
 use cfmt "core/fmt"
-use "heap/strings"
+use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
 fn dcf_bare_start(byte: u8) bool {
@@ -21,9 +21,7 @@ fn dcf_is_bare_word(text: str) bool {
   first := text[0]
   if first == '.' {
     if text.len > 1 && text[1] >= '0' && text[1] <= '9' { return false }
-  } else if !dcf_bare_start(first) && first != '/' {
-    return false
-  }
+  } else if !dcf_bare_start(first) && first != '/' { return false }
   for byte in text {
     if !dcf_word_byte(byte) { return false }
   }
@@ -125,7 +123,7 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
     workspace_id,
   )
   models := try list_models(eng, workspace_id)
-  nodes := try query_collection(eng, CollectionQuery{
+  nodes := try query_collection(eng, .{
     workspace_id: workspace_id,
     scope: .Global,
     limit: NoLimit,

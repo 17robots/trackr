@@ -8,7 +8,7 @@
 // server never allows credentials, so a foreign page can only act with a
 // token it already holds.
 
-use "heap/strings"
+use "core/strings"
 
 // Whether a foreign origin may call path (the API path below any /v/NAME).
 // bearer: the request has an Authorization: Bearer header. preflight_headers:
@@ -21,11 +21,11 @@ pub fn cors_allows_foreign(method: str, path: str, bearer: bool, preflight_heade
   // Local-only desktop & offline-copy endpoints: another origin never gets in, token or not.
   if server_root && (
     path == "/api/v1/copies" ||
-    strings.starts_with(path, "/api/v1/copies/") ||
-    strings.starts_with(path, "/api/v1/remote/") ||
-    strings.starts_with(path, "/api/v1/desktop/") ||
-    path == "/api/v1/vaults/open" ||
-    strings.starts_with(path, "/api/v1/vaults/unlink/")
+      strings.starts_with(path, "/api/v1/copies/") ||
+      strings.starts_with(path, "/api/v1/remote/") ||
+      strings.starts_with(path, "/api/v1/desktop/") ||
+      path == "/api/v1/vaults/open" ||
+      strings.starts_with(path, "/api/v1/vaults/unlink/")
   ) { return false }
   if server_root {
     if path == "/api/v1/meta" && (preflight || method == "GET") { return true }

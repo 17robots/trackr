@@ -12,8 +12,8 @@
 
 use "core/io"
 use "core/parse"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
 pub const FreeQuotaBytes: i64 = 500 * 1024 * 1024
@@ -64,7 +64,7 @@ pub fn normalize_plan_id(raw: str) str {
 
 pub fn plan_spec(id: str) PlanSpec {
   if id == "pro" {
-    return PlanSpec{
+    return .{
       id: "pro",
       name: "Pro",
       tagline: "Personal E2EE Sync & Hosted Cloud",
@@ -78,7 +78,7 @@ pub fn plan_spec(id: str) PlanSpec {
     }
   }
   if id == "team" {
-    return PlanSpec{
+    return .{
       id: "team",
       name: "Team",
       tagline: "Shared workspaces, automations, audit log & R2 backups",
@@ -92,7 +92,7 @@ pub fn plan_spec(id: str) PlanSpec {
     }
   }
   if id == "enterprise" {
-    return PlanSpec{
+    return .{
       id: "enterprise",
       name: "Enterprise",
       tagline: "Dedicated tenant container, custom domain, SSO & unlimited scale",
@@ -105,7 +105,7 @@ pub fn plan_spec(id: str) PlanSpec {
       dedicated_option: true,
     }
   }
-  return PlanSpec{
+  return .{
     id: "free",
     name: "Free",
     tagline: "Local-first & self-hosted forever, or starter cloud",
@@ -128,7 +128,7 @@ pub fn plan_rank(id: str) i64 {
 
 pub fn default_account_plan(user_id: i64) AccountPlan {
   sp := plan_spec("free")
-  return AccountPlan{
+  return .{
     user_id: user_id,
     plan: sp.id,
     seats: 1,
@@ -314,7 +314,7 @@ fn find_user_for_billing(acc: *Accounts, username: str, email: str, cust_id: str
     if by_cust.len > 0 { return by_cust[0].id }
   }
   if username.len > 0 {
-    u := user_by_name(acc, strings.ascii_lower(username)) catch { break User{} }
+    u := user_by_name(acc, strings.ascii_lower(username)) catch (.{})
     if u.id > 0 { return u.id }
   }
   if email.len > 0 {
@@ -339,9 +339,7 @@ fn extract_stripe_plan_and_seats(obj: *const json.Value, out_seats: *i64) str in
   }
   if seats <= 0 { seats = 1 }
   out_seats.* = seats
-  if raw_plan.len > 0 {
-    return normalize_plan_id(strings.ascii_lower(raw_plan))
-  }
+  if raw_plan.len > 0 { return normalize_plan_id(strings.ascii_lower(raw_plan)) }
   if seats > 1 { return "team" }
   return "pro"
 }
@@ -374,9 +372,7 @@ pub fn apply_cloud_stripe_webhook(
   if ev_type == "checkout.session.completed" || ev_type == "checkout.session.async_payment_succeeded" {
     if ev_type == "checkout.session.completed" {
       pay_status := strings.ascii_lower(strings.trim(json.get<str>(obj, "payment_status") catch ""))
-      if pay_status != "paid" && pay_status != "no_payment_required" {
-        return res
-      }
+      if pay_status != "paid" && pay_status != "no_payment_required" { return res }
     }
     // Never overwrite an existing user's billing_email from a webhook checkout.
     _ = try set_account_plan(acc, uid, target_plan, seats, 0, -1, -1, "", cust_id, sub_id)
@@ -386,9 +382,7 @@ pub fn apply_cloud_stripe_webhook(
   }
   if ev_type == "customer.subscription.deleted" {
     cur := get_account_plan(acc, uid)
-    if cur.stripe_sub_id.len > 0 && sub_id != cur.stripe_sub_id {
-      return res
-    }
+    if cur.stripe_sub_id.len > 0 && sub_id != cur.stripe_sub_id { return res }
     tx := try orm.begin(&acc.db)
     defer orm.rollback_if_open(&tx)
     _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, "", cust_id, "")
@@ -406,9 +400,7 @@ pub fn apply_cloud_stripe_webhook(
       res.updated = true
     } else if status == "canceled" || status == "unpaid" || status == "past_due" {
       cur := get_account_plan(acc, uid)
-      if cur.stripe_sub_id.len > 0 && sub_id != cur.stripe_sub_id {
-        return res
-      }
+      if cur.stripe_sub_id.len > 0 && sub_id != cur.stripe_sub_id { return res }
       tx := try orm.begin(&acc.db)
       defer orm.rollback_if_open(&tx)
       _ = try set_account_plan(acc, uid, "free", 1, 0, -1, -1, "", cust_id, "")

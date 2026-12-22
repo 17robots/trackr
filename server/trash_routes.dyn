@@ -22,8 +22,8 @@
 //        merge (core/merge3.dyn); 409 when the text changed there since
 
 use "core/io"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/net/http"
 use core "../core"
 use orm "../deps/dyn_orm/orm"
@@ -84,7 +84,7 @@ fn preload_nodes_pair(eng: *const core.Engine, ws_id: i64, a: []const i64, b: []
     models = core.list_node_models_for_nodes(eng, ws_id, list[..]) catch []
     props = core.list_props_for_nodes(eng, ws_id, list[..]) catch []
   }
-  return PreloadedNodesPair{ nodes: list[..], models: models, props: props }
+  return .{ nodes: list[..], models: models, props: props }
 }
 
 fn nodes_member_preloaded(p: PreloadedNodesPair) str in region {
@@ -127,10 +127,12 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
       }
     }
     if err_status == 0 {
-      step = core.trash_items(app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
-        err_status = 500
-        err_msg = "failed to move to Trash"
-        break core.TrashStep{}
+      for _ in 0..1 {
+        step = core.trash_items(app.engine, ws_id, node_ids, block_ids, request_actor(req)) catch {
+          err_status = 500
+          err_msg = "failed to move to Trash"
+          break
+        }
       }
       if err_status == 0 {
         preloaded = preload_nodes_pair(app.engine, ws_id, step.nodes, step.hosts)
@@ -183,9 +185,11 @@ fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *Serve
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      _ = core.get_node(app.engine, ws_id, node_id) catch {
-        exists = false
-        break core.Node{}
+      for _ in 0..1 {
+        _ = core.get_node(app.engine, ws_id, node_id) catch {
+          exists = false
+          break
+        }
       }
     }
     if !exists {
@@ -244,9 +248,11 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      list = core.list_trashed_blocks(app.engine, ws_id) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        list = core.list_trashed_blocks(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -314,10 +320,12 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
         }
       }
       if err_status == 0 {
-        deleted = core.purge_trash(app.engine, ws_id, nids, bids, actor) catch {
-          err_status = 500
-          err_msg = "failed to delete from Trash"
-          break 0
+        for _ in 0..1 {
+          deleted = core.purge_trash(app.engine, ws_id, nids, bids, actor) catch {
+            err_status = 500
+            err_msg = "failed to delete from Trash"
+            break
+          }
         }
       }
     }
@@ -389,10 +397,12 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
           }
         }
         if err_status == 0 {
-          back = core.restore_trash(app.engine, ws_id, stamp, 0, actor) catch {
-            err_status = 500
-            err_msg = "failed to restore from Trash"
-            break core.Restored{}
+          for _ in 0..1 {
+            back = core.restore_trash(app.engine, ws_id, stamp, 0, actor) catch {
+              err_status = 500
+              err_msg = "failed to restore from Trash"
+              break
+            }
           }
         }
       } else if block_id > 0 {
@@ -401,10 +411,12 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
           err_status = 403
           err_msg = err
         } else {
-          back = core.restore_block(app.engine, ws_id, block_id, actor) catch {
-            err_status = 500
-            err_msg = "failed to restore from Trash"
-            break core.Restored{}
+          for _ in 0..1 {
+            back = core.restore_block(app.engine, ws_id, block_id, actor) catch {
+              err_status = 500
+              err_msg = "failed to restore from Trash"
+              break
+            }
           }
         }
       } else {
@@ -413,10 +425,12 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
           err_status = 403
           err_msg = err
         } else {
-          back = core.restore_page(app.engine, ws_id, node_id, actor) catch {
-            err_status = 404
-            err_msg = "node not found"
-            break core.Restored{}
+          for _ in 0..1 {
+            back = core.restore_page(app.engine, ws_id, node_id, actor) catch {
+              err_status = 404
+              err_msg = "node not found"
+              break
+            }
           }
         }
       }
@@ -456,9 +470,11 @@ fn handle_empty_trash(res: *http.Response, req: *const http.Request, app: *Serve
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      deleted = core.empty_trash(app.engine, ws_id, actor) catch {
-        ok = false
-        break 0
+      for _ in 0..1 {
+        deleted = core.empty_trash(app.engine, ws_id, actor) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -498,10 +514,12 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      node = core.get_node(app.engine, ws_id, node_id) catch {
-        err_status = 404
-        err_msg = "node not found"
-        break core.Node{}
+      for _ in 0..1 {
+        node = core.get_node(app.engine, ws_id, node_id) catch {
+          err_status = 404
+          err_msg = "node not found"
+          break
+        }
       }
       if err_status == 0 {
         caller_user := current_vault_username()
@@ -514,12 +532,14 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
       if err_status == 0 {
         back := core.place_block_back(before, after, node.body_md, block_id)
         if back != node.body_md {
-          node = core.patch_node( app.engine, core.PatchNode{
-            update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
-          }) catch {
-            err_status = 500
-            err_msg = "failed to put the place back"
-            break core.Node{}
+          for _ in 0..1 {
+            node = core.patch_node( app.engine, .{
+              update: .{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(back), actor: request_actor(req) },
+            }) catch {
+              err_status = 500
+              err_msg = "failed to put the place back"
+              break
+            }
           }
         }
         if err_status == 0 {
@@ -563,10 +583,12 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      node = core.get_node(app.engine, ws_id, node_id) catch {
-        err_status = 404
-        err_msg = "node not found"
-        break core.Node{}
+      for _ in 0..1 {
+        node = core.get_node(app.engine, ws_id, node_id) catch {
+          err_status = 404
+          err_msg = "node not found"
+          break
+        }
       }
       if err_status == 0 {
         caller_user := current_vault_username()
@@ -582,12 +604,14 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
           err_status = 409
           err_msg = "the text changed since"
         } else if merged.text != node.body_md {
-          node = core.patch_node( app.engine, core.PatchNode{
-            update: core.UpdateNode{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(merged.text), actor: request_actor(req) },
-          }) catch {
-            err_status = 500
-            err_msg = "failed to change the text"
-            break core.Node{}
+          for _ in 0..1 {
+            node = core.patch_node( app.engine, .{
+              update: .{ workspace_id: ws_id, id: node_id, body_md: orm.some<str>(merged.text), actor: request_actor(req) },
+            }) catch {
+              err_status = 500
+              err_msg = "failed to change the text"
+              break
+            }
           }
         }
         if err_status == 0 {

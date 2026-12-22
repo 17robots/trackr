@@ -7,7 +7,7 @@
 // reaches home as a change at the time home merges it.
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
 const NotApplying: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
@@ -45,7 +45,7 @@ pub fn prop_times_of(eng: *const Engine, node_id: i64) []PropTime in region {
   rows := orm.query_sql<PropTimeRow>(&eng.db, "SELECT node_id, key, changed_at FROM prop_times WHERE node_id = {}", node_id) catch []
   out := #alloc([]PropTime, rows.len)
   for i in 0..rows.len {
-    out[i] = PropTime{ key: rows[i].key, at: rows[i].changed_at }
+    out[i] = .{ key: rows[i].key, at: rows[i].changed_at }
   }
   return out
 }

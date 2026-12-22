@@ -7,8 +7,8 @@
 
 use "core/io"
 use "core/slice"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
@@ -36,12 +36,12 @@ fn db_schema_load(user: rawptr, _base_path: str, import_path: str) dcf.SchemaLoa
     name = name[7..]
   }
   m := resolve_model_for_scope(ctx.eng, ctx.workspace_id, ctx.scope_node_id, name) catch {
-    return dcf.SchemaLoadResult{
+    return .{
       ok: false,
       error_message: strings.format("model \"{}\" not found in workspace", name),
     }
   }
-  return dcf.SchemaLoadResult{
+  return .{
     ok: true,
     source: m.schema_dcf,
     resolved_path: m.name,
@@ -103,14 +103,14 @@ pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
         in.schema_dcf,
         now,
       )
-    invalidate_model_form_cache(eng)
-    return try orm.one_sql<Model>(
-      &eng.db,
-      "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
-      in.workspace_id,
-      sid,
-      in.name,
-    )
+      invalidate_model_form_cache(eng)
+      return try orm.one_sql<Model>(
+        &eng.db,
+        "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id = {} AND name = {}",
+        in.workspace_id,
+        sid,
+        in.name,
+      )
     }
     next_ver := existing.version + 1
     _ = try orm.exec_sql(
@@ -307,14 +307,12 @@ fn prop_input_to_dcf_value(p: PropInput) *dcf.Value in region {
     parsed := dcf.parse_value(wrapped) catch nil
     if parsed != nil {
       inner := dcf.get(parsed, "v")
-      if !dcf.is_missing(inner) {
-        return dcf.clone_value(inner)
-      }
+      if !dcf.is_missing(inner) { return dcf.clone_value(inner) }
     }
   }
 
   v := #alloc(dcf.Value)
-  v.* = dcf.Value{ line: 1, column: 1, key_line: 1, key_column: 1 }
+  v.* = .{ line: 1, column: 1, key_line: 1, key_column: 1 }
   case p.val_type {
     .Bool => {
       v.kind = .Bool
@@ -347,9 +345,7 @@ fn prop_input_to_dcf_value(p: PropInput) *dcf.Value in region {
         parsed := dcf.parse_value(wrapped) catch nil
         if parsed != nil {
           inner := dcf.get(parsed, "v")
-          if inner.kind == .Integer {
-            return dcf.clone_value(inner)
-          }
+          if inner.kind == .Integer { return dcf.clone_value(inner) }
         }
       }
       v.kind = .Float
@@ -366,9 +362,7 @@ fn prop_input_to_dcf_value(p: PropInput) *dcf.Value in region {
 
 fn format_dcf_inline(v: *const dcf.Value) str in region {
   s := dcf.format_value(v)
-  if s.len > 0 && s[s.len - 1] == '\n' {
-    return s[..s.len - 1]
-  }
+  if s.len > 0 && s[s.len - 1] == '\n' { return s[..s.len - 1] }
   return s
 }
 
@@ -379,7 +373,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
       b := dcf.boolean(v)
       txt: str = "false"
       if b { txt = "true" }
-      return PropInput{
+      return .{
         key: key,
         val_type: .Bool,
         val_text: txt,
@@ -389,7 +383,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
     }
     .Integer => {
       n := dcf.float64(v)
-      return PropInput{
+      return .{
         key: key,
         val_type: .Int,
         val_text: v.text,
@@ -399,7 +393,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
     }
     .Float => {
       n := dcf.float64(v)
-      return PropInput{
+      return .{
         key: key,
         val_type: .Float,
         val_text: v.text,
@@ -409,7 +403,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
     }
     .Duration => {
       ns := #cast(f64, dcf.duration_ns(v))
-      return PropInput{
+      return .{
         key: key,
         val_type: .Duration,
         val_text: formatted,
@@ -419,7 +413,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
     }
     .Size => {
       sz := #cast(f64, dcf.size_bytes(v))
-      return PropInput{
+      return .{
         key: key,
         val_type: .Size,
         val_text: formatted,
@@ -428,7 +422,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
       }
     }
     .List => {
-      return PropInput{
+      return .{
         key: key,
         val_type: .List,
         val_text: formatted,
@@ -436,7 +430,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
       }
     }
     .Table => {
-      return PropInput{
+      return .{
         key: key,
         val_type: .Dcf,
         val_text: formatted,
@@ -444,7 +438,7 @@ fn dcf_value_to_prop_input(key: str, v: *const dcf.Value) PropInput in region {
       }
     }
     _ => {
-      return PropInput{
+      return .{
         key: key,
         val_type: .String,
         val_text: dcf.text(v),
@@ -508,9 +502,7 @@ fn validate_props_and_model_ids(
   props: []const PropInput,
   out_model_ids: []i64,
 ) []const PropInput!io.IoErr in region {
-  if model_names.len == 0 {
-    return props
-  }
+  if model_names.len == 0 { return props }
 
   // Compile all attached models first (resolving lexically from scope_node_id up to global).
   schemas := #alloc([]*const dcf.Schema, model_names.len)
@@ -530,7 +522,7 @@ fn validate_props_and_model_ids(
   for i in 0..model_names.len {
     s := schemas[i]
     slice_tbl := #alloc(dcf.Value)
-    slice_tbl.* = dcf.Value{ kind: .Table, line: 1, column: 1 }
+    slice_tbl.* = .{ kind: .Table, line: 1, column: 1 }
 
     for p in props {
       if schema_has_field(s, p.key) || (s.root.rest != nil && !strings.starts_with(p.key, "_")) {
@@ -554,7 +546,7 @@ fn validate_props_and_model_ids(
   }
   if merged == nil {
     merged = #alloc(dcf.Value)
-    merged.* = dcf.Value{ kind: .Table, line: 1, column: 1 }
+    merged.* = .{ kind: .Table, line: 1, column: 1 }
   }
 
   // 2. Preserve every ad-hoc property not declared by any attached Model.
@@ -621,9 +613,7 @@ struct ParsedRelation {
 
 fn parse_relation_doc(doc: str) ParsedRelation {
   trimmed := strings.trim(doc)
-  if !strings.starts_with(trimmed, "@relation(") {
-    return ParsedRelation{ target: "", doc: doc }
-  }
+  if !strings.starts_with(trimmed, "@relation(") { return .{ target: "", doc: doc } }
   rest := trimmed[10..]
   close_idx: usize = 0
   found := false
@@ -634,12 +624,10 @@ fn parse_relation_doc(doc: str) ParsedRelation {
       break
     }
   }
-  if !found || close_idx == 0 {
-    return ParsedRelation{ target: "", doc: doc }
-  }
+  if !found || close_idx == 0 { return .{ target: "", doc: doc } }
   target := strings.trim(rest[..close_idx])
   tail := strings.trim(rest[close_idx + 1..])
-  return ParsedRelation{ target: target, doc: tail }
+  return .{ target: target, doc: tail }
 }
 
 pub fn describe_model_form(eng: *Engine, workspace_id: i64, name: str) ModelForm!io.IoErr in region {
@@ -700,7 +688,7 @@ fn describe_model_form_from_model(
       widget = "relation"
     }
 
-    #push(&fields, FormField{
+    #push(&fields, .{
       name: rule.name,
       widget: widget,
       relation_model: rel.target,
@@ -716,7 +704,7 @@ fn describe_model_form_from_model(
     rule = rule.next
   }
 
-  return ModelForm{
+  return .{
     model_name: m.name,
     version: m.version,
     fields: fields[..],

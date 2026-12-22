@@ -3,7 +3,7 @@
 // MySQL, DuckDB), and #typeof(T) reflection for scanning, inserts, and DDL.
 
 use "core/bytes"
-use "heap/strings"
+use "core/strings"
 
 pub enum Dialect {
   Sqlite,
@@ -71,33 +71,33 @@ pub struct Col {
 }
 
 pub fn col(table: str, name: str) Col {
-  return Col{ table: table, name: name }
+  return .{ table: table, name: name }
 }
 
 pub fn col_as(table: str, name: str, alias: str) Col {
-  return Col{ table: table, name: name, alias: alias }
+  return .{ table: table, name: name, alias: alias }
 }
 
 pub fn raw_col(expr: str) Col {
-  return Col{ raw: expr }
+  return .{ raw: expr }
 }
 
 pub fn raw_col_as(expr: str, alias: str) Col {
-  return Col{ raw: expr, alias: alias }
+  return .{ raw: expr, alias: alias }
 }
 
 pub fn count_all() Col {
-  return Col{ raw: "COUNT(*)" }
+  return .{ raw: "COUNT(*)" }
 }
 
 pub fn count_col(c: Col) Col in region {
-  if c.table.len != 0 { return Col{ raw: strings.format("COUNT({}.{})", c.table, c.name) } }
-  return Col{ raw: strings.format("COUNT({})", c.name) }
+  if c.table.len != 0 { return .{ raw: strings.format("COUNT({}.{})", c.table, c.name) } }
+  return .{ raw: strings.format("COUNT({})", c.name) }
 }
 
 pub fn sum_col(c: Col) Col in region {
-  if c.table.len != 0 { return Col{ raw: strings.format("SUM({}.{})", c.table, c.name) } }
-  return Col{ raw: strings.format("SUM({})", c.name) }
+  if c.table.len != 0 { return .{ raw: strings.format("SUM({}.{})", c.table, c.name) } }
+  return .{ raw: strings.format("SUM({})", c.name) }
 }
 
 // A parameterized SQL expression (WHERE, ON, HAVING). Placeholders use `{}`
@@ -116,7 +116,7 @@ fn col_ref(c: Col) str in region {
 fn cmp_expr(c: Col, op: str, v: Value) Expr in region {
   p := #alloc([]Value, 1)
   p[0] = v
-  return Expr{
+  return .{
     sql: strings.format("{} {} {}", col_ref(c), op, "{}"),
     params: p,
   }
@@ -131,22 +131,22 @@ pub fn gte(c: Col, v: any) Expr in region { return cmp_expr(c, ">=", val(v)) }
 pub fn like(c: Col, pattern: str) Expr in region { return cmp_expr(c, "LIKE", .Text(pattern)) }
 
 pub fn is_null(c: Col) Expr in region {
-  return Expr{ sql: strings.format("{} IS NULL", col_ref(c)) }
+  return .{ sql: strings.format("{} IS NULL", col_ref(c)) }
 }
 
 pub fn is_not_null(c: Col) Expr in region {
-  return Expr{ sql: strings.format("{} IS NOT NULL", col_ref(c)) }
+  return .{ sql: strings.format("{} IS NOT NULL", col_ref(c)) }
 }
 
 // Column-to-column equality for JOIN ON clauses (e.g. orm.on(Posts.user_id, Users.id)).
 pub fn on(left: Col, right: Col) Expr in region {
-  return Expr{
+  return .{
     sql: strings.format("{} = {}", col_ref(left), col_ref(right)),
   }
 }
 
 pub fn in_ints(c: Col, values: []const i64) Expr in region {
-  if values.len == 0 { return Expr{ sql: "1 = 0" } }
+  if values.len == 0 { return .{ sql: "1 = 0" } }
   params := #alloc([]Value, values.len)
   b := strings.make_builder(64)
   strings.push(&b, col_ref(c))
@@ -157,11 +157,11 @@ pub fn in_ints(c: Col, values: []const i64) Expr in region {
     params[i] = .Int(values[i])
   }
   strings.push_byte(&b, ')')
-  return Expr{ sql: strings.text(&b), params: params }
+  return .{ sql: strings.text(&b), params: params }
 }
 
 pub fn in_texts(c: Col, values: []const str) Expr in region {
-  if values.len == 0 { return Expr{ sql: "1 = 0" } }
+  if values.len == 0 { return .{ sql: "1 = 0" } }
   params := #alloc([]Value, values.len)
   b := strings.make_builder(64)
   strings.push(&b, col_ref(c))
@@ -172,7 +172,7 @@ pub fn in_texts(c: Col, values: []const str) Expr in region {
     params[i] = .Text(values[i])
   }
   strings.push_byte(&b, ')')
-  return Expr{ sql: strings.text(&b), params: params }
+  return .{ sql: strings.text(&b), params: params }
 }
 
 pub fn sql(template: str, args: ...any) Expr in region {
@@ -180,7 +180,7 @@ pub fn sql(template: str, args: ...any) Expr in region {
   for i in 0..args.len {
     params[i] = val(args[i])
   }
-  return Expr{ sql: template, params: params }
+  return .{ sql: template, params: params }
 }
 
 fn combine_exprs(op: str, exprs: []const Expr) Expr in region {
@@ -191,7 +191,7 @@ fn combine_exprs(op: str, exprs: []const Expr) Expr in region {
     non_empty += 1
     total_params += e.params.len
   }
-  if non_empty == 0 { return Expr{} }
+  if non_empty == 0 { return .{} }
   params := #alloc([]Value, total_params)
   pidx: usize = 0
   b := strings.make_builder(64)
@@ -210,7 +210,7 @@ fn combine_exprs(op: str, exprs: []const Expr) Expr in region {
     }
     written += 1
   }
-  return Expr{ sql: strings.text(&b), params: params }
+  return .{ sql: strings.text(&b), params: params }
 }
 
 pub fn and_expr(a: Expr, b: Expr) Expr in region {
@@ -230,8 +230,8 @@ pub fn or_all(exprs: []const Expr) Expr in region {
 }
 
 pub fn not_expr(e: Expr) Expr in region {
-  if e.sql.len == 0 { return Expr{} }
-  return Expr{
+  if e.sql.len == 0 { return .{} }
+  return .{
     sql: strings.format("NOT ({})", e.sql),
     params: e.params,
   }
@@ -253,11 +253,11 @@ pub struct Join {
 }
 
 pub fn inner(table: str, cond: Expr) Join {
-  return Join{ kind: .Inner, table: table, on: cond }
+  return .{ kind: .Inner, table: table, on: cond }
 }
 
 pub fn left(table: str, cond: Expr) Join {
-  return Join{ kind: .Left, table: table, on: cond }
+  return .{ kind: .Left, table: table, on: cond }
 }
 
 // Option struct for ORDER BY. Zero value of desc is false (ASC).
@@ -267,8 +267,8 @@ pub struct Order {
   raw: str,
 }
 
-pub fn asc(c: Col) Order { return Order{ col: c, desc: false } }
-pub fn desc(c: Col) Order { return Order{ col: c, desc: true } }
+pub fn asc(c: Col) Order { return .{ col: c, desc: false } }
+pub fn desc(c: Col) Order { return .{ col: c, desc: true } }
 
 // Column assignment for UPDATE.
 pub struct Assign {
@@ -277,7 +277,7 @@ pub struct Assign {
 }
 
 pub fn set(c: Col, v: any) Assign {
-  return Assign{ col: c, value: val(v) }
+  return .{ col: c, value: val(v) }
 }
 
 // Option struct for SELECT queries (orm.find<T>, orm.one<T>, orm.count).

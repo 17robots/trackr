@@ -30,8 +30,8 @@
 use "core/bytes"
 use "core/io"
 use "core/parse"
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use sorting "core/sort"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
@@ -58,11 +58,11 @@ struct RowColumn {
 }
 
 fn block_item(id: i64) RowItem {
-  return RowItem{ block: id }
+  return .{ block: id }
 }
 
 fn text_item(text: str) RowItem {
-  return RowItem{ is_text: true, text: text }
+  return .{ is_text: true, text: text }
 }
 
 // A header line: whether it starts a row, whether its cells' text follows
@@ -89,7 +89,7 @@ fn one_column(w: i64, item: RowItem) []RowColumn in region {
   items := #alloc([]RowItem, 1)
   items[0] = item
   cols := #alloc([]RowColumn, 1)
-  cols[0] = RowColumn{ w: w, items: items }
+  cols[0] = .{ w: w, items: items }
   return cols
 }
 
@@ -103,13 +103,13 @@ fn parse_header(text: str) RowHeader in region {
     digits := mid[lead..]
     if lead > 0 && all_digits(digits) {
       id := parse.value<i64>(digits) catch 0
-      return RowHeader{ found: true, cols: one_column(12, block_item(id)) }
+      return .{ found: true, cols: one_column(12, block_item(id)) }
     }
-    return RowHeader{}
+    return .{}
   }
-  if !strings.starts_with(t, RowPrefix) { return RowHeader{} }
+  if !strings.starts_with(t, RowPrefix) { return .{} }
   rest := t[RowPrefix.len..]
-  if rest.len > 0 && is_word_byte(rest[0]) { return RowHeader{} }
+  if rest.len > 0 && is_word_byte(rest[0]) { return .{} }
   closed := strings.ends_with(rest, MarkerEnd)
   if closed { rest = rest[..rest.len - MarkerEnd.len] }
   cols: [..]RowColumn
@@ -138,11 +138,11 @@ fn parse_header(text: str) RowHeader in region {
     }
     w: i64 = 0
     if all_digits(w_raw) { w = parse.value<i64>(w_raw) catch 0 }
-    #push(&cols, RowColumn{ w: w, items: items[..] })
+    #push(&cols, .{ w: w, items: items[..] })
   }
   // An open header without a text item is not a row: plain text, as it always was.
-  if !closed && !has_text { return RowHeader{} }
-  return RowHeader{ found: true, open: !closed && has_text, cols: cols[..] }
+  if !closed && !has_text { return .{} }
+  return .{ found: true, open: !closed && has_text, cols: cols[..] }
 }
 
 // A line that only means something to rows: a header or a cell separator.
@@ -163,21 +163,21 @@ struct Fence {
 fn fence_of(text: str) Fence {
   i: usize = 0
   for i < text.len && i < 3 && text[i] == ' ' { i += 1 }
-  if i >= text.len || (text[i] != '`' && text[i] != '~') { return Fence{} }
+  if i >= text.len || (text[i] != '`' && text[i] != '~') { return .{} }
   ch := text[i]
   n: usize = 0
   for i + n < text.len && text[i + n] == ch { n += 1 }
-  if n < 3 { return Fence{} }
+  if n < 3 { return .{} }
   info := text[i + n..]
   // The rest of the line can't hold a line break.
-  if strings.contains(info, "\r") { return Fence{} }
-  return Fence{ found: true, ch: ch, len: n, info: info }
+  if strings.contains(info, "\r") { return .{} }
+  return .{ found: true, ch: ch, len: n, info: info }
 }
 
 fn fence_opens(text: str) Fence {
   f := fence_of(text)
   // A backtick fence's info string can't hold a backtick (that is inline code).
-  if f.found && f.ch == '`' && strings.contains(f.info, "`") { return Fence{} }
+  if f.found && f.ch == '`' && strings.contains(f.info, "`") { return .{} }
   return f
 }
 
@@ -211,8 +211,8 @@ fn escapable(text: str) Escapable in region {
   n: usize = 0
   for lead + n < text.len && text[lead + n] == '\\' { n += 1 }
   rest := text[lead + n..]
-  if !strings.starts_with(rest, MarkerEnd) || !is_row_line(rest) { return Escapable{} }
-  return Escapable{ found: true, lead: lead, slashes: n }
+  if !strings.starts_with(rest, MarkerEnd) || !is_row_line(rest) { return .{} }
+  return .{ found: true, lead: lead, slashes: n }
 }
 
 // A cell line as read: one backslash taken off an escaped row line.
@@ -277,7 +277,7 @@ fn scan_cells(lines: []const str, from: usize, fences: bool, count: usize) Cells
     text := lines[k]
     if open.found {
       if fence_closes(open, text) {
-        open = Fence{}
+        open = .{}
       } else if is_row_line(text) {
         crossed = true
       }
@@ -287,7 +287,7 @@ fn scan_cells(lines: []const str, from: usize, fences: bool, count: usize) Cells
     t := strings.trim(text)
     if t == RowClose {
       #push(&texts, cell_text(lines, start, k))
-      return Cells{ texts: texts[..], end: k, sound: !crossed || texts.len >= count }
+      return .{ texts: texts[..], end: k, sound: !crossed || texts.len >= count }
     }
     if t == TextSeparator {
       #push(&texts, cell_text(lines, start, k))
@@ -297,13 +297,13 @@ fn scan_cells(lines: []const str, from: usize, fences: bool, count: usize) Cells
     }
     if parse_header(text).found {
       #push(&texts, cell_text(lines, start, k))
-      return Cells{ texts: texts[..], end: k - 1, sound: !crossed }
+      return .{ texts: texts[..], end: k - 1, sound: !crossed }
     }
     if fences { open = fence_opens(text) }
     k += 1
   }
   #push(&texts, cell_text(lines, start, lines.len))
-  return Cells{ texts: texts[..], end: lines.len - 1, sound: !open.found && !crossed }
+  return .{ texts: texts[..], end: lines.len - 1, sound: !open.found && !crossed }
 }
 
 // The cells of an open row whose text starts at line `from`: up to the
@@ -350,7 +350,7 @@ fn fill_texts(cols: []RowColumn, texts: []const str) []RowColumn in region {
   out: [..]RowColumn
   #reserve(&out, cols.len + 1)
   for c in cols { #push(&out, c) }
-  if out.len == 0 { #push(&out, RowColumn{}) }
+  if out.len == 0 { #push(&out, .{}) }
   last := out.len - 1
   items: [..]RowItem
   #reserve(&items, out[last].items.len + extra.len)
@@ -380,8 +380,8 @@ fn parse_body(body: str) []BodyPart in region {
   for i < lines.len {
     text := lines[i]
     if fence.found {
-      #push(&out, BodyPart{ text: text, start: i, end: i })
-      if fence_closes(fence, text) { fence = Fence{} }
+      #push(&out, .{ text: text, start: i, end: i })
+      if fence_closes(fence, text) { fence = .{} }
       i += 1
       continue
     }
@@ -389,19 +389,19 @@ fn parse_body(body: str) []BodyPart in region {
     head := RowHeader{}
     if !fence.found { head = parse_header(text) }
     if !head.found {
-      #push(&out, BodyPart{ text: text, start: i, end: i })
+      #push(&out, .{ text: text, start: i, end: i })
       i += 1
       continue
     }
     if !head.open {
-      #push(&out, BodyPart{ is_row: true, text: text, cols: head.cols, start: i, end: i })
+      #push(&out, .{ is_row: true, text: text, cols: head.cols, start: i, end: i })
       i += 1
       continue
     }
     cells := read_cells(lines, i + 1, text_item_count(head.cols))
     cols := fill_texts(head.cols, cells.texts)
     source := strings.join(lines[i..cells.end + 1], "\n")
-    #push(&out, BodyPart{ is_row: true, text: source, cols: cols, start: i, end: cells.end })
+    #push(&out, .{ is_row: true, text: source, cols: cols, start: i, end: cells.end })
     i = cells.end + 1
   }
   return out[..]
@@ -479,10 +479,10 @@ fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool,
       seen[x.block] = true
       #push(&items, x)
     }
-    if items.len > 0 { #push(&cols, RowColumn{ w: c.w, items: items[..] }) }
+    if items.len > 0 { #push(&cols, .{ w: c.w, items: items[..] }) }
   }
   out := cols[..]
-  if !row_is_live(out) { return SanitizedRow{ cols: [], live: false } }
+  if !row_is_live(out) { return .{ cols: [], live: false } }
   if out.len > MaxRowColumns {
     last: [..]RowItem
     for i in MaxRowColumns - 1..out.len {
@@ -493,7 +493,7 @@ fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool,
     for i in 0..out.len { out[i].w = 0 }
   }
   settle_widths(out)
-  return SanitizedRow{ cols: out, live: true }
+  return .{ cols: out, live: true }
 }
 
 // The text a row with no block leaves behind: its non-empty cells as
@@ -509,7 +509,7 @@ fn dissolved_text(cols: []const RowColumn) str in region {
 }
 
 fn push_lines(out: *[..]BodyPart, text: str, at: usize) in region {
-  for line in strings.split(text, "\n") { #push(out, BodyPart{ text: line, start: at, end: at }) }
+  for line in strings.split(text, "\n") { #push(out, .{ text: line, start: at, end: at }) }
 }
 
 fn last_is_blank_line(parts: []const BodyPart) bool {
@@ -526,7 +526,7 @@ fn read_body(body: str, valid: *const map[i64]bool, check: bool) []BodyPart in r
   out: [..]BodyPart
   apart := false
   for p in parse_body(body) {
-    if apart && !(!p.is_row && is_blank(p.text)) { #push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
+    if apart && !(!p.is_row && is_blank(p.text)) { #push(&out, .{ text: "", start: p.start, end: p.start }) }
     apart = false
     if !p.is_row {
       #push(&out, p)
@@ -534,12 +534,12 @@ fn read_body(body: str, valid: *const map[i64]bool, check: bool) []BodyPart in r
     }
     row := sanitize_row(p.cols, valid, check, &seen)
     if row.live {
-      #push(&out, BodyPart{ is_row: true, text: p.text, cols: row.cols, start: p.start, end: p.end })
+      #push(&out, .{ is_row: true, text: p.text, cols: row.cols, start: p.start, end: p.end })
       continue
     }
     text := dissolved_text(p.cols)
     if text.len == 0 { continue }
-    if out.len > 0 && !last_is_blank_line(out[..]) { #push(&out, BodyPart{ text: "", start: p.start, end: p.start }) }
+    if out.len > 0 && !last_is_blank_line(out[..]) { #push(&out, .{ text: "", start: p.start, end: p.start }) }
     push_lines(&out, text, p.start)
     apart = true
   }
@@ -706,7 +706,7 @@ fn rows_from_grid(blocks: []const GridBlock) [][]RowColumn in region {
         #push(&items, block_item(sorted[i].id))
         i += 1
       }
-      #push(&raw, RowColumn{ w: w, items: items[..] })
+      #push(&raw, .{ w: w, items: items[..] })
     }
     clean := sanitize_row(raw[..], &all, true, &seen)
     if clean.live { #push(&rows, clean.cols) }
@@ -848,7 +848,7 @@ fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in r
   } else if parts.len > 0 && parts[parts.len - 1].is_row {
     out = strings.format("{}\n", out)
   }
-  return NormalizedBody{ text: out, missing: missing.len }
+  return .{ text: out, missing: missing.len }
 }
 
 // A body's parts written back with the rows in `changed` written the clean
@@ -904,7 +904,7 @@ fn load_entries(body: str) []BodyEntry in region {
   out: [..]BodyEntry
   for p in parse_body(body) {
     if !p.is_row {
-      #push(&out, BodyEntry{ kind: .Line, text: p.text })
+      #push(&out, .{ kind: .Line, text: p.text })
       continue
     }
     cols: [..]RowColumn
@@ -912,11 +912,11 @@ fn load_entries(body: str) []BodyEntry in region {
       if c.items.len > 0 { #push(&cols, c) }
     }
     if row_is_live(cols[..]) {
-      #push(&out, BodyEntry{ kind: .Row, cols: cols[..] })
+      #push(&out, .{ kind: .Row, cols: cols[..] })
       continue
     }
     text := dissolved_text(p.cols)
-    if text.len > 0 { #push(&out, BodyEntry{ kind: .Text, text: text }) }
+    if text.len > 0 { #push(&out, .{ kind: .Text, text: text }) }
   }
   return out[..]
 }
@@ -1119,12 +1119,12 @@ fn columns_of(config_dcf: str) []ColumnText in region {
       col := json.at(doc, i)
       title := strings.trim(json.get<str>(col, "title") catch "")
       if title.len == 0 { title = strings.format("Column {}", i + 1) }
-      #push(&out, ColumnText{ title: title, body: json.get<str>(col, "body") catch "" })
+      #push(&out, .{ title: title, body: json.get<str>(col, "body") catch "" })
     }
   }
   if out.len == 0 {
-    #push(&out, ColumnText{ title: "Column 1" })
-    #push(&out, ColumnText{ title: "Column 2" })
+    #push(&out, .{ title: "Column 1" })
+    #push(&out, .{ title: "Column 2" })
   }
   return out[..]
 }
@@ -1148,7 +1148,7 @@ pub fn split_columns_blocks(eng: *Engine) !io.IoErr in region {
     region split_cols_scratch(block: 64 * 1024) {
       texts := columns_of(blk.config_dcf)
       pieces := #alloc([]Folded, texts.len)
-      for i in 0..texts.len { pieces[i] = Folded{ title: texts[i].title, notes: texts[i].body } }
+      for i in 0..texts.len { pieces[i] = .{ title: texts[i].title, notes: texts[i].body } }
       host := try get_node(eng, blk.workspace_id, blk.container_id)
       if is_text_view(host.view_mode) {
         _ = try orm.exec_sql(

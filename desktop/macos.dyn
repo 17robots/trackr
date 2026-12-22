@@ -2,8 +2,8 @@
 #target(kernel: darwin)
 
 use "core/io"
-use "heap/c"
-use "heap/strings"
+use "core/c"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use vaultname "../core/vaultname"

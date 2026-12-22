@@ -24,8 +24,8 @@
 // a tick (dispatch_matches), so time passing alone fires a trigger.
 
 use "core/io"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use sq "vendor/sqlite"
 use orm "../deps/dyn_orm/orm"
 
@@ -132,7 +132,7 @@ pub fn load_graph_opts(eng: *const Engine, workspace_id: i64, load_times: bool, 
   g := Graph{ nodes: #alloc([]GraphNode, rows.len), blocks: blocks }
   #reserve(&g.index, rows.len)
   for i in 0..rows.len {
-    g.nodes[i] = GraphNode{ node: rows[i], created_at: rows[i].updated_at }
+    g.nodes[i] = .{ node: rows[i], created_at: rows[i].updated_at }
     g.index[rows[i].id] = i
   }
   pi: usize = 0
@@ -171,7 +171,7 @@ pub fn load_graph_opts(eng: *const Engine, workspace_id: i64, load_times: bool, 
       at := (g.index[id] catch rows.len)
       if at >= rows.len { continue }
       list := #alloc([]PropTime, ti - start)
-      for k in start..ti { list[k - start] = PropTime{ key: times[k].key, at: times[k].changed_at } }
+      for k in start..ti { list[k - start] = .{ key: times[k].key, at: times[k].changed_at } }
       g.nodes[at].times = list
     }
   }
@@ -196,7 +196,7 @@ pub fn load_graph(eng: *const Engine, workspace_id: i64) Graph!io.IoErr in regio
 }
 
 pub fn facts_of(gn: *const GraphNode) ItemFacts {
-  return ItemFacts{
+  return .{
     id: gn.node.id,
     title: gn.node.title,
     created_at: gn.created_at,
@@ -217,7 +217,7 @@ pub fn item_facts(eng: *const Engine, workspace_id: i64, id: i64) ItemFacts!io.I
     id,
   ) catch []
   if rows.len > 0 && rows[0].at.len > 0 { created = rows[0].at }
-  return ItemFacts{
+  return .{
     id: n.id,
     title: n.title,
     created_at: created,
@@ -431,7 +431,7 @@ pub fn pick_items(g: *const Graph, s: *const PickScope, rows: []const FilterRow,
     if limit > 0 && #cast(i64, out.len) >= limit { continue }
     #push(&out, gn.node.id)
   }
-  return Picked{ ids: out[..], capped: limit > 0 && total > limit, total: total }
+  return .{ ids: out[..], capped: limit > 0 && total > limit, total: total }
 }
 
 // --- items_match passes ---
@@ -659,26 +659,25 @@ pub fn dispatch_matches(eng: *Engine, gate: *sq.Gate, workspace_id: i64, clock: 
           }
         }
         if to_note.len > 0 || to_drop.len > 0 || first {
-          sq.checkout(gate)
-          tx := orm.begin(&eng.db) catch {
-            for id in to_note[..] { note_match(eng, def.block_id, id) }
-            for id in to_drop[..] { drop_match(eng, def.block_id, id) }
-            if first { set_rule(eng, def.block_id, rule) }
-            sq.checkin(gate)
-            break orm.Tx{}
-          }
-          if tx.open {
+          for _ in 0..1 {
+            sq.checkout(gate)
+            defer sq.checkin(gate)
+            tx := orm.begin(&eng.db) catch {
+              for id in to_note[..] { note_match(eng, def.block_id, id) }
+              for id in to_drop[..] { drop_match(eng, def.block_id, id) }
+              if first { set_rule(eng, def.block_id, rule) }
+              break
+            }
             defer orm.rollback_if_open(&tx)
             for id in to_note[..] { note_match(eng, def.block_id, id) }
             for id in to_drop[..] { drop_match(eng, def.block_id, id) }
             if first { set_rule(eng, def.block_id, rule) }
-            _ = orm.commit(&tx) catch {}
-            sq.checkin(gate)
+            orm.commit(&tx) catch {}
           }
         }
 
         for id in fires[..] {
-          _ = run_automation(eng, gate, RunRequest{
+          _ = run_automation(eng, gate, .{
             workspace_id: workspace_id,
             def: def,
             trigger_kind: "items_match",
@@ -762,7 +761,7 @@ pub fn preview_matches(eng: *const Engine, workspace_id: i64, spec: *const json.
     gn := node_at(&g, picked.ids[i])
     title: str = ""
     if gn != nil { title = gn.node.title }
-    items[i] = PreviewItem{ id: picked.ids[i], title: title }
+    items[i] = .{ id: picked.ids[i], title: title }
   }
-  return Preview{ items: items, total: picked.total, templated: templated }
+  return .{ items: items, total: picked.total, templated: templated }
 }

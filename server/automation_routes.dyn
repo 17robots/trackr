@@ -3,8 +3,8 @@
 
 use "core/io"
 use "core/parse"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
@@ -107,7 +107,7 @@ fn respond_run(res: *http.Response, app: *ServerApp, ws_id: i64, def: core.Autom
     try send_json(res, 409, encode_error("its \"Only if\" filters don't hold, so it didn't run"))
     return
   }
-  run := core.run_automation( app.engine, &app.db_gate, core.RunRequest{
+  run := core.run_automation( app.engine, &app.db_gate, .{
     workspace_id: ws_id,
     def: def,
     trigger_kind: trigger,
@@ -213,23 +213,23 @@ fn handle_render_report(res: *http.Response, req: *const http.Request, app: *Ser
     disp := strings.format("attachment; filename=\"{}\"", clean_name)
     count_str := strings.format("{}", out.item_count)
     headers: [12]http.Header
-    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-    headers[1] = http.Header{ name: "Content-Disposition", value: disp }
-    headers[2] = http.Header{ name: "X-Content-Type-Options", value: "nosniff" }
-    headers[3] = http.Header{ name: "X-Trackr-Filename", value: clean_name }
-    headers[4] = http.Header{ name: "X-Trackr-Item-Count", value: count_str }
-    headers[5] = http.Header{ name: "Access-Control-Expose-Headers", value: "Content-Disposition, X-Trackr-Filename, X-Trackr-Item-Count, X-Trackr-Note" }
+    headers[0] = .{ name: "Cache-Control", value: "no-store" }
+    headers[1] = .{ name: "Content-Disposition", value: disp }
+    headers[2] = .{ name: "X-Content-Type-Options", value: "nosniff" }
+    headers[3] = .{ name: "X-Trackr-Filename", value: clean_name }
+    headers[4] = .{ name: "X-Trackr-Item-Count", value: count_str }
+    headers[5] = .{ name: "Access-Control-Expose-Headers", value: "Content-Disposition, X-Trackr-Filename, X-Trackr-Item-Count, X-Trackr-Note" }
     n: usize = 6
     if out.note.len > 0 {
       clean_note := strings.make_builder(out.note.len)
       for ch in out.note {
         if ch != '\r' && ch != '\n' { strings.push_byte(&clean_note, ch) }
       }
-      headers[n] = http.Header{ name: "X-Trackr-Note", value: strings.text(&clean_note) }
+      headers[n] = .{ name: "X-Trackr-Note", value: strings.text(&clean_note) }
       n += 1
     }
     n = add_cors_headers(headers[..], n)
-    try http.respond(res, out.content, http.ResponseOptions{
+    try http.respond(res, out.content, .{
       status: 200,
       content_type: out.mime,
       headers: headers[..n],
@@ -286,7 +286,7 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
       vbuf := #alloc([]u8, 512)
       vtok := http.query_or(req, "validationToken", vbuf, "") catch ""
       if vtok.len > 0 {
-        try http.respond(res, vtok, http.ResponseOptions{
+        try http.respond(res, vtok, .{
           status: 200,
           content_type: "text/plain; charset=utf-8",
         })
@@ -321,7 +321,8 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
     }
     inputs := json.object_get(body, "inputs")
     if !json.is_object(inputs) { inputs = body }
-    triggered_by := if hook_caller_authed { caller_user } else { "" }
+    triggered_by: str = ""
+    if hook_caller_authed { triggered_by = caller_user }
     try respond_run(res, app, ws_id, def, def.trigger_kind, 0, inputs, triggered_by)
   }
 }
@@ -350,9 +351,11 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      runs = core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        runs = core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -381,9 +384,11 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      infos = core.list_secrets(app.engine, ws_id) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        infos = core.list_secrets(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -507,9 +512,11 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      got = core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
-        ok = false
-        break core.Preview{}
+      for _ in 0..1 {
+        got = core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -570,14 +577,14 @@ fn maybe_git_commit_mirror(dir: str, slot: *MirrorSlot, now: i64) in region {
   if !fs.exists(git_dir) { return }
   git_bin := process.find_executable("git") catch { return }
   stage_argv: [4]str = ["-C", dir, "add", "-A"]
-  _ = process.capture( git_bin, stage_argv[..], process.Options{}, process.CaptureOptions{
+  _ = process.capture( git_bin, stage_argv[..], .{}, .{
     timeout: 5 * time.Second,
     output_limit: 8 * 1024,
     error_limit: 8 * 1024,
   }) catch { return }
   slot.git_last_commit = now
   commit_argv: [5]str = ["-C", dir, "commit", "-m", "Trackr sync"]
-  _ = process.capture( git_bin, commit_argv[..], process.Options{}, process.CaptureOptions{
+  _ = process.capture( git_bin, commit_argv[..], .{}, .{
     timeout: 5 * time.Second,
     output_limit: 8 * 1024,
     error_limit: 8 * 1024,
@@ -621,13 +628,13 @@ fn step_workspace_mirror(
     }
   }
   if dir.len == 0 {
-    if slot_idx >= 0 { mirrors[#cast(usize, slot_idx)] = MirrorSlot{} }
+    if slot_idx >= 0 { mirrors[#cast(usize, slot_idx)] = .{} }
     return
   }
   if slot_idx < 0 {
     if free_idx < 0 { return }
     slot_idx = free_idx
-    mirrors[#cast(usize, slot_idx)] = MirrorSlot{ active: true, ws_id: ws.id }
+    mirrors[#cast(usize, slot_idx)] = .{ active: true, ws_id: ws.id }
   }
   slot := &mirrors[#cast(usize, slot_idx)]
   dh := hash_mirror_path(dir)
@@ -749,10 +756,10 @@ fn automation_worker(app: *ServerApp) {
   ticks: i64 = 0
   tick_reg := region(block: 64 * 1024, label: "auto_worker_tick")
   roots_reg := region(block: 64 * 1024, label: "auto_worker_roots")
-  relay_pool := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  relay_pool := core.SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
   defer core.safe_pool_close(&relay_pool)
   in roots_reg {
-    _ = http.pool_load_system_roots(&relay_pool.pool) catch {}
+    http.pool_load_system_roots(&relay_pool.pool) catch {}
   }
   match_every: i64 = 0
   in tick_reg {
@@ -791,5 +798,5 @@ pub fn stop_automation_worker(app: *ServerApp) bool {
 }
 
 pub fn start_automation_worker(app: *ServerApp) !io.IoErr in region {
-  _ = try thread.spawn<ServerApp>(automation_worker, app, thread.SpawnOptions{ stack_size: 1 * (1024 * 1024) })
+  _ = try thread.spawn<ServerApp>(automation_worker, app, .{ stack_size: 1 * (1024 * 1024) })
 }

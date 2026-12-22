@@ -2,7 +2,7 @@
 // and CREATE TABLE. Every value is bound via placeholders — never interpolated.
 
 use "core/bytes"
-use "heap/strings"
+use "core/strings"
 
 fn join_keyword(kind: JoinKind) str {
   case kind {
@@ -110,7 +110,7 @@ pub fn compile_select<T>(dialect: Dialect, q: Q) Compiled in region {
     strings.push_format(&b, " OFFSET {}", q.offset)
   }
 
-  return Compiled{ sql: strings.text(&b), params: params[..] }
+  return .{ sql: strings.text(&b), params: params[..] }
 }
 
 pub fn compile_count(dialect: Dialect, q: Q) Compiled in region {
@@ -134,7 +134,7 @@ pub fn compile_count(dialect: Dialect, q: Q) Compiled in region {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, q.where)
   }
-  return Compiled{ sql: strings.text(&b), params: params[..] }
+  return .{ sql: strings.text(&b), params: params[..] }
 }
 
 pub fn compile_insert<T>(dialect: Dialect, table: str, row: *const T, skip_zero_id: bool) Compiled in region {
@@ -156,7 +156,7 @@ pub fn compile_insert<T>(dialect: Dialect, table: str, row: *const T, skip_zero_
     append_placeholder(&b, dialect, i + 1)
   }
   strings.push_byte(&b, ')')
-  return Compiled{ sql: strings.text(&b), params: vals[..] }
+  return .{ sql: strings.text(&b), params: vals[..] }
 }
 
 pub fn compile_update(dialect: Dialect, u: Update) Compiled in region {
@@ -177,7 +177,7 @@ pub fn compile_update(dialect: Dialect, u: Update) Compiled in region {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, u.where)
   }
-  return Compiled{ sql: strings.text(&b), params: params[..] }
+  return .{ sql: strings.text(&b), params: params[..] }
 }
 
 pub fn compile_delete(dialect: Dialect, d: Delete) Compiled in region {
@@ -189,21 +189,21 @@ pub fn compile_delete(dialect: Dialect, d: Delete) Compiled in region {
     strings.push(&b, " WHERE ")
     append_expr_sql(&b, &params, dialect, d.where)
   }
-  return Compiled{ sql: strings.text(&b), params: params[..] }
+  return .{ sql: strings.text(&b), params: params[..] }
 }
 
 pub fn compile_raw(dialect: Dialect, expr: Expr) Compiled in region {
   b := strings.make_builder(64)
   params: [..]Value
   append_expr_sql(&b, &params, dialect, expr)
-  return Compiled{ sql: strings.text(&b), params: params[..] }
+  return .{ sql: strings.text(&b), params: params[..] }
 }
 
 fn find_col_override(defs: []const ColumnDef, name: str) ColumnDef {
   for d in defs {
     if bytes.equal(d.name, name) { return d }
   }
-  return ColumnDef{}
+  return .{}
 }
 
 // Compiles a dialect-specific CREATE TABLE statement from struct T + optional

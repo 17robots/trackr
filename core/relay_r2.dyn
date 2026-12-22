@@ -14,8 +14,8 @@
 use "core/crypto/hmac"
 use "core/crypto/sha256"
 use "core/io"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/hex"
+use "core/strings"
 use "std/net/http"
 use "std/process"
 use "std/time"
@@ -42,7 +42,7 @@ pub fn load_relay_s3_config() RelayS3Config in region {
   for ep.len > 0 && ep[ep.len - 1] == '/' { ep = ep[..ep.len - 1] }
   reg := strings.trim(process.environment_or("TRACKR_RELAY_S3_REGION", "auto"))
   if reg.len == 0 { reg = "auto" }
-  return RelayS3Config{
+  return .{
     endpoint: ep,
     bucket: strings.trim(process.environment_or("TRACKR_RELAY_S3_BUCKET", "")),
     region: reg,
@@ -54,15 +54,13 @@ pub fn load_relay_s3_config() RelayS3Config in region {
 
 pub fn load_backup_s3_config() RelayS3Config in region {
   ep := strings.trim(process.environment_or("TRACKR_BACKUP_S3_ENDPOINT", ""))
-  if ep.len == 0 {
-    return load_relay_s3_config()
-  }
+  if ep.len == 0 { return load_relay_s3_config() }
   for ep.len > 0 && ep[ep.len - 1] == '/' {
     ep = ep[..ep.len - 1]
   }
   reg := strings.trim(process.environment_or("TRACKR_BACKUP_S3_REGION", "auto"))
   if reg.len == 0 { reg = "auto" }
-  return RelayS3Config{
+  return .{
     endpoint: ep,
     bucket: strings.trim(process.environment_or("TRACKR_BACKUP_S3_BUCKET", "")),
     region: reg,
@@ -77,8 +75,7 @@ pub fn relay_s3_enabled(cfg: *const RelayS3Config) bool {
 
 fn s3_host_from_endpoint(endpoint: str) str {
   s := endpoint
-  if strings.starts_with(s, "https://") { s = s[8..] }
-  else if strings.starts_with(s, "http://") { s = s[7..] }
+  if strings.starts_with(s, "https://") { s = s[8..] } else if strings.starts_with(s, "http://") { s = s[7..] }
   for i in 0..s.len {
     if s[i] == '/' { return s[..i] }
   }
@@ -131,9 +128,7 @@ pub fn s3_object_uri(cfg: *const RelayS3Config, vault_uid: str, blob_id: str) st
   pref := cfg.prefix
   for pref.len > 0 && pref[0] == '/' { pref = pref[1..] }
   for pref.len > 0 && pref[pref.len - 1] == '/' { pref = pref[..pref.len - 1] }
-  if pref.len > 0 {
-    return strings.format("/{}/{}/{}/{}", cfg.bucket, pref, vault_uid, blob_id)
-  }
+  if pref.len > 0 { return strings.format("/{}/{}/{}/{}", cfg.bucket, pref, vault_uid, blob_id) }
   return strings.format("/{}/{}/{}", cfg.bucket, vault_uid, blob_id)
 }
 
@@ -193,7 +188,7 @@ pub fn s3_sign_request(
     signed_headers,
     sig_hex,
   )
-  return S3SignedRequest{
+  return .{
     url: strings.format("{}{}", cfg.endpoint, canonical_uri),
     host: host,
     amz_date: amz_date,
@@ -211,10 +206,10 @@ pub fn s3_put_object(
   amz_date := format_amz_date(time.realtime_now().seconds)
   signed := try s3_sign_request(cfg, "PUT", uri, data, amz_date)
   headers: [4]http.Header = [
-    http.Header{ name: "Authorization", value: signed.authorization },
-    http.Header{ name: "x-amz-date", value: signed.amz_date },
-    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
-    http.Header{ name: "Content-Type", value: "application/octet-stream" },
+    .{ name: "Authorization", value: signed.authorization },
+    .{ name: "x-amz-date", value: signed.amz_date },
+    .{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+    .{ name: "Content-Type", value: "application/octet-stream" },
   ]
   resp := try http.client_request(signed.url, "PUT", headers[..], data)
   if resp.status < 200 || resp.status >= 300 { fail .PermissionDenied }
@@ -230,10 +225,10 @@ pub fn s3_put_blob(
   amz_date := format_amz_date(time.realtime_now().seconds)
   signed := try s3_sign_request(cfg, "PUT", uri, ciphertext, amz_date)
   headers: [4]http.Header = [
-    http.Header{ name: "Authorization", value: signed.authorization },
-    http.Header{ name: "x-amz-date", value: signed.amz_date },
-    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
-    http.Header{ name: "Content-Type", value: "application/octet-stream" },
+    .{ name: "Authorization", value: signed.authorization },
+    .{ name: "x-amz-date", value: signed.amz_date },
+    .{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+    .{ name: "Content-Type", value: "application/octet-stream" },
   ]
   resp := try http.client_request(signed.url, "PUT", headers[..], ciphertext)
   if resp.status < 200 || resp.status >= 300 { fail .PermissionDenied }
@@ -248,9 +243,9 @@ pub fn s3_get_blob(
   amz_date := format_amz_date(time.realtime_now().seconds)
   signed := try s3_sign_request(cfg, "GET", uri, "", amz_date)
   headers: [3]http.Header = [
-    http.Header{ name: "Authorization", value: signed.authorization },
-    http.Header{ name: "x-amz-date", value: signed.amz_date },
-    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+    .{ name: "Authorization", value: signed.authorization },
+    .{ name: "x-amz-date", value: signed.amz_date },
+    .{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
   ]
   resp := try http.client_request(signed.url, "GET", headers[..], "")
   if resp.status == 404 { fail .NotFound }

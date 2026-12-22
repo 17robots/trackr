@@ -53,9 +53,11 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   // separate pages can each define their own same-named model without colliding.
   if db.dialect == .Sqlite {
     has_scope_col := true
-    _ = orm.exec_sql(db, "SELECT scope_node_id FROM models LIMIT 1") catch {
-      has_scope_col = false
-      break 0
+    for _ in 0..1 {
+      _ = orm.exec_sql(db, "SELECT scope_node_id FROM models LIMIT 1") catch {
+        has_scope_col = false
+        break
+      }
     }
     if !has_scope_col {
       _ = try orm.exec_sql(db, "PRAGMA foreign_keys = OFF")
@@ -106,20 +108,24 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
   if db.dialect == .Sqlite {
     fts_had_triggers := true
-    _ = orm.one_sql<IdRow>(
-      db,
-      "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au' LIMIT 1",
-    ) catch {
-      fts_had_triggers = false
-      break IdRow{}
+    for _ in 0..1 {
+      _ = orm.one_sql<IdRow>(
+        db,
+        "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au' LIMIT 1",
+      ) catch {
+        fts_had_triggers = false
+        break
+      }
     }
     fts_ok := true
-    _ = orm.exec_sql(
-      db,
-      "CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(title, body_md, content='nodes', content_rowid='id')",
-    ) catch {
-      fts_ok = false
-      break 0
+    for _ in 0..1 {
+      _ = orm.exec_sql(
+        db,
+        "CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(title, body_md, content='nodes', content_rowid='id')",
+      ) catch {
+        fts_ok = false
+        break
+      }
     }
     if fts_ok {
       _ = orm.exec_sql(
@@ -142,20 +148,24 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
 
       // FTS5 full-text index on node_props(val_text) so property search avoids full table LIKE scans.
       prop_fts_had_triggers := true
-      _ = orm.one_sql<IdRow>(
-        db,
-        "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'node_props_fts_au' LIMIT 1",
-      ) catch {
-        prop_fts_had_triggers = false
-        break IdRow{}
+      for _ in 0..1 {
+        _ = orm.one_sql<IdRow>(
+          db,
+          "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'node_props_fts_au' LIMIT 1",
+        ) catch {
+          prop_fts_had_triggers = false
+          break
+        }
       }
       prop_fts_ok := true
-      _ = orm.exec_sql(
-        db,
-        "CREATE VIRTUAL TABLE IF NOT EXISTS node_props_fts USING fts5(val_text, content='node_props', content_rowid='rowid')",
-      ) catch {
-        prop_fts_ok = false
-        break 0
+      for _ in 0..1 {
+        _ = orm.exec_sql(
+          db,
+          "CREATE VIRTUAL TABLE IF NOT EXISTS node_props_fts USING fts5(val_text, content='node_props', content_rowid='rowid')",
+        ) catch {
+          prop_fts_ok = false
+          break
+        }
       }
       if prop_fts_ok {
         _ = orm.exec_sql(

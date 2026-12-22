@@ -5,7 +5,7 @@
 use "core/bytes"
 use "core/io"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 use "std/net/dns"
 use http "std/net/http"
 use "std/process"
@@ -56,9 +56,9 @@ pub fn allow_private_outbound() bool {
 // Parses scheme, host, and effective port from an http:// or https:// URL.
 pub fn parse_url_origin(raw: str) UrlOrigin {
   t := strings.trim(raw)
-  if t.len == 0 || has_crlf_or_nul(t) { return UrlOrigin{} }
+  if t.len == 0 || has_crlf_or_nul(t) { return .{} }
   for b in t {
-    if b < 0x20 || b == 0x7F { return UrlOrigin{} }
+    if b < 0x20 || b == 0x7F { return .{} }
   }
   scheme := ""
   rest := ""
@@ -72,17 +72,17 @@ pub fn parse_url_origin(raw: str) UrlOrigin {
     rest = t[8..]
     default_port = 443
   } else {
-    return UrlOrigin{}
+    return .{}
   }
   end: usize = 0
   for end < rest.len && rest[end] != '/' && rest[end] != '?' && rest[end] != '#' {
     end += 1
   }
   auth := rest[..end]
-  if auth.len == 0 { return UrlOrigin{} }
+  if auth.len == 0 { return .{} }
   // Reject whitespace or backslashes inside authority.
   for b in auth {
-    if b == ' ' || b == '\t' || b == '\\' { return UrlOrigin{} }
+    if b == ' ' || b == '\t' || b == '\\' { return .{} }
   }
   // Strip optional userinfo for host extraction (note: callers may reject userinfo).
   hostport := auth
@@ -91,21 +91,21 @@ pub fn parse_url_origin(raw: str) UrlOrigin {
     if auth[i] == '@' { at = i }
   }
   if at < auth.len { hostport = auth[at + 1..] }
-  if hostport.len == 0 { return UrlOrigin{} }
+  if hostport.len == 0 { return .{} }
 
   host := ""
   port := default_port
   if hostport[0] == '[' {
     close: usize = 1
     for close < hostport.len && hostport[close] != ']' { close += 1 }
-    if close >= hostport.len || close == 1 { return UrlOrigin{} }
+    if close >= hostport.len || close == 1 { return .{} }
     host = hostport[1..close]
     if close + 1 < hostport.len {
-      if hostport[close + 1] != ':' { return UrlOrigin{} }
+      if hostport[close + 1] != ':' { return .{} }
       pstr := hostport[close + 2..]
-      if pstr.len == 0 { return UrlOrigin{} }
-      pv := parse.value<u64>(pstr) catch { return UrlOrigin{} }
-      if pv == 0 || pv > 65535 { return UrlOrigin{} }
+      if pstr.len == 0 { return .{} }
+      pv := parse.value<u64>(pstr) catch { return .{} }
+      if pv == 0 || pv > 65535 { return .{} }
       port = #cast(u16, pv)
     }
   } else {
@@ -117,20 +117,20 @@ pub fn parse_url_origin(raw: str) UrlOrigin {
         colon_count += 1
       }
     }
-    if colon_count > 1 { return UrlOrigin{} }
+    if colon_count > 1 { return .{} }
     if colon < hostport.len {
       host = hostport[..colon]
       pstr := hostport[colon + 1..]
-      if pstr.len == 0 { return UrlOrigin{} }
-      pv := parse.value<u64>(pstr) catch { return UrlOrigin{} }
-      if pv == 0 || pv > 65535 { return UrlOrigin{} }
+      if pstr.len == 0 { return .{} }
+      pv := parse.value<u64>(pstr) catch { return .{} }
+      if pv == 0 || pv > 65535 { return .{} }
       port = #cast(u16, pv)
     } else {
       host = hostport
     }
   }
-  if host.len == 0 { return UrlOrigin{} }
-  return UrlOrigin{
+  if host.len == 0 { return .{} }
+  return .{
     valid: true,
     scheme: scheme,
     host: host,
@@ -209,7 +209,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
       break
     }
   }
-  if v4_compat { return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] }) }
+  if v4_compat { return is_private_ipv4(.{ a: b[12], b: b[13], c: b[14], d: b[15] }) }
 
   // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
   if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 {
@@ -225,7 +225,7 @@ pub fn is_private_ipv6(ip: dns.Ipv6) bool {
         break
       }
     }
-    if nat64_zero { return is_private_ipv4(dns.Ipv4{ a: b[12], b: b[13], c: b[14], d: b[15] }) }
+    if nat64_zero { return is_private_ipv4(.{ a: b[12], b: b[13], c: b[14], d: b[15] }) }
   }
 
   // 6to4 prefix 2002::/16 (embeds IPv4 addresses; block to prevent SSRF bypass)
@@ -327,12 +327,8 @@ pub fn validate_outbound_url(raw: str, allow_private: bool) !io.IoErr {
   }
 
   // Literal IPv4
-  v4_ok := true
-  v4 := dns.parse_ipv4_literal(host) catch {
-    v4_ok = false
-    break dns.Ipv4{}
-  }
-  if v4_ok {
+  for _ in 0..1 {
+    v4 := dns.parse_ipv4_literal(host) catch { break }
     if is_private_ipv4(v4) { fail .PermissionDenied }
     return
   }
@@ -341,12 +337,8 @@ pub fn validate_outbound_url(raw: str, allow_private: bool) !io.IoErr {
   if looks_like_numeric_ipv4_shorthand(host) { fail .PermissionDenied }
 
   // Literal IPv6
-  v6_ok := true
-  v6 := dns.parse_ipv6_literal(host) catch {
-    v6_ok = false
-    break dns.Ipv6{}
-  }
-  if v6_ok {
+  for _ in 0..1 {
+    v6 := dns.parse_ipv6_literal(host) catch { break }
     if is_private_ipv6(v6) { fail .PermissionDenied }
     return
   }
@@ -540,7 +532,7 @@ pub fn safe_http_request_opts(
   allow_private: bool,
   max_redirects: usize,
 ) http.ClientResponse!io.IoErr in region {
-  sp := SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  sp := SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
   defer safe_pool_close(&sp)
   return try safe_http_request_with_pool(&sp, url_text, method, headers, body, allow_private, max_redirects)
 }

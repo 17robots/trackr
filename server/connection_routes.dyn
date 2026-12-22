@@ -9,9 +9,9 @@
 
 use "core/crypto/sha256"
 use "core/io"
-use "heap/encoding/hex"
-use json "heap/encoding/json"
-use "heap/strings"
+use "core/encoding/hex"
+use json "core/encoding/json"
+use "core/strings"
 use random "std/crypto/random"
 use "std/net/http"
 use "std/sync"
@@ -128,8 +128,8 @@ fn take_conn_oauth_state(state: str, expect_vault: str, expect_user: i64, check_
       }
     }
   }
-  if !found { return PendingConnOAuth{} }
-  return PendingConnOAuth{
+  if !found { return .{} }
+  return .{
     used: true,
     ws_id: matched.ws_id,
     user_id: matched.user_id,
@@ -200,9 +200,11 @@ fn handle_list_connections(res: *http.Response, req: *const http.Request, app: *
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      infos = core.list_connections(app.engine, ws_id) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        infos = core.list_connections(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -249,9 +251,11 @@ fn handle_upsert_connection(res: *http.Response, req: *const http.Request, app: 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      saved = core.upsert_connection(app.engine, ws_id, inp) catch {
-        ok = false
-        break core.ConnectionInfo{}
+      for _ in 0..1 {
+        saved = core.upsert_connection(app.engine, ws_id, inp) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -341,7 +345,7 @@ fn prepare_connection_oauth_start(
   return_to_in: str,
 ) ConnOAuthStartResult in region {
   ws_id := parse_id_param(req, "ws") catch {
-    return ConnOAuthStartResult{ status: 400, error: "invalid workspace id" }
+    return .{ status: 400, error: "invalid workspace id" }
   }
   name := http.param(req, "name") catch ""
   conn: core.Connection
@@ -349,25 +353,27 @@ fn prepare_connection_oauth_start(
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    conn = core.get_connection(app.engine, ws_id, name) catch {
-      found = false
-      break core.Connection{}
+    for _ in 0..1 {
+      conn = core.get_connection(app.engine, ws_id, name) catch {
+        found = false
+        break
+      }
     }
   }
-  if !found { return ConnOAuthStartResult{ status: 404, error: "connection not found" } }
+  if !found { return .{ status: 404, error: "connection not found" } }
   if conn.authorize_url.len == 0 || conn.client_id.len == 0 {
-    return ConnOAuthStartResult{ status: 400, error: "set client_id and authorize_url before connecting with OAuth" }
+    return .{ status: 400, error: "set client_id and authorize_url before connecting with OAuth" }
   }
   if !core.parse_url_origin(conn.authorize_url).valid {
-    return ConnOAuthStartResult{ status: 400, error: "invalid authorize_url" }
+    return .{ status: 400, error: "invalid authorize_url" }
   }
   state_raw: [16]u8
   ver_raw: [32]u8
   random.fill(state_raw[..]) catch {
-    return ConnOAuthStartResult{ status: 500, error: "could not generate OAuth state" }
+    return .{ status: 500, error: "could not generate OAuth state" }
   }
   random.fill(ver_raw[..]) catch {
-    return ConnOAuthStartResult{ status: 500, error: "could not generate PKCE verifier" }
+    return .{ status: 500, error: "could not generate PKCE verifier" }
   }
   state := hex.encode_str(state_raw[..])
   verifier := base64url_encode(ver_raw[..])
@@ -388,7 +394,7 @@ fn prepare_connection_oauth_start(
   // Root callback path works uniformly in both single-vault and --vaults mode (API-BUG-04).
   redirect_uri := strings.format("{}/api/v1/connections/oauth/callback", origin)
   if !store_conn_oauth_state(ws_id, vault_account, vname, state, conn.name, verifier, redirect_uri, return_to) {
-    return ConnOAuthStartResult{ status: 429, error: "too many pending OAuth flows; try again shortly" }
+    return .{ status: 429, error: "too many pending OAuth flows; try again shortly" }
   }
 
   sep := "?"
@@ -408,7 +414,7 @@ fn prepare_connection_oauth_start(
     url_encode_component(challenge),
     extra,
   )
-  return ConnOAuthStartResult{ status: 200, authorize_url: auth_loc }
+  return .{ status: 200, authorize_url: auth_loc }
 }
 
 fn handle_connection_oauth_start(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -458,9 +464,9 @@ fn fetch_connection_account_label(provider: str, access_token: str) str in regio
   defs := core.provider_defaults(provider)
   if defs.profile_url.len == 0 || access_token.len == 0 { return "" }
   hdrs: [3]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format("Bearer {}", access_token) },
-    http.Header{ name: "Accept", value: "application/json" },
-    http.Header{ name: "User-Agent", value: "trackr" },
+    .{ name: "Authorization", value: strings.format("Bearer {}", access_token) },
+    .{ name: "Accept", value: "application/json" },
+    .{ name: "User-Agent", value: "trackr" },
   ]
   reply := core.safe_http_request(defs.profile_url, "GET", hdrs[..], "", false) catch { return "" }
   if reply.status < 200 || reply.status >= 300 { return "" }
@@ -497,9 +503,11 @@ fn complete_connection_oauth_callback(
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    conn = core.get_connection(app.engine, pending.ws_id, pending.name) catch {
-      found = false
-      break core.Connection{}
+    for _ in 0..1 {
+      conn = core.get_connection(app.engine, pending.ws_id, pending.name) catch {
+        found = false
+        break
+      }
     }
   }
   if !found || conn.token_url.len == 0 {
@@ -518,8 +526,8 @@ fn complete_connection_oauth_callback(
     form = strings.format("{}&client_secret={}", form, url_encode_component(conn.client_secret))
   }
   tok_hdrs: [2]http.Header = [
-    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
-    http.Header{ name: "Accept", value: "application/json" },
+    .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    .{ name: "Accept", value: "application/json" },
   ]
   tok_reply := core.safe_http_request(conn.token_url, "POST", tok_hdrs[..], form, false) catch {
     sq.checkout(&app.db_gate)
@@ -551,7 +559,7 @@ fn complete_connection_oauth_callback(
   }
   account_label := fetch_connection_account_label(conn.provider, access_token)
   sq.checkout(&app.db_gate)
-  _ = core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
+  core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
   sq.checkin(&app.db_gate)
 
   sep := "?"

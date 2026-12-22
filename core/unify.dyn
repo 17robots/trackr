@@ -24,7 +24,7 @@
 // keeps its blocks with it; restoring it folds it the same way.
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
 const ShapeSweeps: [5]str = ["hoists", "tile_display", "layout_pages", "sections", "collection_pages"]
@@ -433,7 +433,7 @@ pub fn fold_sections_on_page(eng: *Engine, workspace_id: i64, page_id: i64) !io.
     }
     f := Folded{ title: config_text(s.config_dcf, "title"), notes: config_text(s.config_dcf, "body"), blocks: kids[..] }
     if text_page {
-      #push(&folded, FoldedSection{ id: s.id, piece: f })
+      #push(&folded, .{ id: s.id, piece: f })
     } else {
       region fold_sec_notes_scratch(block: 64 * 1024) {
         try notes_page(eng, workspace_id, page_id, f)
@@ -503,7 +503,7 @@ fn sweep_collection_pages(eng: *Engine) !io.IoErr in region {
   for r in shown {
     region sweep_col_scratch(block: 64 * 1024) {
       if strings.trim(config_raw(r.config_dcf, "display")) == "page" {
-        _ = promote_collection_block(eng, r.workspace_id, r.id, "migration") catch { break Node{} }
+        _ = promote_collection_block(eng, r.workspace_id, r.id, "migration") catch (.{})
       }
       blk := get_block(eng, r.workspace_id, r.id) catch { continue }
       next := config_without(config_without(blk.config_dcf, "display"), "inline")

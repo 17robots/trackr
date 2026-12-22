@@ -1,7 +1,7 @@
 // Unit tests for automations against in-memory SQLite.
 
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use "std/testing"
 use zone "std/time/zone"
 use dcf "../deps/dcf"
@@ -15,19 +15,19 @@ struct AutomationCfg {
 
 fn add_automation(eng: *Engine, ws: i64, container: i64, json_text: str) ContainerBlock in region {
   cfg := dcf.encode(AutomationCfg{ title: "auto", automation_json: json_text }) catch ""
-  return upsert_block(eng, UpsertBlock{
+  return upsert_block(eng, .{
     workspace_id: ws,
     container_id: container,
     kind: "automation",
     config_dcf: cfg,
   }, "test") catch {
     testing.expect(false, "upsert automation block failed")
-    break ContainerBlock{}
+    return .{}
   }
 }
 
 fn children_titled(eng: *const Engine, ws: i64, parent: i64, title: str) i64 in region {
-  nodes := query_collection(eng, CollectionQuery{
+  nodes := query_collection(eng, .{
     workspace_id: ws,
     scope: .Local,
     container_id: orm.some<i64>(parent),
@@ -51,12 +51,12 @@ fn prop_of(eng: *const Engine, node_id: i64, key: str) str in region {
 fn test_automation_templates_and_prop_typing() {
   region {
     inputs := json.parse("{\"name\": \"Ada \\\"the\\\" Count\", \"n\": 3}") catch &json.Nil
-    secrets: [1]SecretRow = [SecretRow{ name: "token", value: "s3cret" }]
-    item_props: [1]NodeProp = [NodeProp{ key: "status", val_text: "done" }]
+    secrets: [1]SecretRow = [.{ name: "token", value: "s3cret" }]
+    item_props: [1]NodeProp = [.{ key: "status", val_text: "done" }]
     scope := TemplateScope{
       automation: "Demo",
       inputs: inputs,
-      item: ItemView{ valid: true, id: 7, title: "Task", props: item_props[..] },
+      item: .{ valid: true, id: 7, title: "Task", props: item_props[..] },
       today: "2026-12-08",
       secrets: secrets[..],
     }
@@ -66,7 +66,7 @@ fn test_automation_templates_and_prop_typing() {
     testing.expect(render_template("Bearer {{ secret.token }}", &scope, false) == "Bearer s3cret", "secrets filled where allowed")
     scope.allow_secrets = false
     testing.expect(has_secret_ref("a {{ secret.x }} b") && !has_secret_ref("{{secrets}} {{item.secret.x}}"), "secret refs found")
-    step_items: [2]ItemView = [ItemView{ valid: true, id: 11, title: "Folder" }, ItemView{}]
+    step_items: [2]ItemView = [.{ valid: true, id: 11, title: "Folder" }, .{}]
     scope.steps = step_items[..]
     testing.expect(render_template("{{steps.1.title}}#{{steps.1.id}}|{{steps.2.title}}|{{steps.9.id}}", &scope, false) == "Folder#11||", "steps.N refers to the item step N created")
     escaped := render_template("{\"t\": \"{{input.name}}\", \"n\": {{input.n}}}", &scope, true)
@@ -100,11 +100,11 @@ fn test_automation_manual_run_steps_and_history() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    hub := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
+    hub := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
       testing.expect(false, "create hub failed")
       return
     }
-    other := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Bystander", actor: "test" }) catch {
+    other := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Bystander", actor: "test" }) catch {
       testing.expect(false, "create bystander failed")
       return
     }
@@ -116,13 +116,13 @@ fn test_automation_manual_run_steps_and_history() {
       return
     }
     inputs := json.parse("{\"who\": \"Ada\", \"points\": \"5\"}") catch &json.Nil
-    run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: def, trigger_kind: "manual", inputs: inputs })
+    run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: def, trigger_kind: "manual", inputs: inputs })
     testing.expect(run.status == "ok", "manual run ok")
     testing.expect(run.summary == "Made Ticket Ada", "notify message becomes the summary")
     testing.expect(run.id > 0, "run recorded")
     testing.expect(children_titled(eng, ws.id, hub.id, "Ticket Ada") == 1, "item created in the automation's container")
 
-    nodes := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(hub.id), limit: 50 }) catch []
+    nodes := query_collection(eng, .{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(hub.id), limit: 50 }) catch []
     for n in nodes {
       if n.title != "Ticket Ada" { continue }
       testing.expect(prop_of(eng, n.id, "status") == "open", "update_item on created item")
@@ -138,7 +138,7 @@ fn test_automation_manual_run_steps_and_history() {
       testing.expect(false, "parse bad automation failed")
       return
     }
-    bad_run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual" })
+    bad_run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual" })
     testing.expect(bad_run.status == "error", "update with no item is an error")
     testing.expect(prop_of(eng, other.id, "status").len == 0, "bystander untouched")
     testing.expect(children_titled(eng, ws.id, hub.id, "Should not run") == 0, "steps after a failure are skipped")
@@ -149,7 +149,7 @@ fn test_automation_manual_run_steps_and_history() {
       testing.expect(false, "parse hook automation failed")
       return
     }
-    hook_run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: hook_def, trigger_kind: "manual" })
+    hook_run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: hook_def, trigger_kind: "manual" })
     testing.expect(hook_run.status == "error", "unreachable webhook is an error")
     testing.expect(!strings.contains(hook_run.steps_json, "secret-path") && !strings.contains(hook_run.steps_json, "from-secret"), "logs show only the host")
 
@@ -185,11 +185,11 @@ fn test_automation_event_triggers() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    hub := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
+    hub := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
       testing.expect(false, "create hub failed")
       return
     }
-    elsewhere := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Elsewhere", actor: "test" }) catch {
+    elsewhere := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Elsewhere", actor: "test" }) catch {
       testing.expect(false, "create elsewhere failed")
       return
     }
@@ -200,17 +200,17 @@ fn test_automation_event_triggers() {
     _ = add_automation(eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Done stamp\", \"trigger\": {\"kind\": \"prop_changed\", \"prop\": \"status\", \"to\": \"done\"}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"item\", \"props\": {\"finished\": \"{{today}}\", \"was\": \"{{change.from}}\"}}]}")
     _ = add_automation(eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Paused\", \"enabled\": false, \"trigger\": {\"kind\": \"item_created\"}, \"steps\": [{\"kind\": \"create_item\", \"title\": \"Paused ran\"}]}")
 
-    task := create_node(eng, CreateNode{
+    task := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(hub.id),
       title: "Write docs",
-      props: [PropInput{ key: "_collection", val_type: .String, val_text: "tasks" }],
+      props: [.{ key: "_collection", val_type: .String, val_text: "tasks" }],
       actor: "web",
     }) catch {
       testing.expect(false, "create task failed")
       return
     }
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(elsewhere.id), title: "Untagged", actor: "web" }) catch { break Node{} }
+    _ = create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(elsewhere.id), title: "Untagged", actor: "web" }) catch (.{})
 
     runs := dispatch_events(eng, &lock, ws.id)
     testing.expect(runs == 1, "only the tagged item matches item_created")
@@ -219,16 +219,16 @@ fn test_automation_event_triggers() {
     // The automation's own status write must not trigger prop_changed (no loops).
     testing.expect(dispatch_events(eng, &lock, ws.id) == 0, "automation writes do not trigger automations")
 
-    set_prop(eng, ws.id, task.id, PropInput{ key: "status", val_type: .String, val_text: "doing" }, "web") catch {}
+    set_prop(eng, ws.id, task.id, .{ key: "status", val_type: .String, val_text: "doing" }, "web") catch {}
     testing.expect(dispatch_events(eng, &lock, ws.id) == 0, "status change to another value does not match")
-    set_prop(eng, ws.id, task.id, PropInput{ key: "status", val_type: .String, val_text: "Done" }, "web") catch {}
+    set_prop(eng, ws.id, task.id, .{ key: "status", val_type: .String, val_text: "Done" }, "web") catch {}
     testing.expect(dispatch_events(eng, &lock, ws.id) == 1, "status -> Done matches \"done\" ignoring case")
     testing.expect(prop_of(eng, task.id, "was") == "doing", "change.from available")
     testing.expect(prop_of(eng, task.id, "finished").len == 10, "today stamped")
 
     // An empty prop watches every property.
     _ = add_automation(eng, ws.id, hub.id, "{\"version\": 2, \"name\": \"Any change\", \"trigger\": {\"kind\": \"prop_changed\", \"prop\": \"\"}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"item\", \"props\": {\"last_change\": \"{{change.key}}\"}}]}")
-    set_prop(eng, ws.id, task.id, PropInput{ key: "priority", val_type: .String, val_text: "high" }, "web") catch {}
+    set_prop(eng, ws.id, task.id, .{ key: "priority", val_type: .String, val_text: "high" }, "web") catch {}
     testing.expect(dispatch_events(eng, &lock, ws.id) == 1, "any-property trigger matches")
     testing.expect(prop_of(eng, task.id, "last_change") == "priority", "change.key available")
   }
@@ -266,7 +266,7 @@ fn test_automation_secret_scope_and_tokens() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    hub := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
+    hub := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
       testing.expect(false, "create hub failed")
       return
     }
@@ -278,7 +278,7 @@ fn test_automation_secret_scope_and_tokens() {
       testing.expect(false, "parse leak failed")
       return
     }
-    run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: leak_def, trigger_kind: "manual" })
+    run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: leak_def, trigger_kind: "manual" })
     testing.expect(run.status == "ok", "run still succeeds")
     testing.expect(!strings.contains(run.steps_json, "hunter2") && !strings.contains(run.summary, "hunter2"), "secret not in logs")
     testing.expect(children_titled(eng, ws.id, hub.id, "T") == 1, "title rendered without the secret")
@@ -320,11 +320,11 @@ fn test_automation_write_failures_steps_and_scope() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    hub := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
+    hub := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" }) catch {
       testing.expect(false, "create hub failed")
       return
     }
-    _ = upsert_model(eng, CreateModel{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch {
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch {
       testing.expect(false, "upsert model failed")
       return
     }
@@ -335,7 +335,7 @@ fn test_automation_write_failures_steps_and_scope() {
       testing.expect(false, "parse bad failed")
       return
     }
-    run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual" })
+    run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual" })
     testing.expect(run.status == "error", "rejected write fails the run")
     testing.expect(strings.contains(run.summary, "Could not update status"), "the failed field is named")
 
@@ -345,9 +345,9 @@ fn test_automation_write_failures_steps_and_scope() {
       testing.expect(false, "parse nest failed")
       return
     }
-    nest_run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: nest_def, trigger_kind: "manual" })
+    nest_run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: nest_def, trigger_kind: "manual" })
     testing.expect(nest_run.status == "ok", "nested run ok")
-    nodes := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(hub.id), limit: 50 }) catch []
+    nodes := query_collection(eng, .{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(hub.id), limit: 50 }) catch []
     project: i64 = 0
     for n in nodes {
       if n.title == "Project" { project = n.id }
@@ -360,19 +360,19 @@ fn test_automation_write_failures_steps_and_scope() {
       testing.expect(false, "parse wrong failed")
       return
     }
-    wrong_run := run_automation(eng, &lock, RunRequest{ workspace_id: ws.id, def: wrong_def, trigger_kind: "manual" })
+    wrong_run := run_automation(eng, &lock, .{ workspace_id: ws.id, def: wrong_def, trigger_kind: "manual" })
     testing.expect(wrong_run.status == "error", "containerStep naming a step that made nothing fails")
 
     // directChildren: only items placed straight in the container trigger.
-    sub := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), view_mode: "layout", title: "Sub", actor: "test" }) catch {
+    sub := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), view_mode: "layout", title: "Sub", actor: "test" }) catch {
       testing.expect(false, "create sub failed")
       return
     }
-    direct := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Direct", actor: "test" }) catch {
+    direct := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Direct", actor: "test" }) catch {
       testing.expect(false, "create direct failed")
       return
     }
-    deep := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(sub.id), title: "Deep", actor: "test" }) catch {
+    deep := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(sub.id), title: "Deep", actor: "test" }) catch {
       testing.expect(false, "create deep failed")
       return
     }
@@ -400,11 +400,11 @@ fn test_automation_run_pruning_is_per_workspace() {
       return
     }
     // Workspace A's few runs survive B adding more than the limit after them.
-    for _ in 0..3 { _ = insert_run(eng, AutomationRun{ workspace_id: a.id, automation_id: 1, automation_name: "a", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
-    for _ in 0..RunHistoryLimit + 5 { _ = insert_run(eng, AutomationRun{ workspace_id: b.id, automation_id: 2, automation_name: "b", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
+    for _ in 0..3 { _ = insert_run(eng, .{ workspace_id: a.id, automation_id: 1, automation_name: "a", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
+    for _ in 0..RunHistoryLimit + 5 { _ = insert_run(eng, .{ workspace_id: b.id, automation_id: 2, automation_name: "b", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
     a_runs := list_automation_runs(eng, a.id, 0, -1, 200) catch []
     testing.expect(a_runs.len == 3, "other workspaces' runs never prune this one")
-    b_count := orm.one_sql<IdRow>(&eng.db, "SELECT COUNT(*) AS id FROM automation_runs WHERE workspace_id = {}", b.id) catch { break IdRow{} }
+    b_count := orm.one_sql<IdRow>(&eng.db, "SELECT COUNT(*) AS id FROM automation_runs WHERE workspace_id = {}", b.id) catch (.{})
     testing.expect(b_count.id == RunHistoryLimit, "a workspace keeps its newest runs up to the limit")
   }
 }
@@ -421,14 +421,14 @@ fn test_item_triggers_treat_every_page_alike_except_templates() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Host", actor: "test" }) catch { break Node{} }
+    host := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Host", actor: "test" }) catch (.{})
     testing.expect(dispatch_events(eng, &lock, ws.id) == 0, "cursor starts at the newest event")
     _ = add_automation(eng, ws.id, host.id, "{\"version\": 2, \"name\": \"Stamp\", \"trigger\": {\"kind\": \"item_created\", \"containerId\": 0}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"item\", \"props\": {\"seen\": \"yes\"}}]}")
 
-    layout := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), view_mode: "layout", title: "Sub layout", actor: "web" }) catch { break Node{} }
-    text := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Sub text", actor: "web" }) catch { break Node{} }
-    tpl_props: [1]PropInput = [PropInput{ key: "_page_template", val_type: .String, val_text: "true" }]
-    tpl := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Template", props: tpl_props[..], actor: "web" }) catch { break Node{} }
+    layout := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), view_mode: "layout", title: "Sub layout", actor: "web" }) catch (.{})
+    text := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Sub text", actor: "web" }) catch (.{})
+    tpl_props: [1]PropInput = [.{ key: "_page_template", val_type: .String, val_text: "true" }]
+    tpl := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Template", props: tpl_props[..], actor: "web" }) catch (.{})
 
     testing.expect(dispatch_events(eng, &lock, ws.id) == 2, "the layout page and the text page both match")
     testing.expect(prop_of(eng, layout.id, "seen") == "yes", "a layout page counts like any page")
@@ -449,21 +449,21 @@ fn test_create_item_copies_triggering_item_props_with_overrides() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    src_host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Table A", actor: "test" }) catch { break Node{} }
-    dst_host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Table B", actor: "test" }) catch { break Node{} }
+    src_host := create_node(eng, .{ workspace_id: ws.id, title: "Table A", actor: "test" }) catch (.{})
+    dst_host := create_node(eng, .{ workspace_id: ws.id, title: "Table B", actor: "test" }) catch (.{})
     src_props: [4]PropInput = [
-      PropInput{ key: "Status", val_type: .String, val_text: "Ready", val_dcf: "Ready" },
-      PropInput{ key: "Hours", val_type: .Float, val_text: "7.5", val_num: orm.some<f64>(7.5), val_dcf: "7.5" },
-      PropInput{ key: "Project", val_type: .String, val_text: "Trackr", val_dcf: "Trackr" },
-      PropInput{ key: "_collection", val_type: .String, val_text: "col_a", val_dcf: "col_a" },
+      .{ key: "Status", val_type: .String, val_text: "Ready", val_dcf: "Ready" },
+      .{ key: "Hours", val_type: .Float, val_text: "7.5", val_num: orm.some<f64>(7.5), val_dcf: "7.5" },
+      .{ key: "Project", val_type: .String, val_text: "Trackr", val_dcf: "Trackr" },
+      .{ key: "_collection", val_type: .String, val_text: "col_a", val_dcf: "col_a" },
     ]
-    src := create_node(eng, CreateNode{
+    src := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(src_host.id),
       title: "Fix timesheet view",
       props: src_props[..],
       actor: "test",
-    }) catch { break Node{} }
+    }) catch (.{})
 
     auto_json := strings.format(
       "{{\"version\": 2, \"name\": \"Submit to B\", \"trigger\": {{\"kind\": \"manual\", \"pageContext\": true}}, \"steps\": [{{\"kind\": \"create_item\", \"containerId\": {}, \"copyItemProps\": true, \"props\": {{\"Status\": \"Pending Approval\", \"Source\": \"{{{{item.id}}}}\"}}}}]}}",
@@ -474,7 +474,7 @@ fn test_create_item_copies_triggering_item_props_with_overrides() {
       testing.expect(false, "parse_automation failed")
       return
     }
-    run := run_automation(eng, &lock, RunRequest{
+    run := run_automation(eng, &lock, .{
       workspace_id: ws.id,
       def: def,
       trigger_kind: "manual",
@@ -505,12 +505,12 @@ fn test_update_item_targets_relation_field() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Hub", actor: "test" }) catch { break Node{} }
-    a1 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Entry 1", actor: "test" }) catch { break Node{} }
-    a2 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Entry 2", actor: "test" }) catch { break Node{} }
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Hub", actor: "test" }) catch (.{})
+    a1 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Entry 1", actor: "test" }) catch (.{})
+    a2 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Entry 2", actor: "test" }) catch (.{})
     rel_val := strings.format("[{}, {}]", a1.id, a2.id)
-    b_props: [1]PropInput = [PropInput{ key: "Source", val_type: .String, val_text: rel_val, val_dcf: rel_val }]
-    b_row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Manager Row", props: b_props[..], actor: "test" }) catch { break Node{} }
+    b_props: [1]PropInput = [.{ key: "Source", val_type: .String, val_text: rel_val, val_dcf: rel_val }]
+    b_row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Manager Row", props: b_props[..], actor: "test" }) catch (.{})
 
     auto_json := "{\"version\": 2, \"name\": \"Approve Linked\", \"trigger\": {\"kind\": \"manual\", \"pageContext\": true}, \"steps\": [{\"kind\": \"update_item\", \"target\": \"relation\", \"relationField\": \"Source\", \"props\": {\"Status\": \"Approved\"}}]}"
     blk := add_automation(eng, ws.id, host.id, auto_json)
@@ -518,7 +518,7 @@ fn test_update_item_targets_relation_field() {
       testing.expect(false, "parse_automation failed")
       return
     }
-    run := run_automation(eng, &lock, RunRequest{
+    run := run_automation(eng, &lock, .{
       workspace_id: ws.id,
       def: def,
       trigger_kind: "manual",
@@ -529,8 +529,8 @@ fn test_update_item_targets_relation_field() {
     testing.expect(prop_of(eng, a2.id, "Status") == "Approved", "second linked page updated")
 
     // Empty relation field cleanly succeeds with 0 matches.
-    empty_row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Unlinked", actor: "test" }) catch { break Node{} }
-    run2 := run_automation(eng, &lock, RunRequest{
+    empty_row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Unlinked", actor: "test" }) catch (.{})
+    run2 := run_automation(eng, &lock, .{
       workspace_id: ws.id,
       def: def,
       trigger_kind: "manual",

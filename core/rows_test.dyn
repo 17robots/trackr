@@ -3,10 +3,10 @@
 // become text, and promoted collection blocks leaving their tile in the
 // host's body.
 
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/testing"
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use orm "../deps/dyn_orm/orm"
 
 // A block with a grid place, as older vaults kept them, of any kind (the API
@@ -27,8 +27,8 @@ fn test_layout_grid_becomes_rows_in_a_text_page() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Board" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Board" }) catch (.{})
 
     // Two rows: a 6/6 row, then a full-width row holding a stack of two.
     a := grid_block(eng, ws.id, page.id, "page", "title = A\nnode_id = 1", 0, 0, 6, 0)
@@ -45,14 +45,14 @@ fn test_layout_grid_becomes_rows_in_a_text_page() {
 
     fold_layout_pages(eng) catch { testing.expect(false, "the sweep failed") }
 
-    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    got := get_node(eng, ws.id, page.id) catch (.{})
     want := strings.format("Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-row 12:{},{}:::\n", a, b, c, d)
     testing.expect(got.view_mode == "text", "the layout page becomes a text page")
     testing.expect(got.body_md == want, "its grid rows follow its text, in order")
 
     // A second open finds nothing left to fold.
     fold_layout_pages(eng) catch { testing.expect(false, "the second sweep failed") }
-    again := get_node(eng, ws.id, page.id) catch { break Node{} }
+    again := get_node(eng, ws.id, page.id) catch (.{})
     testing.expect(again.body_md == want && again.view_mode == "text", "the sweep runs once")
   }
 }
@@ -64,26 +64,26 @@ fn test_text_page_gets_the_blocks_its_body_misses() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Notes" }) catch (.{})
     a := grid_block(eng, ws.id, page.id, "collection", "title = A", 0, 0, 12, 0)
     sec := grid_block(eng, ws.id, page.id, "section", "title = S", 0, 1, 12, 0)
     _ = grid_block(eng, ws.id, page.id, "page", strings.format("title = Inside\nsection_id = {}", sec), 0, 2, 12, 0)
     e := grid_block(eng, ws.id, page.id, "page", "title = E", 0, 3, 12, 0)
     body := strings.format("Top\n\n:::trackr-embed {}:::\n\nBottom", a)
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch { break Node{} }
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch (.{})
 
     // A canvas keeps its diagram in its body, so its blocks are left alone.
-    canvas := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch { break Node{} }
+    canvas := create_node(eng, .{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch (.{})
     _ = grid_block(eng, ws.id, canvas.id, "page", "title = X", 0, 0, 12, 0)
 
     fold_layout_pages(eng) catch { testing.expect(false, "the sweep failed") }
 
-    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    got := get_node(eng, ws.id, page.id) catch (.{})
     want := strings.format("Top\n\n:::trackr-embed {}:::\n\nBottom\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n", a, sec, e)
     testing.expect(got.body_md == want, "the unnamed blocks follow the text; the section's own block stays inside it")
     testing.expect(got.view_mode.len == 0, "a text page keeps its view")
-    drawn := get_node(eng, ws.id, canvas.id) catch { break Node{} }
+    drawn := get_node(eng, ws.id, canvas.id) catch (.{})
     testing.expect(drawn.body_md == "{}", "a canvas body is not touched")
   }
 }
@@ -95,31 +95,31 @@ fn test_promoted_block_leaves_its_tile_in_the_body() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
     other := grid_block(eng, ws.id, host.id, "page", "title = Other", 1, 0, 6, 0)
     blk := grid_block(eng, ws.id, host.id, "collection", "title = Days\nscope = local\ncollection_tag = days", 0, 0, 6, 0)
     body := strings.format("Hi\n\n:::trackr-row 6:{} 6:{}:::\n", blk, other)
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: host.id, body_md: orm.some<str>(body) }) catch { break Node{} }
+    _ = update_node(eng, .{ workspace_id: ws.id, id: host.id, body_md: orm.some<str>(body) }) catch (.{})
 
-    page := promote_collection_block(eng, ws.id, blk, "test") catch { break Node{} }
+    page := promote_collection_block(eng, ws.id, blk, "test") catch (.{})
     testing.expect(page.id > 0, "the block becomes a page")
     tile: i64 = 0
     for b in list_blocks(eng, ws.id, host.id) catch [] {
       if b.kind == "page" && b.id != other { tile = b.id }
     }
-    got := get_node(eng, ws.id, host.id) catch { break Node{} }
+    got := get_node(eng, ws.id, host.id) catch (.{})
     want := strings.format("Hi\n\n:::trackr-row 6:{} 6:{}:::\n", tile, other)
     testing.expect(tile > 0 && got.body_md == want, "the tile takes the block's place in its row")
 
     // A block the body never named leaves its tile at the end.
     loose := grid_block(eng, ws.id, host.id, "collection", "title = Loose\nscope = local\ncollection_tag = loose", 0, 4, 12, 0)
-    _ = promote_collection_block(eng, ws.id, loose, "test") catch { break Node{} }
+    _ = promote_collection_block(eng, ws.id, loose, "test") catch (.{})
     last: i64 = 0
     for b in list_blocks(eng, ws.id, host.id) catch [] {
       if b.kind == "page" && b.id > last { last = b.id }
     }
-    after := get_node(eng, ws.id, host.id) catch { break Node{} }
+    after := get_node(eng, ws.id, host.id) catch (.{})
     testing.expect(after.body_md == strings.format("{}\n:::trackr-embed {}:::\n", want, last), "an unnamed block's tile goes at the end")
   }
 }
@@ -137,8 +137,8 @@ fn test_columns_blocks_become_text_where_they_stood() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Notes" }) catch (.{})
 
     // A columns block on its own row, and one sharing a row with a tile.
     cols := grid_block(eng, ws.id, page.id, "columns", "cols_json = \"[{\\\"id\\\":\\\"a\\\",\\\"title\\\":\\\"Pros\\\",\\\"body\\\":\\\"fast\\\\nsmall\\\"},{\\\"id\\\":\\\"b\\\",\\\"title\\\":\\\"Cons\\\",\\\"body\\\":\\\"\\\"}]\"", 0, 0, 12, 4)
@@ -154,13 +154,13 @@ fn test_columns_blocks_become_text_where_they_stood() {
 
     // Alone on its row, the columns are headings with their notes; sharing
     // one, they are text cells where the block was.
-    got := get_node(eng, ws.id, page.id) catch { break Node{} }
+    got := get_node(eng, ws.id, page.id) catch (.{})
     want := strings.format("Intro\n\n## Pros\n\nfast\nsmall\n\n## Cons\n\n:::trackr-row 6:{} 6:text,text\n\n## Column 1\n\n:::trackr-text:::\n\n## Column 2\n\n:::\n\nEnd\n", tile)
     testing.expect(got.body_md == want, strings.format("the columns take the block's place:\n{}", got.body_md))
 
     // A second open finds nothing left to split.
     split_columns_blocks(eng) catch { testing.expect(false, "the second sweep failed") }
-    again := get_node(eng, ws.id, page.id) catch { break Node{} }
+    again := get_node(eng, ws.id, page.id) catch (.{})
     testing.expect(again.body_md == want, "the sweep runs once")
   }
 }
@@ -199,9 +199,9 @@ fn test_row_vectors_read_and_write_as_the_web_client_does() {
 fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
   region {
     blocks := #alloc([]GridBlock, 3)
-    blocks[0] = GridBlock{ id: 12, kind: "collection", w: 12 }
-    blocks[1] = GridBlock{ id: 13, kind: "page", w: 12 }
-    blocks[2] = GridBlock{ id: 14, kind: "button", w: 12, y: 1 }
+    blocks[0] = .{ id: 12, kind: "collection", w: 12 }
+    blocks[1] = .{ id: 13, kind: "page", w: 12 }
+    blocks[2] = .{ id: 14, kind: "button", w: 12, y: 1 }
     body := "Intro\n\n:::trackr-row 8:12 4:text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"
     canonical := "Intro\n\n:::trackr-row 8:12 4:text,text\n\nNotes with [[Link]].\n\n:::trackr-text:::\n\nMore.\n\n:::\n\nOutro"
 
@@ -225,7 +225,7 @@ fn test_text_cells_stay_through_the_sweeps_and_tile_swaps() {
     pieces := #alloc([]Folded, 1)
     kids := #alloc([]i64, 1)
     kids[0] = 51
-    pieces[0] = Folded{ title: "Plan", notes: "steps", blocks: kids }
+    pieces[0] = .{ title: "Plan", notes: "steps", blocks: kids }
     folded := fold_block_into_body(":::trackr-row 6:12 6:text\n\nside\n\n:::", 12, pieces)
     testing.expect(folded == ":::trackr-row 6:text,51 6:text\n\n## Plan\n\nsteps\n\n:::trackr-text:::\n\nside\n\n:::", strings.format("folded:\n{}", folded))
   }
@@ -238,11 +238,11 @@ fn test_text_cells_are_searched_and_mirrored() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    page := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Cells" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Cells" }) catch (.{})
     blk := grid_block(eng, ws.id, page.id, "collection", "title = Board", 0, 0, 12, 0)
     body := strings.format("Intro\n\n:::trackr-row 8:{} 4:text\n\nQuaternion notes beside the board.\n\n:::\n", blk)
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch { break Node{} }
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(body) }) catch (.{})
 
     // A word in a text cell is found like any word of the body.
     hits := search_nodes(eng, ws.id, "quaternion", 10) catch []
@@ -254,9 +254,9 @@ fn test_text_cells_are_searched_and_mirrored() {
 
     // The Markdown mirror writes the row as it is and reads it back unchanged.
     dir := "/tmp/trackr_text_cells_sync_test"
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
     defer {
-      _ = fs.remove_tree_in(dir) catch {}
+      fs.remove_tree_in(dir) catch {}
     }
     _ = export_workspace_dir(eng, ws.id, dir) catch {
       testing.expect(false, "export_workspace_dir failed")
@@ -268,7 +268,7 @@ fn test_text_cells_are_searched_and_mirrored() {
       testing.expect(false, "import_workspace_dir failed")
       return
     }
-    back := get_node(eng, ws.id, page.id) catch { break Node{} }
+    back := get_node(eng, ws.id, page.id) catch (.{})
     testing.expect(back.body_md == body, strings.format("the body reads back unchanged:\n{}", back.body_md))
   }
 }

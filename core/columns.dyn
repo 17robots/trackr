@@ -9,8 +9,8 @@
 
 use "core/bytes"
 use "core/io"
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
