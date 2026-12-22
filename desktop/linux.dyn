@@ -2,8 +2,8 @@
 #target(kernel: linux)
 
 use "core/io"
-use "heap/c"
-use "heap/strings"
+use "core/c"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/process"
@@ -140,9 +140,7 @@ fn is_allowed_webview_uri(uri: str) bool {
   if origin.len == 0 { return false }
   if matches_origin(uri, origin) { return true }
   // Allow same-origin blob: URLs used for local exports/downloads.
-  if starts_with_icase(uri, "blob:") && matches_origin(uri[5..], origin) {
-    return true
-  }
+  if starts_with_icase(uri, "blob:") && matches_origin(uri[5..], origin) { return true }
   // Treat 127.0.0.1 and localhost on the exact same port as equivalent local origins.
   if starts_with_icase(origin, "http://127.0.0.1:") {
     port_part := origin[17..]
@@ -160,9 +158,7 @@ fn is_allowed_webview_uri(uri: str) bool {
 fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_data: rawptr) c.int {
   _ = view
   if decision == nil { return 0 }
-  if decision_type == WebKitPolicyDecisionTypeResponse {
-    return 0
-  }
+  if decision_type == WebKitPolicyDecisionTypeResponse { return 0 }
   if decision_type == WebKitPolicyDecisionTypeNavigationAction ||
     decision_type == WebKitPolicyDecisionTypeNewWindowAction {
     action := navigation_policy_decision_get_navigation_action(decision)
@@ -276,7 +272,7 @@ fn platform_cookie_path() str in region {
   if base_c != nil { _ = posix_chmod(base_c, 0o700) }
   cookie_file := strings.format("{}/cookies.sqlite", base)
   if !fs.exists(cookie_file) {
-    f := fs.create_private(cookie_file) catch { break fs.File{} }
+    f := fs.create_private(cookie_file) catch .{}
     if fs.is_open(&f) {
       fs.set_permissions(&f, 0o600) catch {}
       fs.close(&f)

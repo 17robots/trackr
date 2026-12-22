@@ -5,7 +5,7 @@
 // without locking readers.
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/time"
 use orm "../deps/dyn_orm/orm"
@@ -110,15 +110,13 @@ pub fn list_backups(eng: *const Engine) []BackupInfo!io.IoErr in region {
     } else if strings.starts_with(name, ManualPrefix) {
       kind = "manual"
     }
-    if kind.len == 0 || !strings.ends_with(name, ".trackr") {
-      continue
-    }
+    if kind.len == 0 || !strings.ends_with(name, ".trackr") { continue }
     full := strings.format("{}/{}", bdir, name)
     info := fs.metadata(full) catch { continue }
     if !fs.is_file(info) { continue }
-    dt := time.date_time(time.Instant{ seconds: info.modified_seconds, nanoseconds: info.modified_nanoseconds }, 0)
+    dt := time.date_time(.{ seconds: info.modified_seconds, nanoseconds: info.modified_nanoseconds }, 0)
     ts := #cast(str, time.format_iso8601(&dt))
-    #push(&out, BackupInfo{
+    #push(&out, .{
       filename: name,
       path: full,
       kind: kind,
@@ -151,14 +149,14 @@ pub fn create_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) Backu
   bdir := backups_dir(eng)
   if bdir.len == 0 {
     set_last_error(eng, "backups unavailable for in-memory database")
-    fail io.IoErr.InvalidInput
+    fail .InvalidInput
   }
   try fs.make_directory_all(bdir)
   fname := backup_timestamp_name(kind)
   dest := strings.format("{}/{}", bdir, fname)
   // Avoid collision if called twice in the same second
   if fs.exists(dest) {
-    _ = fs.remove(dest) catch {}
+    fs.remove(dest) catch {}
   }
   _ = try orm.exec_sql(&eng.db, "VACUUM INTO {}", dest)
   info := try fs.metadata(dest)
@@ -172,12 +170,12 @@ pub fn create_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) Backu
       if b.kind != kind_name { continue }
       kept += 1
       if kept > max_keep {
-        _ = fs.remove(b.path) catch {}
+        fs.remove(b.path) catch {}
       }
     }
   }
 
-  return BackupInfo{
+  return .{
     filename: fname,
     path: dest,
     kind: backup_kind_name(kind),
@@ -194,7 +192,7 @@ pub fn create_redacted_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usi
   bdir := backups_dir(eng)
   if bdir.len == 0 {
     set_last_error(eng, "backups unavailable for in-memory database")
-    fail io.IoErr.InvalidInput
+    fail .InvalidInput
   }
   try fs.make_directory_all(bdir)
   fname := backup_timestamp_name(kind)
@@ -210,12 +208,12 @@ pub fn create_redacted_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usi
       if b.kind != kind_name { continue }
       kept += 1
       if kept > max_keep {
-        _ = fs.remove(b.path) catch {}
+        fs.remove(b.path) catch {}
       }
     }
   }
 
-  return BackupInfo{
+  return .{
     filename: fname,
     path: dest,
     kind: backup_kind_name(kind),

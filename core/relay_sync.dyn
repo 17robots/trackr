@@ -5,8 +5,8 @@
 // every delta batch and attachment client-side before it touches the Relay.
 
 use "core/io"
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use orm "../deps/dyn_orm/orm"
 
 pub struct RelaySyncConfig {
@@ -52,7 +52,7 @@ pub fn load_relay_sync_config(eng: *const Engine) RelaySyncConfig in region {
     &eng.db,
     "SELECT enabled, relay_url, token, vault_uid, device_id, salt_hex, key_check_hex, master_key_hex, pulled_seq, last_ok, last_error FROM relay_sync WHERE one = 1 LIMIT 1",
   ) catch []
-  if rows.len == 0 { return RelaySyncConfig{} }
+  if rows.len == 0 { return .{} }
   return rows[0]
 }
 
@@ -179,7 +179,7 @@ pub fn relay_take_push_batch(eng: *const Engine, limit: i64) RelayPushPayload!io
   ) catch []
   max_seq: i64 = 0
   if max_rows.len > 0 { max_seq = max_rows[0].seq }
-  return RelayPushPayload{
+  return .{
     json: batch.json,
     count: batch.count,
     max_log_seq: max_seq,

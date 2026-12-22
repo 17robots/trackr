@@ -2,8 +2,8 @@
 // script) keeps most of them independent of bun; the last one runs the real
 // renderer when bun is installed.
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use "std/testing"
@@ -33,7 +33,7 @@ fn write_fake_bun(dir: str) str in region {
 fn write_fake_bun_printing(dir: str, output: str) str in region {
   path := strings.format("{}/bun", dir)
   script := strings.format("#!/bin/sh\ncp \"$2\" \"{}/input.json\"\nprintf '%s\\n' '{}'\n", dir, output)
-  _ = fs.remove(path) catch {}
+  fs.remove(path) catch {}
   file := fs.create_private_executable(path) catch {
     testing.expect(false, "could not create the fake bun")
     return ""
@@ -45,21 +45,21 @@ fn write_fake_bun_printing(dir: str, output: str) str in region {
 
 fn fresh_dir(name: str) str in region {
   dir := strings.format("/tmp/trackr_report_test_{}_{}", name, process.process_id())
-  _ = fs.remove_tree_in(dir) catch {}
+  fs.remove_tree_in(dir) catch {}
   fs.make_directory_all(dir) catch { testing.expect(false, "could not make the test dir") }
   return dir
 }
 
 fn add_report(eng: *Engine, ws: i64, container: i64, output_json: str) ContainerBlock in region {
   cfg := dcf.encode(ReportBlockCfg{ title: "Hours", report_json: output_json }) catch ""
-  return upsert_block(eng, UpsertBlock{
+  return upsert_block(eng, .{
     workspace_id: ws,
     container_id: container,
     kind: "report",
     config_dcf: cfg,
   }, "test") catch {
     testing.expect(false, "upsert report block failed")
-    break ContainerBlock{}
+    return .{}
   }
 }
 
@@ -74,10 +74,10 @@ struct ReportFixture {
 fn report_fixture(output_json: str) ReportFixture!io.IoErr in region {
   eng := try open_memory()
   ws := try ensure_workspace(eng, "rep", "Reports")
-  hub := try create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" })
-  page := try create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Timesheets", actor: "test" })
+  hub := try create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Hub", actor: "test" })
+  page := try create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(hub.id), title: "Timesheets", actor: "test" })
   blk := add_report(eng, ws.id, hub.id, output_json)
-  return ReportFixture{ eng: eng, ws: ws.id, hub: hub.id, page: page.id, report: blk.id }
+  return .{ eng: eng, ws: ws.id, hub: hub.id, page: page.id, report: blk.id }
 }
 
 fn run_steps(fx: *const ReportFixture, lock: *sq.Gate, steps_json: str, inputs_json: str, item_id: i64) AutomationRun in region {
@@ -85,10 +85,10 @@ fn run_steps(fx: *const ReportFixture, lock: *sq.Gate, steps_json: str, inputs_j
   blk := add_automation(fx.eng, fx.ws, fx.hub, text)
   def := parse_automation(blk) catch {
     testing.expect(false, "parse_automation failed")
-    return AutomationRun{}
+    return .{}
   }
   inputs := json.parse(inputs_json) catch &json.Nil
-  return run_automation(fx.eng, lock, RunRequest{
+  return run_automation(fx.eng, lock, .{
     workspace_id: fx.ws,
     def: def,
     trigger_kind: "manual",
@@ -151,7 +151,7 @@ fn test_report_step_fills_params_and_stores_the_file() {
     preset_doc := json.parse(preset_sent) catch &json.Nil
     testing.expect((json.get<str>(preset_doc, "filename") catch "") == "fixed-name", "preset filename is not overwritten by prompt filename")
 
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
   }
 }
 
@@ -180,7 +180,7 @@ fn test_report_step_download_only_and_item_targets() {
 
     gone := run_steps(&fx, &lock, "[{\"kind\": \"generate_report\", \"reportId\": 999999, \"saveTo\": \"download\"}]", "{}", 0)
     testing.expect(gone.status == "error" && strings.contains(gone.summary, "no longer exists"), "a deleted report fails clearly")
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
   }
 }
 
@@ -203,7 +203,7 @@ fn test_report_step_refuses_secrets() {
     testing.expect(in_name.status == "error" && strings.contains(in_name.summary, "filename can't use"), "secret in the filename refused")
     testing.expect(!fs.exists(strings.format("{}/input.json", dir)), "the renderer never ran")
     testing.expect(!strings.contains(in_param.steps_json, "s3cret") && !strings.contains(in_name.steps_json, "s3cret"), "the secret never reaches the log")
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
   }
 }
 
@@ -233,7 +233,7 @@ fn test_report_step_stores_a_printed_pdf() {
     set_report_bun_path(write_fake_bun_printing(dir, fake_bad_base64_output))
     bad := run_steps(&fx, &lock, step, "{}", 0)
     testing.expect(bad.status == "error" && strings.contains(bad.summary, "not valid base64"), strings.format("bad base64 fails clearly: {}", bad.summary))
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
   }
 }
 
@@ -267,15 +267,15 @@ fn test_report_step_renders_with_bun() {
     }
     defer close_engine(fx.eng)
     early: [2]PropInput = [
-      PropInput{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
-      PropInput{ key: "day", val_type: .String, val_text: "2026-01-02", val_dcf: "2026-01-02" },
+      .{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
+      .{ key: "day", val_type: .String, val_text: "2026-01-02", val_dcf: "2026-01-02" },
     ]
     late: [2]PropInput = [
-      PropInput{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
-      PropInput{ key: "day", val_type: .String, val_text: "2026-03-02", val_dcf: "2026-03-02" },
+      .{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
+      .{ key: "day", val_type: .String, val_text: "2026-03-02", val_dcf: "2026-03-02" },
     ]
-    _ = create_node(fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "January task", props: early[..], actor: "test" }) catch { break Node{} }
-    _ = create_node(fx.eng, CreateNode{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch { break Node{} }
+    _ = create_node(fx.eng, .{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "January task", props: early[..], actor: "test" }) catch (.{})
+    _ = create_node(fx.eng, .{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch (.{})
     lock := sq.gate()
     run := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
     testing.expect(run.status == "ok", strings.format("real render ok: {}", run.steps_json))
@@ -295,7 +295,9 @@ fn test_report_step_renders_with_bun() {
 fn test_render_saved_report_direct() {
   region {
     dir := fresh_dir("direct_render")
-    defer { _ = fs.remove_tree_in(dir) catch {} }
+    defer {
+      fs.remove_tree_in(dir) catch {}
+    }
     set_report_bun_path(write_fake_bun_printing(dir, fake_pdf_output))
     defer set_report_bun_path("")
     fx := report_fixture("{\"name\": \"Hours\", \"kind\": \"pdf\"}") catch {

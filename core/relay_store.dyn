@@ -8,8 +8,8 @@ use "core/bytes"
 use "core/crypto/password"
 use "core/crypto/sha256"
 use "core/io"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/hex"
+use "core/strings"
 use "std/crypto/random"
 use "std/fs"
 use "std/time"
@@ -241,7 +241,7 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
     bdir = "/tmp/trackr_relay_mem_blobs"
   }
   st := #alloc(RelayStore)
-  st.* = RelayStore{ db: db, blobs_dir: bdir }
+  st.* = .{ db: db, blobs_dir: bdir }
   return st
 }
 
@@ -364,7 +364,7 @@ pub fn relay_authenticate(
   if !relay_verify_password(pw_hash, pw) { fail .PermissionDenied }
   acc := try relay_account_by_email(st, raw_email)
   tok := try relay_start_session(st, acc.id)
-  return RelaySessionResult{ token: tok, account: acc }
+  return .{ token: tok, account: acc }
 }
 
 pub fn relay_session_account(st: *RelayStore, token: str) RelayAccount!io.IoErr in region {
@@ -589,7 +589,7 @@ pub fn relay_register_device(
     now,
   )
   try orm.commit(&tx)
-  return RelayDeviceJoin{
+  return .{
     vault_uid: v.uid,
     device_id: assigned,
     name_enc: v.name_enc,
@@ -722,8 +722,8 @@ pub fn relay_auth_device_token(st: *RelayStore, token: str) RelayDeviceAuth!io.I
   if rows.len == 0 { fail .PermissionDenied }
   r := rows[0]
   relay_maybe_touch_last_seen(st, r.vault_uid, r.device_id)
-  return RelayDeviceAuth{
-    account: RelayAccount{
+  return .{
+    account: .{
       id: r.id,
       email: r.email,
       plan: r.plan,
@@ -773,7 +773,7 @@ pub fn relay_vault_head(
   if h_rows.len > 0 { head = h_rows[0].v }
   if s_rows.len > 0 { snap = s_rows[0].v }
   if snap > head { head = snap }
-  return RelayHead{ head: head, snapshot_seq: snap }
+  return .{ head: head, snapshot_seq: snap }
 }
 
 pub fn relay_put_snapshot(
@@ -936,7 +936,7 @@ pub fn relay_pull_deltas(
   ) catch []
   head: i64 = 0
   if hrows.len > 0 { head = hrows[0].v }
-  return RelayDeltaPage{ head: head, deltas: deltas }
+  return .{ head: head, deltas: deltas }
 }
 
 pub fn relay_valid_uid(uid: str) bool {
@@ -1015,7 +1015,7 @@ pub fn relay_put_blob(
   moved := false
   defer {
     if !moved {
-      _ = fs.remove(tmp_path) catch {}
+      fs.remove(tmp_path) catch {}
     }
   }
   try fs.write_all(tmp_path, ciphertext)

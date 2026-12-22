@@ -2,7 +2,7 @@
 // Works out of the box with ":memory:" or any file path.
 
 use "core/io"
-use "heap/strings"
+use "core/strings"
 use sq "vendor/sqlite"
 use orm "../orm"
 
@@ -49,7 +49,7 @@ fn sqlite_exec(ctx: rawptr, sql_text: str, params: []const orm.Value) i64!io.IoE
 fn sqlite_query(ctx: rawptr, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
   conn := #cast(*Conn, ctx)
   prep := try sq.prepare(conn.db, sql_text)
-  if prep.empty { return orm.ResultSet{} }
+  if prep.empty { return .{} }
   defer sq.finalize(&prep.statement)
   try bind_orm_params(&prep.statement, params)
 
@@ -70,9 +70,9 @@ fn sqlite_query(ctx: rawptr, sql_text: str, params: []const orm.Value) orm.Resul
         .Blob => { cells[c] = .Blob(#clone(col.bytes)) }
       }
     }
-    #push(&rows, orm.Row{ cells: cells })
+    #push(&rows, .{ cells: cells })
   }
-  return orm.ResultSet{ rows: rows[..] }
+  return .{ rows: rows[..] }
 }
 
 fn sqlite_close(ctx: rawptr) {
@@ -85,7 +85,7 @@ fn sqlite_close(ctx: rawptr) {
 pub fn open(path: str) orm.Db!io.IoErr in region {
   raw_db := try sq.open(path)
   conn := #alloc(Conn{ db: raw_db })
-  return orm.Db{
+  return .{
     dialect: .Sqlite,
     ctx: #cast(rawptr, conn),
     exec_fn: sqlite_exec,
@@ -97,7 +97,7 @@ pub fn open(path: str) orm.Db!io.IoErr in region {
 // Wraps an already-opened vendor/sqlite Database handle as an orm.Db.
 pub fn wrap(raw_db: sq.Database) orm.Db in region {
   conn := #alloc(Conn{ db: raw_db })
-  return orm.Db{
+  return .{
     dialect: .Sqlite,
     ctx: #cast(rawptr, conn),
     exec_fn: sqlite_exec,

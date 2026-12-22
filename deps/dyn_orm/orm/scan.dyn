@@ -5,7 +5,7 @@ use "core/bytes"
 use "core/io"
 use "core/parse"
 use reflect "core/reflect"
-use "heap/strings"
+use "core/strings"
 
 // Anchors T (and every nested field / distinct underlying type) in the
 // compiler's TypeInfo table without copying T.

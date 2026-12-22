@@ -2,8 +2,8 @@
 // (audit log, enforced SSO, password resets, signed Enterprise licenses).
 
 use "core/crypto/hmac"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/hex"
+use "core/strings"
 use "std/testing"
 
 fn test_orgs_vault_inheritance_and_audit() {
@@ -80,9 +80,9 @@ fn test_sso_only_password_reset_and_enterprise_license() {
     testing.expect(u.id == bob.id, "reset returns target user")
 
     // Password actually changed and token cannot be reused.
-    checked := check_password(acc, "bob", "new-password-99") catch { break User{} }
+    checked := check_password(acc, "bob", "new-password-99") catch (.{})
     testing.expect(checked.id == bob.id, "new password works")
-    reused := consume_password_reset(acc, tok, "another-pass-99") catch { break User{} }
+    reused := consume_password_reset(acc, tok, "another-pass-99") catch (.{})
     testing.expect(reused.id == 0, "reset token is single-use")
 
     // Signed Enterprise license validation.

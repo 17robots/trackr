@@ -2,8 +2,8 @@
 // MCP client (Claude, Cursor, Codex, Antigravity) can run:
 //   trackr mcp --url http://127.0.0.1:7331 --token <key> [--vault NAME] [--workspace WS] [--actor ai]
 
-use "heap/compress/gzip"
-use "heap/strings"
+use "core/compress/gzip"
+use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/process"
@@ -115,7 +115,7 @@ fn mcp_write_cached_script(data: str, digest: str) str in region {
   fs.make_directory_all(dir) catch { return "" }
   target := strings.format("{}/trackr-mcp-{}.mjs", dir, digest)
   if fs.exists(target) {
-    info := fs.metadata(target) catch fs.Metadata{}
+    info := fs.metadata(target) catch .{}
     if #cast(i64, info.size) == #cast(i64, data.len) { return target }
   }
   now := time.realtime_now()
@@ -125,11 +125,11 @@ fn mcp_write_cached_script(data: str, digest: str) str in region {
   fs.write(&file, data) catch { ok = false }
   fs.close(&file)
   if !ok {
-    _ = fs.remove(tmp) catch {}
+    fs.remove(tmp) catch {}
     return ""
   }
   fs.rename(tmp, target) catch {
-    _ = fs.remove(tmp) catch {}
+    fs.remove(tmp) catch {}
     return ""
   }
   return target
@@ -145,7 +145,7 @@ fn mcp_write_temp_script(data: str) str in region {
     fs.write(&file, data) catch { ok = false }
     fs.close(&file)
     if ok { return path }
-    _ = fs.remove(path) catch {}
+    fs.remove(path) catch {}
     return ""
   }
   return ""
@@ -220,7 +220,7 @@ fn cmd_mcp(args: []const str) i32 in region {
   }
   defer {
     if temp_script.len > 0 {
-      _ = fs.remove(temp_script) catch {}
+      fs.remove(temp_script) catch {}
     }
   }
 
@@ -248,13 +248,13 @@ fn cmd_mcp(args: []const str) i32 in region {
     ai += 1
   }
 
-  child := process.spawn(runtime, argv[..], process.Options{
+  child := process.spawn(runtime, argv[..], .{
     environment: mcp_child_environment(token_override),
   }) catch {
     console.eprintln("trackr mcp: failed to launch {} {}", runtime, script_path)
     return 1
   }
-  status := process.wait(child, false) catch process.Exit{ code: 1 }
+  status := process.wait(child, false) catch .{ code: 1 }
   process.close(child)
   return #cast(i32, status.code)
 }

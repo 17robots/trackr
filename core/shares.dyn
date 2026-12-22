@@ -1,9 +1,9 @@
 // Public read-only page share links: one random token per shared page,
 // resolved without authentication via GET /s/:token (or /v/<vault>/s/:token).
 
-use "heap/strings"
+use "core/strings"
 use "core/io"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use random "std/crypto/random"
 use orm "../deps/dyn_orm/orm"
 
@@ -65,7 +65,7 @@ pub fn create_page_share(eng: *Engine, workspace_id: i64, node_id: i64) PageShar
     node_id,
     now,
   )
-  return PageShare{
+  return .{
     token: tok,
     workspace_id: workspace_id,
     node_id: node_id,

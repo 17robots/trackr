@@ -15,8 +15,8 @@
 
 use "core/io"
 use "core/parse"
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 
@@ -147,10 +147,10 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
         name,
         now,
       )
-      try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
+      try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, .{ key: "_page_template", val_type: .String, val_text: "true" })
       about := strings.trim(json.get<str>(doc, "description") catch "")
       if about.len > 0 {
-        try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, PropInput{ key: "description", val_type: .String, val_text: about })
+        try upsert_prop_in_tx(eng, tpl.workspace_id, page_id, .{ key: "description", val_type: .String, val_text: about })
       }
 
       specs := json.object_get(doc, "blocks")
@@ -217,7 +217,7 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
           if source > 0 {
             in scratch { ids[source] = block_id }
           }
-          in scratch { #push(&made, NewSpecBlock{ id: block_id, source_id: source }) }
+          in scratch { #push(&made, .{ id: block_id, source_id: source }) }
         }
       }
 
@@ -328,10 +328,10 @@ pub fn fold_row_presets(eng: *Engine) !io.IoErr in region {
         }
         icon := strings.trim(json.get<str>(preset, "icon") catch "")
         if icon.len > 0 {
-          try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "icon", val_type: .String, val_text: icon })
+          try upsert_prop_in_tx(eng, blk.workspace_id, page_id, .{ key: "icon", val_type: .String, val_text: icon })
         }
-        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "_page_template", val_type: .String, val_text: "true" })
-        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, PropInput{ key: "_template_collection", val_type: .String, val_text: scope })
+        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, .{ key: "_page_template", val_type: .String, val_text: "true" })
+        try upsert_prop_in_tx(eng, blk.workspace_id, page_id, .{ key: "_template_collection", val_type: .String, val_text: scope })
         preset_id := strings.trim(json.get<str>(preset, "id") catch "")
         if preset_id.len > 0 && preset_id == default_id {
           new_default = strings.format("node_{}", page_id)

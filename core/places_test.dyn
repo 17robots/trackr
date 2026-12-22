@@ -3,8 +3,8 @@
 // remove_block_from_body does), then put it back into `now` (the text as it
 // is when it comes back) and must give `want`.
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/testing"
 
 fn test_place_vectors_put_a_block_back_where_it_stood() {

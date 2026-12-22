@@ -3,7 +3,7 @@
 // properties, cards, documents, "is set" and "equals" filters), drop their
 // v1 fields, and the sweep runs once.
 
-use "heap/strings"
+use "core/strings"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
 
@@ -59,8 +59,8 @@ fn test_v1_reports_become_studio_documents() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    hub_node := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Hub" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    hub_node := create_node(eng, .{ workspace_id: ws.id, title: "Hub" }) catch (.{})
     hub := hub_node.id
 
     // A row of "tasks": array-index keys list first, in number order; internal

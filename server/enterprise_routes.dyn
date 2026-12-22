@@ -8,8 +8,8 @@
 
 use "core/io"
 use "core/parse"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
@@ -205,8 +205,9 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
   }
   if !found {
     if !record { return 0 }
-    idx := if expired_slot < RateLimitSlots { expired_slot } else { start }
-    rate_limit_buckets[idx] = RateLimitBucket{ hash: h, window_start: now, hits: 1 }
+    idx := start
+    if expired_slot < RateLimitSlots { idx = expired_slot }
+    rate_limit_buckets[idx] = .{ hash: h, window_start: now, hits: 1 }
     return 0
   }
   b := &rate_limit_buckets[chosen]
@@ -237,7 +238,7 @@ fn rate_limit_reset(purpose: str, key: str) {
   for probe in 0..16 {
     idx := (start + probe) % RateLimitSlots
     if rate_limit_buckets[idx].hash == h {
-      rate_limit_buckets[idx] = RateLimitBucket{ hash: RateLimitTombstone }
+      rate_limit_buckets[idx] = .{ hash: RateLimitTombstone }
       return
     }
     if rate_limit_buckets[idx].hash == 0 { return }
@@ -247,10 +248,10 @@ fn rate_limit_reset(purpose: str, key: str) {
 fn send_rate_limited(res: *http.Response, retry_after: i64) !io.IoErr in region {
   ra := strings.format("{}", retry_after)
   headers: [7]http.Header
-  headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-  headers[1] = http.Header{ name: "Retry-After", value: ra }
+  headers[0] = .{ name: "Cache-Control", value: "no-store" }
+  headers[1] = .{ name: "Retry-After", value: ra }
   n := add_cors_headers(headers[..], 2)
-  try http.respond_str(res, "{\"error\":\"too many attempts; please try again shortly\"}", http.ResponseOptions{
+  try http.respond_str(res, "{\"error\":\"too many attempts; please try again shortly\"}", .{
     status: 429,
     content_type: "application/json",
     headers: headers[..n],
@@ -281,8 +282,8 @@ fn send_resend_email(to_email: str, subject: str, html_body: str) bool in region
   payload := json.finish(&w) catch { return false }
 
   hdrs: [2]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format("Bearer {}", api_key) },
-    http.Header{ name: "Content-Type", value: "application/json" },
+    .{ name: "Authorization", value: strings.format("Bearer {}", api_key) },
+    .{ name: "Content-Type", value: "application/json" },
   ]
   pool := http.ClientPool{ timeout_ns: 10 * time.Second }
   defer http.pool_close(&pool)
@@ -372,7 +373,7 @@ fn check_blob_storage_quota(
   if vplan.quota_bytes <= 0 { return true }
 
   used: i64 = 0
-  meta := fs.metadata(slot.full_path) catch { break fs.Metadata{} }
+  meta := fs.metadata(slot.full_path) catch .{}
   used += #cast(i64, meta.size)
   blobs := strings.format("{}.blobs", slot.full_path)
   if fs.exists(blobs) {
@@ -411,13 +412,15 @@ fn handle_update_account_email(
   {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
-    _ = core.set_billing_email(accounts_holder.acc, user.id, email) catch err {
-      if err == .AlreadyExists {
-        err_status = 409
-      } else {
-        err_status = 500
+    for _ in 0..1 {
+      _ = core.set_billing_email(accounts_holder.acc, user.id, email) catch err {
+        if err == .AlreadyExists {
+          err_status = 409
+        } else {
+          err_status = 500
+        }
+        break
       }
-      break core.AccountPlan{}
     }
     if err_status == 0 {
       core.record_audit(accounts_holder.acc, user.id, user.username, "auth.email_updated", user.username, email, client_ip)
@@ -506,8 +509,8 @@ fn handle_billing_checkout(
   }
 
   hdrs: [2]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
-    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    .{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
+    .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
   ]
   pool := http.ClientPool{ timeout_ns: 10 * time.Second }
   defer http.pool_close(&pool)
@@ -563,8 +566,8 @@ fn handle_billing_portal(
     url_encode_form(ret_url),
   )
   hdrs: [2]http.Header = [
-    http.Header{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
-    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    .{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
+    .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
   ]
   pool := http.ClientPool{ timeout_ns: 10 * time.Second }
   defer http.pool_close(&pool)
@@ -622,10 +625,10 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
       return
     }
     sq.checkout(&accounts_gate)
-    found := core.user_by_name(accounts_holder.acc, ident) catch { break core.User{} }
+    found := core.user_by_name(accounts_holder.acc, ident) catch .{}
     // Fallback lookup by account_plans.billing_email (API-BUG-12).
     if found.id == 0 && strings.contains(ident, "@") {
-      found = core.user_by_billing_email(accounts_holder.acc, ident) catch { break core.User{} }
+      found = core.user_by_billing_email(accounts_holder.acc, ident) catch .{}
     }
     to_email: str = ""
     token: str = ""
@@ -722,10 +725,11 @@ fn handle_admin_user_reset_link(
   core.record_audit(accounts_holder.acc, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", client_ip)
   sq.checkin(&accounts_gate)
   pub_origin := email_link_public_origin(req)
-  link := if pub_origin.len > 0 {
-    strings.format("{}/?reset={}", pub_origin, token)
+  link: str
+  if pub_origin.len > 0 {
+    link = strings.format("{}/?reset={}", pub_origin, token)
   } else {
-    strings.format("/?reset={}", token)
+    link = strings.format("/?reset={}", token)
   }
   w := json.writer(#alloc([]u8, link.len * 6 + 160))
   json.object_begin(&w)
@@ -973,10 +977,11 @@ fn handle_orgs(
     core.set_invite_org(accounts_holder.acc, inv.code, org.slug) catch {}
     core.record_audit(accounts_holder.acc, user.id, user.username, "org.invite_created", org.slug, inv.code, client_ip)
     sq.checkin(&accounts_gate)
-    invite_url := if pub_origin.len > 0 {
-      strings.format("{}/?invite={}", pub_origin, inv.code)
+    invite_url: str
+    if pub_origin.len > 0 {
+      invite_url = strings.format("{}/?invite={}", pub_origin, inv.code)
     } else {
-      strings.format("/?invite={}", inv.code)
+      invite_url = strings.format("/?invite={}", inv.code)
     }
     emailed := false
     if invite_email.len > 0 && email_delivery_enabled() {
@@ -1052,7 +1057,7 @@ fn handle_orgs(
       try send_json(res, 403, "{\"error\":\"only a team owner or server admin can remove a team owner\"}")
       return
     }
-    _ = core.remove_org_member(accounts_holder.acc, org.id, uid) catch {}
+    core.remove_org_member(accounts_holder.acc, org.id, uid) catch {}
     core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_removed", org.slug, strings.format("user_id={}", uid), client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
@@ -1088,7 +1093,7 @@ fn handle_orgs(
   }
   if strings.starts_with(sub, "/vaults/") && req.method == "DELETE" {
     vname := sub[8..]
-    _ = core.detach_vault_from_org(accounts_holder.acc, org.id, vname) catch {}
+    core.detach_vault_from_org(accounts_holder.acc, org.id, vname) catch {}
     core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_detached", org.slug, vname, client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
@@ -1181,10 +1186,10 @@ fn handle_audit(
       )
     }
     headers: [5]http.Header
-    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-    headers[1] = http.Header{ name: "Content-Disposition", value: "attachment; filename=\"trackr-audit-log.csv\"" }
+    headers[0] = .{ name: "Cache-Control", value: "no-store" }
+    headers[1] = .{ name: "Content-Disposition", value: "attachment; filename=\"trackr-audit-log.csv\"" }
     n := add_cors_headers(headers[..], 2)
-    try http.respond_str(res, strings.text(&sb), http.ResponseOptions{
+    try http.respond_str(res, strings.text(&sb), .{
       status: 200,
       content_type: "text/csv; charset=utf-8",
       headers: headers[..n],

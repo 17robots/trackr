@@ -27,8 +27,8 @@
 // it at does it stay out of the text, where the reader shows blocks the
 // text doesn't name (at the end).
 
-use "heap/strings"
-use linediff "heap/text/diff"
+use "core/strings"
+use linediff "core/text/diff"
 
 // Where a block stands in a body's parts: the row part, its column, and its
 // spot in the column's stack.
@@ -46,11 +46,11 @@ fn find_spot(parts: []const BodyPart, id: i64) BlockSpot {
     for c in 0..cols.len {
       for s in 0..cols[c].items.len {
         x := cols[c].items[s]
-        if !x.is_text && x.block == id { return BlockSpot{ found: true, part: p, col: c, stack: s } }
+        if !x.is_text && x.block == id { return .{ found: true, part: p, col: c, stack: s } }
       }
     }
   }
-  return BlockSpot{}
+  return .{}
 }
 
 fn names_block(body: str, id: i64) bool in region {
@@ -150,7 +150,7 @@ fn copy_columns(cols: []const RowColumn) []RowColumn in region {
   for c in 0..cols.len {
     items := #alloc([]RowItem, cols[c].items.len)
     for i in 0..items.len { items[i] = cols[c].items[i] }
-    out[c] = RowColumn{ w: cols[c].w, items: items }
+    out[c] = .{ w: cols[c].w, items: items }
   }
   return out
 }
@@ -224,10 +224,10 @@ fn put_in_row(now: []const RowColumn, was: []const RowColumn, spot: BlockSpot, i
   out: [..]RowColumn
   #reserve(&out, cols.len + 1)
   for i in 0..cols.len {
-    if i == at { #push(&out, RowColumn{ w: was[home].w, items: items }) }
+    if i == at { #push(&out, .{ w: was[home].w, items: items }) }
     #push(&out, cols[i])
   }
-  if at >= cols.len { #push(&out, RowColumn{ w: was[home].w, items: items }) }
+  if at >= cols.len { #push(&out, .{ w: was[home].w, items: items }) }
   if out.len == was.len {
     for i in 0..out.len { out[i].w = was[i].w }
   }
@@ -286,9 +286,9 @@ fn follow_line(d: *const linediff.Diff, line: usize, count: usize) MovedLine {
     // A change over the spot: the spot is where it starts.
     start := h.new_start
     if h.old_start >= line { start = #cast(usize, #cast(i64, line) + delta) }
-    return MovedLine{ line: start, intact: false }
+    return .{ line: start, intact: false }
   }
-  return MovedLine{ line: #cast(usize, #cast(i64, line) + delta), intact: true }
+  return .{ line: #cast(usize, #cast(i64, line) + delta), intact: true }
 }
 
 fn with_line_break(text: str) str in region {

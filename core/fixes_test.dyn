@@ -1,7 +1,7 @@
 // Regression tests for search escaping, PATCH atomicity, sync export names,
 // backup rotations and blob type handling.
 
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -28,7 +28,7 @@ fn test_search_treats_like_wildcards_literally() {
     }
     titles: [3]str = ["100% done", "plain note", "snake_case"]
     for t in titles {
-      _ = create_node(eng, CreateNode{ workspace_id: ws.id, title: t }) catch {
+      _ = create_node(eng, .{ workspace_id: ws.id, title: t }) catch {
         testing.expect(false, "create_node failed")
         return
       }
@@ -53,7 +53,7 @@ fn test_patch_node_is_all_or_nothing() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    _ = upsert_model(eng, CreateModel{
+    _ = upsert_model(eng, .{
       workspace_id: ws.id,
       name: "task",
       schema_dcf: "priority: low | high = low",
@@ -62,7 +62,7 @@ fn test_patch_node_is_all_or_nothing() {
       return
     }
     models: [1]str = ["task"]
-    node := create_node(eng, CreateNode{
+    node := create_node(eng, .{
       workspace_id: ws.id,
       title: "Original",
       body_md: "body",
@@ -73,20 +73,20 @@ fn test_patch_node_is_all_or_nothing() {
     }
 
     // An invalid prop rejects the whole PATCH: the title stays.
-    bad: [1]PropInput = [PropInput{ key: "priority", val_type: .String, val_text: "urgent" }]
-    _ = patch_node(eng, PatchNode{
-      update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Changed") },
+    bad: [1]PropInput = [.{ key: "priority", val_type: .String, val_text: "urgent" }]
+    _ = patch_node(eng, .{
+      update: .{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Changed") },
       props: bad[..],
-    }) catch { break Node{} }
+    }) catch (.{})
     testing.expect(last_error(eng).len > 0, "invalid prop reports an error")
-    after_bad := get_node(eng, ws.id, node.id) catch { break Node{} }
+    after_bad := get_node(eng, ws.id, node.id) catch (.{})
     testing.expect(after_bad.title == "Original", "failed PATCH leaves the title unchanged")
 
     // A props-only PATCH does not touch the node row or emit node.updated.
     updates_before := count_events(eng, ws.id, "node.updated")
-    good: [1]PropInput = [PropInput{ key: "priority", val_type: .String, val_text: "high" }]
-    patched := patch_node(eng, PatchNode{
-      update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Original") },
+    good: [1]PropInput = [.{ key: "priority", val_type: .String, val_text: "high" }]
+    patched := patch_node(eng, .{
+      update: .{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Original") },
       props: good[..],
     }) catch {
       testing.expect(false, "props-only patch failed")
@@ -103,8 +103,8 @@ fn test_patch_node_is_all_or_nothing() {
 
     // A field change plus a prop removal lands together.
     gone: [1]str = ["priority"]
-    renamed := patch_node(eng, PatchNode{
-      update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Renamed") },
+    renamed := patch_node(eng, .{
+      update: .{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Renamed") },
       delete_keys: gone[..],
     }) catch {
       testing.expect(false, "rename patch failed")
@@ -115,12 +115,12 @@ fn test_patch_node_is_all_or_nothing() {
 
     // An unknown model fails before anything is written.
     unknown: [1]str = ["nope"]
-    _ = patch_node(eng, PatchNode{
-      update: UpdateNode{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Again") },
+    _ = patch_node(eng, .{
+      update: .{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Again") },
       set_models: true,
       models: unknown[..],
-    }) catch { break Node{} }
-    after_unknown := get_node(eng, ws.id, node.id) catch { break Node{} }
+    }) catch (.{})
+    after_unknown := get_node(eng, ws.id, node.id) catch (.{})
     testing.expect(after_unknown.title == "Renamed", "unknown model leaves the node unchanged")
   }
 }
@@ -129,9 +129,9 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
   region {
     dir := "/tmp/trackr_core_sync_names_test/export"
     parent := "/tmp/trackr_core_sync_names_test"
-    _ = fs.remove_tree_in(parent) catch {}
+    fs.remove_tree_in(parent) catch {}
     defer {
-      _ = fs.remove_tree_in(parent) catch {}
+      fs.remove_tree_in(parent) catch {}
     }
 
     eng := open_memory() catch {
@@ -143,30 +143,30 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    dots := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: ".." }) catch { break Node{} }
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(dots.id), title: "In dots" }) catch { break Node{} }
-    models_box := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "models" }) catch { break Node{} }
-    inner := create_node(eng, CreateNode{
+    dots := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: ".." }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(dots.id), title: "In dots" }) catch (.{})
+    models_box := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "models" }) catch (.{})
+    inner := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(models_box.id),
       title: "Inside",
-    }) catch { break Node{} }
-    first := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Dup", body_md: "one" }) catch { break Node{} }
-    second := create_node(eng, CreateNode{ workspace_id: ws.id, title: "dup", body_md: "two" }) catch { break Node{} }
+    }) catch (.{})
+    first := create_node(eng, .{ workspace_id: ws.id, title: "Dup", body_md: "one" }) catch (.{})
+    second := create_node(eng, .{ workspace_id: ws.id, title: "dup", body_md: "two" }) catch (.{})
     tricky: [6]PropInput = [
-      PropInput{ key: "notes", val_type: .String, val_text: "line one\n---\nline: three" },
-      PropInput{ key: "flag", val_type: .String, val_text: "true" },
-      PropInput{ key: "padded", val_type: .String, val_text: "  spaced  " },
-      PropInput{ key: "title", val_type: .String, val_text: "a prop, not the title" },
-      PropInput{ key: "Cost: \"net\"", val_type: .String, val_text: "12 USD" },
-      PropInput{ key: "#tag", val_type: .String, val_text: "x" },
+      .{ key: "notes", val_type: .String, val_text: "line one\n---\nline: three" },
+      .{ key: "flag", val_type: .String, val_text: "true" },
+      .{ key: "padded", val_type: .String, val_text: "  spaced  " },
+      .{ key: "title", val_type: .String, val_text: "a prop, not the title" },
+      .{ key: "Cost: \"net\"", val_type: .String, val_text: "12 USD" },
+      .{ key: "#tag", val_type: .String, val_text: "x" },
     ]
-    weird := create_node(eng, CreateNode{
+    weird := create_node(eng, .{
       workspace_id: ws.id,
       title: "Weird \"title\"",
       body_md: "body text",
       props: tricky[..],
-    }) catch { break Node{} }
+    }) catch (.{})
     testing.expect(dots.id > 0 && inner.id > 0 && first.id > 0 && second.id > 0 && weird.id > 0, "fixtures created")
 
     _ = export_workspace_dir(eng, ws.id, dir) catch {
@@ -184,12 +184,12 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
     // Clobber what was exported, then import it back over the same database.
     ids: [4]i64 = [inner.id, first.id, second.id, weird.id]
     for id in ids {
-      _ = update_node(eng, UpdateNode{
+      _ = update_node(eng, .{
         workspace_id: ws.id,
         id: id,
         title: orm.some<str>("clobbered"),
         body_md: orm.some<str>("clobbered"),
-      }) catch { break Node{} }
+      }) catch (.{})
     }
     for p in tricky {
       delete_prop(eng, ws.id, weird.id, p.key, "test") catch {}
@@ -198,12 +198,12 @@ fn test_sync_export_names_are_safe_unique_and_round_trip() {
       testing.expect(false, "import failed")
       return
     }
-    inner2 := get_node(eng, ws.id, inner.id) catch { break Node{} }
+    inner2 := get_node(eng, ws.id, inner.id) catch (.{})
     testing.expect(inner2.title == "Inside", "doc inside the container named models is imported")
-    first2 := get_node(eng, ws.id, first.id) catch { break Node{} }
-    second2 := get_node(eng, ws.id, second.id) catch { break Node{} }
+    first2 := get_node(eng, ws.id, first.id) catch (.{})
+    second2 := get_node(eng, ws.id, second.id) catch (.{})
     testing.expect(first2.body_md == "one\n" && second2.body_md == "two\n", "both Dup docs are imported")
-    weird2 := get_node(eng, ws.id, weird.id) catch { break Node{} }
+    weird2 := get_node(eng, ws.id, weird.id) catch (.{})
     testing.expect(weird2.title == "Weird \"title\"", "quoted title round-trips")
     testing.expect(weird2.body_md == "body text\n", "body survives the frontmatter")
     props := list_props(eng, weird.id) catch []
@@ -250,23 +250,25 @@ fn test_manual_and_daily_backups_rotate_separately() {
   region {
     db_path := "/tmp/trackr_core_rotation_test.trackr"
     bk_dir := "/tmp/trackr_core_rotation_test.trackr.backups"
-    _ = fs.remove(db_path) catch {}
-    _ = fs.remove_tree_in(bk_dir) catch {}
+    fs.remove(db_path) catch {}
+    fs.remove_tree_in(bk_dir) catch {}
     defer {
-      _ = fs.remove(db_path) catch {}
-      _ = fs.remove("/tmp/trackr_core_rotation_test.trackr-wal") catch {}
-      _ = fs.remove("/tmp/trackr_core_rotation_test.trackr-shm") catch {}
-      _ = fs.remove_tree_in(bk_dir) catch {}
+      fs.remove(db_path) catch {}
+      fs.remove("/tmp/trackr_core_rotation_test.trackr-wal") catch {}
+      fs.remove("/tmp/trackr_core_rotation_test.trackr-shm") catch {}
+      fs.remove_tree_in(bk_dir) catch {}
     }
     eng := open_sqlite(db_path) catch {
       testing.expect(false, "open_sqlite failed")
       return
     }
     defer close_engine(eng)
-    _ = fs.make_directory_all(bk_dir) catch {}
+    fs.make_directory_all(bk_dir) catch {}
     // Eight old daily snapshots from 2020.
     for d in 1..9 {
-      _ = fs.write_all(strings.format("{}/snapshot-2020010{}-000000.trackr", bk_dir, d), "old") catch {}
+      region scratch {
+        fs.write_all(strings.format("{}/snapshot-2020010{}-000000.trackr", bk_dir, d), "old") catch {}
+      }
     }
     _ = create_backup(eng, 7) catch {
       testing.expect(false, "manual backup failed")
@@ -302,9 +304,9 @@ fn test_blob_types_are_normalized_and_classified() {
 fn test_sync_import_ignores_ids_from_another_database() {
   region {
     dir := "/tmp/trackr_core_sync_origin_test"
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
     defer {
-      _ = fs.remove_tree_in(dir) catch {}
+      fs.remove_tree_in(dir) catch {}
     }
 
     src := open_memory() catch {
@@ -316,7 +318,7 @@ fn test_sync_import_ignores_ids_from_another_database() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    from := create_node(src, CreateNode{ workspace_id: src_ws.id, title: "Imported", body_md: "new" }) catch { break Node{} }
+    from := create_node(src, .{ workspace_id: src_ws.id, title: "Imported", body_md: "new" }) catch (.{})
     _ = export_workspace_dir(src, src_ws.id, dir) catch {
       testing.expect(false, "export failed")
       return
@@ -327,19 +329,19 @@ fn test_sync_import_ignores_ids_from_another_database() {
       return
     }
     defer close_engine(dst)
-    _ = ensure_workspace(dst, "other", "Other") catch { break Workspace{} }
+    _ = ensure_workspace(dst, "other", "Other") catch (.{})
     dst_ws := ensure_workspace(dst, "b", "Target") catch {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    mine := create_node(dst, CreateNode{ workspace_id: dst_ws.id, title: "Mine", body_md: "keep" }) catch { break Node{} }
+    mine := create_node(dst, .{ workspace_id: dst_ws.id, title: "Mine", body_md: "keep" }) catch (.{})
     testing.expect(mine.id == from.id, "the two databases share a node id")
 
     report := import_workspace_dir(dst, dst_ws.id, dir) catch {
       testing.expect(false, "import failed")
       return
     }
-    kept := get_node(dst, dst_ws.id, mine.id) catch { break Node{} }
+    kept := get_node(dst, dst_ws.id, mine.id) catch (.{})
     testing.expect(kept.title == "Mine" && kept.body_md == "keep", "an unrelated node with the same id is left alone")
     testing.expect(report.nodes_created == 1 && report.nodes_updated == 0, "the foreign note is created as a new node")
   }
@@ -352,26 +354,26 @@ fn test_page_views() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
 
     // Every node is a page; the retired layout view means the default, a text page.
-    hub := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Hub", view_mode: "layout" }) catch { break Node{} }
+    hub := create_node(eng, .{ workspace_id: ws.id, title: "Hub", view_mode: "layout" }) catch (.{})
     testing.expect(hub.view_mode.len == 0, "layout is no view any more")
     testing.expect(hub.kind == "page", "every node is a page")
-    doc := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Doc", view_mode: "grid" }) catch { break Node{} }
+    doc := create_node(eng, .{ workspace_id: ws.id, title: "Doc", view_mode: "grid" }) catch (.{})
     testing.expect(doc.view_mode.len == 0, "the old grid default means the default view")
-    db := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Db", view_mode: "collection" }) catch { break Node{} }
+    db := create_node(eng, .{ workspace_id: ws.id, title: "Db", view_mode: "collection" }) catch (.{})
     testing.expect(db.view_mode == "collection", "collection is a view")
-    old := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Old", view_mode: "database" }) catch { break Node{} }
+    old := create_node(eng, .{ workspace_id: ws.id, title: "Old", view_mode: "database" }) catch (.{})
     testing.expect(old.view_mode.len == 0, "the old database spelling is no view")
 
     // Props are only props: none of them chooses a view.
-    surface: [1]PropInput = [PropInput{ key: "_surface", val_type: .String, val_text: "grid" }]
-    laid := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Laid out", props: surface[..] }) catch { break Node{} }
+    surface: [1]PropInput = [.{ key: "_surface", val_type: .String, val_text: "grid" }]
+    laid := create_node(eng, .{ workspace_id: ws.id, title: "Laid out", props: surface[..] }) catch (.{})
     testing.expect(laid.view_mode.len == 0, "a _surface prop leaves the default view")
-    to_text := patch_node(eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("text") } }) catch { break Node{} }
+    to_text := patch_node(eng, .{ update: .{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("text") } }) catch (.{})
     testing.expect(to_text.view_mode == "text", "patching the view sets it")
-    back := patch_node(eng, PatchNode{ update: UpdateNode{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("") } }) catch { break Node{} }
+    back := patch_node(eng, .{ update: .{ workspace_id: ws.id, id: laid.id, view_mode: orm.some<str>("") } }) catch (.{})
     testing.expect(back.view_mode.len == 0, "an empty view goes back to the default")
   }
 }
@@ -388,32 +390,32 @@ fn test_page_collections_become_pages() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
 
-    main := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Main", view_mode: "layout" }) catch { break Node{} }
-    tag: [1]PropInput = [PropInput{ key: "_collection", val_type: .String, val_text: "col_day", val_dcf: "col_day" }]
-    row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(main.id), title: "Dentist", props: tag[..] }) catch { break Node{} }
-    other := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(main.id), title: "Loose note" }) catch { break Node{} }
+    main := create_node(eng, .{ workspace_id: ws.id, title: "Main", view_mode: "layout" }) catch (.{})
+    tag: [1]PropInput = [.{ key: "_collection", val_type: .String, val_text: "col_day", val_dcf: "col_day" }]
+    row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(main.id), title: "Dentist", props: tag[..] }) catch (.{})
+    other := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(main.id), title: "Loose note" }) catch (.{})
     cfg := "title = \"My Day\"\nscope = local\ncollection_tag = col_day\nview = calendar\ndisplay = page"
-    blk := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: main.id, kind: "collection", config_dcf: cfg }, "test") catch { break ContainerBlock{} }
-    parents_before := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
+    blk := upsert_block(eng, .{ workspace_id: ws.id, container_id: main.id, kind: "collection", config_dcf: cfg }, "test") catch (.{})
+    parents_before := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
 
     _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('collection_pages')") catch 0
     run_shape_sweeps(eng) catch { testing.expect(false, "promotion failed") }
 
-    moved := get_block(eng, ws.id, blk.id) catch { break ContainerBlock{} }
+    moved := get_block(eng, ws.id, blk.id) catch (.{})
     testing.expect(moved.container_id != main.id, "the block moves onto its own page")
-    page := get_node(eng, ws.id, moved.container_id) catch { break Node{} }
+    page := get_node(eng, ws.id, moved.container_id) catch (.{})
     testing.expect(page.title == "My Day" && page.view_mode == "collection", "the new page is a collection page named for the block")
     testing.expect(page.parent_id.valid && page.parent_id.value == main.id, "the page lives where the block did")
     testing.expect(!has_text(moved.config_dcf, "display") && has_text(moved.config_dcf, "calendar"), "the block keeps its config except display")
-    testing.expect(((get_node(eng, ws.id, row.id) catch { break Node{} }).parent_id.value) == page.id, "the block's rows move under the page")
-    testing.expect(((get_node(eng, ws.id, other.id) catch { break Node{} }).parent_id.value) == main.id, "other pages stay on the host")
+    testing.expect(((get_node(eng, ws.id, row.id) catch (.{})).parent_id.value) == page.id, "the block's rows move under the page")
+    testing.expect(((get_node(eng, ws.id, other.id) catch (.{})).parent_id.value) == main.id, "other pages stay on the host")
     links := list_blocks(eng, ws.id, main.id) catch []
     testing.expect(links.len == 1 && links[0].kind == "page", "a page tile takes the block's place on the host")
     testing.expect(has_text(links[0].config_dcf, strings.format("node_id = {}", page.id)), "the tile points at the page")
     testing.expect(!has_text(links[0].config_dcf, "container_id"), "the tile names its page with node_id only")
-    parents_after := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
+    parents_after := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
     testing.expect(parents_after.len == parents_before.len + 1, "the new page holds the moved rows")
 
     // A second open finds nothing left to promote.
@@ -439,30 +441,30 @@ fn test_page_tiles_become_one_kind() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host", view_mode: "layout" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host", view_mode: "layout" }) catch (.{})
 
     // Tiles as older clients wrote them, before the migration runs again.
-    doc := old_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "title = Notes\nnode_id = 7\ndisplay = inline" }) catch { break ContainerBlock{} }
-    node := old_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "node", config_dcf: "title = Diagram\nnode_id = 8\ninline = true" }) catch { break ContainerBlock{} }
-    link := old_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false" }) catch { break ContainerBlock{} }
-    last := old_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Last\ncontainer_id = 10" }) catch { break ContainerBlock{} }
-    col := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Tasks\nsource_containers = 9" }, "test") catch { break ContainerBlock{} }
+    doc := old_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "title = Notes\nnode_id = 7\ndisplay = inline" }) catch (.{})
+    node := old_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "node", config_dcf: "title = Diagram\nnode_id = 8\ninline = true" }) catch (.{})
+    link := old_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Projects\ncontainer_id = 9\ninline = false" }) catch (.{})
+    last := old_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "container", config_dcf: "title = Last\ncontainer_id = 10" }) catch (.{})
+    col := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Tasks\nsource_containers = 9" }, "test") catch (.{})
 
-    _ = orm.exec_compiled(&eng.db, orm.Compiled{ sql: #load("migrations/005_page_tiles.sql") }) catch {
+    _ = orm.exec_compiled(&eng.db, .{ sql: #load("migrations/005_page_tiles.sql") }) catch {
       testing.expect(false, "the migration runs")
       return
     }
 
-    d := get_block(eng, ws.id, doc.id) catch { break ContainerBlock{} }
+    d := get_block(eng, ws.id, doc.id) catch (.{})
     testing.expect(d.kind == "page" && d.config_dcf == "title = Notes\nnode_id = 7\ndisplay = inline", "a doc tile becomes a page tile and keeps its config")
-    n := get_block(eng, ws.id, node.id) catch { break ContainerBlock{} }
+    n := get_block(eng, ws.id, node.id) catch (.{})
     testing.expect(n.kind == "page" && n.config_dcf == "title = Diagram\nnode_id = 8\ninline = true", "a node tile becomes a page tile and keeps its config")
-    l := get_block(eng, ws.id, link.id) catch { break ContainerBlock{} }
+    l := get_block(eng, ws.id, link.id) catch (.{})
     testing.expect(l.kind == "page" && l.config_dcf == "title = Projects\nnode_id = 9\ninline = false", "a page link names its page with node_id")
-    e := get_block(eng, ws.id, last.id) catch { break ContainerBlock{} }
+    e := get_block(eng, ws.id, last.id) catch (.{})
     testing.expect(e.kind == "page" && e.config_dcf == "title = Last\nnode_id = 10", "a last-line container_id is renamed too")
-    c := get_block(eng, ws.id, col.id) catch { break ContainerBlock{} }
+    c := get_block(eng, ws.id, col.id) catch (.{})
     testing.expect(c.kind == "collection" && c.config_dcf == "title = Tasks\nsource_containers = 9", "other blocks are left alone")
   }
 }
@@ -478,52 +480,54 @@ fn test_old_names_are_rewritten_once() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
 
     // Blocks and props as older clients stored them, before the migration runs again.
-    pages := old_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "containers", config_dcf: "" }) catch { break ContainerBlock{} }
-    kinded := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Subs\nitem_kind = container\nscope = local" }, "test") catch { break ContainerBlock{} }
-    rows := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Rows\nitem_surface = doc\nitem_kind = item" }, "test") catch { break ContainerBlock{} }
-    grid := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "item_surface = grid" }, "test") catch { break ContainerBlock{} }
-    button := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "button", config_dcf: "label = \"+ New\"\nmodel = task\nkind = item" }, "test") catch { break ContainerBlock{} }
-    report := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "report", config_dcf: "report_json = \"{\\\"footer\\\":\\\"{{container}} · {{output}} · {{today}}\\\"}\"" }, "test") catch { break ContainerBlock{} }
-    tpl := old_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: "template_json = \"{\\\"blocks\\\":[{\\\"kind\\\":\\\"container\\\",\\\"config_dcf\\\":\\\"container_id = 4\\\"}]}\"" }) catch { break ContainerBlock{} }
-    maker := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: "automation_json = \"{\\\"steps\\\":[{\\\"kind\\\":\\\"create_item\\\",\\\"nodeKind\\\":\\\"container\\\",\\\"title\\\":\\\"P\\\"}]}\"" }, "test") catch { break ContainerBlock{} }
+    pages := old_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "containers", config_dcf: "" }) catch (.{})
+    kinded := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Subs\nitem_kind = container\nscope = local" }, "test") catch (.{})
+    rows := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Rows\nitem_surface = doc\nitem_kind = item" }, "test") catch (.{})
+    grid := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "item_surface = grid" }, "test") catch (.{})
+    button := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "button", config_dcf: "label = \"+ New\"\nmodel = task\nkind = item" }, "test") catch (.{})
+    report := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "report", config_dcf: "report_json = \"{\\\"footer\\\":\\\"{{container}} · {{output}} · {{today}}\\\"}\"" }, "test") catch (.{})
+    tpl := old_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "template", config_dcf: "template_json = \"{\\\"blocks\\\":[{\\\"kind\\\":\\\"container\\\",\\\"config_dcf\\\":\\\"container_id = 4\\\"}]}\"" }) catch (.{})
+    maker := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: "automation_json = \"{\\\"steps\\\":[{\\\"kind\\\":\\\"create_item\\\",\\\"nodeKind\\\":\\\"container\\\",\\\"title\\\":\\\"P\\\"}]}\"" }, "test") catch (.{})
     _ = orm.exec_sql(&eng.db, "INSERT INTO models (workspace_id, name, schema_dcf, updated_at) VALUES ({}, 'Link', 'fields {\n  to = string @relation(container)\n}', '')", ws.id) catch 0
-    drawn := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Drawn" }) catch { break Node{} }
+    drawn := create_node(eng, .{ workspace_id: ws.id, title: "Drawn" }) catch (.{})
     old_props: [4]PropInput = [
-      PropInput{ key: "page_view", val_type: .String, val_text: "canvas" },
-      PropInput{ key: "_unfiled", val_type: .String, val_text: "" },
-      PropInput{ key: "layout_locked", val_type: .Bool, val_text: "true" },
-      PropInput{ key: "icon", val_type: .String, val_text: "x" },
+      .{ key: "page_view", val_type: .String, val_text: "canvas" },
+      .{ key: "_unfiled", val_type: .String, val_text: "" },
+      .{ key: "layout_locked", val_type: .Bool, val_text: "true" },
+      .{ key: "icon", val_type: .String, val_text: "x" },
     ]
-    for p in old_props { set_prop(eng, ws.id, drawn.id, p, "test") catch {} }
+    for p in old_props {
+      set_prop(eng, ws.id, drawn.id, p, "test") catch {}
+    }
 
-    _ = orm.exec_compiled(&eng.db, orm.Compiled{ sql: #load("migrations/006_old_names.sql") }) catch {
+    _ = orm.exec_compiled(&eng.db, .{ sql: #load("migrations/006_old_names.sql") }) catch {
       testing.expect(false, "the migration runs")
       return
     }
 
-    p := get_block(eng, ws.id, pages.id) catch { break ContainerBlock{} }
+    p := get_block(eng, ws.id, pages.id) catch (.{})
     testing.expect(p.kind == "collection" && p.config_dcf == "title = Pages\nitem_surface = collection", "a containers block becomes a collection of collection pages")
-    k := get_block(eng, ws.id, kinded.id) catch { break ContainerBlock{} }
+    k := get_block(eng, ws.id, kinded.id) catch (.{})
     testing.expect(k.config_dcf == "title = Subs\nscope = local\nitem_surface = collection", "item_kind container becomes the collection row view")
-    r := get_block(eng, ws.id, rows.id) catch { break ContainerBlock{} }
+    r := get_block(eng, ws.id, rows.id) catch (.{})
     testing.expect(r.config_dcf == "title = Rows\nitem_surface = text", "item_surface doc is text and item_kind is gone")
-    g := get_block(eng, ws.id, grid.id) catch { break ContainerBlock{} }
+    g := get_block(eng, ws.id, grid.id) catch (.{})
     testing.expect(g.config_dcf == "item_surface = text", "item_surface grid is text")
-    b := get_block(eng, ws.id, button.id) catch { break ContainerBlock{} }
+    b := get_block(eng, ws.id, button.id) catch (.{})
     testing.expect(b.config_dcf == "label = \"+ New\"\nmodel = task", "a button no longer names a kind")
-    rp := get_block(eng, ws.id, report.id) catch { break ContainerBlock{} }
+    rp := get_block(eng, ws.id, report.id) catch (.{})
     testing.expect(has_text(rp.config_dcf, "{{page}} · {{report}} · {{today}}") && !has_text(rp.config_dcf, "{{container}}"), "report templates say page and report")
-    t := get_block(eng, ws.id, tpl.id) catch { break ContainerBlock{} }
+    t := get_block(eng, ws.id, tpl.id) catch (.{})
     testing.expect(has_text(t.config_dcf, "\\\"kind\\\":\\\"page\\\"") && has_text(t.config_dcf, "node_id = 4") && !has_text(t.config_dcf, "container"), "a saved template's tiles are page tiles")
-    au := get_block(eng, ws.id, maker.id) catch { break ContainerBlock{} }
+    au := get_block(eng, ws.id, maker.id) catch (.{})
     testing.expect(!has_text(au.config_dcf, "nodeKind") && has_text(au.config_dcf, "create_item\\\",\\\"title"), "a create-a-page step drops its nodeKind")
     schemas := orm.query_sql<SchemaRow>(&eng.db, "SELECT schema_dcf FROM models WHERE name = 'Link'") catch []
     testing.expect(schemas.len == 1 && has_text(schemas[0].schema_dcf, "@relation(page)"), "a relation picks from pages")
-    d := get_node(eng, ws.id, drawn.id) catch { break Node{} }
+    d := get_node(eng, ws.id, drawn.id) catch (.{})
     testing.expect(d.view_mode == "canvas", "page_view canvas becomes the page's view")
     left := list_props(eng, drawn.id) catch []
     testing.expect(left.len == 1 && left[0].key == "icon", "the view, unfiled and layout lock props are gone")
@@ -537,16 +541,16 @@ fn test_has_children_filter() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
 
     // A text page with a child, a layout page without one, and the child.
-    notes := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Notes" }) catch { break Node{} }
-    board := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Board", view_mode: "layout" }) catch { break Node{} }
-    child := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(notes.id), title: "Child" }) catch { break Node{} }
+    notes := create_node(eng, .{ workspace_id: ws.id, title: "Notes" }) catch (.{})
+    board := create_node(eng, .{ workspace_id: ws.id, title: "Board", view_mode: "layout" }) catch (.{})
+    child := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(notes.id), title: "Child" }) catch (.{})
 
-    with := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
+    with := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(true), limit: NoLimit }) catch []
     testing.expect(with.len == 1 && with[0].id == notes.id, "has_children keeps only the text page that has a child")
-    without := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(false), limit: NoLimit }) catch []
+    without := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, has_children: orm.some<bool>(false), limit: NoLimit }) catch []
     saw_board := false
     saw_child := false
     for n in without {
@@ -554,7 +558,7 @@ fn test_has_children_filter() {
       if n.id == child.id { saw_child = true }
     }
     testing.expect(without.len == 2 && saw_board && saw_child, "no children keeps the childless layout page and the child")
-    every := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, limit: NoLimit }) catch []
+    every := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, limit: NoLimit }) catch []
     testing.expect(every.len == 3, "no filter keeps every page")
   }
 }
@@ -562,9 +566,9 @@ fn test_has_children_filter() {
 fn test_sync_exports_any_page_with_children_as_a_folder() {
   region {
     dir := "/tmp/trackr_core_sync_folder_page_test"
-    _ = fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in(dir) catch {}
     defer {
-      _ = fs.remove_tree_in(dir) catch {}
+      fs.remove_tree_in(dir) catch {}
     }
 
     eng := open_memory() catch {
@@ -572,11 +576,11 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "x", "Export") catch { break Workspace{} }
-    mood: [1]PropInput = [PropInput{ key: "mood", val_type: .String, val_text: "calm" }]
-    notes := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Notes", body_md: "Notes body", props: mood[..] }) catch { break Node{} }
-    child := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(notes.id), title: "Child", body_md: "child body" }) catch { break Node{} }
-    board := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Board", view_mode: "layout" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "x", "Export") catch (.{})
+    mood: [1]PropInput = [.{ key: "mood", val_type: .String, val_text: "calm" }]
+    notes := create_node(eng, .{ workspace_id: ws.id, title: "Notes", body_md: "Notes body", props: mood[..] }) catch (.{})
+    child := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(notes.id), title: "Child", body_md: "child body" }) catch (.{})
+    board := create_node(eng, .{ workspace_id: ws.id, title: "Board", view_mode: "layout" }) catch (.{})
     testing.expect(child.id > 0 && board.id > 0, "fixtures created")
 
     _ = export_workspace_dir(eng, ws.id, dir) catch {
@@ -596,14 +600,14 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
     testing.expect(fs.exists(strings.format("{}/Board.md", dir)) && !fs.exists(strings.format("{}/Board", dir)), "a layout page without children is a file")
 
     // Importing over the same database restores the folder page's body.
-    _ = update_node(eng, UpdateNode{ workspace_id: ws.id, id: notes.id, body_md: orm.some<str>("clobbered") }) catch { break Node{} }
+    _ = update_node(eng, .{ workspace_id: ws.id, id: notes.id, body_md: orm.some<str>("clobbered") }) catch (.{})
     _ = import_workspace_dir(eng, ws.id, dir) catch {
       testing.expect(false, "import failed")
       return
     }
-    back := get_node(eng, ws.id, notes.id) catch { break Node{} }
+    back := get_node(eng, ws.id, notes.id) catch (.{})
     testing.expect(back.body_md == "Notes body\n" && back.view_mode == notes.view_mode, "the folder page reads back from Notes.md and keeps its view")
-    kids := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(notes.id), limit: NoLimit }) catch []
+    kids := query_collection(eng, .{ workspace_id: ws.id, scope: .Local, container_id: orm.some<i64>(notes.id), limit: NoLimit }) catch []
     testing.expect(kids.len == 1 && kids[0].id == child.id, "Notes.md is not imported as a duplicate child page")
 
     // A fresh database makes the folder a text page with that body.
@@ -612,18 +616,18 @@ fn test_sync_exports_any_page_with_children_as_a_folder() {
       return
     }
     defer close_engine(other)
-    ows := ensure_workspace(other, "y", "Other") catch { break Workspace{} }
+    ows := ensure_workspace(other, "y", "Other") catch (.{})
     _ = import_workspace_dir(other, ows.id, dir) catch {
       testing.expect(false, "import into a fresh database failed")
       return
     }
-    roots := query_collection(other, CollectionQuery{ workspace_id: ows.id, scope: .Local, limit: NoLimit }) catch []
+    roots := query_collection(other, .{ workspace_id: ows.id, scope: .Local, limit: NoLimit }) catch []
     made := Node{}
     for n in roots {
       if n.title == "Notes" { made = n }
     }
     testing.expect(made.id > 0 && made.view_mode != "layout" && made.body_md == "Notes body\n", "the imported folder is a text page with its body, not a layout")
-    under := query_collection(other, CollectionQuery{ workspace_id: ows.id, scope: .Local, container_id: orm.some<i64>(made.id), limit: NoLimit }) catch []
+    under := query_collection(other, .{ workspace_id: ows.id, scope: .Local, container_id: orm.some<i64>(made.id), limit: NoLimit }) catch []
     testing.expect(under.len == 1 && under[0].title == "Child", "the child lands under it")
   }
 }
@@ -635,12 +639,12 @@ fn test_retired_block_kinds_are_refused() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Personal") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Host" }) catch { break Node{} }
-    doc := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "node_id = 1" }, "test") catch { break ContainerBlock{} }
+    ws := ensure_workspace(eng, "default", "Personal") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
+    doc := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "doc", config_dcf: "node_id = 1" }, "test") catch (.{})
     blocks := list_blocks(eng, ws.id, host.id) catch []
     testing.expect(doc.id == 0 && blocks.len == 0, "a doc block is refused and nothing is stored")
-    ok := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "page", config_dcf: "node_id = 1" }, "test") catch { break ContainerBlock{} }
+    ok := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "page", config_dcf: "node_id = 1" }, "test") catch (.{})
     testing.expect(ok.id > 0, "a page block is stored")
   }
 }
@@ -652,18 +656,18 @@ fn test_perms_fast_path_and_combined_create() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "pfp", "PermsFast") catch { break Workspace{} }
-    root := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Root" }) catch { break Node{} }
-    child := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(root.id), title: "Child" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "pfp", "PermsFast") catch (.{})
+    root := create_node(eng, .{ workspace_id: ws.id, title: "Root" }) catch (.{})
+    child := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(root.id), title: "Child" }) catch (.{})
 
     testing.expect(!has_any_perm_policy(eng, ws.id), "no perm policy initially")
-    _ = upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: root.id, kind: "page", config_dcf: "node_id = 1" }, "test") catch { break ContainerBlock{} }
-    col := upsert_block(eng, UpsertBlock{
+    _ = upsert_block(eng, .{ workspace_id: ws.id, container_id: root.id, kind: "page", config_dcf: "node_id = 1" }, "test") catch (.{})
+    col := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: root.id,
       kind: "collection",
       config_dcf: "perm_mode = \"custom\"\nowner_field = \"Owner\"\nperm_create = \"editors\"\nperm_edit = \"editors\"\n",
-    }, "test") catch { break ContainerBlock{} }
+    }, "test") catch (.{})
 
     cblocks := list_collection_blocks(eng, ws.id) catch []
     testing.expect(cblocks.len == 1 && cblocks[0].id == col.id, "list_collection_blocks returns only collection blocks")
@@ -672,7 +676,7 @@ fn test_perms_fast_path_and_combined_create() {
     prep_ok := check_and_prepare_create_in_collection(eng, ws.id, col.id, orm.some<i64>(root.id), [], "editor", "alice", false)
     testing.expect(prep_ok.err.len == 0 && prep_ok.owner_field == "Owner", "combined create stamps default Owner for editor")
 
-    bad_props: [1]PropInput = [PropInput{ key: "Owner", val_type: .String, val_text: "bob", val_dcf: "bob" }]
+    bad_props: [1]PropInput = [.{ key: "Owner", val_type: .String, val_text: "bob", val_dcf: "bob" }]
     prep_bad := check_and_prepare_create_in_collection(eng, ws.id, col.id, orm.some<i64>(root.id), bad_props[..], "editor", "alice", false)
     testing.expect(prep_bad.err.len > 0, "combined create rejects spoofing another owner")
 
@@ -681,7 +685,7 @@ fn test_perms_fast_path_and_combined_create() {
     testing.expect(!ctx0.has_policies && ctx0.collection_blocks.len == 1, "ctx0 sees 1 collection block and no policies")
 
     policy_json := "{\"row\":{\"enabled\":true,\"create\":\"editors\",\"edit\":\"owners\"},\"automation\":{\"enabled\":false}}"
-    _ = set_prop(eng, ws.id, root.id, PropInput{ key: "_perm_policy", val_type: .String, val_text: policy_json, val_dcf: policy_json }, "test") catch {
+    set_prop(eng, ws.id, root.id, .{ key: "_perm_policy", val_type: .String, val_text: policy_json, val_dcf: policy_json }, "test") catch {
       testing.expect(false, "set _perm_policy failed")
       return
     }
@@ -703,20 +707,20 @@ fn test_search_nodes_fts5_props_and_zero_matches() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "fts2", "FTS2") catch { break Workspace{} }
-    n := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Field Report", body_md: "Alpha sensor calibration" }) catch { break Node{} }
-    _ = set_prop(eng, ws.id, n.id, PropInput{ key: "city", val_type: .String, val_text: "Lausanne", val_dcf: "Lausanne" }, "test") catch {}
+    ws := ensure_workspace(eng, "fts2", "FTS2") catch (.{})
+    n := create_node(eng, .{ workspace_id: ws.id, title: "Field Report", body_md: "Alpha sensor calibration" }) catch (.{})
+    set_prop(eng, ws.id, n.id, .{ key: "city", val_type: .String, val_text: "Lausanne", val_dcf: "Lausanne" }, "test") catch {}
 
     h1 := search_nodes(eng, ws.id, "Lausanne", 20) catch []
     testing.expect(h1.len == 1 && h1[0].id == n.id, "node_props_fts matches inserted property")
 
-    _ = set_prop(eng, ws.id, n.id, PropInput{ key: "city", val_type: .String, val_text: "Geneva", val_dcf: "Geneva" }, "test") catch {}
+    set_prop(eng, ws.id, n.id, .{ key: "city", val_type: .String, val_text: "Geneva", val_dcf: "Geneva" }, "test") catch {}
     h2 := search_nodes(eng, ws.id, "Lausanne", 20) catch []
     testing.expect(h2.len == 0, "updated property removes stale term from node_props_fts")
     h3 := search_nodes(eng, ws.id, "Geneva", 20) catch []
     testing.expect(h3.len == 1 && h3[0].id == n.id, "updated property is indexed in node_props_fts")
 
-    _ = delete_prop(eng, ws.id, n.id, "city", "test") catch {}
+    delete_prop(eng, ws.id, n.id, "city", "test") catch {}
     h4 := search_nodes(eng, ws.id, "Geneva", 20) catch []
     testing.expect(h4.len == 0, "deleted property is removed from node_props_fts")
 
@@ -732,34 +736,34 @@ fn test_query_collection_sql_body_omission() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "bo", "BodyOmit") catch { break Workspace{} }
-    small := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Small", body_md: "tiny" }) catch { break Node{} }
-    empty := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Empty", body_md: "" }) catch { break Node{} }
-    big := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Big", body_md: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "bo", "BodyOmit") catch (.{})
+    small := create_node(eng, .{ workspace_id: ws.id, title: "Small", body_md: "tiny" }) catch (.{})
+    empty := create_node(eng, .{ workspace_id: ws.id, title: "Empty", body_md: "" }) catch (.{})
+    big := create_node(eng, .{ workspace_id: ws.id, title: "Big", body_md: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" }) catch (.{})
     _ = small
     _ = empty
     _ = big
 
-    stats := workspace_body_stats(eng, ws.id) catch { break WorkspaceBodyStats{} }
+    stats := workspace_body_stats(eng, ws.id) catch (.{})
     testing.expect(stats.count == 3 && stats.total_bytes == 66, "workspace_body_stats reports exact count and byte total")
 
-    all_omitted := query_collection_with_omitted(eng, CollectionQuery{
+    all_omitted := query_collection_with_omitted(eng, .{
       workspace_id: ws.id,
       scope: .Global,
       omit_bodies: true,
       limit: NoLimit,
-    }) catch { break NodesWithOmitted{} }
+    }) catch (.{})
     testing.expect(all_omitted.nodes.len == 3 && all_omitted.body_omitted.len == 3, "omit_bodies returns all rows with omitted flags")
     for i in 0..all_omitted.nodes.len {
       testing.expect(all_omitted.nodes[i].body_md.len == 0 && all_omitted.body_omitted[i], "omit_bodies empties body_md and sets body_omitted")
     }
 
-    capped := query_collection_with_omitted(eng, CollectionQuery{
+    capped := query_collection_with_omitted(eng, .{
       workspace_id: ws.id,
       scope: .Global,
       max_body_bytes: 16,
       limit: NoLimit,
-    }) catch { break NodesWithOmitted{} }
+    }) catch (.{})
     testing.expect(capped.nodes.len == 3 && capped.body_omitted.len == 3, "max_body_bytes returns all rows with accurate omitted flags")
     testing.expect(capped.nodes[0].body_md == "tiny" && !capped.body_omitted[0], "small body is included")
     testing.expect(capped.nodes[1].body_md == "" && !capped.body_omitted[1], "genuinely empty body is NOT marked omitted")
@@ -774,14 +778,14 @@ fn test_collection_rows_batched_and_preserves_body() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "crb", "ColRows") catch { break Workspace{} }
-    host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Tasks", view_mode: "collection" }) catch { break Node{} }
-    col := upsert_block(eng, UpsertBlock{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "scope = \"local\"\n" }, "test") catch { break ContainerBlock{} }
-    r1 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 1", body_md: "Body one" }) catch { break Node{} }
-    r2 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 2", body_md: "Body two" }) catch { break Node{} }
-    r3 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Trashed Row", body_md: "Hidden" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "crb", "ColRows") catch (.{})
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Tasks", view_mode: "collection" }) catch (.{})
+    col := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "scope = \"local\"\n" }, "test") catch (.{})
+    r1 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 1", body_md: "Body one" }) catch (.{})
+    r2 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 2", body_md: "Body two" }) catch (.{})
+    r3 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Trashed Row", body_md: "Hidden" }) catch (.{})
     tr_ids: [1]i64 = [r3.id]
-    _ = trash_items(eng, ws.id, tr_ids[..], [], "test") catch { break TrashStep{} }
+    _ = trash_items(eng, ws.id, tr_ids[..], [], "test") catch (.{})
 
     rows := collection_rows(eng, ws.id, col.id) catch []
     testing.expect(rows.len == 2, "collection_rows returns only live rows")
@@ -797,9 +801,9 @@ fn test_replica_bulk_export_and_missing_blobs_cache() {
       return
     }
     defer close_engine(src)
-    ws := ensure_workspace(src, "exp", "Export") catch { break Workspace{} }
-    n := create_node(src, CreateNode{ workspace_id: ws.id, title: "Bulk Synced", body_md: "Payload" }) catch { break Node{} }
-    _ = set_prop(src, ws.id, n.id, PropInput{ key: "tag", val_type: .String, val_text: "fast", val_dcf: "fast" }, "test") catch {}
+    ws := ensure_workspace(src, "exp", "Export") catch (.{})
+    n := create_node(src, .{ workspace_id: ws.id, title: "Bulk Synced", body_md: "Payload" }) catch (.{})
+    set_prop(src, ws.id, n.id, .{ key: "tag", val_type: .String, val_text: "fast", val_dcf: "fast" }, "test") catch {}
 
     batch_json := relay_export_full_batch(src) catch ""
     testing.expect(strings.contains(batch_json, "Bulk Synced") && strings.contains(batch_json, "\"fast\""), "relay_export_full_batch exports nodes and props in bulk")
@@ -816,7 +820,7 @@ fn test_replica_bulk_export_and_missing_blobs_cache() {
       testing.expect(false, "relay_apply_remote_batch failed")
       return
     }
-    got := get_node(dst, ws.id, n.id) catch { break Node{} }
+    got := get_node(dst, ws.id, n.id) catch (.{})
     testing.expect(got.id == n.id && got.title == "Bulk Synced" && got.body_md == "Payload", "bulk-exported batch applies cleanly to fresh engine")
   }
 }
@@ -824,12 +828,14 @@ fn test_replica_bulk_export_and_missing_blobs_cache() {
 fn test_relay_last_seen_throttled_and_blob_path() {
   region {
     base := "/tmp/trackr_test_relay_throttle"
-    _ = fs.remove_tree_in(base) catch {}
+    fs.remove_tree_in(base) catch {}
     fs.make_directory_all(base) catch {
       testing.expect(false, "mkdir failed")
       return
     }
-    defer { _ = fs.remove_tree_in(base) catch {} }
+    defer {
+      fs.remove_tree_in(base) catch {}
+    }
 
     db_path := strings.format("{}/relay.db", base)
     st := open_relay_store(db_path) catch {
@@ -868,7 +874,7 @@ fn test_relay_last_seen_throttled_and_blob_path() {
       testing.expect(false, "second relay_auth_device_token failed")
       return
     }
-    _ = relay_check_device_active(st, rv.uid, 1) catch {
+    relay_check_device_active(st, rv.uid, 1) catch {
       testing.expect(false, "relay_check_device_active failed")
       return
     }
@@ -892,9 +898,11 @@ fn test_relay_last_seen_throttled_and_blob_path() {
       return
     }
     revoked_rejected := false
-    _ = relay_auth_device_token(st, tok) catch {
-      revoked_rejected = true
-      break RelayDeviceAuth{}
+    for _ in 0..1 {
+      _ = relay_auth_device_token(st, tok) catch {
+        revoked_rejected = true
+        break
+      }
     }
     testing.expect(revoked_rejected, "revoked device token is rejected")
   }
@@ -907,16 +915,18 @@ fn test_mirror_export_skips_unchanged_files() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "mir", "Mirror") catch { break Workspace{} }
-    n1 := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Alpha", body_md: "Alpha body" }) catch { break Node{} }
-    n2 := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Beta", body_md: "Beta body" }) catch { break Node{} }
-    n3 := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Gamma", body_md: "Gamma body" }) catch { break Node{} }
+    ws := ensure_workspace(eng, "mir", "Mirror") catch (.{})
+    n1 := create_node(eng, .{ workspace_id: ws.id, title: "Alpha", body_md: "Alpha body" }) catch (.{})
+    n2 := create_node(eng, .{ workspace_id: ws.id, title: "Beta", body_md: "Beta body" }) catch (.{})
+    n3 := create_node(eng, .{ workspace_id: ws.id, title: "Gamma", body_md: "Gamma body" }) catch (.{})
     _ = n1
     _ = n3
 
     dir := "/tmp/trackr_test_mirror_skip"
-    _ = fs.remove_tree_in(dir) catch {}
-    defer { _ = fs.remove_tree_in(dir) catch {} }
+    fs.remove_tree_in(dir) catch {}
+    defer {
+      fs.remove_tree_in(dir) catch {}
+    }
 
     exp1 := export_workspace_dir(eng, ws.id, dir) catch {
       testing.expect(false, "initial export failed")
@@ -934,19 +944,19 @@ fn test_mirror_export_skips_unchanged_files() {
     alpha_path := strings.format("{}/Alpha.md", dir)
     beta_path := strings.format("{}/Beta.md", dir)
     gamma_path := strings.format("{}/Gamma.md", dir)
-    alpha_meta_before := fs.metadata(alpha_path) catch fs.Metadata{}
-    gamma_meta_before := fs.metadata(gamma_path) catch fs.Metadata{}
+    alpha_meta_before := fs.metadata(alpha_path) catch .{}
+    gamma_meta_before := fs.metadata(gamma_path) catch .{}
 
     last_seq := latest_event_seq(eng, ws.id) catch 0
     last_fp := sync_dir_fingerprint(dir)
 
     // Edit only Beta, then run sync_watch_step.
-    _ = update_node(eng, UpdateNode{
+    _ = update_node(eng, .{
       workspace_id: ws.id,
       id: n2.id,
       body_md: orm.some<str>("Beta updated body"),
       actor: "test",
-    }) catch { break Node{} }
+    }) catch (.{})
 
     step := sync_watch_step(eng, ws.id, dir, &last_seq, &last_fp) catch {
       testing.expect(false, "sync_watch_step failed")
@@ -958,8 +968,8 @@ fn test_mirror_export_skips_unchanged_files() {
 
     beta_txt := fs.read_text_bounded(beta_path, 4096) catch ""
     testing.expect(strings.contains(beta_txt, "Beta updated body"), "edited file has updated contents")
-    alpha_meta_after := fs.metadata(alpha_path) catch fs.Metadata{}
-    gamma_meta_after := fs.metadata(gamma_path) catch fs.Metadata{}
+    alpha_meta_after := fs.metadata(alpha_path) catch .{}
+    gamma_meta_after := fs.metadata(gamma_path) catch .{}
     testing.expect(
       alpha_meta_before.modified_seconds == alpha_meta_after.modified_seconds &&
         alpha_meta_before.modified_nanoseconds == alpha_meta_after.modified_nanoseconds,
@@ -980,7 +990,7 @@ fn test_db_mutation_version_tracks_all_writes() {
       return
     }
     defer close_engine(eng1)
-    ws := ensure_workspace(eng1, "etag", "ETag") catch { break Workspace{} }
+    ws := ensure_workspace(eng1, "etag", "ETag") catch (.{})
 
     v0 := db_mutation_version(eng1)
     _ = list_workspaces(eng1) catch []
@@ -993,17 +1003,17 @@ fn test_db_mutation_version_tracks_all_writes() {
 
     // Updating workspace settings_dcf does not bump events_log.seq, but MUST advance db_mutation_version.
     seq_before := latest_event_seq(eng1, ws.id) catch 0
-    _ = update_workspace_settings(eng1, ws.id, "pinned = [1]") catch { break Workspace{} }
+    _ = update_workspace_settings(eng1, ws.id, "pinned = [1]") catch (.{})
     seq_after := latest_event_seq(eng1, ws.id) catch 0
     v2 := db_mutation_version(eng1)
     testing.expect(seq_before == seq_after, "settings_dcf update leaves events_log.seq unchanged")
     testing.expect(v2.total_changes > v1.total_changes, "settings_dcf update advances db_mutation_version")
 
-    n := create_node(eng1, CreateNode{ workspace_id: ws.id, title: "Page" }) catch { break Node{} }
+    n := create_node(eng1, .{ workspace_id: ws.id, title: "Page" }) catch (.{})
     v3 := db_mutation_version(eng1)
     testing.expect(v3.total_changes > v2.total_changes, "create_node advances db_mutation_version")
 
-    _ = upsert_block(eng1, UpsertBlock{ workspace_id: ws.id, container_id: n.id, kind: "collection", config_dcf: "scope = \"local\"\n" }, "test") catch { break ContainerBlock{} }
+    _ = upsert_block(eng1, .{ workspace_id: ws.id, container_id: n.id, kind: "collection", config_dcf: "scope = \"local\"\n" }, "test") catch (.{})
     v4 := db_mutation_version(eng1)
     testing.expect(v4.total_changes > v3.total_changes, "upsert_block advances db_mutation_version")
 
@@ -1024,35 +1034,35 @@ fn test_subtree_trash_perms_cte_and_batched_checks() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "sub", "Subtree") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "sub", "Subtree") catch (.{})
 
     // 1. Deep 4-level unprotected subtree -> non-owner allowed.
-    free_root := create_node(eng, CreateNode{ workspace_id: ws.id, title: "FreeRoot" }) catch { break Node{} }
-    free_c1 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(free_root.id), title: "FreeC1" }) catch { break Node{} }
-    free_c2 := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(free_c1.id), title: "FreeC2" }) catch { break Node{} }
-    _ = create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(free_c2.id), title: "FreeLeaf" }) catch { break Node{} }
+    free_root := create_node(eng, .{ workspace_id: ws.id, title: "FreeRoot" }) catch (.{})
+    free_c1 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(free_root.id), title: "FreeC1" }) catch (.{})
+    free_c2 := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(free_c1.id), title: "FreeC2" }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(free_c2.id), title: "FreeLeaf" }) catch (.{})
     free_ids: [1]i64 = [free_root.id]
     testing.expect(check_subtree_trash_perms(eng, ws.id, free_ids[..], "editor", "ed", false).len == 0, "unprotected deep subtree allowed for editor")
 
     // 2. Deep descendant with _perm_policy -> blocked for non-owner, allowed for owner.
-    pol_root := create_node(eng, CreateNode{ workspace_id: ws.id, title: "PolRoot" }) catch { break Node{} }
-    pol_mid := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(pol_root.id), title: "PolMid" }) catch { break Node{} }
-    pol_leaf := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(pol_mid.id), title: "PolLeaf" }) catch { break Node{} }
-    _ = set_prop(eng, ws.id, pol_leaf.id, PropInput{ key: "_perm_policy", val_type: .String, val_text: "row_edit = \"owners\"", val_dcf: "row_edit = \"owners\"" }, "owner") catch {}
+    pol_root := create_node(eng, .{ workspace_id: ws.id, title: "PolRoot" }) catch (.{})
+    pol_mid := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(pol_root.id), title: "PolMid" }) catch (.{})
+    pol_leaf := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(pol_mid.id), title: "PolLeaf" }) catch (.{})
+    set_prop(eng, ws.id, pol_leaf.id, .{ key: "_perm_policy", val_type: .String, val_text: "row_edit = \"owners\"", val_dcf: "row_edit = \"owners\"" }, "owner") catch {}
     pol_ids: [1]i64 = [pol_root.id]
     testing.expect(check_subtree_trash_perms(eng, ws.id, pol_ids[..], "editor", "ed", false).len > 0, "deep _perm_policy blocked for editor")
     testing.expect(check_subtree_trash_perms(eng, ws.id, pol_ids[..], "owner", "own", false).len == 0, "deep _perm_policy allowed for owner")
 
     // 3. Deep descendant with locked row (lock_scope = all) -> blocked even for owner!
-    col_host := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Invoices", view_mode: "collection" }) catch { break Node{} }
-    _ = upsert_block(eng, UpsertBlock{
+    col_host := create_node(eng, .{ workspace_id: ws.id, title: "Invoices", view_mode: "collection" }) catch (.{})
+    _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: col_host.id,
       kind: "collection",
       config_dcf: "scope = \"local\"\nperm_mode = \"custom\"\nperm_edit = \"editors\"\nlock_field = \"Status\"\nlock_values = \"Approved\"\nlock_scope = \"all\"\n",
-    }, "owner") catch { break ContainerBlock{} }
-    row := create_node(eng, CreateNode{ workspace_id: ws.id, parent_id: orm.some<i64>(col_host.id), title: "INV-1" }) catch { break Node{} }
-    _ = set_prop(eng, ws.id, row.id, PropInput{ key: "Status", val_type: .String, val_text: "Approved", val_dcf: "Approved" }, "owner") catch {}
+    }, "owner") catch (.{})
+    row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(col_host.id), title: "INV-1" }) catch (.{})
+    set_prop(eng, ws.id, row.id, .{ key: "Status", val_type: .String, val_text: "Approved", val_dcf: "Approved" }, "owner") catch {}
     col_ids: [1]i64 = [col_host.id]
     testing.expect(check_subtree_trash_perms(eng, ws.id, col_ids[..], "owner", "own", false).len > 0, "locked row with lock_scope=all blocks owner subtree trash")
     testing.expect(check_subtree_trash_perms(eng, ws.id, col_ids[..], "editor", "ed", false).len > 0, "locked row blocks editor subtree trash")

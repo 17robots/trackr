@@ -5,8 +5,8 @@
 // three-way merging happens right here on the client vault.
 
 use "core/io"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
@@ -38,13 +38,13 @@ fn relay_http_call_pooled(
   allow_priv := !server_is_exposed()
   if token.len > 0 {
     headers: [2]http.Header = [
-      http.Header{ name: "Authorization", value: strings.format("Bearer {}", token) },
-      http.Header{ name: "Content-Type", value: content_type },
+      .{ name: "Authorization", value: strings.format("Bearer {}", token) },
+      .{ name: "Content-Type", value: content_type },
     ]
     return try core.safe_http_request_with_pool(pool, url, method, headers[..], body, allow_priv, 5)
   }
   headers: [1]http.Header = [
-    http.Header{ name: "Content-Type", value: content_type },
+    .{ name: "Content-Type", value: content_type },
   ]
   return try core.safe_http_request_with_pool(pool, url, method, headers[..], body, allow_priv, 5)
 }
@@ -57,7 +57,7 @@ fn relay_http_call(
   content_type: str,
   body: []const u8,
 ) http.ClientResponse!io.IoErr in region {
-  sp := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  sp := core.SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
   defer core.safe_pool_close(&sp)
   return try relay_http_call_pooled(&sp, base_url, token, method, path, content_type, body)
 }
@@ -141,7 +141,7 @@ fn download_missing_encrypted_blobs(
       if resp.status != 200 || resp.body.len == 0 { continue }
       plain := core.open_blob(keys, cfg.vault_uid, h, resp.body) catch { continue }
       sq.checkout(&app.db_gate)
-      _ = core.store_blob_bytes(app.engine, h, plain) catch {}
+      core.store_blob_bytes(app.engine, h, plain) catch {}
       sq.checkin(&app.db_gate)
     }
   }
@@ -151,7 +151,7 @@ fn record_relay_sync_err(app: *ServerApp, cfg: *const core.RelaySyncConfig, pull
   relay_note_sync_error(app)
   if cfg.last_error != msg || cfg.pulled_seq != pulled {
     sq.checkout(&app.db_gate)
-    _ = core.update_relay_sync_progress(app.engine, pulled, 0, msg) catch {}
+    core.update_relay_sync_progress(app.engine, pulled, 0, msg) catch {}
     sq.checkin(&app.db_gate)
   }
   return msg
@@ -253,7 +253,7 @@ fn relay_push_pending(
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    batch = core.relay_take_push_batch(app.engine, 250) catch { break core.RelayPushPayload{} }
+    batch = core.relay_take_push_batch(app.engine, 250) catch .{}
     if batch.count > 0 {
       blob_hashes = core.pending_blob_hashes(app.engine)
     }
@@ -283,7 +283,7 @@ fn relay_push_pending(
   pushed_seq := json.get<i64>(pdoc, "seq") catch 0
   if pushed_seq > pulled.* { pulled.* = pushed_seq }
   sq.checkout(&app.db_gate)
-  _ = core.relay_ack_push(app.engine, batch.max_log_seq, batch.last_event) catch {}
+  core.relay_ack_push(app.engine, batch.max_log_seq, batch.last_event) catch {}
   sq.checkin(&app.db_gate)
   return ""
 }
@@ -341,7 +341,7 @@ pub fn run_relay_sync_round_with_pool(app: *ServerApp, pool: *core.SafeHttpPool)
       // Persist last_ok at most once per 60s when idle (or immediately when clearing last_error).
       if cfg.last_ok == 0 || cfg.last_error.len > 0 || now_idle - cfg.last_ok >= 60 {
         sq.checkout(&app.db_gate)
-        _ = core.update_relay_sync_progress(app.engine, pulled, now_idle, "") catch {}
+        core.update_relay_sync_progress(app.engine, pulled, now_idle, "") catch {}
         sq.checkin(&app.db_gate)
       }
       return ""
@@ -371,7 +371,7 @@ pub fn run_relay_sync_round_with_pool(app: *ServerApp, pool: *core.SafeHttpPool)
   app.relay_last_ok = now
   sync.unlock(&app.lock)
   sq.checkout(&app.db_gate)
-  _ = core.update_relay_sync_progress(app.engine, pulled, now, "") catch {}
+  core.update_relay_sync_progress(app.engine, pulled, now, "") catch {}
   sq.checkin(&app.db_gate)
   return ""
 }
@@ -379,7 +379,7 @@ pub fn run_relay_sync_round_with_pool(app: *ServerApp, pool: *core.SafeHttpPool)
 // Runs one full zero-knowledge pull + blob fetch + encrypted push round.
 // Safe to call from both automation_worker and POST /api/v1/relay/sync.
 pub fn run_relay_sync_round(app: *ServerApp) str in region {
-  sp := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+  sp := core.SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
   defer core.safe_pool_close(&sp)
   return run_relay_sync_round_with_pool(app, &sp)
 }
@@ -443,7 +443,8 @@ fn handle_vault_relay_join(
   jdoc := json.parse_borrowed_bytes(jresp.body) catch &json.Nil
   dev_id := json.get<i64>(jdoc, "device_id") catch 0
   dev_tok := strings.trim(json.get<str>(jdoc, "device_token") catch "")
-  sync_tok := if dev_tok.len > 0 { dev_tok } else { token }
+  sync_tok := token
+  if dev_tok.len > 0 { sync_tok = dev_tok }
   salt_hex := json.get<str>(jdoc, "salt_hex") catch ""
   key_check := json.get<str>(jdoc, "key_check_hex") catch ""
   keys := core.derive_vault_keys(passphrase, salt_hex) catch {
@@ -545,7 +546,8 @@ fn handle_vault_relay_create(
   uid := json.get<str>(vobj, "uid") catch ""
   dev_id := json.get<i64>(cdoc, "device_id") catch 1
   dev_tok := strings.trim(json.get<str>(cdoc, "device_token") catch "")
-  sync_tok := if dev_tok.len > 0 { dev_tok } else { token }
+  sync_tok := token
+  if dev_tok.len > 0 { sync_tok = dev_tok }
   if uid.len == 0 {
     try send_json(res, 502, encode_error("relay returned empty vault uid"))
     return
@@ -597,7 +599,7 @@ fn handle_vault_relay_create(
   }
 
   if seed_hashes.len > 0 {
-    sp := core.SafeHttpPool{ pool: http.ClientPool{ timeout_ns: 15 * time.Second } }
+    sp := core.SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
     defer core.safe_pool_close(&sp)
     upload_encrypted_blobs_for(app, &sp, &seed_cfg, &keys, seed_hashes[..]) catch {}
   }
@@ -626,8 +628,8 @@ fn handle_vault_relay_create(
     seq1 := json.get<i64>(ddoc, "seq") catch 1
     now := time.realtime_now().seconds
     sq.checkout(&app.db_gate)
-    _ = core.relay_clear_pending(app.engine) catch {}
-    _ = core.update_relay_sync_progress(app.engine, seq1, now, "") catch {}
+    core.relay_clear_pending(app.engine) catch {}
+    core.update_relay_sync_progress(app.engine, seq1, now, "") catch {}
     sq.checkin(&app.db_gate)
   }
 
@@ -699,7 +701,7 @@ fn handle_vault_relay_disconnect(res: *http.Response, req: *const http.Request, 
   region req_reg(label: "server.vault_relay_disconnect", limit: 16 * 1024 * 1024) {
     {
       sq.checkout(&app.db_gate)
-      _ = core.disconnect_relay_sync(app.engine) catch {}
+      core.disconnect_relay_sync(app.engine) catch {}
       sq.checkin(&app.db_gate)
       sync.lock(&app.lock)
       app.relay_state = -1
@@ -770,7 +772,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
       label: str = ""
       unlocked := false
       if passphrase.len > 0 && salt_hex.len > 0 {
-        k := core.derive_vault_keys(passphrase, salt_hex) catch { break core.VaultKeys{} }
+        k := core.derive_vault_keys(passphrase, salt_hex) catch .{}
         if core.verify_key_check(&k, key_check) {
           unlocked = true
           if name_enc.len > 0 {

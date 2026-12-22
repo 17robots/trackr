@@ -1,6 +1,6 @@
 // Unit tests for Trackr Core against in-memory SQLite.
 
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/testing"
 use dcf "../deps/dcf"
@@ -22,7 +22,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(ws.slug == "personal", "workspace slug")
 
     // Register Strapi-like DCF Models (stored as schema_dcf)
-    project_model := upsert_model(eng, CreateModel{
+    project_model := upsert_model(eng, .{
       workspace_id: ws.id,
       name: "project",
       schema_dcf: "status: active | paused | done = active",
@@ -32,7 +32,7 @@ fn test_workspace_models_nodes_and_collections() {
     }
     testing.expect(project_model.version == 1, "initial model version")
 
-    _ = upsert_model(eng, CreateModel{
+    _ = upsert_model(eng, .{
       workspace_id: ws.id,
       name: "task",
       schema_dcf: "status: todo | in_progress | done = todo\npriority: low | high = low",
@@ -42,7 +42,7 @@ fn test_workspace_models_nodes_and_collections() {
     }
 
     // Create root Projects container
-    projects := create_node(eng, CreateNode{
+    projects := create_node(eng, .{
       workspace_id: ws.id,
       view_mode: "layout",
       title: "Projects",
@@ -52,29 +52,29 @@ fn test_workspace_models_nodes_and_collections() {
     }
 
     // Create two sub-containers conforming to `project` model (Collection of Containers!)
-    alpha := create_node(eng, CreateNode{
+    alpha := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(projects.id),
       view_mode: "layout",
       title: "Alpha",
       models: ["project"],
       props: [
-        PropInput{ key: "status", val_type: .String, val_text: "active" },
-        PropInput{ key: "codename", val_type: .String, val_text: "starlight" }, // ad-hoc field!
+        .{ key: "status", val_type: .String, val_text: "active" },
+        .{ key: "codename", val_type: .String, val_text: "starlight" }, // ad-hoc field!
       ],
     }) catch {
       testing.expect(false, "create alpha container failed")
       return
     }
 
-    beta := create_node(eng, CreateNode{
+    beta := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(projects.id),
       view_mode: "layout",
       title: "Beta",
       models: ["project"],
       props: [
-        PropInput{ key: "status", val_type: .String, val_text: "paused" },
+        .{ key: "status", val_type: .String, val_text: "paused" },
       ],
     }) catch {
       testing.expect(false, "create beta container failed")
@@ -82,30 +82,30 @@ fn test_workspace_models_nodes_and_collections() {
     }
 
     // Create tasks inside BOTH Alpha and Beta (with Markdown body + ad-hoc field)
-    t1 := create_node(eng, CreateNode{
+    t1 := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(alpha.id),
       title: "Ship v0.1",
       body_md: "# Ship v0.1\n\nBuild the core.",
       models: ["task"],
       props: [
-        PropInput{ key: "status", val_type: .String, val_text: "in_progress" },
-        PropInput{ key: "priority", val_type: .String, val_text: "high" },
-        PropInput{ key: "mood", val_type: .String, val_text: "hyped" },
+        .{ key: "status", val_type: .String, val_text: "in_progress" },
+        .{ key: "priority", val_type: .String, val_text: "high" },
+        .{ key: "mood", val_type: .String, val_text: "hyped" },
       ],
     }) catch {
       testing.expect(false, "create task 1 failed")
       return
     }
 
-    _ = create_node(eng, CreateNode{
+    _ = create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(beta.id),
       title: "Write docs",
       models: ["task"],
       props: [
-        PropInput{ key: "status", val_type: .String, val_text: "todo" },
-        PropInput{ key: "priority", val_type: .String, val_text: "low" },
+        .{ key: "status", val_type: .String, val_text: "todo" },
+        .{ key: "priority", val_type: .String, val_text: "low" },
       ],
     }) catch {
       testing.expect(false, "create task 2 failed")
@@ -113,7 +113,7 @@ fn test_workspace_models_nodes_and_collections() {
     }
 
     // 1. Local collection query: only Alpha's tasks
-    alpha_tasks := query_collection(eng, CollectionQuery{
+    alpha_tasks := query_collection(eng, .{
       workspace_id: ws.id,
       scope: .Local,
       container_id: orm.some<i64>(alpha.id),
@@ -126,7 +126,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(alpha_tasks[0].id == t1.id, "local query matched Ship v0.1")
 
     // 2. Global collection query (Obsidian Bases style): all tasks across workspace
-    all_tasks := query_collection(eng, CollectionQuery{
+    all_tasks := query_collection(eng, .{
       workspace_id: ws.id,
       scope: .Global,
       model: orm.some<str>("task"),
@@ -137,7 +137,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(all_tasks.len == 2, "global query returns both tasks across containers")
 
     // 3. Global collection filtered by ad-hoc custom property (`mood = hyped`)
-    hyped_tasks := query_collection(eng, CollectionQuery{
+    hyped_tasks := query_collection(eng, .{
       workspace_id: ws.id,
       scope: .Global,
       model: orm.some<str>("task"),
@@ -150,7 +150,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(hyped_tasks.len == 1, "ad-hoc prop filter returns 1 task")
 
     // 4. Pages with child pages and model = project
-    project_containers := query_collection(eng, CollectionQuery{
+    project_containers := query_collection(eng, .{
       workspace_id: ws.id,
       scope: .Global,
       has_children: orm.some<bool>(true),
@@ -162,7 +162,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(project_containers.len == 2, "found both project pages that have children")
 
     // 5. Snap-to-grid Container Blocks
-    _ = upsert_block(eng, UpsertBlock{
+    _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: alpha.id,
       kind: "collection",
@@ -202,7 +202,7 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
     }
 
     // 1. Base model with doc comments, one_of choices, defaults, built-in date format, bool
-    _ = upsert_model(eng, CreateModel{
+    _ = upsert_model(eng, .{
       workspace_id: ws.id,
       name: "task",
       schema_dcf: "/// Workflow status\nstatus: todo | in_progress | done = todo\npriority: low | medium | high = medium\ndue?: string format date\narchived: bool = false",
@@ -212,7 +212,7 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
     }
 
     // 2. Derived model using DCF 0.5 `extend task` + typed `@relation(project)` resolved from DB!
-    _ = upsert_model(eng, CreateModel{
+    _ = upsert_model(eng, .{
       workspace_id: ws.id,
       name: "sprint_task",
       schema_dcf: "extend task\n/// Story points\npoints: u8 = 3 min 1 max 21\n/// @relation(project) Owning project\nproject?: i64",
@@ -223,25 +223,27 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
 
     // 3. Invalid DCF schema is rejected with a diagnostic
     bad_schema_failed := false
-    _ = upsert_model(eng, CreateModel{
-      workspace_id: ws.id,
-      name: "broken",
-      schema_dcf: "status: [unclosed",
-    }) catch {
-      bad_schema_failed = true
-      break Model{}
+    for _ in 0..1 {
+      _ = upsert_model(eng, .{
+        workspace_id: ws.id,
+        name: "broken",
+        schema_dcf: "status: [unclosed",
+      }) catch {
+        bad_schema_failed = true
+        break
+      }
     }
     testing.expect(bad_schema_failed, "invalid DCF schema rejected")
     testing.expect(last_error(eng).len > 0, "DCF error message populated")
 
     // 4. Omitting defaulted fields auto-injects defaults, while preserving ad-hoc fields!
-    node := create_node(eng, CreateNode{
+    node := create_node(eng, .{
       workspace_id: ws.id,
       title: "Implement DCF 0.5",
       models: ["sprint_task"],
       props: [
-        PropInput{ key: "due", val_type: .String, val_text: "2026-12-15" },
-        PropInput{ key: "mood", val_type: .String, val_text: "hyped" }, // ad-hoc!
+        .{ key: "due", val_type: .String, val_text: "2026-12-15" },
+        .{ key: "mood", val_type: .String, val_text: "hyped" }, // ad-hoc!
       ],
     }) catch {
       testing.expect(false, "create sprint_task node failed")
@@ -266,30 +268,34 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
 
     // 5. Invalid choice or invalid date format is rejected by DCF!
     bad_choice_failed := false
-    _ = create_node(eng, CreateNode{
-      workspace_id: ws.id,
-      title: "Bad priority",
-      models: ["task"],
-      props: [
-        PropInput{ key: "priority", val_type: .String, val_text: "super_ultra" },
-      ],
-    }) catch {
-      bad_choice_failed = true
-      break Node{}
+    for _ in 0..1 {
+      _ = create_node(eng, .{
+        workspace_id: ws.id,
+        title: "Bad priority",
+        models: ["task"],
+        props: [
+          .{ key: "priority", val_type: .String, val_text: "super_ultra" },
+        ],
+      }) catch {
+        bad_choice_failed = true
+        break
+      }
     }
     testing.expect(bad_choice_failed, "invalid one_of choice rejected")
 
     bad_date_failed := false
-    _ = create_node(eng, CreateNode{
-      workspace_id: ws.id,
-      title: "Bad date",
-      models: ["task"],
-      props: [
-        PropInput{ key: "due", val_type: .String, val_text: "not-a-date" },
-      ],
-    }) catch {
-      bad_date_failed = true
-      break Node{}
+    for _ in 0..1 {
+      _ = create_node(eng, .{
+        workspace_id: ws.id,
+        title: "Bad date",
+        models: ["task"],
+        props: [
+          .{ key: "due", val_type: .String, val_text: "not-a-date" },
+        ],
+      }) catch {
+        bad_date_failed = true
+        break
+      }
     }
     testing.expect(bad_date_failed, "invalid format date rejected")
 
@@ -331,8 +337,10 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
 
     // 8. Two-way plain-file folder sync (export -> edit .md + add external .md -> import)
     sync_dir := "/tmp/trackr_sync_test_dir"
-    _ = fs.remove_tree_in(sync_dir) catch {}
-    defer { _ = fs.remove_tree_in(sync_dir) catch {} }
+    fs.remove_tree_in(sync_dir) catch {}
+    defer {
+      fs.remove_tree_in(sync_dir) catch {}
+    }
 
     exp := export_workspace_dir(eng, ws.id, sync_dir) catch {
       testing.expect(false, "export_workspace_dir failed")
@@ -342,14 +350,14 @@ fn test_dcf05_models_extend_defaults_validation_forms_and_blueprint() {
     testing.expect(exp.nodes_exported >= 1, "exported node markdown file")
 
     // Edit the exported node markdown file and add a brand-new external Markdown file
-    _ = fs.write_all(
+    fs.write_all(
       "/tmp/trackr_sync_test_dir/Implement DCF 0.5.md",
       strings.format("---\nid: {}\ntitle: Implement DCF 0.5\nmodels: sprint_task\nstatus: doing\npoints: 3\ndue: 2026-12-15\nmood: hyped\n---\nUpdated from disk\n", node.id),
     ) catch {
       testing.expect(false, "edit exported md failed")
       return
     }
-    _ = fs.write_all(
+    fs.write_all(
       "/tmp/trackr_sync_test_dir/External Note.md",
       "---\nkind: doc\n---\n# Written Outside Trackr\n",
     ) catch {
@@ -389,7 +397,7 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
     testing.expect(strings.contains(ws_updated.settings_dcf, "pinned: 1,2"), "settings_dcf saved")
 
     // 2. Bulk workspace props & models queries (N+1 elimination)
-    _ = upsert_model(eng, CreateModel{
+    _ = upsert_model(eng, .{
       workspace_id: ws.id,
       name: "Event",
       schema_dcf: "date?: string\nlocation?: string\n",
@@ -399,10 +407,10 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
     }
     m1: [1]str = ["Event"]
     p1: [2]PropInput = [
-      PropInput{ key: "date", val_type: .String, val_text: "2026-12-15", val_dcf: "2026-12-15" },
-      PropInput{ key: "location", val_type: .String, val_text: "Zurich Lab", val_dcf: "Zurich Lab" },
+      .{ key: "date", val_type: .String, val_text: "2026-12-15", val_dcf: "2026-12-15" },
+      .{ key: "location", val_type: .String, val_text: "Zurich Lab", val_dcf: "Zurich Lab" },
     ]
-    n1 := create_node(eng, CreateNode{
+    n1 := create_node(eng, .{
       workspace_id: ws.id,
       title: "Robotics Review",
       body_md: "Discuss inverse kinematics",
@@ -413,7 +421,7 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
       testing.expect(false, "create n1 failed")
       return
     }
-    n2 := create_node(eng, CreateNode{
+    n2 := create_node(eng, .{
       workspace_id: ws.id,
       title: "Dentist Appointment",
       body_md: "Downtown clinic",
@@ -449,7 +457,7 @@ pub fn test_bulk_reads_search_settings_and_batch_delete() {
     deleted := batch_delete_nodes(eng, ws.id, del_ids[..], "test") catch 0
     testing.expect(deleted == 2, "batch_delete_nodes deleted 2 nodes")
 
-    rem := query_collection(eng, CollectionQuery{ workspace_id: ws.id, scope: .Global, limit: 100 }) catch []
+    rem := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, limit: 100 }) catch []
     testing.expect(rem.len == 0, "all nodes removed after batch delete")
   }
 }
@@ -469,7 +477,7 @@ pub fn test_dcf06_unions_and_rest_rules() {
     }
 
     // DCF 0.6 (v0.9.1): general type unions + open-table rest rules (`...: TYPE`)
-    _ = upsert_model(eng, CreateModel{
+    _ = upsert_model(eng, .{
       workspace_id: ws.id,
       name: "flex",
       schema_dcf: "target: string min 1 | i64\n...: string min 1\n",
@@ -482,11 +490,11 @@ pub fn test_dcf06_unions_and_rest_rules() {
 
     // Valid union (i64) + valid rest prop (non-empty string) + internal `_collection` key preserved
     good_props: [3]PropInput = [
-      PropInput{ key: "target", val_type: .Int, val_text: "42", val_num: orm.some<f64>(42.0), val_dcf: "42" },
-      PropInput{ key: "custom_note", val_type: .String, val_text: "hello", val_dcf: "hello" },
-      PropInput{ key: "_collection", val_type: .String, val_text: "col_1", val_dcf: "col_1" },
+      .{ key: "target", val_type: .Int, val_text: "42", val_num: orm.some<f64>(42.0), val_dcf: "42" },
+      .{ key: "custom_note", val_type: .String, val_text: "hello", val_dcf: "hello" },
+      .{ key: "_collection", val_type: .String, val_text: "col_1", val_dcf: "col_1" },
     ]
-    n := create_node(eng, CreateNode{
+    n := create_node(eng, .{
       workspace_id: ws.id,
       title: "Union Item",
       models: models_arr[..],
@@ -500,19 +508,21 @@ pub fn test_dcf06_unions_and_rest_rules() {
 
     // Invalid rest prop (empty string violates `...: string min 1`) must be rejected
     bad_props: [2]PropInput = [
-      PropInput{ key: "target", val_type: .String, val_text: "ok", val_dcf: "ok" },
-      PropInput{ key: "custom_note", val_type: .String, val_text: "", val_dcf: "" },
+      .{ key: "target", val_type: .String, val_text: "ok", val_dcf: "ok" },
+      .{ key: "custom_note", val_type: .String, val_text: "", val_dcf: "" },
     ]
     rejected := false
-    _ = create_node(eng, CreateNode{
-      workspace_id: ws.id,
-      title: "Bad Rest Item",
-      models: models_arr[..],
-      props: bad_props[..],
-      actor: "test",
-    }) catch {
-      rejected = true
-      break Node{}
+    for _ in 0..1 {
+      _ = create_node(eng, .{
+        workspace_id: ws.id,
+        title: "Bad Rest Item",
+        models: models_arr[..],
+        props: bad_props[..],
+        actor: "test",
+      }) catch {
+        rejected = true
+        break
+      }
     }
     testing.expect(rejected, "DCF 0.6 rest rule rejected empty string")
   }
@@ -532,7 +542,7 @@ pub fn test_blobs_upload_dedup_list_and_gc() {
       return
     }
 
-    n := create_node(eng, CreateNode{
+    n := create_node(eng, .{
       workspace_id: ws.id,
       title: "Diagram Note",
       actor: "test",
@@ -564,14 +574,14 @@ pub fn test_blobs_upload_dedup_list_and_gc() {
     testing.expect(fs.exists(fpath), "blob file exists on disk")
 
     // Delete first attachment -> blob file MUST remain because att2 still references it
-    _ = delete_attachment(eng, ws.id, att1.id) catch {
+    delete_attachment(eng, ws.id, att1.id) catch {
       testing.expect(false, "delete att1 failed")
       return
     }
     testing.expect(fs.exists(fpath), "blob preserved while still referenced")
 
     // Delete second attachment -> blob file is garbage-collected
-    _ = delete_attachment(eng, ws.id, att2.id) catch {
+    delete_attachment(eng, ws.id, att2.id) catch {
       testing.expect(false, "delete att2 failed")
       return
     }
@@ -596,21 +606,21 @@ pub fn test_reparent_nodes_and_move_blocks() {
       return
     }
 
-    c1 := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Worlds", actor: "test" }) catch {
+    c1 := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Worlds", actor: "test" }) catch {
       testing.expect(false, "create c1 failed")
       return
     }
-    c2 := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Campaigns", actor: "test" }) catch {
+    c2 := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Campaigns", actor: "test" }) catch {
       testing.expect(false, "create c2 failed")
       return
     }
-    c3 := create_node(eng, CreateNode{ workspace_id: ws.id, view_mode: "layout", title: "Sub", parent_id: orm.some<i64>(c1.id), actor: "test" }) catch {
+    c3 := create_node(eng, .{ workspace_id: ws.id, view_mode: "layout", title: "Sub", parent_id: orm.some<i64>(c1.id), actor: "test" }) catch {
       testing.expect(false, "create c3 failed")
       return
     }
 
     // Move c2 inside c1
-    moved := update_node(eng, UpdateNode{
+    moved := update_node(eng, .{
       workspace_id: ws.id,
       id: c2.id,
       set_parent: true,
@@ -624,20 +634,22 @@ pub fn test_reparent_nodes_and_move_blocks() {
 
     // Cycle rejected: moving c1 inside its own child c3 must fail
     cycle_failed := false
-    _ = update_node(eng, UpdateNode{
-      workspace_id: ws.id,
-      id: c1.id,
-      set_parent: true,
-      parent_id: orm.some<i64>(c3.id),
-      actor: "test",
-    }) catch {
-      cycle_failed = true
-      break Node{}
+    for _ in 0..1 {
+      _ = update_node(eng, .{
+        workspace_id: ws.id,
+        id: c1.id,
+        set_parent: true,
+        parent_id: orm.some<i64>(c3.id),
+        actor: "test",
+      }) catch {
+        cycle_failed = true
+        break
+      }
     }
     testing.expect(cycle_failed, "moving container inside its own descendant rejected")
 
     // Move c2 back to root (parent_id = NULL)
-    to_root := update_node(eng, UpdateNode{
+    to_root := update_node(eng, .{
       workspace_id: ws.id,
       id: c2.id,
       set_parent: true,
@@ -650,7 +662,7 @@ pub fn test_reparent_nodes_and_move_blocks() {
     testing.expect(!to_root.parent_id.valid, "c2 moved back to top-level root")
 
     // Move collection block from c1 to c2 in-place preserving block.id
-    blk := upsert_block(eng, UpsertBlock{
+    blk := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: c1.id,
       kind: "collection",
@@ -660,7 +672,7 @@ pub fn test_reparent_nodes_and_move_blocks() {
       return
     }
 
-    moved_blk := upsert_block(eng, UpsertBlock{
+    moved_blk := upsert_block(eng, .{
       id: blk.id,
       workspace_id: ws.id,
       container_id: c2.id,
@@ -689,17 +701,17 @@ pub fn test_scoped_models_and_delete_prop() {
       return
     }
 
-    hub_a := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Fantasy World", actor: "test" }) catch {
+    hub_a := create_node(eng, .{ workspace_id: ws.id, title: "Fantasy World", actor: "test" }) catch {
       testing.expect(false, "create hub_a failed")
       return
     }
-    hub_b := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Sci-Fi World", actor: "test" }) catch {
+    hub_b := create_node(eng, .{ workspace_id: ws.id, title: "Sci-Fi World", actor: "test" }) catch {
       testing.expect(false, "create hub_b failed")
       return
     }
 
     // Two separate hubs can both define a model named "character" with different schemas!
-    m_a := upsert_model(eng, CreateModel{
+    m_a := upsert_model(eng, .{
       workspace_id: ws.id,
       scope_node_id: orm.some<i64>(hub_a.id),
       name: "character",
@@ -708,7 +720,7 @@ pub fn test_scoped_models_and_delete_prop() {
       testing.expect(false, "upsert scoped model A failed")
       return
     }
-    m_b := upsert_model(eng, CreateModel{
+    m_b := upsert_model(eng, .{
       workspace_id: ws.id,
       scope_node_id: orm.some<i64>(hub_b.id),
       name: "character",
@@ -722,7 +734,7 @@ pub fn test_scoped_models_and_delete_prop() {
     testing.expect(m_b.scope_node_id.valid && m_b.scope_node_id.value == hub_b.id, "m_b scoped to hub_b")
 
     // Child nodes under hub_a vs hub_b automatically resolve their own hub's "character" defaults!
-    c_a := create_node(eng, CreateNode{
+    c_a := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(hub_a.id),
       title: "Alden",
@@ -732,7 +744,7 @@ pub fn test_scoped_models_and_delete_prop() {
       testing.expect(false, "create child in hub_a failed")
       return
     }
-    c_b := create_node(eng, CreateNode{
+    c_b := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(hub_b.id),
       title: "Unit-7",
@@ -775,15 +787,15 @@ pub fn test_backups_and_bm25_fts_search() {
 
     db_path := "/tmp/trackr_core_backup_test.trackr"
     bk_dir := "/tmp/trackr_core_backup_test.trackr.backups"
-    _ = fs.remove(db_path) catch {}
-    _ = fs.remove("/tmp/trackr_core_backup_test.trackr-wal") catch {}
-    _ = fs.remove("/tmp/trackr_core_backup_test.trackr-shm") catch {}
-    _ = fs.remove_tree_in(bk_dir) catch {}
+    fs.remove(db_path) catch {}
+    fs.remove("/tmp/trackr_core_backup_test.trackr-wal") catch {}
+    fs.remove("/tmp/trackr_core_backup_test.trackr-shm") catch {}
+    fs.remove_tree_in(bk_dir) catch {}
     defer {
-      _ = fs.remove(db_path) catch {}
-      _ = fs.remove("/tmp/trackr_core_backup_test.trackr-wal") catch {}
-      _ = fs.remove("/tmp/trackr_core_backup_test.trackr-shm") catch {}
-      _ = fs.remove_tree_in(bk_dir) catch {}
+      fs.remove(db_path) catch {}
+      fs.remove("/tmp/trackr_core_backup_test.trackr-wal") catch {}
+      fs.remove("/tmp/trackr_core_backup_test.trackr-shm") catch {}
+      fs.remove_tree_in(bk_dir) catch {}
     }
 
     eng := open_sqlite(db_path) catch {
@@ -796,7 +808,7 @@ pub fn test_backups_and_bm25_fts_search() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    _ = create_node(eng, CreateNode{
+    _ = create_node(eng, .{
       workspace_id: ws.id,
       title: "Godshards",
       body_md: "Godshards power biological circuits across Erganhelm.",
@@ -843,7 +855,7 @@ pub fn test_page_shares_and_events_head() {
     seq0 := latest_event_seq(eng, ws.id) catch -1
     testing.expect(seq0 >= 0, "latest_event_seq starts >= 0")
 
-    page := create_node(eng, CreateNode{
+    page := create_node(eng, .{
       workspace_id: ws.id,
       title: "Public Roadmap",
       body_md: "# Q4 Plan\n- Ship v0.5.0",
@@ -878,9 +890,11 @@ pub fn test_page_shares_and_events_head() {
       return
     }
     still_found := true
-    _ = resolve_page_share(eng, sh.token) catch {
-      still_found = false
-      break page
+    for _ in 0..1 {
+      _ = resolve_page_share(eng, sh.token) catch {
+        still_found = false
+        break
+      }
     }
     testing.expect(!still_found, "revoked share token no longer resolves")
   }
@@ -897,7 +911,7 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
       testing.expect(false, "ensure_workspace failed")
       return
     }
-    page := create_node(eng, CreateNode{
+    page := create_node(eng, .{
       workspace_id: ws.id,
       title: "Neovim Note",
       body_md: "Initial line",
@@ -908,8 +922,10 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
     }
 
     dir := "/tmp/trackr_watch_test_v080"
-    _ = fs.remove_tree_in(dir) catch {}
-    defer { _ = fs.remove_tree_in(dir) catch {} }
+    fs.remove_tree_in(dir) catch {}
+    defer {
+      fs.remove_tree_in(dir) catch {}
+    }
 
     _ = export_workspace_dir(eng, ws.id, dir) catch {
       testing.expect(false, "initial export failed")
@@ -927,7 +943,7 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
     testing.expect(s0.action == .Noop, "unchanged DB and folder returns Noop")
 
     // 2. Edit in Trackr DB -> Exported to disk
-    _ = update_node(eng, UpdateNode{
+    _ = update_node(eng, .{
       workspace_id: ws.id,
       id: page.id,
       body_md: orm.some<str>("Edited inside Trackr"),
@@ -969,8 +985,10 @@ pub fn test_bidirectional_watch_step_syncs_both_ways() {
 pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
   region {
     dir := "/tmp/trackr_cross_db_reconcile_v081"
-    _ = fs.remove_tree_in(dir) catch {}
-    defer { _ = fs.remove_tree_in(dir) catch {} }
+    fs.remove_tree_in(dir) catch {}
+    defer {
+      fs.remove_tree_in(dir) catch {}
+    }
 
     // PC A creates "Roadtrip" (id 1) and exports to a shared Git folder.
     pc_a := open_memory() catch {
@@ -978,13 +996,13 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       return
     }
     defer close_engine(pc_a)
-    ws_a := ensure_workspace(pc_a, "a", "PC A") catch { break Workspace{} }
-    a_note := create_node(pc_a, CreateNode{
+    ws_a := ensure_workspace(pc_a, "a", "PC A") catch (.{})
+    a_note := create_node(pc_a, .{
       workspace_id: ws_a.id,
       title: "Roadtrip",
       body_md: "Version 1 from PC A",
       actor: "test",
-    }) catch { break Node{} }
+    }) catch (.{})
     _ = export_workspace_dir(pc_a, ws_a.id, dir) catch {
       testing.expect(false, "pc_a initial export failed")
       return
@@ -996,14 +1014,14 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       return
     }
     defer close_engine(pc_b)
-    _ = ensure_workspace(pc_b, "other", "Other") catch { break Workspace{} }
-    ws_b := ensure_workspace(pc_b, "b", "PC B") catch { break Workspace{} }
-    b_local := create_node(pc_b, CreateNode{
+    _ = ensure_workspace(pc_b, "other", "Other") catch (.{})
+    ws_b := ensure_workspace(pc_b, "b", "PC B") catch (.{})
+    b_local := create_node(pc_b, .{
       workspace_id: ws_b.id,
       title: "Local Only",
       body_md: "Keep untouched",
       actor: "test",
-    }) catch { break Node{} }
+    }) catch (.{})
     r1 := import_workspace_dir(pc_b, ws_b.id, dir) catch {
       testing.expect(false, "pc_b first import failed")
       return
@@ -1011,7 +1029,7 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
     testing.expect(r1.nodes_created == 1 && r1.nodes_updated == 0, "first pull creates Roadtrip on PC B")
 
     // PC A edits "Roadtrip" (still id 1 on PC A!), exports & pushes.
-    _ = update_node(pc_a, UpdateNode{
+    _ = update_node(pc_a, .{
       workspace_id: ws_a.id,
       id: a_note.id,
       body_md: orm.some<str>("Version 2 edited on PC A"),
@@ -1031,13 +1049,13 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       return
     }
     testing.expect(r2.nodes_created == 0 && r2.nodes_updated == 1, "second pull updates existing page in place without duplicating")
-    all_b := query_collection(pc_b, CollectionQuery{
+    all_b := query_collection(pc_b, .{
       workspace_id: ws_b.id,
       scope: .Global,
       limit: NoLimit,
     }) catch []
     testing.expect(all_b.len == 2, "PC B still has exactly 2 pages (no duplicates)")
-    kept_local := get_node(pc_b, ws_b.id, b_local.id) catch { break Node{} }
+    kept_local := get_node(pc_b, ws_b.id, b_local.id) catch (.{})
     testing.expect(kept_local.body_md == "Keep untouched", "PC B local page stays untouched")
     found_v2 := false
     for n in all_b {
@@ -1053,13 +1071,13 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
   region {
     dir := "/tmp/trackr_clean_mirror_v010"
     db_path := "/tmp/trackr_clean_mirror_v010.db"
-    _ = fs.remove_tree_in(dir) catch {}
-    _ = fs.remove_tree_in("/tmp/trackr_clean_mirror_v010.db.blobs") catch {}
-    _ = fs.remove(db_path) catch {}
+    fs.remove_tree_in(dir) catch {}
+    fs.remove_tree_in("/tmp/trackr_clean_mirror_v010.db.blobs") catch {}
+    fs.remove(db_path) catch {}
     defer {
-      _ = fs.remove_tree_in(dir) catch {}
-      _ = fs.remove_tree_in("/tmp/trackr_clean_mirror_v010.db.blobs") catch {}
-      _ = fs.remove(db_path) catch {}
+      fs.remove_tree_in(dir) catch {}
+      fs.remove_tree_in("/tmp/trackr_clean_mirror_v010.db.blobs") catch {}
+      fs.remove(db_path) catch {}
     }
 
     eng := open_sqlite(db_path) catch {
@@ -1067,10 +1085,10 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "clean", "Clean Mirror") catch { break Workspace{} }
+    ws := ensure_workspace(eng, "clean", "Clean Mirror") catch (.{})
 
     // 1. An empty collection page still gets its own folder + .md file.
-    empty_col := create_page(eng, NewPage{
+    empty_col := create_page(eng, .{
       workspace_id: ws.id,
       title: "Reading List",
       view: "collection",
@@ -1081,20 +1099,20 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
     }
 
     // 2. A text page ("Home") with a regular child page AND an embedded collection ("Tasks").
-    home := create_node(eng, CreateNode{
+    home := create_node(eng, .{
       workspace_id: ws.id,
       title: "Home",
       body_md: "# Welcome\n",
       actor: "test",
-    }) catch { break Node{} }
-    _ = create_node(eng, CreateNode{
+    }) catch (.{})
+    _ = create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(home.id),
       title: "Journal",
       body_md: "Daily log",
       actor: "test",
-    }) catch { break Node{} }
-    _ = upsert_block(eng, UpsertBlock{
+    }) catch (.{})
+    _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: home.id,
       kind: "collection",
@@ -1103,19 +1121,19 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       testing.expect(false, "upsert embedded collection block failed")
       return
     }
-    task_props: [1]PropInput = [PropInput{ key: "_collection", val_type: .String, val_text: "tasks_home" }]
-    _ = create_node(eng, CreateNode{
+    task_props: [1]PropInput = [.{ key: "_collection", val_type: .String, val_text: "tasks_home" }]
+    _ = create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(home.id),
       title: "Buy Coffee",
       body_md: "Light roast",
       props: task_props[..],
       actor: "test",
-    }) catch { break Node{} }
+    }) catch (.{})
 
     // 3. A Canvas page ("Architecture") exports as standard JSON Canvas 1.0 (.canvas).
     canvas_json := "{\n\t\"nodes\": [{\"id\":\"n1\",\"type\":\"text\",\"text\":\"Trackr\",\"x\":0,\"y\":0,\"width\":200,\"height\":80}],\n\t\"edges\": []\n}\n"
-    _ = create_page(eng, NewPage{
+    _ = create_page(eng, .{
       workspace_id: ws.id,
       title: "Architecture",
       view: "canvas",
@@ -1170,7 +1188,7 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       return
     }
     testing.expect(rep.nodes_created == 1, "new file in Home/Tasks/ creates 1 node")
-    home_kids := query_collection(eng, CollectionQuery{
+    home_kids := query_collection(eng, .{
       workspace_id: ws.id,
       scope: .Local,
       container_id: orm.some<i64>(home.id),
@@ -1193,9 +1211,9 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
 
     // 5. Simulate a Git clone on another PC: delete .trackr/ AND delete the empty Reading List/ folder,
     //    AND add a plain hand-made folder Ideas/Spark.md (no .collection.dcf).
-    _ = fs.remove_tree_in(strings.format("{}/.trackr", dir)) catch {}
-    _ = fs.remove_tree_in(strings.format("{}/Reading List", dir)) catch {}
-    _ = fs.make_directory_all(strings.format("{}/Ideas", dir)) catch {}
+    fs.remove_tree_in(strings.format("{}/.trackr", dir)) catch {}
+    fs.remove_tree_in(strings.format("{}/Reading List", dir)) catch {}
+    fs.make_directory_all(strings.format("{}/Ideas", dir)) catch {}
     fs.write_all(strings.format("{}/Ideas/Spark.md", dir), "Plain folder note\n") catch {}
 
     eng2 := open_memory() catch {
@@ -1203,12 +1221,12 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       return
     }
     defer close_engine(eng2)
-    ws2 := ensure_workspace(eng2, "clean", "Clean Mirror") catch { break Workspace{} }
+    ws2 := ensure_workspace(eng2, "clean", "Clean Mirror") catch (.{})
     _ = import_workspace_dir(eng2, ws2.id, dir) catch {
       testing.expect(false, "import into fresh DB without .trackr failed")
       return
     }
-    all2 := query_collection(eng2, CollectionQuery{
+    all2 := query_collection(eng2, .{
       workspace_id: ws2.id,
       scope: .Global,
       limit: NoLimit,

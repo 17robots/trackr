@@ -1,7 +1,7 @@
 // Server accounts: the first admin, passwords, sessions, API keys, the last
 // admin, and vault members.
 
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/testing"
 
@@ -17,29 +17,29 @@ fn test_accounts_sign_in_and_permissions() {
     testing.expect(user_count(acc) == 0, "a new server has no accounts")
 
     // The first account is an admin even when not asked; later ones aren't.
-    ana := create_user(acc, "ana", "correct horse", false, false) catch { break User{} }
+    ana := create_user(acc, "ana", "correct horse", false, false) catch (.{})
     testing.expect(ana.id > 0 && ana.is_admin == 1 && ana.can_create_vaults == 1, "the first account is an admin")
-    bo := create_user(acc, "bo", "battery staple", false, false) catch { break User{} }
+    bo := create_user(acc, "bo", "battery staple", false, false) catch (.{})
     testing.expect(bo.id > 0 && bo.is_admin == 0 && bo.can_create_vaults == 0 && bo.mcp_allowed == 0, "a second account is a plain one")
-    dup := create_user(acc, "bo", "another password", false, false) catch { break User{} }
+    dup := create_user(acc, "bo", "another password", false, false) catch (.{})
     testing.expect(dup.id == 0, "usernames are unique")
-    bad := create_user(acc, "Bad Name", "long enough", false, false) catch { break User{} }
+    bad := create_user(acc, "Bad Name", "long enough", false, false) catch (.{})
     testing.expect(bad.id == 0, "usernames are checked")
-    short := create_user(acc, "cy", "short", false, false) catch { break User{} }
+    short := create_user(acc, "cy", "short", false, false) catch (.{})
     testing.expect(short.id == 0, "passwords need 8 characters")
 
     // Passwords.
-    ok := check_password(acc, "bo", "battery staple") catch { break User{} }
+    ok := check_password(acc, "bo", "battery staple") catch (.{})
     testing.expect(ok.id == bo.id, "the right password signs in")
-    wrong := check_password(acc, "bo", "battery stapler") catch { break User{} }
+    wrong := check_password(acc, "bo", "battery stapler") catch (.{})
     testing.expect(wrong.id == 0, "a wrong password does not")
-    nobody := check_password(acc, "zed", "battery staple") catch { break User{} }
+    nobody := check_password(acc, "zed", "battery staple") catch (.{})
     testing.expect(nobody.id == 0, "an unknown name does not")
 
     // Sessions; a new password ends them.
     session := start_session(acc, bo.id) catch ""
     testing.expect(strings.starts_with(session, SessionPrefix), "sessions are trs_ tokens")
-    who := token_user(acc, session) catch { break User{} }
+    who := token_user(acc, session) catch (.{})
     testing.expect(who.id == bo.id, "a session belongs to its account")
     s_extra := start_session(acc, bo.id) catch ""
     s_list := list_sessions(acc, bo.id) catch []
@@ -47,21 +47,21 @@ fn test_accounts_sign_in_and_permissions() {
     revoke_other_sessions(acc, bo.id, session) catch { testing.expect(false, "revoke_other_sessions failed") }
     s_after := list_sessions(acc, bo.id) catch []
     testing.expect(s_after.len == 1, "revoke_other_sessions keeps current session only")
-    s_gone := token_user(acc, s_extra) catch { break User{} }
+    s_gone := token_user(acc, s_extra) catch (.{})
     testing.expect(s_gone.id == 0, "revoked extra session no longer works")
     set_password(acc, bo.id, "a new password") catch { testing.expect(false, "set_password failed") }
-    gone := token_user(acc, session) catch { break User{} }
+    gone := token_user(acc, session) catch (.{})
     testing.expect(gone.id == 0, "a new password signs every session out")
-    again := check_password(acc, "bo", "a new password") catch { break User{} }
+    again := check_password(acc, "bo", "a new password") catch (.{})
     testing.expect(again.id == bo.id, "the new password works")
 
     // API keys work only for accounts allowed to use them.
     key := create_api_key(acc, bo.id, "mcp") catch ""
     testing.expect(strings.starts_with(key, ApiKeyPrefix), "API keys are tka_ tokens")
-    blocked := token_user(acc, key) catch { break User{} }
+    blocked := token_user(acc, key) catch (.{})
     testing.expect(blocked.id == 0, "an account without MCP access can't use its key")
     set_user_flags(acc, bo.id, false, false, true, false) catch { testing.expect(false, "set_user_flags failed") }
-    allowed := token_user(acc, key) catch { break User{} }
+    allowed := token_user(acc, key) catch (.{})
     testing.expect(allowed.id == bo.id, "once allowed, the key works")
 
     // The last admin can't be demoted, disabled or deleted.
@@ -69,15 +69,15 @@ fn test_accounts_sign_in_and_permissions() {
     set_user_flags(acc, ana.id, false, true, true, false) catch { last = false }
     testing.expect(!last, "the last admin keeps admin")
     delete_user(acc, ana.id) catch { last = false }
-    stays := user_by_id(acc, ana.id) catch { break User{} }
+    stays := user_by_id(acc, ana.id) catch (.{})
     testing.expect(stays.id == ana.id, "the last admin can't be deleted")
 
     // Disabling signs out and blocks sign in.
     s2 := start_session(acc, bo.id) catch ""
     set_user_flags(acc, bo.id, false, false, true, true) catch { testing.expect(false, "disable failed") }
-    out := token_user(acc, s2) catch { break User{} }
+    out := token_user(acc, s2) catch (.{})
     testing.expect(out.id == 0, "disabling signs the account out")
-    locked := check_password(acc, "bo", "a new password") catch { break User{} }
+    locked := check_password(acc, "bo", "a new password") catch (.{})
     testing.expect(locked.id == 0, "a disabled account can't sign in")
 
     // Vault members.
@@ -133,7 +133,7 @@ fn test_invites_and_open_signup_setting() {
       return
     }
     defer close_accounts(acc)
-    ana := create_user(acc, "ana", "correct horse", true, true) catch { break User{} }
+    ana := create_user(acc, "ana", "correct horse", true, true) catch (.{})
     testing.expect(!open_signup_enabled(acc), "open signup is off by default")
     set_open_signup(acc, true) catch { testing.expect(false, "set_open_signup true failed") }
     testing.expect(open_signup_enabled(acc), "open signup persists on")
@@ -141,36 +141,44 @@ fn test_invites_and_open_signup_setting() {
     testing.expect(!open_signup_enabled(acc), "open signup persists off")
 
     testing.expect(!has_active_invites(acc), "no invites yet")
-    inv1 := create_invite(acc, ana.id, "team", "editor", false, 1) catch { break Invite{} }
+    inv1 := create_invite(acc, ana.id, "team", "editor", false, 1) catch (.{})
     testing.expect(inv1.code.len == 10 && inv1.vault == "team" && inv1.role == "editor", "single-use vault invite created")
     testing.expect(has_active_invites(acc), "active invite detected")
 
     bad_role := true
-    _ = create_invite(acc, ana.id, "team", "bogus", false, 1) catch {
-      bad_role = false
-      break Invite{}
+    for _ in 0..1 {
+      _ = create_invite(acc, ana.id, "team", "bogus", false, 1) catch {
+        bad_role = false
+        break
+      }
     }
     testing.expect(!bad_role, "invite validates vault role")
 
-    used := consume_invite(acc, inv1.code) catch { break Invite{} }
+    used := consume_invite(acc, inv1.code) catch (.{})
     testing.expect(used.uses == 1, "consuming increments uses")
     testing.expect(!has_active_invites(acc), "exhausted single-use invite is no longer active")
     again := true
-    _ = consume_invite(acc, inv1.code) catch {
-      again = false
-      break Invite{}
+    for _ in 0..1 {
+      _ = consume_invite(acc, inv1.code) catch {
+        again = false
+        break
+      }
     }
     testing.expect(!again, "exhausted invite cannot be reused")
 
-    inv2 := create_invite(acc, ana.id, "", "", true, 0) catch { break Invite{} }
+    inv2 := create_invite(acc, ana.id, "", "", true, 0) catch (.{})
     testing.expect(inv2.max_uses == 0 && inv2.can_create_vaults == 1, "unlimited personal invite created")
-    _ = consume_invite(acc, inv2.code) catch {
-      testing.expect(false, "first unlimited use failed")
-      break Invite{}
+    for _ in 0..1 {
+      _ = consume_invite(acc, inv2.code) catch {
+        testing.expect(false, "first unlimited use failed")
+        break
+      }
     }
-    _ = consume_invite(acc, inv2.code) catch {
-      testing.expect(false, "second unlimited use failed")
-      break Invite{}
+    for _ in 0..1 {
+      _ = consume_invite(acc, inv2.code) catch {
+        testing.expect(false, "second unlimited use failed")
+        break
+      }
     }
     testing.expect(has_active_invites(acc), "unlimited invite stays active")
     revoke_invite(acc, inv2.code) catch {}
@@ -194,44 +202,46 @@ fn test_auth_providers_and_linked_identities() {
     defer close_accounts(acc)
 
     // Upsert built-in presets (google & trackr) and verify defaults + secret retention.
-    g := upsert_auth_provider(acc, "google", "", "", "", "gid-123", "gsec-xyz", "", "", "", "", true, true) catch { break AuthProvider{} }
+    g := upsert_auth_provider(acc, "google", "", "", "", "gid-123", "gsec-xyz", "", "", "", "", true, true) catch (.{})
     testing.expect(g.id == "google" && g.label == "Google" && g.kind == "google", "google preset defaults")
     testing.expect(strings.contains(g.authorize_url, "accounts.google.com"), "google authorize URL filled")
-    g2 := upsert_auth_provider(acc, "google", "Google Workspace", "google", "", "gid-123", "", "", "", "", "", true, true) catch { break AuthProvider{} }
+    g2 := upsert_auth_provider(acc, "google", "Google Workspace", "google", "", "gid-123", "", "", "", "", "", true, true) catch (.{})
     testing.expect(g2.client_secret == "gsec-xyz", "omitting client_secret preserves existing secret")
 
-    t := upsert_auth_provider(acc, "trackr", "", "", "", "tid-456", "tsec-999", "", "", "", "", true, true) catch { break AuthProvider{} }
+    t := upsert_auth_provider(acc, "trackr", "", "", "", "tid-456", "tsec-999", "", "", "", "", true, true) catch (.{})
     testing.expect(t.label == "Trackr Account" && strings.contains(t.issuer, "cloud.trackr.app"), "trackr preset defaults")
 
     enabled := list_enabled_auth_providers(acc) catch []
     testing.expect(enabled.len == 2, "both enabled providers with client_id are returned")
 
     // Local user + link identity + lookup + prevent stealing across users.
-    ana := create_user(acc, "ana", "correct horse", true, true) catch { break User{} }
-    bo := create_user(acc, "bo", "battery staple", false, false) catch { break User{} }
-    id1 := link_user_identity(acc, ana.id, "google", "sub-ana-1", "ana@example.com", "Ana") catch { break UserIdentity{} }
+    ana := create_user(acc, "ana", "correct horse", true, true) catch (.{})
+    bo := create_user(acc, "bo", "battery staple", false, false) catch (.{})
+    id1 := link_user_identity(acc, ana.id, "google", "sub-ana-1", "ana@example.com", "Ana") catch (.{})
     testing.expect(id1.id > 0 && id1.email == "ana@example.com", "identity linked to ana")
 
-    found := find_user_by_identity(acc, "google", "sub-ana-1") catch { break User{} }
+    found := find_user_by_identity(acc, "google", "sub-ana-1") catch (.{})
     testing.expect(found.id == ana.id, "find_user_by_identity returns ana")
 
     steal_ok := true
-    _ = link_user_identity(acc, bo.id, "google", "sub-ana-1", "bo@example.com", "Bo") catch {
-      steal_ok = false
-      break UserIdentity{}
+    for _ in 0..1 {
+      _ = link_user_identity(acc, bo.id, "google", "sub-ana-1", "bo@example.com", "Bo") catch {
+        steal_ok = false
+        break
+      }
     }
     testing.expect(!steal_ok, "cannot bind same provider+subject to another user")
 
     // External user creation (passwordless until password set) + unique username suggestion.
-    ext := create_external_user(acc, "ana", "trackr", "sub-tr-99", "ana.smith@example.com", "Ana Smith", false, true) catch { break User{} }
+    ext := create_external_user(acc, "ana", "trackr", "sub-tr-99", "ana.smith@example.com", "Ana Smith", false, true) catch (.{})
     testing.expect(ext.id > 0 && ext.username == "ana-2", "colliding username gets -2 suffix")
-    ext_pw := check_password(acc, ext.username, "!external") catch { break User{} }
+    ext_pw := check_password(acc, ext.username, "!external") catch (.{})
     testing.expect(ext_pw.id == 0, "external user cannot sign in with marker string")
-    ext_found := find_user_by_identity(acc, "trackr", "sub-tr-99") catch { break User{} }
+    ext_found := find_user_by_identity(acc, "trackr", "sub-tr-99") catch (.{})
     testing.expect(ext_found.id == ext.id, "external user signs in via linked identity")
 
     unlink_user_identity(acc, ana.id, "google") catch { testing.expect(false, "unlink failed") }
-    gone := find_user_by_identity(acc, "google", "sub-ana-1") catch { break User{} }
+    gone := find_user_by_identity(acc, "google", "sub-ana-1") catch (.{})
     testing.expect(gone.id == 0, "unlinked identity no longer resolves")
 
     delete_auth_provider(acc, "google") catch {}

@@ -2,10 +2,10 @@
 
 use "std/net/http"
 use "std/testing"
-use "heap/strings"
+use "core/strings"
 
 fn make_test_req(raw: str) http.Request {
-  return http.Request{
+  return .{
     raw: raw,
     header_length: raw.len,
   }

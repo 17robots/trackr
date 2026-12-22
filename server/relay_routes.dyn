@@ -11,8 +11,8 @@
 
 use "core/io"
 use "core/parse"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/console"
 use "std/net/http"
 use "std/net/http/evented"
@@ -77,12 +77,12 @@ fn relay_check_auth_rate(res: *http.Response, req: *const http.Request, purpose:
 
 fn relay_send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
   headers: [4]http.Header = [
-    http.Header{ name: "Cache-Control", value: "no-store" },
-    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-    http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, Stripe-Signature, X-Trackr-Device-Id" },
-    http.Header{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, OPTIONS" },
+    .{ name: "Cache-Control", value: "no-store" },
+    .{ name: "Access-Control-Allow-Origin", value: "*" },
+    .{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, Stripe-Signature, X-Trackr-Device-Id" },
+    .{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, OPTIONS" },
   ]
-  try http.respond_str(res, body, http.ResponseOptions{
+  try http.respond_str(res, body, .{
     status: status,
     content_type: "application/json",
     headers: headers[..],
@@ -91,11 +91,11 @@ fn relay_send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
 
 fn relay_send_bytes(res: *http.Response, status: u16, body: []const u8) !io.IoErr {
   headers: [3]http.Header = [
-    http.Header{ name: "Cache-Control", value: "no-store" },
-    http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-    http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, X-Trackr-Device-Id" },
+    .{ name: "Cache-Control", value: "no-store" },
+    .{ name: "Access-Control-Allow-Origin", value: "*" },
+    .{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, X-Trackr-Device-Id" },
   ]
-  try http.respond(res, body, http.ResponseOptions{
+  try http.respond(res, body, .{
     status: status,
     content_type: "application/octet-stream",
     headers: headers[..],
@@ -107,9 +107,9 @@ fn relay_s3_delete_blob(cfg: *const core.RelayS3Config, vault_uid: str, blob_id:
   amz_date := core.format_amz_date(time.realtime_now().seconds)
   signed := core.s3_sign_request(cfg, "DELETE", uri, "", amz_date) catch { return }
   headers: [3]http.Header = [
-    http.Header{ name: "Authorization", value: signed.authorization },
-    http.Header{ name: "x-amz-date", value: signed.amz_date },
-    http.Header{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
+    .{ name: "Authorization", value: signed.authorization },
+    .{ name: "x-amz-date", value: signed.amz_date },
+    .{ name: "x-amz-content-sha256", value: signed.payload_sha256 },
   ]
   pool := http.ClientPool{ timeout_ns: 10 * time.Second }
   defer http.pool_close(&pool)
@@ -166,9 +166,11 @@ fn relay_require_vault_auth(
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      da = core.relay_auth_device_token(app.store, tok) catch {
-        ok = false
-        break core.RelayDeviceAuth{}
+      for _ in 0..1 {
+        da = core.relay_auth_device_token(app.store, tok) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -179,7 +181,7 @@ fn relay_require_vault_auth(
       try relay_send_json(res, 403, "{\"error\":\"device token is not valid for this vault\"}")
       fail .PermissionDenied
     }
-    return RelayVaultCaller{ account: da.account, device_id: da.device_id, via_device_token: true }
+    return .{ account: da.account, device_id: da.device_id, via_device_token: true }
   }
 
   acc: core.RelayAccount
@@ -189,9 +191,11 @@ fn relay_require_vault_auth(
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    acc = core.relay_session_account(app.store, tok) catch {
-      session_ok = false
-      break core.RelayAccount{}
+    for _ in 0..1 {
+      acc = core.relay_session_account(app.store, tok) catch {
+        session_ok = false
+        break
+      }
     }
     if session_ok && core.relay_valid_uid(uid) {
       if hint_dev > 0 {
@@ -221,7 +225,7 @@ fn relay_require_vault_auth(
     try relay_send_json(res, 403, "{\"error\":\"device revoked\"}")
     fail .PermissionDenied
   }
-  return RelayVaultCaller{ account: acc, device_id: hint_dev, via_device_token: false }
+  return .{ account: acc, device_id: hint_dev, via_device_token: false }
 }
 
 fn relay_require_account(
@@ -239,9 +243,11 @@ fn relay_require_account(
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    acc = core.relay_session_account(app.store, tok) catch {
-      ok = false
-      break core.RelayAccount{}
+    for _ in 0..1 {
+      acc = core.relay_session_account(app.store, tok) catch {
+        ok = false
+        break
+      }
     }
   }
   if !ok {
@@ -321,21 +327,25 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      acc = core.relay_create_account_with_hash(app.store, email, pw_hash, "free", app.default_quota_bytes) catch err {
-        if err == .AlreadyExists {
-          err_status = 409
-          err_body = "{\"error\":\"account already exists\"}"
-        } else {
-          err_status = 400
-          err_body = "{\"error\":\"valid email and password (6+ chars) required\"}"
+      for _ in 0..1 {
+        acc = core.relay_create_account_with_hash(app.store, email, pw_hash, "free", app.default_quota_bytes) catch err {
+          if err == .AlreadyExists {
+            err_status = 409
+            err_body = "{\"error\":\"account already exists\"}"
+          } else {
+            err_status = 400
+            err_body = "{\"error\":\"valid email and password (6+ chars) required\"}"
+          }
+          break
         }
-        break core.RelayAccount{}
       }
       if err_status == 0 {
-        tok = core.relay_start_session(app.store, acc.id) catch {
-          err_status = 500
-          err_body = "{\"error\":\"failed to start session\"}"
-          break ""
+        for _ in 0..1 {
+          tok = core.relay_start_session(app.store, acc.id) catch {
+            err_status = 500
+            err_body = "{\"error\":\"failed to start session\"}"
+            break
+          }
         }
       }
       if err_status == 0 {
@@ -395,14 +405,18 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      acc = core.relay_account_by_email(app.store, email) catch {
-        ok = false
-        break core.RelayAccount{}
+      for _ in 0..1 {
+        acc = core.relay_account_by_email(app.store, email) catch {
+          ok = false
+          break
+        }
       }
       if ok {
-        tok = core.relay_start_session(app.store, acc.id) catch {
-          ok = false
-          break ""
+        for _ in 0..1 {
+          tok = core.relay_start_session(app.store, acc.id) catch {
+            ok = false
+            break
+          }
         }
       }
       if ok {
@@ -468,9 +482,11 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      tok = core.relay_set_password_hash(app.store, acc.id, next_hash) catch {
-        ok = false
-        break ""
+      for _ in 0..1 {
+        tok = core.relay_set_password_hash(app.store, acc.id, next_hash) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -501,15 +517,17 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      v = core.relay_create_vault(app.store, acc.id, uid, salt_hex, key_check_hex, name_enc, device_name) catch err {
-        if err == .AlreadyExists {
-          err_status = 409
-          err_body = "{\"error\":\"vault uid already exists\"}"
-        } else {
-          err_status = 400
-          err_body = "{\"error\":\"invalid vault parameters\"}"
+      for _ in 0..1 {
+        v = core.relay_create_vault(app.store, acc.id, uid, salt_hex, key_check_hex, name_enc, device_name) catch err {
+          if err == .AlreadyExists {
+            err_status = 409
+            err_body = "{\"error\":\"vault uid already exists\"}"
+          } else {
+            err_status = 400
+            err_body = "{\"error\":\"invalid vault parameters\"}"
+          }
+          break
         }
-        break core.RelayVault{}
       }
       if err_status == 0 {
         dev_tok = core.relay_create_device_token(app.store, acc.id, v.uid, 1) catch ""
@@ -566,9 +584,11 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      joined = core.relay_register_device(app.store, acc.id, uid, device_name) catch {
-        ok = false
-        break core.RelayDeviceJoin{}
+      for _ in 0..1 {
+        joined = core.relay_register_device(app.store, acc.id, uid, device_name) catch {
+          ok = false
+          break
+        }
       }
       if ok {
         dev_tok = core.relay_create_device_token(app.store, acc.id, joined.vault_uid, joined.device_id) catch ""
@@ -601,9 +621,11 @@ fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app:
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      devs = core.relay_list_devices(app.store, acc.id, uid) catch {
-        ok = false
-        break []
+      for _ in 0..1 {
+        devs = core.relay_list_devices(app.store, acc.id, uid) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -666,9 +688,11 @@ fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayA
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      h = core.relay_vault_head(app.store, acc.id, uid) catch {
-        ok = false
-        break core.RelayHead{}
+      for _ in 0..1 {
+        h = core.relay_vault_head(app.store, acc.id, uid) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -691,7 +715,8 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
     acc := caller.account
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     // Always derive device_id server-side from device token when present (SEC-07).
-    device_id := if caller.via_device_token { caller.device_id } else { json.get<i64>(doc, "device_id") catch 0 }
+    device_id := caller.device_id
+    if !caller.via_device_token { device_id = json.get<i64>(doc, "device_id") catch 0 }
     through_seq := json.get<i64>(doc, "through_seq") catch 0
     env := strings.trim(json.get<str>(doc, "envelope_b64") catch "")
     pruned: i64 = 0
@@ -700,18 +725,20 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      pruned = core.relay_put_snapshot(app.store, acc.id, uid, device_id, through_seq, env) catch err {
-        if err == .PermissionDenied {
-          err_status = 403
-          err_body = "{\"error\":\"device revoked or storage quota exceeded\"}"
-        } else if err == .NotFound {
-          err_status = 404
-          err_body = "{\"error\":\"vault not found\"}"
-        } else {
-          err_status = 400
-          err_body = "{\"error\":\"invalid snapshot payload\"}"
+      for _ in 0..1 {
+        pruned = core.relay_put_snapshot(app.store, acc.id, uid, device_id, through_seq, env) catch err {
+          if err == .PermissionDenied {
+            err_status = 403
+            err_body = "{\"error\":\"device revoked or storage quota exceeded\"}"
+          } else if err == .NotFound {
+            err_status = 404
+            err_body = "{\"error\":\"vault not found\"}"
+          } else {
+            err_status = 400
+            err_body = "{\"error\":\"invalid snapshot payload\"}"
+          }
+          break
         }
-        break 0
       }
     }
     if err_status != 0 {
@@ -737,9 +764,11 @@ fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app:
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      snap = core.relay_get_snapshot(app.store, acc.id, uid) catch {
-        ok = false
-        break core.RelaySnapshot{}
+      for _ in 0..1 {
+        snap = core.relay_get_snapshot(app.store, acc.id, uid) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -765,7 +794,8 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
     acc := caller.account
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
     // Always derive device_id server-side from device token when present (SEC-07).
-    device_id := if caller.via_device_token { caller.device_id } else { json.get<i64>(doc, "device_id") catch 0 }
+    device_id := caller.device_id
+    if !caller.via_device_token { device_id = json.get<i64>(doc, "device_id") catch 0 }
     env := strings.trim(json.get<str>(doc, "envelope_b64") catch "")
     seq: i64 = 0
     err_status: u16 = 0
@@ -773,18 +803,20 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      seq = core.relay_append_delta(app.store, acc.id, uid, device_id, env) catch err {
-        if err == .PermissionDenied {
-          err_status = 402
-          err_body = "{\"error\":\"device revoked or storage quota exceeded\"}"
-        } else if err == .NotFound {
-          err_status = 404
-          err_body = "{\"error\":\"vault not found\"}"
-        } else {
-          err_status = 400
-          err_body = "{\"error\":\"invalid delta payload\"}"
+      for _ in 0..1 {
+        seq = core.relay_append_delta(app.store, acc.id, uid, device_id, env) catch err {
+          if err == .PermissionDenied {
+            err_status = 402
+            err_body = "{\"error\":\"device revoked or storage quota exceeded\"}"
+          } else if err == .NotFound {
+            err_status = 404
+            err_body = "{\"error\":\"vault not found\"}"
+          } else {
+            err_status = 400
+            err_body = "{\"error\":\"invalid delta payload\"}"
+          }
+          break
         }
-        break 0
       }
     }
     if err_status != 0 {
@@ -813,9 +845,11 @@ fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      page = core.relay_pull_deltas(app.store, acc.id, uid, after_seq, limit) catch {
-        ok = false
-        break core.RelayDeltaPage{}
+      for _ in 0..1 {
+        page = core.relay_pull_deltas(app.store, acc.id, uid, after_seq, limit) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -860,18 +894,20 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
-        already_present = core.relay_check_put_blob(app.store, acc.id, uid, blob_id, sz) catch err {
-          if err == .PermissionDenied {
-            pre_status = 402
-            pre_body = "{\"error\":\"storage quota exceeded\"}"
-          } else if err == .NotFound {
-            pre_status = 404
-            pre_body = "{\"error\":\"vault not found\"}"
-          } else {
-            pre_status = 400
-            pre_body = "{\"error\":\"invalid blob upload\"}"
+        for _ in 0..1 {
+          already_present = core.relay_check_put_blob(app.store, acc.id, uid, blob_id, sz) catch err {
+            if err == .PermissionDenied {
+              pre_status = 402
+              pre_body = "{\"error\":\"storage quota exceeded\"}"
+            } else if err == .NotFound {
+              pre_status = 404
+              pre_body = "{\"error\":\"vault not found\"}"
+            } else {
+              pre_status = 400
+              pre_body = "{\"error\":\"invalid blob upload\"}"
+            }
+            break
           }
-          break false
         }
       }
       if pre_status != 0 {
@@ -956,9 +992,11 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
-        _ = core.relay_vault_head(app.store, acc.id, uid) catch {
-          head_ok = false
-          break core.RelayHead{}
+        for _ in 0..1 {
+          _ = core.relay_vault_head(app.store, acc.id, uid) catch {
+            head_ok = false
+            break
+          }
         }
       }
       if !head_ok {
@@ -977,9 +1015,11 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      fpath = core.relay_get_blob_path(app.store, acc.id, uid, blob_id) catch {
-        blob_ok = false
-        break ""
+      for _ in 0..1 {
+        fpath = core.relay_get_blob_path(app.store, acc.id, uid, blob_id) catch {
+          blob_ok = false
+          break
+        }
       }
     }
     if !blob_ok || fpath.len == 0 {
@@ -987,11 +1027,11 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
       return
     }
     headers: [3]http.Header = [
-      http.Header{ name: "Cache-Control", value: "no-store" },
-      http.Header{ name: "Access-Control-Allow-Origin", value: "*" },
-      http.Header{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, X-Trackr-Device-Id" },
+      .{ name: "Cache-Control", value: "no-store" },
+      .{ name: "Access-Control-Allow-Origin", value: "*" },
+      .{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, X-Trackr-Device-Id" },
     ]
-    stream_file_response(res, fpath, http.ResponseOptions{
+    stream_file_response(res, fpath, .{
       status: 200,
       content_type: "application/octet-stream",
       headers: headers[..],
@@ -1022,9 +1062,11 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      outcome = core.apply_stripe_webhook_event(app.store, body_str) catch {
-        ok = false
-        break core.StripeWebhookResult{}
+      for _ in 0..1 {
+        outcome = core.apply_stripe_webhook_event(app.store, body_str) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {

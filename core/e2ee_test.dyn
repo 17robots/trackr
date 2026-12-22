@@ -1,6 +1,6 @@
-use "heap/strings"
-use "heap/encoding/base64"
-use "heap/encoding/hex"
+use "core/strings"
+use "core/encoding/base64"
+use "core/encoding/hex"
 use "std/testing"
 
 pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
@@ -56,23 +56,29 @@ pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
 
     // Wrong key, wrong vault_uid, or wrong device_id (AAD tampering) MUST fail authentication!
     wrong_key_ok := true
-    _ = open_envelope_b64(&wrong, "vault-abc", 1, env1) catch {
-      wrong_key_ok = false
-      break ""
+    for _ in 0..1 {
+      _ = open_envelope_b64(&wrong, "vault-abc", 1, env1) catch {
+        wrong_key_ok = false
+        break
+      }
     }
     testing.expect(!wrong_key_ok, "wrong key rejects envelope")
 
     wrong_vault_ok := true
-    _ = open_envelope_b64(&keys, "vault-other", 1, env1) catch {
-      wrong_vault_ok = false
-      break ""
+    for _ in 0..1 {
+      _ = open_envelope_b64(&keys, "vault-other", 1, env1) catch {
+        wrong_vault_ok = false
+        break
+      }
     }
     testing.expect(!wrong_vault_ok, "wrong vault_uid AAD rejects envelope")
 
     wrong_dev_ok := true
-    _ = open_envelope_b64(&keys, "vault-abc", 2, env1) catch {
-      wrong_dev_ok = false
-      break ""
+    for _ in 0..1 {
+      _ = open_envelope_b64(&keys, "vault-abc", 2, env1) catch {
+        wrong_dev_ok = false
+        break
+      }
     }
     testing.expect(!wrong_dev_ok, "wrong device_id AAD rejects envelope")
 

@@ -120,8 +120,8 @@ jobs:
       - name: Install Dyn SDK for Windows
         shell: pwsh
         run: |
-          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.90/dyn-0.1.0-preview.90-windows-x86_64.zip"
-          $expected = "acb1c10f7fab502e0aa4e5703c35d6b2e11360c85af50e09c2f21eee7a011e4c"
+          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.91/dyn-0.1.0-preview.91-windows-x86_64.zip"
+          $expected = "af59a52fcf9c388ed49088b2ee79f5c46484cc729a29a06be14d69dc610e6eed"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
           $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "dyn-sdk.zip SHA-256 mismatch: expected $expected, got $actual" }
@@ -145,7 +145,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build | Out-Null
-          $expected = "6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3"
+          $expected = "af59a52fcf9c388ed49088b2ee79f5c46484cc729a29a06be14d69dc610e6eed"
           Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
           $actual = (Get-FileHash -Path sqlite.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "sqlite.zip SHA-256 mismatch: expected $expected, got $actual" }

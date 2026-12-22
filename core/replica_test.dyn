@@ -1,7 +1,7 @@
 // Syncing a device's vault with home: ids, merges, conflicts and deletes.
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -66,9 +66,11 @@ fn count_titled(eng: *const Engine, prefix: str) i64 in region {
 }
 
 fn edit_body(eng: *Engine, ws: i64, id: i64, body: str) in region {
-  _ = update_node(eng, UpdateNode{ workspace_id: ws, id: id, body_md: orm.some<str>(body), actor: "test" }) catch {
-    testing.expect(false, "update_node failed")
-    break Node{}
+  for _ in 0..1 {
+    _ = update_node(eng, .{ workspace_id: ws, id: id, body_md: orm.some<str>(body), actor: "test" }) catch {
+      testing.expect(false, "update_node failed")
+      break
+    }
   }
 }
 
@@ -88,11 +90,11 @@ fn test_replica_device_syncs_with_home() {
       testing.expect(false, "workspace failed")
       return
     }
-    doc := create_node(home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\nb\nc\nd\ne\n", view_mode: "grid" }) catch {
+    doc := create_node(home, .{ workspace_id: ws.id, title: "Plan", body_md: "a\nb\nc\nd\ne\n", view_mode: "grid" }) catch {
       testing.expect(false, "create doc failed")
       return
     }
-    gone := create_node(home, CreateNode{ workspace_id: ws.id, title: "Old", body_md: "x", view_mode: "grid" }) catch {
+    gone := create_node(home, .{ workspace_id: ws.id, title: "Old", body_md: "x", view_mode: "grid" }) catch {
       testing.expect(false, "create doc failed")
       return
     }
@@ -122,22 +124,22 @@ fn test_replica_device_syncs_with_home() {
     // Apart: the device edits line 1 and makes a page; home edits line 5 and
     // the title. The device deletes a page home left alone.
     edit_body(dev, ws.id, doc.id, "A\nb\nc\nd\ne\n")
-    fresh := create_node(dev, CreateNode{ workspace_id: ws.id, title: "From laptop", body_md: "hi", view_mode: "grid" }) catch {
+    fresh := create_node(dev, .{ workspace_id: ws.id, title: "From laptop", body_md: "hi", view_mode: "grid" }) catch {
       testing.expect(false, "create on device failed")
       return
     }
     testing.expect(fresh.id > DeviceSpan && fresh.id < 2 * DeviceSpan, "device pages get ids in its range")
     testing.expect(delete_for_good(dev, ws.id, gone.id), "delete on device failed")
     edit_body(home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
-    _ = update_node(home, UpdateNode{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch { break Node{} }
-    home_page := create_node(home, CreateNode{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch { break Node{} }
+    _ = update_node(home, .{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch (.{})
+    home_page := create_node(home, .{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch (.{})
     testing.expect(home_page.id > 0 && home_page.id < DeviceSpan, "home pages stay in home's range")
 
     conflicts := sync_round(home, dev)
     testing.expect(conflicts == 0, "edits to different lines do not conflict")
     testing.expect(body_of(home, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "home merges both edits")
     testing.expect(body_of(dev, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "the device gets the merge")
-    dev_doc := get_node(dev, ws.id, doc.id) catch { break Node{} }
+    dev_doc := get_node(dev, ws.id, doc.id) catch (.{})
     testing.expect(dev_doc.title == "Plan v2", "the device gets home's title")
     testing.expect(body_of(home, ws.id, fresh.id) == "hi", "home gets the device's page with its id")
     testing.expect(body_of(dev, ws.id, home_page.id) == "", "the device gets home's page")
@@ -193,7 +195,7 @@ fn test_replica_pulled_changes_are_events_on_the_device() {
       testing.expect(false, "workspace failed")
       return
     }
-    doc := create_node(home, CreateNode{ workspace_id: ws.id, title: "Plan", body_md: "a\n", view_mode: "grid" }) catch {
+    doc := create_node(home, .{ workspace_id: ws.id, title: "Plan", body_md: "a\n", view_mode: "grid" }) catch {
       testing.expect(false, "create doc failed")
       return
     }

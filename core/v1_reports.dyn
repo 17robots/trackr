@@ -10,8 +10,8 @@
 // only docSpec.
 
 use "core/io"
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use sorting "core/sort"
 use orm "../deps/dyn_orm/orm"
 
@@ -74,14 +74,14 @@ fn is_internal_prop_key(key: str) bool {
 
 // Whether key is an array index (0 to 2^32 - 2, no leading zero), and its value.
 fn array_index(key: str) IndexKey {
-  if key.len == 0 || key.len > 10 || !all_digits(key) { return IndexKey{} }
-  if key.len > 1 && key[0] == '0' { return IndexKey{} }
+  if key.len == 0 || key.len > 10 || !all_digits(key) { return .{} }
+  if key.len > 1 && key[0] == '0' { return .{} }
   n: u64 = 0
   for c in key {
     n = n * 10 + (c - '0')
   }
-  if n > 4294967294 { return IndexKey{} }
-  return IndexKey{ n: n + 1, key: key }
+  if n > 4294967294 { return .{} }
+  return .{ n: n + 1, key: key }
 }
 
 // A prop's value as the client sees it: a string, unless it is a stored bool

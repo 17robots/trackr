@@ -1,7 +1,7 @@
 // JSON encoding & decoding helpers for Trackr /api/v1.
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use core "../core"
 use orm "../deps/dyn_orm/orm"
 
@@ -162,9 +162,7 @@ pub fn encode_nodes_preloaded_with_omitted(
   max_body_bytes: i64,
   body_omitted: []const bool,
 ) str in region {
-  if nodes.len == 0 {
-    return "{\"nodes\":[]}"
-  }
+  if nodes.len == 0 { return "{\"nodes\":[]}" }
   size: usize = 2 * MemberSize
   for i in 0..nodes.len {
     n := nodes[i]
@@ -201,9 +199,7 @@ pub fn encode_nodes_preloaded_opts(
 }
 
 pub fn encode_nodes_opts(eng: *const core.Engine, nodes: []const core.Node, max_body_bytes: i64) str in region {
-  if nodes.len == 0 {
-    return "{\"nodes\":[]}"
-  }
+  if nodes.len == 0 { return "{\"nodes\":[]}" }
   ws_id := nodes[0].workspace_id
   all_models := core.list_node_models_for_nodes(eng, ws_id, nodes) catch []
   all_props := core.list_props_for_nodes(eng, ws_id, nodes) catch []
@@ -229,7 +225,8 @@ pub fn encode_bootstrap_preloaded_with_forms_json(
   body_omitted: []const bool,
 ) str in region {
   all_included := true
-  safe_forms := if forms_json.len > 0 { forms_json } else { "{}" }
+  safe_forms := "{}"
+  if forms_json.len > 0 { safe_forms = forms_json }
   size: usize = 16 * MemberSize + jsize(version) + safe_forms.len + 32
   for ws in workspaces {
     size += workspace_size(ws)
@@ -546,7 +543,7 @@ pub fn parse_props_object(obj: *const json.Value, key: str) []const core.PropInp
   for child != nil {
     case json.kind(child) {
       .String => {
-        #push(&out, core.PropInput{
+        #push(&out, .{
           key: child.key,
           val_type: .String,
           val_text: child.text,
@@ -556,7 +553,7 @@ pub fn parse_props_object(obj: *const json.Value, key: str) []const core.PropInp
       .Bool => {
         txt: str = "false"
         if child.boolean { txt = "true" }
-        #push(&out, core.PropInput{
+        #push(&out, .{
           key: child.key,
           val_type: .Bool,
           val_text: txt,
@@ -566,7 +563,7 @@ pub fn parse_props_object(obj: *const json.Value, key: str) []const core.PropInp
       }
       .Number => {
         num := json.as<f64>(child) catch 0.0
-        #push(&out, core.PropInput{
+        #push(&out, .{
           key: child.key,
           val_type: .Float,
           val_text: child.text,

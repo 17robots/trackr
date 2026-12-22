@@ -10,7 +10,7 @@
 
 use "core/io"
 use "core/slice"
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 
 const SyncErrorBytes: usize = 300
@@ -199,11 +199,11 @@ pub struct CopyCheck {
 }
 
 pub fn check_copy_account(acc: *Accounts, vault: str, account: i64, method: str, path: str) CopyCheck in region {
-  user := user_by_id(acc, account) catch { break User{} }
+  user := user_by_id(acc, account) catch (.{})
   if user.id == 0 {
-    return CopyCheck{ problem: copy_access_problem(false, false, false, "", method, path), role: "" }
+    return .{ problem: copy_access_problem(false, false, false, "", method, path), role: "" }
   }
   role := vault_role(acc, vault, user.id)
   problem := copy_access_problem(true, user.disabled != 0, user.is_admin != 0, role, method, path)
-  return CopyCheck{ problem: problem, role: role }
+  return .{ problem: problem, role: role }
 }

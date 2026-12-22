@@ -20,11 +20,11 @@
 // page next to it. An edit beats a delete.
 
 use "core/io"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/fs"
 use "core/crypto/sha256"
-use "heap/encoding/hex"
+use "core/encoding/hex"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
 
@@ -38,14 +38,14 @@ struct SyncedTable {
 
 // Parents before children, so applied rows meet their parents first.
 const synced_tables: [8]SyncedTable = [
-  SyncedTable{ name: "workspaces", keys: "id" },
-  SyncedTable{ name: "nodes", keys: "id" },
-  SyncedTable{ name: "models", keys: "id" },
-  SyncedTable{ name: "node_models", keys: "node_id,model_id" },
-  SyncedTable{ name: "node_props", keys: "node_id,key" },
-  SyncedTable{ name: "prop_times", keys: "node_id,key" },
-  SyncedTable{ name: "container_blocks", keys: "id" },
-  SyncedTable{ name: "attachments", keys: "id" },
+  .{ name: "workspaces", keys: "id" },
+  .{ name: "nodes", keys: "id" },
+  .{ name: "models", keys: "id" },
+  .{ name: "node_models", keys: "node_id,model_id" },
+  .{ name: "node_props", keys: "node_id,key" },
+  .{ name: "prop_times", keys: "node_id,key" },
+  .{ name: "container_blocks", keys: "id" },
+  .{ name: "attachments", keys: "id" },
 ]
 
 // Tables a device never gets: secrets, OAuth connections, relay E2EE keys,
@@ -191,8 +191,8 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   }
   // Changes logged for a table that is no longer synced (views, dropped by
   // migration 8) have no row to send.
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: "DELETE FROM sync_log WHERE tbl NOT IN ('workspaces', 'models', 'nodes', 'node_models', 'node_props', 'container_blocks', 'attachments', 'prop_times')" })
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: "DELETE FROM sync_base WHERE tbl NOT IN ('workspaces', 'models', 'nodes', 'node_models', 'node_props', 'container_blocks', 'attachments', 'prop_times')" })
+  _ = try orm.exec_compiled(db, .{ sql: "DELETE FROM sync_log WHERE tbl NOT IN ('workspaces', 'models', 'nodes', 'node_models', 'node_props', 'container_blocks', 'attachments', 'prop_times')" })
+  _ = try orm.exec_compiled(db, .{ sql: "DELETE FROM sync_base WHERE tbl NOT IN ('workspaces', 'models', 'nodes', 'node_models', 'node_props', 'container_blocks', 'attachments', 'prop_times')" })
 }
 
 fn add_column_if_missing(db: *const orm.Db, table: str, column: str, decl: str) !io.IoErr in region {
@@ -243,14 +243,14 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
   row_old := json_row("OLD", columns)
   guard: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
   on_device: str = "(SELECT device FROM sync_self WHERE one = 1) > 0"
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ai", table) })
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_au", table) })
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ad", table) })
+  _ = try orm.exec_compiled(db, .{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ai", table) })
+  _ = try orm.exec_compiled(db, .{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_au", table) })
+  _ = try orm.exec_compiled(db, .{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ad", table) })
   sql_ai := strings.format(
     "CREATE TRIGGER sync_{}_ai AFTER INSERT ON {} WHEN {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk = {}; INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); END",
     table, table, guard, table, pk_new, on_device, table, pk_new, table, pk_new, NowMs,
   )
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: sql_ai })
+  _ = try orm.exec_compiled(db, .{ sql: sql_ai })
   sql_au := strings.format(
     "CREATE TRIGGER sync_{}_au AFTER UPDATE ON {} WHEN {} AND {} IS NOT {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {} AND {} IS NOT {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk IN ({}, {}); INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); INSERT INTO sync_log (tbl, pk, at) SELECT '{}', {}, {} WHERE {} IS NOT {}; END",
     table, table, guard, row_old, row_new,
@@ -260,12 +260,12 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
     table, pk_new, NowMs,
     table, pk_old, NowMs, pk_old, pk_new,
   )
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: sql_au })
+  _ = try orm.exec_compiled(db, .{ sql: sql_au })
   sql_ad := strings.format(
     "CREATE TRIGGER sync_{}_ad AFTER DELETE ON {} WHEN {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk = {}; INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); END",
     table, table, guard, table, pk_old, row_old, on_device, table, pk_old, table, pk_old, NowMs,
   )
-  _ = try orm.exec_compiled(db, orm.Compiled{ sql: sql_ad })
+  _ = try orm.exec_compiled(db, .{ sql: sql_ad })
 }
 
 pub fn load_device(db: *const orm.Db) i64 in region {
@@ -279,7 +279,7 @@ pub fn sync_self(eng: *const Engine) SyncSelf in region {
     &eng.db,
     "SELECT device, applying, remote, token, name, pulled_seq, events_pushed, access FROM sync_self WHERE one = 1",
   ) catch []
-  if rows.len == 0 { return SyncSelf{} }
+  if rows.len == 0 { return .{} }
   return rows[0]
 }
 
@@ -596,7 +596,7 @@ pub fn add_device(eng: *Engine, name: str, account: i64) JoinedDevice!io.IoErr i
     now_iso(),
     account,
   )
-  return JoinedDevice{ device: row.seq, token: token }
+  return .{ device: row.seq, token: token }
 }
 
 // The account that made device's copy, or 0 when an access token did.
@@ -634,23 +634,23 @@ pub fn write_snapshot(eng: *const Engine, path: str) !io.IoErr in region {
   moved := false
   defer {
     if !moved {
-      _ = fs.remove(tmp_path) catch {}
+      fs.remove(tmp_path) catch {}
     }
-    _ = fs.remove(strings.format("{}-wal", tmp_path)) catch {}
-    _ = fs.remove(strings.format("{}-shm", tmp_path)) catch {}
+    fs.remove(strings.format("{}-wal", tmp_path)) catch {}
+    fs.remove(strings.format("{}-shm", tmp_path)) catch {}
   }
   if fs.exists(tmp_path) {
-    _ = fs.remove(tmp_path) catch {}
+    fs.remove(tmp_path) catch {}
   }
   _ = try orm.exec_sql(&eng.db, "VACUUM INTO {}", tmp_path)
-  tf := fs.open(tmp_path) catch { break fs.File{} }
+  tf := fs.open(tmp_path) catch .{}
   if fs.is_open(&tf) {
     fs.set_permissions(&tf, 0o600) catch {}
     fs.close(&tf)
   }
   try redact_vault_file(tmp_path)
-  _ = fs.remove(strings.format("{}-wal", tmp_path)) catch {}
-  _ = fs.remove(strings.format("{}-shm", tmp_path)) catch {}
+  fs.remove(strings.format("{}-wal", tmp_path)) catch {}
+  fs.remove(strings.format("{}-shm", tmp_path)) catch {}
   try fs.rename(tmp_path, path)
   moved = true
 }
@@ -684,8 +684,9 @@ fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []cons
       keys := strings.split(synced_tables[u].keys, ",")
       pk_expr := json_args(tname, keys)
       row_expr := json_row(tname, cache.cols[u])
-      sql := if keys.len == 1 {
-        strings.format(
+      sql: str
+      if keys.len == 1 {
+        sql = strings.format(
           "SELECT {} AS pk, {} AS t FROM {} WHERE {} IN (SELECT json_extract(value, '$[0]') FROM json_each({{}}))",
           pk_expr,
           row_expr,
@@ -693,7 +694,7 @@ fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []cons
           keys[0],
         )
       } else {
-        strings.format(
+        sql = strings.format(
           "SELECT {} AS pk, {} AS t FROM {} JOIN json_each({{}}) AS _k ON {}.{} = json_extract(_k.value, '$[0]') AND {}.{} = json_extract(_k.value, '$[1]')",
           pk_expr,
           row_expr,
@@ -746,7 +747,7 @@ pub fn pull_page(eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr i
   if !more { seq = last_seq(eng) }
   if seq < since { seq = since }
   strings.push_format(&out, "],\"seq\":{},\"more\":{}}}", seq, more)
-  return PullPage{ json: strings.text(&out), seq: seq, more: more }
+  return .{ json: strings.text(&out), seq: seq, more: more }
 }
 
 pub struct PushOutcome {
@@ -972,12 +973,14 @@ fn prop_input_from_row(key: str, theirs: *const json.Value) PropInput {
     }
   }
   if vd.len == 0 { vd = vt }
-  return PropInput{ key: key, val_type: .String, val_text: vt, val_dcf: vd }
+  return .{ key: key, val_type: .String, val_text: vt, val_dcf: vd }
 }
 
 fn collect_batch_props_for_node(changes: *const json.Value, n_changes: usize, target_nid: i64) []PropInput in region {
   out: [..]PropInput
-  #reserve(&out, if n_changes < 16 { n_changes } else { 16 })
+  cap := n_changes
+  if cap > 16 { cap = 16 }
+  #reserve(&out, cap)
   for i in 0..n_changes {
     ch := json.at(changes, i)
     tbl := json.get<str>(ch, "tbl") catch ""
@@ -1169,7 +1172,7 @@ fn check_push_change_perms(
       &eng.db,
       "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
       nid,
-    ) catch { break Node{} }
+    ) catch (.{})
     ws_id: i64 = 0
     if existing_node.id > 0 {
       ws_id = existing_node.workspace_id
@@ -1223,7 +1226,7 @@ fn check_push_change_perms(
       &eng.db,
       "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
       nid,
-    ) catch { break Node{} }
+    ) catch (.{})
     batch_props := collect_batch_props_for_node(changes, n_changes, nid)
     if existing.id > 0 {
       moving_parent := false
@@ -1231,7 +1234,8 @@ fn check_push_change_perms(
         new_ws := json.get<i64>(theirs, "workspace_id") catch 0
         if new_ws != existing.workspace_id { fail .PermissionDenied }
         p_val := json.object_get(theirs, "parent_id")
-        new_pid := if json.kind(p_val) == .Number { orm.some<i64>(json.as<i64>(p_val) catch 0) } else { orm.none<i64>() }
+        new_pid := orm.none<i64>()
+        if json.kind(p_val) == .Number { new_pid = orm.some<i64>(json.as<i64>(p_val) catch 0) }
         moving_parent = (new_pid.valid != existing.parent_id.valid) || (new_pid.valid && new_pid.value != existing.parent_id.value)
         if moving_parent && check_reparent_destination_perms(eng, existing.workspace_id, new_pid, batch_props, role, username, is_admin).len > 0 {
           fail .PermissionDenied
@@ -1252,7 +1256,8 @@ fn check_push_change_perms(
       ws_exists := orm.query_sql<NumRow>(&eng.db, "SELECT id AS seq FROM workspaces WHERE id = {}", ws_id) catch []
       if ws_exists.len == 0 { fail .PermissionDenied }
       p_val := json.object_get(theirs, "parent_id")
-      new_pid := if json.kind(p_val) == .Number { orm.some<i64>(json.as<i64>(p_val) catch 0) } else { orm.none<i64>() }
+      new_pid := orm.none<i64>()
+      if json.kind(p_val) == .Number { new_pid = orm.some<i64>(json.as<i64>(p_val) catch 0) }
       if check_create_in_collection(eng, ws_id, 0, new_pid, batch_props, role, username, is_admin).len > 0 {
         fail .PermissionDenied
       }
@@ -1385,7 +1390,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
     try reshape_after_push(eng)
   }
 
-  if !want_results { return PushOutcome{ json: "", conflicts: conflicts } }
+  if !want_results { return .{ json: "", conflicts: conflicts } }
 
   out := strings.make_builder(4096)
   strings.push(&out, "{\"results\":[")
@@ -1399,7 +1404,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
     strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"row\":{}}}", json.write_string(table), pk, json.get<i64>(ch, "seq") catch 0, row)
   }
   strings.push_format(&out, "],\"conflicts\":{}}}", conflicts)
-  return PushOutcome{ json: strings.text(&out), conflicts: conflicts }
+  return .{ json: strings.text(&out), conflicts: conflicts }
 }
 
 pub fn merge_push(eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr in region {
@@ -1502,7 +1507,7 @@ pub fn push_batch(eng: *const Engine, limit: i64) PushBatch!io.IoErr in region {
     last_event = e.seq
   }
   strings.push(&out, "]}")
-  return PushBatch{ json: strings.text(&out), count: #cast(i64, rows.len + events.len), last_event: last_event }
+  return .{ json: strings.text(&out), count: #cast(i64, rows.len + events.len), last_event: last_event }
 }
 
 // The event a device records when rows from home change it, so pages open
@@ -1648,7 +1653,7 @@ pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoE
   moved := false
   defer {
     if !moved {
-      _ = fs.remove(tmp_path) catch {}
+      fs.remove(tmp_path) catch {}
     }
   }
   try fs.write_all(tmp_path, data)

@@ -5,8 +5,8 @@
 
 use "core/crypto/sha256"
 use "core/io"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/hex"
+use "core/strings"
 use "std/fs"
 use orm "../deps/dyn_orm/orm"
 
@@ -177,7 +177,7 @@ pub fn save_blob(
     moved := false
     defer {
       if !moved {
-        _ = fs.remove(tmp_path) catch {}
+        fs.remove(tmp_path) catch {}
       }
     }
     try fs.write_all(tmp_path, data)
@@ -240,21 +240,22 @@ pub fn get_blob_meta_by_hash_in_workspace(
 ) Attachment!io.IoErr in region {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
   if att_id > 0 {
-    att := if workspace_id > 0 {
-      orm.one_sql<Attachment>(
+    att: Attachment
+    if workspace_id > 0 {
+      att = orm.one_sql<Attachment>(
         &eng.db,
         "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND hash = {} AND id = {}",
         workspace_id,
         hash,
         att_id,
-      ) catch { break Attachment{} }
+      ) catch (.{})
     } else {
-      orm.one_sql<Attachment>(
+      att = orm.one_sql<Attachment>(
         &eng.db,
         "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} AND id = {}",
         hash,
         att_id,
-      ) catch { break Attachment{} }
+      ) catch (.{})
     }
     if att.id > 0 { return att }
   }
@@ -315,11 +316,11 @@ pub fn delete_attachment(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in 
     &eng.db,
     "SELECT COUNT(*) AS cnt FROM attachments WHERE hash = {}",
     att.hash,
-  ) catch { break CountRow{ cnt: 1 } }
+  ) catch (.{ cnt: 1 })
   if rem.cnt == 0 {
     fpath := blob_file_path(eng, att.hash) catch ""
     if fpath.len > 0 && fs.exists(fpath) {
-      _ = fs.remove(fpath) catch {}
+      fs.remove(fpath) catch {}
     }
   }
   emit_event(eng, workspace_id, "blob_deleted", att.node_id, "local", att.filename) catch {}
@@ -343,7 +344,7 @@ pub fn gc_unreferenced_blobs(eng: *Engine) i64!io.IoErr in region {
     if e.name in live { continue }
     region scratch(label: "core.blob_gc_iter", limit: 64 * 1024) {
       fpath := strings.format("{}/{}", bdir, e.name)
-      _ = fs.remove(fpath) catch { continue }
+      fs.remove(fpath) catch { continue }
       removed += 1
     }
   }

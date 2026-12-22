@@ -1,5 +1,5 @@
 use "std/testing"
-use json "heap/encoding/json"
+use json "core/encoding/json"
 use sq "vendor/sqlite"
 
 fn test_connections_crud_defaults_and_redaction() {
@@ -16,7 +16,7 @@ fn test_connections_crud_defaults_and_redaction() {
     }
 
     // Upsert an Outlook connection with client credentials + access token.
-    info := upsert_connection(eng, ws.id, UpsertConnection{
+    info := upsert_connection(eng, ws.id, .{
       name: "Outlook",
       provider: "outlook",
       auth_kind: "oauth2",
@@ -45,7 +45,7 @@ fn test_connections_crud_defaults_and_redaction() {
     testing.expect(tok.ok && tok.token == "live-access-token", "valid token returned directly")
 
     // Updating metadata without re-sending secrets preserves existing secrets/tokens.
-    updated := upsert_connection(eng, ws.id, UpsertConnection{
+    updated := upsert_connection(eng, ws.id, .{
       name: "Outlook",
       provider: "outlook",
       auth_kind: "oauth2",
@@ -119,7 +119,7 @@ fn test_nested_input_and_step_http_response_templates() {
   region {
     inputs := json.parse("{\"subject\": \"Weekly Sync\", \"from\": {\"emailAddress\": {\"address\": \"boss@example.com\"}}, \"start\": {\"dateTime\": \"2026-12-18T14:00:00\"}}") catch &json.Nil
     resp_doc := json.parse("{\"id\": \"AAMk123\", \"webLink\": \"https://outlook.office.com/cal/123\"}") catch &json.Nil
-    resps: [1]HttpResponseView = [HttpResponseView{
+    resps: [1]HttpResponseView = [.{
       valid: true,
       status: 201,
       body: "{\"id\":\"AAMk123\"}",

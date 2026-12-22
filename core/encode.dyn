@@ -2,7 +2,7 @@
 // (server/json.dyn) and the report step (core/report_step.dyn) share them, so
 // the report renderer reads exactly what the web app reads.
 
-use json "heap/encoding/json"
+use json "core/encoding/json"
 
 // Exact encoded size of a JSON string (plus quotes and separator headroom).
 // Avoids 6x worst-case over-allocation on large markdown/property payloads.

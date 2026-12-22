@@ -1,8 +1,8 @@
 // Unit tests for {{user}} automation templates, automation run permissions,
 // collection permissions (including automations-only), and conditional row locks.
 
-use "heap/strings"
-use json "heap/encoding/json"
+use "core/strings"
+use json "core/encoding/json"
 use "std/testing"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
@@ -19,14 +19,14 @@ fn test_automation_user_template_and_permissions() {
       testing.expect(false, "create_workspace failed")
       return
     }
-    home := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Home", actor: "test" }) catch {
+    home := create_node(eng, .{ workspace_id: ws.id, title: "Home", actor: "test" }) catch {
       testing.expect(false, "create_node failed")
       return
     }
 
     // Collection 1: Time Entries (owned by Employee, locked on Submitted/Approved for non-owners)
     entries_cfg := "title = \"Time Entries\"\ncollection_tag = \"col_entries\"\nowner_field = \"Employee\"\nlock_field = \"Status\"\nlock_values = \"Submitted, Approved\"\nlock_scope = \"non_owners\"\n"
-    entries_blk := upsert_block(eng, UpsertBlock{
+    entries_blk := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: home.id,
       kind: "collection",
@@ -38,7 +38,7 @@ fn test_automation_user_template_and_permissions() {
 
     // Collection 2: Timesheets (automations-only create & edit!)
     sheets_cfg := "title = \"Timesheets\"\ncollection_tag = \"col_sheets\"\nperm_create = \"automations\"\nperm_edit = \"automations\"\n"
-    sheets_blk := upsert_block(eng, UpsertBlock{
+    sheets_blk := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: home.id,
       kind: "collection",
@@ -49,7 +49,7 @@ fn test_automation_user_template_and_permissions() {
     }
 
     // Direct create into Timesheets is blocked even for owners / local users
-    sheet_props: [1]PropInput = [PropInput{ key: "_collection", val_type: .String, val_text: "col_sheets", val_dcf: "col_sheets" }]
+    sheet_props: [1]PropInput = [.{ key: "_collection", val_type: .String, val_text: "col_sheets", val_dcf: "col_sheets" }]
     testing.expect(
       check_create_in_collection(eng, ws.id, sheets_blk.id, orm.some<i64>(home.id), sheet_props[..], "owner", "boss", true).len > 0,
       "automations-only collection blocks direct creates even for owners",
@@ -62,8 +62,8 @@ fn test_automation_user_template_and_permissions() {
     // Row ownership on create: bob cannot create an entry assigned to alice,
     // and missing owner_field is detected for auto-stamping
     spoof_props: [2]PropInput = [
-      PropInput{ key: "_collection", val_type: .String, val_text: "col_entries", val_dcf: "col_entries" },
-      PropInput{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
+      .{ key: "_collection", val_type: .String, val_text: "col_entries", val_dcf: "col_entries" },
+      .{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
     ]
     testing.expect(
       check_create_in_collection(eng, ws.id, entries_blk.id, orm.some<i64>(home.id), spoof_props[..], "editor", "bob", false).len > 0,
@@ -78,7 +78,7 @@ fn test_automation_user_template_and_permissions() {
       "owner can create row owned by another user",
     )
     empty_owner_props: [1]PropInput = [
-      PropInput{ key: "_collection", val_type: .String, val_text: "col_entries", val_dcf: "col_entries" },
+      .{ key: "_collection", val_type: .String, val_text: "col_entries", val_dcf: "col_entries" },
     ]
     testing.expect(
       default_owner_field_for_create(eng, ws.id, entries_blk.id, orm.some<i64>(home.id), empty_owner_props[..], "editor", "alice", false) == "Employee",
@@ -86,28 +86,28 @@ fn test_automation_user_template_and_permissions() {
     )
 
     // Create two draft Time Entries (one for alice, one for bob)
-    alice_entry := create_page(eng, NewPage{
+    alice_entry := create_page(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(home.id),
       title: "API work",
       collection_block: entries_blk.id,
       props: [
-        PropInput{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
-        PropInput{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
+        .{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
+        .{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
       ],
       actor: "alice",
     }) catch {
       testing.expect(false, "create alice entry failed")
       return
     }
-    bob_entry := create_page(eng, NewPage{
+    bob_entry := create_page(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(home.id),
       title: "Docs work",
       collection_block: entries_blk.id,
       props: [
-        PropInput{ key: "Employee", val_type: .String, val_text: "bob", val_dcf: "bob" },
-        PropInput{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
+        .{ key: "Employee", val_type: .String, val_text: "bob", val_dcf: "bob" },
+        .{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
       ],
       actor: "bob",
     }) catch {
@@ -129,7 +129,7 @@ fn test_automation_user_template_and_permissions() {
       "draft entry can be edited by vault owner",
     )
     reassign_props: [1]PropInput = [
-      PropInput{ key: "Employee", val_type: .String, val_text: "bob", val_dcf: "bob" },
+      .{ key: "Employee", val_type: .String, val_text: "bob", val_dcf: "bob" },
     ]
     testing.expect(
       check_edit_node_collections(eng, ws.id, alice_entry.node.id, reassign_props[..], [], false, "editor", "alice", false).len > 0,
@@ -165,7 +165,7 @@ fn test_automation_user_template_and_permissions() {
 
     // Run Submit Timesheet as alice
     lock: sq.Gate
-    run := run_automation(eng, &lock, RunRequest{
+    run := run_automation(eng, &lock, .{
       workspace_id: ws.id,
       def: submit_def,
       trigger_kind: "manual",
@@ -200,7 +200,7 @@ fn test_automation_permission_roles_and_tamper_guards() {
       testing.expect(false, "create_workspace failed")
       return
     }
-    home := create_node(eng, CreateNode{ workspace_id: ws.id, title: "Home", actor: "test" }) catch {
+    home := create_node(eng, .{ workspace_id: ws.id, title: "Home", actor: "test" }) catch {
       testing.expect(false, "create_node failed")
       return
     }
@@ -244,7 +244,7 @@ fn test_automation_permission_roles_and_tamper_guards() {
       "editor cannot delete restricted automation",
     )
 
-    col_blk := upsert_block(eng, UpsertBlock{
+    col_blk := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: home.id,
       kind: "collection",
@@ -266,7 +266,7 @@ fn test_automation_permission_roles_and_tamper_guards() {
       "editor cannot delete collection with custom permissions",
     )
 
-    owner_col := upsert_block(eng, UpsertBlock{
+    owner_col := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: home.id,
       kind: "collection",
@@ -295,21 +295,21 @@ fn test_page_policy_inheritance_and_overrides() {
     }
     // Parent page: HR sets Row security (ownerField = Employee, lock Status = Submitted)
     // and Automation security (owners only).
-    hr := create_node(eng, CreateNode{ workspace_id: ws.id, title: "HR", actor: "owner" }) catch {
+    hr := create_node(eng, .{ workspace_id: ws.id, title: "HR", actor: "owner" }) catch {
       testing.expect(false, "create HR failed")
       return
     }
     hr_policy := "{\"row\":{\"enabled\":true,\"create\":\"editors\",\"edit\":\"editors\",\"ownerField\":\"Employee\",\"lockField\":\"Status\",\"lockValues\":\"Submitted\"},\"automation\":{\"enabled\":true,\"run\":\"owners\"}}"
-    _ = patch_node(eng, PatchNode{
-      update: UpdateNode{ workspace_id: ws.id, id: hr.id, actor: "owner" },
-      props: [PropInput{ key: "_perm_policy", val_type: .String, val_text: hr_policy, val_dcf: hr_policy }],
+    _ = patch_node(eng, .{
+      update: .{ workspace_id: ws.id, id: hr.id, actor: "owner" },
+      props: [.{ key: "_perm_policy", val_type: .String, val_text: hr_policy, val_dcf: hr_policy }],
     }) catch {
       testing.expect(false, "patch HR policy failed")
       return
     }
 
     // Child page under HR inherits HR's policy
-    time_page := create_node(eng, CreateNode{
+    time_page := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(hr.id),
       title: "Time Tracking",
@@ -325,7 +325,7 @@ fn test_page_policy_inheritance_and_overrides() {
     testing.expect(pol.auto_enabled && pol.auto_run == "owners", "inherited automation policy is owners")
 
     // Collection on child page with NO explicit perms inherits HR's row security
-    entries_blk := upsert_block(eng, UpsertBlock{
+    entries_blk := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: time_page.id,
       kind: "collection",
@@ -334,14 +334,14 @@ fn test_page_policy_inheritance_and_overrides() {
       testing.expect(false, "upsert entries_blk failed")
       return
     }
-    alice_row := create_page(eng, NewPage{
+    alice_row := create_page(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(time_page.id),
       title: "Mon",
       collection_block: entries_blk.id,
       props: [
-        PropInput{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
-        PropInput{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
+        .{ key: "Employee", val_type: .String, val_text: "alice", val_dcf: "alice" },
+        .{ key: "Status", val_type: .String, val_text: "Draft", val_dcf: "Draft" },
       ],
       actor: "alice",
     }) catch {
@@ -384,7 +384,7 @@ fn test_page_policy_inheritance_and_overrides() {
     )
 
     // Non-owner cannot tamper with _perm_policy or move child page out of HR policy scope
-    tamper_props: [1]PropInput = [PropInput{ key: "_perm_policy", val_type: .String, val_text: "", val_dcf: "" }]
+    tamper_props: [1]PropInput = [.{ key: "_perm_policy", val_type: .String, val_text: "", val_dcf: "" }]
     testing.expect(
       check_edit_node_collections(eng, ws.id, hr.id, tamper_props[..], [], false, "editor", "alice", false).len > 0,
       "editor cannot modify _perm_policy",

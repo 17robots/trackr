@@ -6,8 +6,8 @@
 // client secrets never leave the server and never sync to client devices.
 
 use "core/io"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use http "std/net/http"
 use "std/time"
 use orm "../deps/dyn_orm/orm"
@@ -123,7 +123,7 @@ pub fn valid_connection_name(name: str) bool {
 pub fn provider_defaults(provider: str) ProviderDefaults {
   case provider {
     "outlook" => {
-      return ProviderDefaults{
+      return .{
         authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
         token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
         scopes: "offline_access User.Read Mail.Read Calendars.ReadWrite",
@@ -131,7 +131,7 @@ pub fn provider_defaults(provider: str) ProviderDefaults {
       }
     }
     "google" => {
-      return ProviderDefaults{
+      return .{
         authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
         token_url: "https://oauth2.googleapis.com/token",
         scopes: "openid email https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly",
@@ -139,7 +139,7 @@ pub fn provider_defaults(provider: str) ProviderDefaults {
       }
     }
     "github" => {
-      return ProviderDefaults{
+      return .{
         authorize_url: "https://github.com/login/oauth/authorize",
         token_url: "https://github.com/login/oauth/access_token",
         scopes: "repo read:user",
@@ -147,19 +147,19 @@ pub fn provider_defaults(provider: str) ProviderDefaults {
       }
     }
     "slack" => {
-      return ProviderDefaults{
+      return .{
         authorize_url: "https://slack.com/oauth/v2/authorize",
         token_url: "https://slack.com/api/oauth.v2.access",
         scopes: "channels:read chat:write",
         profile_url: "",
       }
     }
-    _ => { return ProviderDefaults{} }
+    _ => { return .{} }
   }
 }
 
 fn connection_to_info(c: Connection) ConnectionInfo {
-  return ConnectionInfo{
+  return .{
     id: c.id,
     name: c.name,
     provider: c.provider,
@@ -210,7 +210,7 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   if auth.len == 0 { auth = "oauth2" }
   defs := provider_defaults(prov)
 
-  existing := get_connection(eng, workspace_id, clean_name) catch { break Connection{} }
+  existing := get_connection(eng, workspace_id, clean_name) catch (.{})
   cid := strings.trim(input.client_id)
   if cid.len == 0 && existing.id > 0 { cid = existing.client_id }
   auth_url := strings.trim(input.authorize_url)
@@ -229,8 +229,8 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   // redirect stored credentials to a new token_url.
   endpoint_changed := existing.id > 0 && (
     tok_url != existing.token_url ||
-    auth_url != existing.authorize_url ||
-    cid != existing.client_id
+      auth_url != existing.authorize_url ||
+      cid != existing.client_id
   )
   csec := strings.trim(input.client_secret)
   if csec.len == 0 && existing.id > 0 && !endpoint_changed { csec = existing.client_secret }
@@ -343,25 +343,23 @@ pub fn resolve_connection_token(
   now_unix: i64,
 ) TokenResolution in region {
   clean := strings.trim(name)
-  if clean.len == 0 {
-    return TokenResolution{ ok: false, error: "No connection named" }
-  }
+  if clean.len == 0 { return .{ ok: false, error: "No connection named" } }
   sq.checkout(gate)
   conn := get_connection(eng, workspace_id, clean) catch {
     sq.checkin(gate)
-    return TokenResolution{ ok: false, error: strings.format("Connection \"{}\" not found", clean) }
+    return .{ ok: false, error: strings.format("Connection \"{}\" not found", clean) }
   }
   sq.checkin(gate)
 
   if conn.access_token.len > 0 && (conn.expires_at == 0 || conn.expires_at > now_unix + 60) {
-    return TokenResolution{ ok: true, token: conn.access_token, auth_kind: conn.auth_kind }
+    return .{ ok: true, token: conn.access_token, auth_kind: conn.auth_kind }
   }
 
   if conn.refresh_token.len == 0 || conn.token_url.len == 0 {
     if conn.access_token.len == 0 {
-      return TokenResolution{ ok: false, error: strings.format("Connection \"{}\" is not connected yet", clean) }
+      return .{ ok: false, error: strings.format("Connection \"{}\" is not connected yet", clean) }
     }
-    return TokenResolution{ ok: false, error: strings.format("Connection \"{}\" token expired and has no refresh token", clean) }
+    return .{ ok: false, error: strings.format("Connection \"{}\" token expired and has no refresh token", clean) }
   }
 
   form := strings.format(
@@ -376,28 +374,29 @@ pub fn resolve_connection_token(
     form = strings.format("{}&scope={}", form, conn_url_encode(conn.scopes))
   }
   hdrs: [2]http.Header = [
-    http.Header{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
-    http.Header{ name: "Accept", value: "application/json" },
+    .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+    .{ name: "Accept", value: "application/json" },
   ]
   // Never follow redirects on OAuth token refresh so client_secret/refresh_token
   // can never be forwarded to a redirected host (SEC-12).
   reply := safe_http_request_no_redirect(conn.token_url, "POST", hdrs[..], form, false) catch err {
-    err_msg := if err == .PermissionDenied {
-      strings.format("Blocked private or disallowed token URL host {}", host_of(conn.token_url))
+    err_msg: str
+    if err == .PermissionDenied {
+      err_msg = strings.format("Blocked private or disallowed token URL host {}", host_of(conn.token_url))
     } else {
-      strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
+      err_msg = strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
     }
     sq.checkout(gate)
     mark_connection_error(eng, workspace_id, clean, err_msg)
     sq.checkin(gate)
-    return TokenResolution{ ok: false, error: err_msg }
+    return .{ ok: false, error: err_msg }
   }
   if reply.status < 200 || reply.status >= 300 {
     err := strings.format("Token refresh failed ({})", reply.status)
     sq.checkout(gate)
     mark_connection_error(eng, workspace_id, clean, err)
     sq.checkin(gate)
-    return TokenResolution{ ok: false, error: err }
+    return .{ ok: false, error: err }
   }
   doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
   new_access := strings.trim(json.get<str>(doc, "access_token") catch "")
@@ -406,7 +405,7 @@ pub fn resolve_connection_token(
     sq.checkout(gate)
     mark_connection_error(eng, workspace_id, clean, err)
     sq.checkin(gate)
-    return TokenResolution{ ok: false, error: err }
+    return .{ ok: false, error: err }
   }
   new_refresh := strings.trim(json.get<str>(doc, "refresh_token") catch "")
   expires_in := json.get<i64>(doc, "expires_in") catch 3600
@@ -414,9 +413,9 @@ pub fn resolve_connection_token(
   if expires_in > 0 { next_exp = now_unix + expires_in }
 
   sq.checkout(gate)
-  _ = save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {}
+  save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {}
   sq.checkin(gate)
-  return TokenResolution{ ok: true, token: new_access, auth_kind: conn.auth_kind }
+  return .{ ok: true, token: new_access, auth_kind: conn.auth_kind }
 }
 
 // --- Local-first Delta-Sync Trigger Engine ---
@@ -427,7 +426,7 @@ pub fn delta_state_for(eng: *const Engine, automation_id: i64) DeltaState in reg
     "SELECT automation_id, cursor_url, seen_ids_json, last_poll, last_error FROM automation_delta_state WHERE automation_id = {}",
     automation_id,
   ) catch {
-    return DeltaState{ automation_id: automation_id, seen_ids_json: "[]" }
+    return .{ automation_id: automation_id, seen_ids_json: "[]" }
   }
 }
 
@@ -469,7 +468,7 @@ pub fn delta_poll_spec(trigger: *const json.Value) DeltaPollSpec {
     _ => {}
   }
   if id_field.len == 0 { id_field = "id" }
-  return DeltaPollSpec{
+  return .{
     url: url,
     items_path: items_path,
     id_field: id_field,
@@ -503,9 +502,7 @@ pub fn process_delta_payload_capped(
   if spec.items_path.len > 0 {
     items_val = json_path(doc, spec.items_path)
   }
-  if !json.is_array(items_val) {
-    fail .InvalidInput
-  }
+  if !json.is_array(items_val) { fail .InvalidInput }
 
   seen_list: [..]str
   prev_doc := json.parse_borrowed(prev_seen_json) catch &json.Nil
@@ -567,7 +564,7 @@ pub fn process_delta_payload_capped(
 
   if truncated { next_cursor = "" }
 
-  return DeltaPayloadResult{
+  return .{
     next_cursor: next_cursor,
     next_seen_json: next_seen,
     seeded: is_first_poll && !run_existing,
@@ -617,8 +614,8 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
 
       conn_name := strings.trim(json.get<str>(def.trigger, "connection") catch "")
       hdrs: [..]http.Header
-      #push(&hdrs, http.Header{ name: "Accept", value: "application/json" })
-      #push(&hdrs, http.Header{ name: "User-Agent", value: "trackr" })
+      #push(&hdrs, .{ name: "Accept", value: "application/json" })
+      #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
       if conn_name.len > 0 {
         tok := resolve_connection_token(eng, gate, workspace_id, conn_name, now_unix)
         if !tok.ok {
@@ -629,15 +626,15 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
           sq.checkin(gate)
           continue
         }
-        #push(&hdrs, http.Header{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+        #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
       }
 
       resp := safe_http_request(fetch_url, "GET", hdrs[..], "", false) catch err {
         st.last_poll = now_unix
-        st.last_error = if err == .PermissionDenied {
-          strings.format("Blocked private or disallowed poll URL host {}", host_of(fetch_url))
+        if err == .PermissionDenied {
+          st.last_error = strings.format("Blocked private or disallowed poll URL host {}", host_of(fetch_url))
         } else {
-          strings.format("Could not reach {}", host_of(fetch_url))
+          st.last_error = strings.format("Could not reach {}", host_of(fetch_url))
         }
         sq.checkout(gate)
         save_delta_state(eng, st)
@@ -680,7 +677,7 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
 
       for idx in 0..parsed.items.len {
         item_doc := json.parse_borrowed(parsed.items[idx]) catch &json.Nil
-        _ = run_automation(eng, gate, RunRequest{
+        _ = run_automation(eng, gate, .{
           workspace_id: workspace_id,
           def: def,
           trigger_kind: "connection_event",

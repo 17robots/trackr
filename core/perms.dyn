@@ -2,8 +2,8 @@
 // automations run internally via core/automations.dyn so "automations"-only
 // collections and locked rows can still be mutated by authorized automations).
 
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
 pub struct CollectionPerms {
@@ -59,7 +59,7 @@ pub fn parse_collection_perms(config_dcf: str) CollectionPerms in region {
   if raw_mode == "custom" || (raw_mode != "inherit" && has_explicit) {
     mode = "custom"
   }
-  return CollectionPerms{
+  return .{
     mode: mode,
     create: create,
     edit: edit,
@@ -90,9 +90,9 @@ pub fn collection_perms_equal(a: *const CollectionPerms, b: *const CollectionPer
 
 pub fn parse_page_policy_json(raw: str, source_page_id: i64) PagePolicy in region {
   trimmed := strings.trim(raw)
-  if trimmed.len == 0 { return PagePolicy{} }
-  doc := json.parse_borrowed(trimmed) catch { return PagePolicy{} }
-  if !json.is_object(doc) { return PagePolicy{} }
+  if trimmed.len == 0 { return .{} }
+  doc := json.parse_borrowed(trimmed) catch { return .{} }
+  if !json.is_object(doc) { return .{} }
 
   row_v := json.object_get(doc, "row")
   row_enabled := json.get<bool>(row_v, "enabled") catch false
@@ -112,7 +112,7 @@ pub fn parse_page_policy_json(raw: str, source_page_id: i64) PagePolicy in regio
   if auto_run.len == 0 { auto_run = "editors" }
   auto_users := parse_run_users(auto_v)
 
-  return PagePolicy{
+  return .{
     found: true,
     source_page_id: source_page_id,
     row_enabled: row_enabled,
@@ -149,7 +149,7 @@ pub fn has_any_perm_policy(eng: *const Engine, ws_id: i64) bool in region {
 }
 
 fn resolve_page_policy_known(eng: *const Engine, ws_id: i64, start_page_id: i64, has_policies: bool) PagePolicy in region {
-  if !has_policies || start_page_id <= 0 { return PagePolicy{} }
+  if !has_policies || start_page_id <= 0 { return .{} }
   cur := start_page_id
   for _ in 0..64 {
     if cur <= 0 { break }
@@ -169,13 +169,13 @@ fn resolve_page_policy_known(eng: *const Engine, ws_id: i64, start_page_id: i64,
     if !parent_id.valid || parent_id.value == cur { break }
     cur = parent_id.value
   }
-  return PagePolicy{}
+  return .{}
 }
 
 // Walks start_page_id -> parent_id (up to 64 hops) to find the nearest page
 // defining a _perm_policy JSON prop.
 pub fn resolve_page_policy(eng: *const Engine, ws_id: i64, start_page_id: i64) PagePolicy in region {
-  if start_page_id <= 0 { return PagePolicy{} }
+  if start_page_id <= 0 { return .{} }
   return resolve_page_policy_known(eng, ws_id, start_page_id, has_any_perm_policy(eng, ws_id))
 }
 
@@ -186,7 +186,7 @@ fn effective_collection_perms_known(eng: *const Engine, ws_id: i64, blk: *const 
     pol := resolve_page_policy_known(eng, ws_id, blk.container_id, true)
     if pol.found && pol.row_enabled { return pol.row }
   }
-  return CollectionPerms{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
+  return .{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
 }
 
 // Resolves a collection block's effective permissions: explicit block override
@@ -196,7 +196,7 @@ pub fn effective_collection_perms(eng: *const Engine, ws_id: i64, blk: *const Co
   if local.mode == "custom" { return local }
   pol := resolve_page_policy(eng, ws_id, blk.container_id)
   if pol.found && pol.row_enabled { return pol.row }
-  return CollectionPerms{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
+  return .{ mode: "inherit", create: "editors", edit: "editors", lock_scope: "non_owners" }
 }
 
 // Checks whether a caller may run an automation, respecting explicit overrides
@@ -367,7 +367,7 @@ pub struct WorkspacePermCtx {
 }
 
 pub fn load_workspace_perm_ctx(eng: *const Engine, ws_id: i64) WorkspacePermCtx in region {
-  return WorkspacePermCtx{
+  return .{
     collection_blocks: list_collection_blocks(eng, ws_id) catch [],
     has_policies: has_any_perm_policy(eng, ws_id),
   }
@@ -400,7 +400,7 @@ fn build_resulting_prop_inputs(
     if list_has_key_ci(delete_keys, p.key) { continue }
     if find_prop_input(patch_props, p.key).valid { continue }
     vt := prop_value_text(props, p.key)
-    #push(&out, PropInput{ key: p.key, val_type: .String, val_text: vt, val_dcf: vt })
+    #push(&out, .{ key: p.key, val_type: .String, val_text: vt, val_dcf: vt })
   }
   for p in patch_props {
     if list_has_key_ci(delete_keys, p.key) { continue }
@@ -422,7 +422,7 @@ pub fn check_and_prepare_create_in_collection(
   is_admin: bool,
 ) CreatePermsResult in region {
   if !is_owner_or_local(role, is_admin) && find_prop_input(props, "_perm_policy").valid {
-    return CreatePermsResult{ err: "Only vault owners can configure page permission policies" }
+    return .{ err: "Only vault owners can configure page permission policies" }
   }
   setting_template := !is_owner_or_local(role, is_admin) && prop_inputs_set_template(props)
   want_owner := !is_owner_or_local(role, is_admin) && strings.trim(username).len > 0
@@ -436,13 +436,13 @@ pub fn check_and_prepare_create_in_collection(
     if has_pol {
       pol := resolve_page_policy_known(eng, ws_id, parent_id.value, true)
       if pol.found && (pol.row_enabled || pol.auto_enabled) {
-        return CreatePermsResult{ err: "Only vault owners can create template pages inside a protected policy scope" }
+        return .{ err: "Only vault owners can create template pages inside a protected policy scope" }
       }
     }
   }
 
   if collection_block > 0 {
-    blk := get_block(eng, ws_id, collection_block) catch { break ContainerBlock{} }
+    blk := get_block(eng, ws_id, collection_block) catch (.{})
     if blk.id > 0 && blk.kind == "collection" {
       if !has_pol_checked {
         has_pol = has_any_perm_policy(eng, ws_id)
@@ -450,10 +450,10 @@ pub fn check_and_prepare_create_in_collection(
       }
       p := effective_collection_perms_known(eng, ws_id, &blk, has_pol)
       if setting_template && collection_has_custom_perms(&p) {
-        return CreatePermsResult{ err: "Only vault owners can create template pages in a protected collection" }
+        return .{ err: "Only vault owners can create template pages in a protected collection" }
       }
       err := collection_allows_create(&p, props, role, username, is_admin)
-      if err.len > 0 { return CreatePermsResult{ err: err } }
+      if err.len > 0 { return .{ err: err } }
       if want_owner && owner_field.len == 0 && p.owner_field.len > 0 {
         given := find_prop_input(props, p.owner_field)
         if !given.valid || given.value.len == 0 { owner_field = p.owner_field }
@@ -461,11 +461,11 @@ pub fn check_and_prepare_create_in_collection(
     }
   }
   tag := collection_tag_of_inputs(props)
-  if tag.len == 0 && !parent_id.valid { return CreatePermsResult{ owner_field: owner_field } }
+  if tag.len == 0 && !parent_id.valid { return .{ owner_field: owner_field } }
   blocks := list_collection_blocks(eng, ws_id) catch {
-    return CreatePermsResult{ owner_field: owner_field }
+    return .{ owner_field: owner_field }
   }
-  if blocks.len == 0 { return CreatePermsResult{ owner_field: owner_field } }
+  if blocks.len == 0 { return .{ owner_field: owner_field } }
   if !has_pol_checked {
     has_pol = has_any_perm_policy(eng, ws_id)
     has_pol_checked = true
@@ -475,16 +475,16 @@ pub fn check_and_prepare_create_in_collection(
     if !block_matches_target(&blk, tag, parent_id) { continue }
     p := effective_collection_perms_known(eng, ws_id, &blk, has_pol)
     if setting_template && collection_has_custom_perms(&p) {
-      return CreatePermsResult{ err: "Only vault owners can create template pages in a protected collection" }
+      return .{ err: "Only vault owners can create template pages in a protected collection" }
     }
     err := collection_allows_create(&p, props, role, username, is_admin)
-    if err.len > 0 { return CreatePermsResult{ err: err } }
+    if err.len > 0 { return .{ err: err } }
     if want_owner && owner_field.len == 0 && p.owner_field.len > 0 {
       given := find_prop_input(props, p.owner_field)
       if !given.valid || given.value.len == 0 { owner_field = p.owner_field }
     }
   }
-  return CreatePermsResult{ owner_field: owner_field }
+  return .{ owner_field: owner_field }
 }
 
 // Checks whether a user may directly add a row to collection_block or a
@@ -519,7 +519,7 @@ pub fn default_owner_field_for_create(
   has_pol_checked := false
   has_pol := false
   if collection_block > 0 {
-    blk := get_block(eng, ws_id, collection_block) catch { break ContainerBlock{} }
+    blk := get_block(eng, ws_id, collection_block) catch (.{})
     if blk.id > 0 && blk.kind == "collection" {
       if !has_pol_checked {
         has_pol = has_any_perm_policy(eng, ws_id)
@@ -717,7 +717,7 @@ pub fn check_block_permission_change_full(
   has_old := false
   old_blk := ContainerBlock{}
   if block_id > 0 {
-    old_blk = get_block(eng, ws_id, block_id) catch { break ContainerBlock{} }
+    old_blk = get_block(eng, ws_id, block_id) catch (.{})
     has_old = old_blk.id > 0
   }
   // Automations execute with automation:<id> privileges and can access vault
@@ -880,7 +880,7 @@ pub fn check_subtree_trash_perms(
       append_i64_list(&b, chunk)
       strings.push(&b, ") UNION SELECT n.id, n.parent_id FROM nodes n INNER JOIN sub s ON n.parent_id = s.id WHERE n.workspace_id = {}) SELECT id, parent_id FROM sub")
       params: [2]orm.Value = [orm.val(ws_id), orm.val(ws_id)]
-      rows := orm.query_expr<ParentRow>(&eng.db, orm.Expr{ sql: strings.text(&b), params: params[..] }) catch []
+      rows := orm.query_expr<ParentRow>(&eng.db, .{ sql: strings.text(&b), params: params[..] }) catch []
       in out {
         for r in rows {
           if r.id > 0 && !(r.id in sub_seen) {
@@ -907,7 +907,7 @@ pub fn check_subtree_trash_perms(
         strings.push(&b, "SELECT node_id AS id FROM node_props WHERE key = '_perm_policy' AND TRIM(val_text) != '' AND node_id IN (")
         append_i64_list(&b, chunk)
         strings.push(&b, ") LIMIT 1")
-        hits := orm.query_expr<IdRow>(&eng.db, orm.Expr{ sql: strings.text(&b) }) catch []
+        hits := orm.query_expr<IdRow>(&eng.db, .{ sql: strings.text(&b) }) catch []
         if hits.len > 0 { return "Only vault owners can delete a page with a permission policy" }
       }
       off = end
@@ -937,7 +937,7 @@ pub fn check_subtree_trash_perms(
           empty_params: [0]orm.Value
           chunk_props = sqlite_scan_props(eng, strings.text(&b), empty_params[..]) catch []
         } else {
-          chunk_props = orm.query_expr<NodeProp>(&eng.db, orm.Expr{ sql: strings.text(&b) }) catch []
+          chunk_props = orm.query_expr<NodeProp>(&eng.db, .{ sql: strings.text(&b) }) catch []
         }
         for nr in chunk_nodes {
           pstart := lower_bound_props(chunk_props, nr.id)
@@ -979,7 +979,7 @@ pub fn check_subtree_trash_perms(
         append_i64_list(&b, chunk)
         strings.push(&b, ")")
         params: [1]orm.Value = [orm.val(ws_id)]
-        blocks := orm.query_expr<ContainerBlock>(&eng.db, orm.Expr{ sql: strings.text(&b), params: params[..] }) catch []
+        blocks := orm.query_expr<ContainerBlock>(&eng.db, .{ sql: strings.text(&b), params: params[..] }) catch []
         for blk in blocks {
           if blk.kind == "automation" { return "Only vault owners can delete automations" }
           if blk.kind == "collection" {

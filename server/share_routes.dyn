@@ -3,8 +3,8 @@
 
 use "core/io"
 use "core/parse"
-use json "heap/encoding/json"
-use "heap/strings"
+use json "core/encoding/json"
+use "core/strings"
 use "std/net/http"
 use "std/net/http/evented"
 use core "../core"
@@ -70,9 +70,11 @@ fn handle_events_head(res: *http.Response, req: *const http.Request, app: *Serve
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      seq = core.latest_event_seq(app.engine, ws_id) catch {
-        ok = false
-        break 0
+      for _ in 0..1 {
+        seq = core.latest_event_seq(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
       }
     }
     if !ok {
@@ -125,14 +127,19 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      latest = core.latest_event_seq(app.engine, ws_id) catch {
-        read_err = 1
-        break 0
+      for _ in 0..1 {
+        latest = core.latest_event_seq(app.engine, ws_id) catch {
+          read_err = 1
+          break
+        }
       }
       if read_err == 0 && latest > since_seq {
-        events := core.list_events(app.engine, ws_id, since_seq, 17) catch {
-          read_err = 2
-          break []
+        events: []core.EventRecord
+        for _ in 0..1 {
+          events = core.list_events(app.engine, ws_id, since_seq, 17) catch {
+            read_err = 2
+            break
+          }
         }
         if read_err == 0 {
           full_needed = events.len == 0 || events.len > 16
@@ -314,14 +321,16 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      nodes = core.query_collection( app.engine, core.CollectionQuery{
-        workspace_id: ws_id,
-        scope: .Global,
-        live_only: true,
-        limit: core.NoLimit,
-      }) catch {
-        load_ok = false
-        break []
+      for _ in 0..1 {
+        nodes = core.query_collection( app.engine, .{
+          workspace_id: ws_id,
+          scope: .Global,
+          live_only: true,
+          limit: core.NoLimit,
+        }) catch {
+          load_ok = false
+          break
+        }
       }
       if load_ok {
         all_props = core.list_workspace_props(app.engine, ws_id) catch []
@@ -407,10 +416,10 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
 
     strings.push(&out, "END:VCALENDAR\r\n")
     headers: [5]http.Header
-    headers[0] = http.Header{ name: "Cache-Control", value: "no-store" }
-    headers[1] = http.Header{ name: "Content-Disposition", value: "inline; filename=\"trackr-calendar.ics\"" }
+    headers[0] = .{ name: "Cache-Control", value: "no-store" }
+    headers[1] = .{ name: "Content-Disposition", value: "inline; filename=\"trackr-calendar.ics\"" }
     n := add_cors_headers(headers[..], 2)
-    try http.respond_str(res, strings.text(&out), http.ResponseOptions{
+    try http.respond_str(res, strings.text(&out), .{
       status: 200,
       content_type: "text/calendar; charset=utf-8",
       headers: headers[..n],
@@ -447,9 +456,11 @@ fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *Se
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      sh = core.get_page_share(app.engine, ws_id, node_id) catch {
-        found = false
-        break core.PageShare{}
+      for _ in 0..1 {
+        sh = core.get_page_share(app.engine, ws_id, node_id) catch {
+          found = false
+          break
+        }
       }
     }
     if !found {
@@ -481,10 +492,12 @@ fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: 
         err_status = 403
         err_msg = #clone(perm_err)
       } else {
-        sh = core.create_page_share(app.engine, ws_id, node_id) catch {
-          err_status = 404
-          err_msg = "page not found or could not be shared"
-          break core.PageShare{}
+        for _ in 0..1 {
+          sh = core.create_page_share(app.engine, ws_id, node_id) catch {
+            err_status = 404
+            err_msg = "page not found or could not be shared"
+            break
+          }
         }
       }
     }
@@ -667,9 +680,11 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      node = core.resolve_page_share(app.engine, token) catch {
-        found = false
-        break core.Node{}
+      for _ in 0..1 {
+        node = core.resolve_page_share(app.engine, token) catch {
+          found = false
+          break
+        }
       }
       if found {
         props = core.list_props(app.engine, node.id) catch []
@@ -715,14 +730,14 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
 
     if !found {
       headers: [3]http.Header = [
-        http.Header{ name: "Cache-Control", value: "no-store" },
-        http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
-        http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'" },
+        .{ name: "Cache-Control", value: "no-store" },
+        .{ name: "X-Robots-Tag", value: "noindex, nofollow" },
+        .{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'" },
       ]
       try http.respond(
         res,
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Page not found · Trackr</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111318;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:420px;padding:28px;border-radius:14px;border:1px solid #262b36;background:#181b22;text-align:center}p{color:#9ca3af}</style></head><body><div class=\"card\"><h2>Shared link not found</h2><p>This page may have been unshared or removed.</p></div></body></html>",
-        http.ResponseOptions{
+        .{
           status: 404,
           content_type: "text/html; charset=utf-8",
           headers: headers[..],
@@ -870,12 +885,12 @@ fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: 
     strings.push(&out, "</article></main></body></html>")
 
     headers: [4]http.Header = [
-      http.Header{ name: "Cache-Control", value: "no-store" },
-      http.Header{ name: "X-Robots-Tag", value: "noindex, nofollow" },
-      http.Header{ name: "X-Content-Type-Options", value: "nosniff" },
-      http.Header{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:" },
+      .{ name: "Cache-Control", value: "no-store" },
+      .{ name: "X-Robots-Tag", value: "noindex, nofollow" },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+      .{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:" },
     ]
-    try http.respond_str(res, strings.text(&out), http.ResponseOptions{
+    try http.respond_str(res, strings.text(&out), .{
       status: 200,
       content_type: "text/html; charset=utf-8",
       headers: headers[..],

@@ -5,7 +5,7 @@
 use "core/bytes"
 use "core/io"
 use "core/parse"
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use dcf "../deps/dcf"
@@ -405,7 +405,7 @@ struct CanvasBodyParts {
 // Splits a Trackr canvas page body into optional Markdown prose + raw JSON Canvas 1.0 text.
 fn split_canvas_body(body: str) CanvasBodyParts {
   trimmed := strings.trim(body)
-  if trimmed.len == 0 { return CanvasBodyParts{ prose: "", diagram: "" } }
+  if trimmed.len == 0 { return .{ prose: "", diagram: "" } }
   fence := "```trackr-canvas"
   // Scan backwards for the last ```trackr-canvas line
   last_open: usize = 0
@@ -439,13 +439,13 @@ fn split_canvas_body(body: str) CanvasBodyParts {
       }
       scan = nl + 1
     }
-    return CanvasBodyParts{
+    return .{
       prose: prose,
       diagram: strings.trim(body[after_open..close_start]),
     }
   }
-  if trimmed[0] == '{' { return CanvasBodyParts{ prose: "", diagram: trimmed } }
-  return CanvasBodyParts{ prose: trimmed, diagram: "" }
+  if trimmed[0] == '{' { return .{ prose: "", diagram: trimmed } }
+  return .{ prose: trimmed, diagram: "" }
 }
 
 fn join_canvas_body(prose: str, diagram: str) str in region {
@@ -592,7 +592,7 @@ fn export_workspace_dir_opt(
       if gate != nil { sq.checkin(gate) }
       fail err
     }
-    nodes := query_collection(eng, CollectionQuery{
+    nodes := query_collection(eng, .{
       workspace_id: workspace_id,
       scope: .Global,
       limit: NoLimit,
@@ -707,7 +707,7 @@ fn export_workspace_dir_opt(
           attempt += 1
         }
         in work {
-          #push(&emb_cols, EmbeddedColFolder{
+          #push(&emb_cols, .{
             host_id: host.id,
             block_id: blk.id,
             tag: #clone(tag),
@@ -846,7 +846,7 @@ fn export_workspace_dir_opt(
           if is_symlink_path(dest_path) { continue }
           skip_copy := false
           if fs.exists(dest_path) {
-            dinfo := fs.metadata(dest_path) catch fs.Metadata{}
+            dinfo := fs.metadata(dest_path) catch .{}
             if #cast(i64, dinfo.size) == att.size_bytes { skip_copy = true }
           }
           if !skip_copy {
@@ -892,19 +892,19 @@ fn normalize_line_endings(raw: str) str in region {
 fn parse_prop_value(key: str, raw_val: str) PropInput {
   v := strings.trim(raw_val)
   if v == "true" {
-    return PropInput{ key: key, val_type: .Bool, val_text: "true", val_bool: orm.some<bool>(true), val_dcf: "true" }
+    return .{ key: key, val_type: .Bool, val_text: "true", val_bool: orm.some<bool>(true), val_dcf: "true" }
   }
   if v == "false" {
-    return PropInput{ key: key, val_type: .Bool, val_text: "false", val_bool: orm.some<bool>(false), val_dcf: "false" }
+    return .{ key: key, val_type: .Bool, val_text: "false", val_bool: orm.some<bool>(false), val_dcf: "false" }
   }
   parsed_int := parse.value<i64>(v) catch {
     if looks_float_literal(v) {
       f := parse.value<f64>(v) catch 0.0
-      return PropInput{ key: key, val_type: .Float, val_text: v, val_num: orm.some<f64>(f), val_dcf: v }
+      return .{ key: key, val_type: .Float, val_text: v, val_num: orm.some<f64>(f), val_dcf: v }
     }
-    return PropInput{ key: key, val_type: .String, val_text: v }
+    return .{ key: key, val_type: .String, val_text: v }
   }
-  return PropInput{ key: key, val_type: .Int, val_text: v, val_num: orm.some<f64>(#cast(f64, parsed_int)), val_dcf: v }
+  return .{ key: key, val_type: .Int, val_text: v, val_num: orm.some<f64>(#cast(f64, parsed_int)), val_dcf: v }
 }
 
 fn prop_matches_existing(cur_props: []const NodeProp, p: PropInput) bool {
@@ -1036,7 +1036,7 @@ fn import_markdown_file(
 
         if key_quoted {
           if quoted {
-            #push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+            #push(&props, .{ key: k, val_type: .String, val_text: v })
           } else {
             #push(&props, parse_prop_value(k, v))
           }
@@ -1065,7 +1065,7 @@ fn import_markdown_file(
             _ => {
               if k.len > 0 {
                 if quoted {
-                  #push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+                  #push(&props, .{ key: k, val_type: .String, val_text: v })
                 } else {
                   #push(&props, parse_prop_value(k, v))
                 }
@@ -1083,7 +1083,7 @@ fn import_markdown_file(
   if folder_page_id > 0 {
     node_id = folder_page_id
   } else if node_id > 0 {
-    existing := get_node(eng, workspace_id, node_id) catch { break Node{} }
+    existing := get_node(eng, workspace_id, node_id) catch (.{})
     if existing.id == 0 || (!trust_ids && existing.title != title) {
       node_id = 0
     }
@@ -1092,7 +1092,7 @@ fn import_markdown_file(
   // differ, match an existing sibling page in the same folder by exact title
   // so repeated pulls update in place instead of creating duplicate pages.
   if node_id == 0 {
-    siblings := query_collection(eng, CollectionQuery{
+    siblings := query_collection(eng, .{
       workspace_id: workspace_id,
       scope: .Local,
       container_id: parent_container_id,
@@ -1115,7 +1115,7 @@ fn import_markdown_file(
       }
     }
     if !has_col_prop {
-      #push(&props, PropInput{
+      #push(&props, .{
         key: "_collection",
         val_type: .String,
         val_text: forced_collection_tag,
@@ -1125,7 +1125,7 @@ fn import_markdown_file(
 
   if node_id > 0 {
     if should_skip_node(skip_ids, node_id) { return }
-    cur := get_node(eng, workspace_id, node_id) catch { break Node{} }
+    cur := get_node(eng, workspace_id, node_id) catch (.{})
     cur_props := list_props(eng, node_id) catch []
     cur_models := list_node_models(eng, node_id) catch []
     changed := false
@@ -1137,7 +1137,7 @@ fn import_markdown_file(
       body_same = true
     }
     if cur.title != title || !body_same {
-      _ = try update_node(eng, UpdateNode{
+      _ = try update_node(eng, .{
         workspace_id: workspace_id,
         id: node_id,
         title: orm.some<str>(title),
@@ -1147,12 +1147,12 @@ fn import_markdown_file(
       changed = true
     }
     if has_frontmatter && !string_sets_equal(models[..], cur_models) {
-      _ = set_node_models(eng, workspace_id, node_id, models[..]) catch {}
+      set_node_models(eng, workspace_id, node_id, models[..]) catch {}
       changed = true
     }
     for p in props[..] {
       if !prop_matches_existing(cur_props, p) {
-        _ = set_prop(eng, workspace_id, node_id, p, "sync") catch {}
+        set_prop(eng, workspace_id, node_id, p, "sync") catch {}
         changed = true
       }
     }
@@ -1160,7 +1160,7 @@ fn import_markdown_file(
       report.nodes_updated += 1
     }
   } else {
-    _ = try create_page(eng, NewPage{
+    _ = try create_page(eng, .{
       workspace_id: workspace_id,
       parent_id: parent_container_id,
       title: title,
@@ -1181,7 +1181,7 @@ fn ensure_container_by_title(
   view: str,
   report: *SyncReport,
 ) Node!io.IoErr in region {
-  siblings := try query_collection(eng, CollectionQuery{
+  siblings := try query_collection(eng, .{
     workspace_id: workspace_id,
     scope: .Local,
     container_id: parent_id,
@@ -1190,7 +1190,7 @@ fn ensure_container_by_title(
   for n in siblings {
     if n.title == title { return n }
   }
-  created := try create_page(eng, NewPage{
+  created := try create_page(eng, .{
     workspace_id: workspace_id,
     parent_id: parent_id,
     title: title,
@@ -1225,7 +1225,7 @@ fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
     item := dcf.at(list, i)
     p := strings.trim(dcf.text(dcf.get(item, "path")))
     if p.len == 0 { continue }
-    out[p] = ContainerMeta{
+    out[p] = .{
       found: true,
       id: dcf.int64(dcf.get(item, "id")),
       host_id: dcf.int64(dcf.get(item, "host_id")),
@@ -1242,7 +1242,7 @@ fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
 fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
   m := load_folders_meta_map(root_dir)
   defer #clear(&m)
-  hit := m[rel_path] catch { break ContainerMeta{} }
+  hit := m[rel_path] catch (.{})
   if hit.found { return hit }
   return read_container_meta(strings.format("{}/{}", root_dir, rel_path))
 }
@@ -1250,10 +1250,10 @@ fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
 // Legacy fallback: id and title from a folder's _container.dcf, when it has one.
 fn read_container_meta(dir: str) ContainerMeta in region {
   path := strings.format("{}/_container.dcf", dir)
-  if !fs.exists(path) || is_symlink_path(dir) || is_symlink_path(path) { return ContainerMeta{} }
-  src := fs.read_text_bounded(path, 1 * (1024 * 1024)) catch { return ContainerMeta{} }
-  root := dcf.parse_value(src) catch { return ContainerMeta{ found: true } }
-  return ContainerMeta{
+  if !fs.exists(path) || is_symlink_path(dir) || is_symlink_path(path) { return .{} }
+  src := fs.read_text_bounded(path, 1 * (1024 * 1024)) catch { return .{} }
+  root := dcf.parse_value(src) catch { return .{ found: true } }
+  return .{
     found: true,
     id: dcf.int64(dcf.get(root, "id")),
     title: dcf.text(dcf.get(root, "title")),
@@ -1274,7 +1274,7 @@ fn import_container(
   report: *SyncReport,
 ) Node!io.IoErr in region {
   if meta.id > 0 {
-    existing := get_node(eng, workspace_id, meta.id) catch { break Node{} }
+    existing := get_node(eng, workspace_id, meta.id) catch (.{})
     same := trust_ids || existing.title == meta.title
     if existing.id > 0 && same { return existing }
   }
@@ -1307,10 +1307,10 @@ struct CollectionFileMeta {
 }
 
 fn read_collection_dcf_file(path: str) CollectionFileMeta in region {
-  if !fs.exists(path) || is_symlink_path(path) { return CollectionFileMeta{} }
-  src := fs.read_text_bounded(path, 2 * (1024 * 1024)) catch { return CollectionFileMeta{} }
-  root := dcf.parse_value(src) catch { return CollectionFileMeta{ found: true } }
-  return CollectionFileMeta{
+  if !fs.exists(path) || is_symlink_path(path) { return .{} }
+  src := fs.read_text_bounded(path, 2 * (1024 * 1024)) catch { return .{} }
+  root := dcf.parse_value(src) catch { return .{ found: true } }
+  return .{
     found: true,
     id: dcf.int64(dcf.get(root, "id")),
     host_id: dcf.int64(dcf.get(root, "host_id")),
@@ -1347,7 +1347,7 @@ fn ensure_collection_block_config(
       }
     }
   }
-  _ = upsert_block(eng, UpsertBlock{
+  _ = upsert_block(eng, .{
     id: target_id,
     workspace_id: workspace_id,
     container_id: container_id,
@@ -1429,7 +1429,7 @@ fn import_canvas_file(
             // handled separately
           } else if k.len > 0 {
             if vq {
-              #push(&props, PropInput{ key: k, val_type: .String, val_text: v })
+              #push(&props, .{ key: k, val_type: .String, val_text: v })
             } else {
               #push(&props, parse_prop_value(k, v))
             }
@@ -1439,18 +1439,18 @@ fn import_canvas_file(
     }
   }
   if forced_collection_tag.len > 0 {
-    #push(&props, PropInput{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
+    #push(&props, .{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
   }
 
   full_body := join_canvas_body(prose, canvas_json)
   if node_id > 0 {
-    existing := get_node(eng, workspace_id, node_id) catch { break Node{} }
+    existing := get_node(eng, workspace_id, node_id) catch (.{})
     if existing.id == 0 || (!trust_ids && existing.title != title) {
       node_id = 0
     }
   }
   if node_id == 0 {
-    siblings := query_collection(eng, CollectionQuery{
+    siblings := query_collection(eng, .{
       workspace_id: workspace_id,
       scope: .Local,
       container_id: parent_container_id,
@@ -1466,11 +1466,11 @@ fn import_canvas_file(
 
   if node_id > 0 {
     if should_skip_node(skip_ids, node_id) { return }
-    cur := get_node(eng, workspace_id, node_id) catch { break Node{} }
+    cur := get_node(eng, workspace_id, node_id) catch (.{})
     cur_props := list_props(eng, node_id) catch []
     changed := false
     if cur.title != title || cur.body_md != full_body || cur.view_mode != "canvas" {
-      _ = try update_node(eng, UpdateNode{
+      _ = try update_node(eng, .{
         workspace_id: workspace_id,
         id: node_id,
         title: orm.some<str>(title),
@@ -1482,13 +1482,13 @@ fn import_canvas_file(
     }
     for p in props[..] {
       if !prop_matches_existing(cur_props, p) {
-        _ = set_prop(eng, workspace_id, node_id, p, "sync") catch {}
+        set_prop(eng, workspace_id, node_id, p, "sync") catch {}
         changed = true
       }
     }
     if changed { report.nodes_updated += 1 }
   } else {
-    _ = try create_page(eng, NewPage{
+    _ = try create_page(eng, .{
       workspace_id: workspace_id,
       parent_id: parent_container_id,
       title: title,
@@ -1544,12 +1544,12 @@ fn walk_import_dir(
           in dir_reg { handled_col[#clone(lower_name)] = true }
         }
 
-        meta := folders_meta[rel] catch { break ContainerMeta{} }
+        meta := folders_meta[rel] catch (.{})
         if !meta.found {
           meta = read_container_meta(full)
         }
         if col_meta.found {
-          meta = ContainerMeta{
+          meta = .{
             found: true,
             id: col_meta.id,
             host_id: col_meta.host_id,
@@ -1614,7 +1614,7 @@ fn walk_import_dir(
         }
         if col_meta.found && !should_skip_node(skip_ids, cont.id) {
           if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
-            _ = update_node(eng, UpdateNode{
+            _ = update_node(eng, .{
               workspace_id: workspace_id,
               id: cont.id,
               body_md: orm.some<str>(col_meta.body_md),
@@ -1708,7 +1708,7 @@ fn walk_import_dir(
           fail err
         }
         if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
-          _ = update_node(eng, UpdateNode{
+          _ = update_node(eng, .{
             workspace_id: workspace_id,
             id: cont.id,
             body_md: orm.some<str>(col_meta.body_md),
@@ -1814,7 +1814,7 @@ fn import_models_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, model
       if is_symlink_path(mpath) { continue }
       src := fs.read_text_bounded(mpath, 1 * (1024 * 1024)) catch { continue }
       if gate != nil { sq.checkout(gate) }
-      _ = upsert_model(eng, CreateModel{
+      _ = upsert_model(eng, .{
         workspace_id: workspace_id,
         name: mname,
         schema_dcf: src,
@@ -2124,21 +2124,21 @@ pub fn sync_watch_step(
     exp.nodes_created += imp.nodes_created
     last_seq.* = latest_event_seq(eng, workspace_id) catch cur_seq
     last_fp.* = sync_dir_fingerprint(dir_path)
-    return WatchStepResult{ action: .Exported, report: exp }
+    return .{ action: .Exported, report: exp }
   }
   if db_changed {
     rep := try export_workspace_dir(eng, workspace_id, dir_path)
     last_seq.* = cur_seq
     last_fp.* = sync_dir_fingerprint(dir_path)
-    return WatchStepResult{ action: .Exported, report: rep }
+    return .{ action: .Exported, report: rep }
   }
   if disk_changed {
     rep := try import_workspace_dir(eng, workspace_id, dir_path)
     last_seq.* = latest_event_seq(eng, workspace_id) catch cur_seq
     last_fp.* = sync_dir_fingerprint(dir_path)
-    return WatchStepResult{ action: .Imported, report: rep }
+    return .{ action: .Imported, report: rep }
   }
-  return WatchStepResult{ action: .Noop }
+  return .{ action: .Noop }
 }
 
 // Like sync_watch_step, but checks out `gate` only for SQLite reads/writes so
@@ -2176,13 +2176,13 @@ pub fn sync_watch_step_gated(
     sq.checkin(gate)
     last_seq.* = next_seq
     last_fp.* = sync_dir_fingerprint(dir_path)
-    return WatchStepResult{ action: .Exported, report: exp }
+    return .{ action: .Exported, report: exp }
   }
   if db_changed {
     rep := try export_workspace_dir_gated(eng, gate, workspace_id, dir_path)
     last_seq.* = cur_seq
     last_fp.* = sync_dir_fingerprint(dir_path)
-    return WatchStepResult{ action: .Exported, report: rep }
+    return .{ action: .Exported, report: rep }
   }
   if disk_changed {
     rep := try import_workspace_dir_gated(eng, gate, workspace_id, dir_path)
@@ -2191,9 +2191,9 @@ pub fn sync_watch_step_gated(
     sq.checkin(gate)
     last_seq.* = next_seq
     last_fp.* = sync_dir_fingerprint(dir_path)
-    return WatchStepResult{ action: .Imported, report: rep }
+    return .{ action: .Imported, report: rep }
   }
-  return WatchStepResult{ action: .Noop }
+  return .{ action: .Noop }
 }
 
 // Initializes a live folder mirror for a workspace:

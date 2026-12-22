@@ -13,8 +13,8 @@
 
 use "core/crypto/password"
 use "core/io"
-use "heap/encoding/hex"
-use "heap/strings"
+use "core/encoding/hex"
+use "core/strings"
 use random "std/crypto/random"
 use sqlitedb "../deps/dyn_orm/sqlite"
 use orm "../deps/dyn_orm/orm"
@@ -154,7 +154,7 @@ pub fn open_accounts(path: str) *Accounts!io.IoErr in region {
   _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at)") catch 0
   _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at)") catch 0
   acc := #alloc(Accounts)
-  acc.* = Accounts{ db: db }
+  acc.* = .{ db: db }
   return acc
 }
 
@@ -540,7 +540,8 @@ pub fn batch_user_vault_roles(acc: *Accounts, user_id: i64) map[str]str in regio
   ) catch []
   #reserve(&roles, org_rows.len + direct_rows.len)
   for r in org_rows {
-    eff := if r.role == "owner" || r.role == "admin" { "owner" } else { "editor" }
+    eff := "editor"
+    if r.role == "owner" || r.role == "admin" { eff = "owner" }
     roles[r.vault] = eff
   }
   for r in direct_rows {
@@ -634,7 +635,7 @@ pub fn create_invite(
     max_uses,
     now,
   )
-  return Invite{
+  return .{
     code: code,
     vault: vault,
     role: role,
@@ -757,7 +758,7 @@ pub fn upsert_auth_provider(
 
   // Keep existing client_secret when updating without re-sending the secret.
   if client_secret.len == 0 {
-    prev := get_auth_provider(acc, id) catch { break AuthProvider{} }
+    prev := get_auth_provider(acc, id) catch (.{})
     if prev.id.len > 0 { client_secret = prev.client_secret }
   }
 
@@ -838,7 +839,7 @@ pub fn link_user_identity(
       display_name,
       existing[0].id,
     )
-    return UserIdentity{
+    return .{
       id: existing[0].id,
       user_id: existing[0].user_id,
       provider: existing[0].provider,
@@ -930,7 +931,7 @@ pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str i
     base = sanitize_external_username(email)
   }
   if valid_username(base) {
-    found := user_by_name(acc, base) catch { break User{} }
+    found := user_by_name(acc, base) catch (.{})
     if found.id == 0 { return base }
   }
   for i in 2..1000 {
@@ -939,7 +940,7 @@ pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str i
       cand := strings.format("{}-{}", base, i)
       if cand.len > 32 { cand = cand[..32] }
       if valid_username(cand) {
-        found := user_by_name(acc, cand) catch { break User{} }
+        found := user_by_name(acc, cand) catch (.{})
         if found.id == 0 { ok = true }
       }
     }
@@ -965,11 +966,15 @@ pub fn create_external_user(
   if !valid_provider_id(strings.trim(provider)) || strings.trim(subject).len == 0 { fail .InvalidInput }
   // Ensure this external identity isn't already bound to someone (and propagate
   // PermissionDenied for disabled accounts instead of creating an orphan user).
-  existing_u := find_user_by_identity(acc, provider, subject) catch err {
-    if err == .PermissionDenied { fail .PermissionDenied }
-    break User{}
+  for _ in 0..1 {
+    region check_scratch {
+      existing_u := find_user_by_identity(acc, provider, subject) catch err {
+        if err == .PermissionDenied { fail .PermissionDenied }
+        break
+      }
+      if existing_u.id > 0 { fail .AlreadyExists }
+    }
   }
-  if existing_u.id > 0 { fail .AlreadyExists }
   tx := try orm.begin(&acc.db)
   defer orm.rollback_if_open(&tx)
   username := suggest_unique_username(acc, preferred_username, email)
