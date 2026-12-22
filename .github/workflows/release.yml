@@ -120,8 +120,8 @@ jobs:
       - name: Install Dyn SDK for Windows
         shell: pwsh
         run: |
-          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.89/dyn-0.1.0-preview.89-windows-x86_64.zip"
-          $expected = "85af6171bc7f1226020cdbf84a53e6368b8c78ed98346aeb8ffb0dbd25a8274e"
+          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.90/dyn-0.1.0-preview.90-windows-x86_64.zip"
+          $expected = "acb1c10f7fab502e0aa4e5703c35d6b2e11360c85af50e09c2f21eee7a011e4c"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
           $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "dyn-sdk.zip SHA-256 mismatch: expected $expected, got $actual" }
