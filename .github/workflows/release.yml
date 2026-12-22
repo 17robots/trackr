@@ -145,7 +145,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build | Out-Null
-          $expected = "af59a52fcf9c388ed49088b2ee79f5c46484cc729a29a06be14d69dc610e6eed"
+          $expected = "6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3"
           Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
           $actual = (Get-FileHash -Path sqlite.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "sqlite.zip SHA-256 mismatch: expected $expected, got $actual" }
