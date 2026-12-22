@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Animated,
@@ -94,6 +94,7 @@ export interface SidebarDrawerProps {
   onTrashPage: (node: TrackrNode) => void;
   onOpenTrash: () => void;
   onOpenVaultSwitcher: () => void;
+  isViewer?: boolean;
 }
 
 export function SidebarDrawer({
@@ -121,6 +122,7 @@ export function SidebarDrawer({
   onTrashPage,
   onOpenTrash,
   onOpenVaultSwitcher,
+  isViewer = false,
 }: SidebarDrawerProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -132,6 +134,47 @@ export function SidebarDrawer({
   const [menuNode, setMenuNode] = useState<TrackrNode | null>(null);
   const [renameNode, setRenameNode] = useState<TrackrNode | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const deferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  useEffect(() => {
+    if (!visible) {
+      setFilterText("");
+      setMenuNode(null);
+      setRenameNode(null);
+      setRenameDraft("");
+    }
+  }, [visible]);
+
+  useEffect(
+    () => () => {
+      if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+    },
+    [],
+  );
+
+  const deferAfterMenuClose = (fn: () => void) => {
+    setMenuNode(null);
+    if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+    deferTimerRef.current = setTimeout(() => {
+      deferTimerRef.current = null;
+      fn();
+    }, 260);
+  };
+
+  const commitRename = (target: TrackrNode, rawNext: string) => {
+    const next = rawNext.trim();
+    setRenameNode(null);
+    if (!next || next === target.title) return;
+    void (async () => {
+      try {
+        await onRenamePage(target, next);
+      } catch (err) {
+        Alert.alert("Rename failed", err instanceof Error ? err.message : String(err));
+      }
+    })();
+  };
 
   const panResponder = useMemo(
     () =>
@@ -162,7 +205,7 @@ export function SidebarDrawer({
 
     if (filterTerm) {
       const hits = active
-        .filter((n) => (n.title || "").toLowerCase().includes(filterTerm))
+        .filter((n) => !isBackingList(n) && (n.title || "").toLowerCase().includes(filterTerm))
         .slice(0, 60);
       const out: SidebarRow[] = [{ kind: "match-head", key: "match-head", count: hits.length }];
       if (hits.length === 0) {
@@ -178,7 +221,7 @@ export function SidebarDrawer({
     // 1. Favorites
     const favNodes = favoriteIds
       .map((id) => byId.get(id))
-      .filter((x): x is TrackrNode => Boolean(x));
+      .filter((x): x is TrackrNode => x !== undefined && !isBackingList(x));
     if (favNodes.length > 0) {
       out.push({ kind: "fav-head", key: "fav-head" });
       for (const f of favNodes) {
@@ -189,7 +232,7 @@ export function SidebarDrawer({
     // 2. Recent (up to 5)
     const recNodes = recentIds
       .map((id) => byId.get(id))
-      .filter((x): x is TrackrNode => Boolean(x))
+      .filter((x): x is TrackrNode => x !== undefined && !isBackingList(x))
       .slice(0, 5);
     if (recNodes.length > 0) {
       out.push({ kind: "recent-head", key: "recent-head", collapsed: recentCollapsed });
@@ -247,7 +290,7 @@ export function SidebarDrawer({
             key: `tree-${n.id}`,
             node: n,
             depth,
-            hasChildren: kids.length > 0,
+            hasChildren: kids.length > 0 && depth < 6,
             expanded: isExp,
           });
           if (kids.length > 0 && isExp && depth < 6) {
@@ -570,19 +613,21 @@ export function SidebarDrawer({
               return (
                 <View style={styles.sectionHead}>
                   <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>Pages</Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="New page"
-                    hitSlop={8}
-                    style={styles.headAddBtn}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onClose();
-                      onNewPage(null);
-                    }}
-                  >
-                    <IconPlus size={14} color={theme.textMuted} />
-                  </Pressable>
+                  {!isViewer && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="New page"
+                      hitSlop={8}
+                      style={styles.headAddBtn}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onClose();
+                        onNewPage(null);
+                      }}
+                    >
+                      <IconPlus size={14} color={theme.textMuted} />
+                    </Pressable>
+                  )}
                 </View>
               );
             }
@@ -590,7 +635,7 @@ export function SidebarDrawer({
             if (item.kind === "empty-pages") {
               return (
                 <Text style={[styles.emptyHint, { color: theme.textMuted }]}>
-                  Tap + to add a page
+                  {isViewer ? "No pages yet" : "Tap + to add a page"}
                 </Text>
               );
             }
@@ -819,19 +864,20 @@ export function SidebarDrawer({
               <Text style={[styles.menuRowTxt, { color: theme.text }]}>Open in new tab</Text>
             </Pressable>
 
-            <Pressable
-              style={styles.menuRow}
-              onPress={() => {
-                const target = menuNode;
-                setMenuNode(null);
-                void Haptics.selectionAsync();
-                onClose();
-                onNewPage(target);
-              }}
-            >
-              <IconFolderPlus size={16} color={theme.textSoft} />
-              <Text style={[styles.menuRowTxt, { color: theme.text }]}>New subpage</Text>
-            </Pressable>
+            {!isViewer && (
+              <Pressable
+                style={styles.menuRow}
+                onPress={() => {
+                  const target = menuNode;
+                  void Haptics.selectionAsync();
+                  onClose();
+                  deferAfterMenuClose(() => onNewPage(target));
+                }}
+              >
+                <IconFolderPlus size={16} color={theme.textSoft} />
+                <Text style={[styles.menuRowTxt, { color: theme.text }]}>New subpage</Text>
+              </Pressable>
+            )}
 
             <Pressable
               style={styles.menuRow}
@@ -858,49 +904,55 @@ export function SidebarDrawer({
               style={styles.menuRow}
               onPress={() => {
                 const target = menuNode;
-                setMenuNode(null);
                 void Haptics.selectionAsync();
                 onClose();
-                onOpenPageSettings(target);
+                deferAfterMenuClose(() => onOpenPageSettings(target));
               }}
             >
               <IconSettings size={16} color={theme.accent} />
               <Text style={[styles.menuRowTxt, { color: theme.text }]}>Page settings</Text>
             </Pressable>
 
-            <Pressable
-              style={styles.menuRow}
-              onPress={() => {
-                const target = menuNode;
-                setMenuNode(null);
-                setRenameDraft(target.title || "");
-                setRenameNode(target);
-              }}
-            >
-              <IconEdit size={16} color={theme.textSoft} />
-              <Text style={[styles.menuRowTxt, { color: theme.text }]}>Rename</Text>
-            </Pressable>
+            {!isViewer && (
+              <>
+                <Pressable
+                  style={styles.menuRow}
+                  onPress={() => {
+                    const target = menuNode;
+                    deferAfterMenuClose(() => {
+                      if (!visibleRef.current) return;
+                      setRenameDraft(target.title || "");
+                      setRenameNode(target);
+                    });
+                  }}
+                >
+                  <IconEdit size={16} color={theme.textSoft} />
+                  <Text style={[styles.menuRowTxt, { color: theme.text }]}>Rename</Text>
+                </Pressable>
 
-            <View style={[styles.menuSep, { backgroundColor: theme.border }]} />
+                <View style={[styles.menuSep, { backgroundColor: theme.border }]} />
 
-            <Pressable
-              style={styles.menuRow}
-              onPress={() => {
-                const target = menuNode;
-                setMenuNode(null);
-                Alert.alert("Move to Trash", `Move "${target.title || "Untitled"}" to Trash?`, [
-                  { text: "Cancel", style: "cancel" },
-                  {
-                    text: "Move to Trash",
-                    style: "destructive",
-                    onPress: () => onTrashPage(target),
-                  },
-                ]);
-              }}
-            >
-              <IconTrash size={16} color={theme.err} />
-              <Text style={[styles.menuRowTxt, { color: theme.err }]}>Move to Trash</Text>
-            </Pressable>
+                <Pressable
+                  style={styles.menuRow}
+                  onPress={() => {
+                    const target = menuNode;
+                    deferAfterMenuClose(() => {
+                      Alert.alert("Move to Trash", `Move "${target.title || "Untitled"}" to Trash?`, [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                          text: "Move to Trash",
+                          style: "destructive",
+                          onPress: () => onTrashPage(target),
+                        },
+                      ]);
+                    });
+                  }}
+                >
+                  <IconTrash size={16} color={theme.err} />
+                  <Text style={[styles.menuRowTxt, { color: theme.err }]}>Move to Trash</Text>
+                </Pressable>
+              </>
+            )}
           </View>
         )}
       </BottomSheet>
@@ -928,14 +980,7 @@ export function SidebarDrawer({
               placeholderTextColor={theme.textMuted}
               autoFocus
               returnKeyType="done"
-              onSubmitEditing={() => {
-                const next = renameDraft.trim();
-                const target = renameNode;
-                setRenameNode(null);
-                if (next && next !== target.title) {
-                  void onRenamePage(target, next);
-                }
-              }}
+              onSubmitEditing={() => commitRename(renameNode, renameDraft)}
             />
             <View style={styles.renameActions}>
               <Pressable
@@ -946,14 +991,7 @@ export function SidebarDrawer({
               </Pressable>
               <Pressable
                 style={[styles.renameBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}
-                onPress={() => {
-                  const next = renameDraft.trim();
-                  const target = renameNode;
-                  setRenameNode(null);
-                  if (next && next !== target.title) {
-                    void onRenamePage(target, next);
-                  }
-                }}
+                onPress={() => commitRename(renameNode, renameDraft)}
               >
                 <Text style={{ color: theme.accentText, fontWeight: "600" }}>Save</Text>
               </Pressable>

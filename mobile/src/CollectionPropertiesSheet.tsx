@@ -25,7 +25,6 @@ import {
 } from "./Icons";
 import { useTheme } from "./theme";
 import {
-  pillColorsForValue,
   todayIso,
   type CollectionFieldSpec,
   type CollectionFieldType,
@@ -157,6 +156,64 @@ const NOTION_COLOR_HEX: Record<NotionColor, { dot: string; darkBg: string; darkF
   },
 };
 
+const NOTION_PALETTE_CYCLE: NotionColor[] = [
+  "blue",
+  "purple",
+  "green",
+  "orange",
+  "pink",
+  "yellow",
+  "brown",
+  "red",
+];
+
+export function stripWikilinkBrackets(raw: string): string {
+  if (!raw || !raw.includes("[[")) return raw;
+  return raw.replace(/\[\[([^\[\]\n]+)\]\]/g, (_m, inner: string) => {
+    const pipeIdx = inner.indexOf("|");
+    const label = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : inner.split("#")[0]).trim();
+    return label || inner;
+  });
+}
+
+export function extractWikilinkTarget(raw: string): string | null {
+  if (!raw || !raw.includes("[[")) return null;
+  const m = raw.match(/\[\[([^\[\]\n]+)\]\]/);
+  if (!m) return null;
+  const inner = m[1];
+  const target = inner.split("|")[0].split("#")[0].trim();
+  return target || null;
+}
+
+function lookupChoiceColor(
+  val: string,
+  choiceColors?: Record<string, NotionColor>,
+): NotionColor | undefined {
+  if (!choiceColors) return undefined;
+  const trimmed = (val || "").trim();
+  const unwrapped = stripWikilinkBrackets(trimmed).trim();
+  if (trimmed && choiceColors[trimmed] && NOTION_COLOR_HEX[choiceColors[trimmed]]) {
+    return choiceColors[trimmed];
+  }
+  if (unwrapped && choiceColors[unwrapped] && NOTION_COLOR_HEX[choiceColors[unwrapped]]) {
+    return choiceColors[unwrapped];
+  }
+  const lowerRaw = trimmed.toLowerCase();
+  const lowerUnwrapped = unwrapped.toLowerCase();
+  for (const [k, c] of Object.entries(choiceColors)) {
+    if (!NOTION_COLOR_HEX[c]) continue;
+    const kLow = k.trim().toLowerCase();
+    const kUnwrappedLow = stripWikilinkBrackets(k).trim().toLowerCase();
+    if (
+      (lowerRaw && (kLow === lowerRaw || kUnwrappedLow === lowerRaw)) ||
+      (lowerUnwrapped && (kLow === lowerUnwrapped || kUnwrappedLow === lowerUnwrapped))
+    ) {
+      return c;
+    }
+  }
+  return undefined;
+}
+
 export function notionDotHex(color: NotionColor): string {
   return NOTION_COLOR_HEX[color]?.dot ?? "#94a3b8";
 }
@@ -166,23 +223,26 @@ export function pillColorsForOption(
   mode: "dark" | "light",
   choiceColors?: Record<string, NotionColor>,
 ): { bg: string; fg: string; border: string } {
-  const custom = choiceColors?.[val];
-  if (custom && NOTION_COLOR_HEX[custom]) {
-    const p = NOTION_COLOR_HEX[custom];
-    return mode === "light"
-      ? { bg: p.lightBg, fg: p.lightFg, border: p.lightBorder }
-      : { bg: p.darkBg, fg: p.darkFg, border: p.darkBorder };
-  }
-  return pillColorsForValue(val, mode);
+  const custom = lookupChoiceColor(val, choiceColors);
+  const color = custom ?? defaultNotionColorForValue(val);
+  const p = NOTION_COLOR_HEX[color] ?? NOTION_COLOR_HEX.gray;
+  return mode === "light"
+    ? { bg: p.lightBg, fg: p.lightFg, border: p.lightBorder }
+    : { bg: p.darkBg, fg: p.darkFg, border: p.darkBorder };
 }
 
 export function defaultNotionColorForValue(val: string): NotionColor {
-  const s = (val || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const unwrapped = stripWikilinkBrackets(val || "").trim();
+  const s = unwrapped.toLowerCase().replace(/[\s-]+/g, "_");
+  if (!s) return "gray";
   if (["done", "complete", "completed", "shipped", "approved", "active", "success", "published", "low", "resolved"].includes(s)) {
     return "green";
   }
   if (["in_progress", "doing", "working", "review", "in_review", "testing", "open", "next"].includes(s)) {
     return "blue";
+  }
+  if (["todo", "to_do", "backlog", "draft", "pending", "planned", "not_started", "unassigned", "archived"].includes(s)) {
+    return "gray";
   }
   if (["medium", "waiting", "paused", "on_hold", "hold", "warning", "soon"].includes(s)) {
     return "yellow";
@@ -193,9 +253,126 @@ export function defaultNotionColorForValue(val: string): NotionColor {
   if (["idea", "design", "research", "epic", "feature"].includes(s)) {
     return "purple";
   }
+  if (["personal", "home", "health"].includes(s)) {
+    return "pink";
+  }
+  if (["work", "finance", "ops"].includes(s)) {
+    return "orange";
+  }
   let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return ALL_NOTION_COLORS[h % ALL_NOTION_COLORS.length] ?? "gray";
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return NOTION_PALETTE_CYCLE[Math.abs(h) % NOTION_PALETTE_CYCLE.length] ?? "gray";
+}
+
+export interface ModelFieldDocAnnotations {
+  isMultiSelect: boolean;
+  multiSelectChoices: string[];
+  relationTarget: string | null;
+  sourceCollectionId: number | null;
+  choiceColors: Record<string, NotionColor>;
+  isCurrency: boolean;
+  currencySymbol: string;
+  isRating: boolean;
+  ratingMax: number;
+  isProgress: boolean;
+  formulaExpr: string | null;
+  defaultValue: string | null;
+}
+
+function extractBalancedDocAnnotation(doc: string, tag: string): string | null {
+  const at = doc.indexOf(`${tag}(`);
+  if (at < 0) return null;
+  let depth = 0;
+  let inQuote: string | null = null;
+  for (let i = at + tag.length; i < doc.length; i++) {
+    const ch = doc[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < doc.length) {
+        i++;
+        continue;
+      }
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inQuote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return doc.slice(at + tag.length + 1, i).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse DCF `f.doc` annotations (`@multiselect(...)`, `@relation(...)`, `@source(...)`,
+ * `@colors(...)`, `@currency(...)`, `@rating`, `@progress`, `@formula(...)`, `@default(...)`),
+ * matching `web/src/api/fields.ts`.
+ */
+export function parseModelFieldDocAnnotations(doc?: string): ModelFieldDocAnnotations {
+  const s = doc || "";
+  const multiMatch = s.match(/@multiselect\(([^)]*)\)/);
+  const isMultiSelect = Boolean(multiMatch);
+  const multiSelectChoices = multiMatch
+    ? multiMatch[1]
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean)
+    : [];
+
+  const relMatch = s.match(/@relation\(([^)]+)\)/);
+  const relationTarget = relMatch ? relMatch[1].trim() || null : null;
+
+  const srcMatch = s.match(/@source\((\d+)\)/);
+  const srcId = srcMatch ? Number(srcMatch[1]) : NaN;
+  const sourceCollectionId = Number.isFinite(srcId) && srcId > 0 ? Math.trunc(srcId) : null;
+
+  const choiceColors: Record<string, NotionColor> = {};
+  const colorsMatch = s.match(/@colors\(([^)]+)\)/);
+  if (colorsMatch) {
+    for (const part of colorsMatch[1].split(",")) {
+      const colon = part.lastIndexOf(":");
+      if (colon <= 0) continue;
+      const key = part.slice(0, colon).trim();
+      const col = part.slice(colon + 1).trim() as NotionColor;
+      if (key && ALL_NOTION_COLORS.includes(col)) {
+        choiceColors[key] = col;
+      }
+    }
+  }
+
+  const currMatch = s.match(/@currency\(([^)]*)\)/);
+  const isCurrency = /@currency\b/.test(s);
+  const currencySymbol = (currMatch?.[1] || "$").trim() || "$";
+
+  const ratingMatch = s.match(/@rating(?:\((\d+)\))?\b/);
+  const isRating = Boolean(ratingMatch);
+  const parsedRatingMax = ratingMatch?.[1] ? Number(ratingMatch[1]) : 5;
+  const ratingMax =
+    Number.isFinite(parsedRatingMax) && parsedRatingMax >= 1 && parsedRatingMax <= 10
+      ? Math.round(parsedRatingMax)
+      : 5;
+
+  const isProgress = /@progress\b/.test(s);
+  const formulaExpr = extractBalancedDocAnnotation(s, "@formula");
+
+  const defMatch = s.match(/@default\(([^)]+)\)/);
+  const defaultValue = defMatch ? defMatch[1].trim() || null : null;
+
+  return {
+    isMultiSelect,
+    multiSelectChoices,
+    relationTarget,
+    sourceCollectionId,
+    choiceColors,
+    isCurrency,
+    currencySymbol,
+    isRating,
+    ratingMax,
+    isProgress,
+    formulaExpr,
+    defaultValue,
+  };
 }
 
 export function propertyTypeMeta(type: CollectionFieldType | string | undefined): PropertyTypeDef {
@@ -211,19 +388,20 @@ export function inferCollectionFieldType(
   if (spec?.type) return spec.type;
   const mf = modelForm?.fields.find((f) => f.name === colName);
   if (mf) {
+    const ann = parseModelFieldDocAnnotations(mf.doc);
+    if (ann.isMultiSelect || mf.widget === "tags") return "multiselect";
+    if (mf.widget === "relation" || Boolean(mf.relation_model) || Boolean(ann.relationTarget)) {
+      return "relation";
+    }
+    if (mf.format === "currency" || ann.isCurrency) return "currency";
+    if (mf.format === "rating" || ann.isRating) return "rating";
+    if (mf.format === "progress" || ann.isProgress) return "progress";
     if (mf.widget === "checkbox") return "checkbox";
     if (mf.widget === "select") return "select";
-    if (mf.widget === "tags") return "multiselect";
-    if (mf.widget === "relation") return "relation";
     if (mf.widget === "url") return "url";
     if (mf.widget === "email") return "email";
     if (mf.widget === "date" || mf.widget === "datetime") return "date";
-    if (mf.widget === "number") {
-      if (mf.format === "currency") return "currency";
-      if (mf.format === "rating") return "rating";
-      if (mf.format === "progress") return "progress";
-      return "number";
-    }
+    if (mf.widget === "number") return "number";
     return "text";
   }
   for (const r of rows) {
@@ -268,6 +446,8 @@ export function renameFieldInSavedViews(
       atlasXField: swap(v.atlasXField),
       atlasYField: swap(v.atlasYField),
       atlasColorField: swap(v.atlasColorField),
+      atlasLodField: swap(v.atlasLodField),
+      calendarSummaryCol: swap(v.calendarSummaryCol),
       matrixRowField: swap(v.matrixRowField),
       matrixColField: swap(v.matrixColField),
       matrixValueField: swap(v.matrixValueField),
@@ -284,6 +464,7 @@ export function renameFieldInSavedViews(
     };
     const ext = next as SavedBaseView & {
       colSummaries?: Record<string, string>;
+      colWidths?: Record<string, number>;
       highlightRules?: Array<{ id: string; field: string; op: string; value: string; color: string }>;
     };
     if (ext.colSummaries && oldName in ext.colSummaries) {
@@ -291,6 +472,12 @@ export function renameFieldInSavedViews(
       copy[newName] = copy[oldName];
       delete copy[oldName];
       ext.colSummaries = copy;
+    }
+    if (ext.colWidths && oldName in ext.colWidths) {
+      const copy = { ...ext.colWidths };
+      copy[newName] = copy[oldName];
+      delete copy[oldName];
+      ext.colWidths = copy;
     }
     if (ext.highlightRules) {
       ext.highlightRules = ext.highlightRules.map((r) =>
@@ -326,6 +513,8 @@ export function removeFieldFromSavedViews(
       atlasXField: clear(v.atlasXField),
       atlasYField: clear(v.atlasYField),
       atlasColorField: clear(v.atlasColorField),
+      atlasLodField: clear(v.atlasLodField),
+      calendarSummaryCol: clear(v.calendarSummaryCol),
       matrixRowField: clear(v.matrixRowField),
       matrixColField: clear(v.matrixColField),
       matrixValueField: clear(v.matrixValueField),
@@ -342,12 +531,18 @@ export function removeFieldFromSavedViews(
     };
     const ext = next as SavedBaseView & {
       colSummaries?: Record<string, string>;
+      colWidths?: Record<string, number>;
       highlightRules?: Array<{ id: string; field: string; op: string; value: string; color: string }>;
     };
     if (ext.colSummaries && fieldName in ext.colSummaries) {
       const copy = { ...ext.colSummaries };
       delete copy[fieldName];
       ext.colSummaries = Object.keys(copy).length > 0 ? copy : undefined;
+    }
+    if (ext.colWidths && fieldName in ext.colWidths) {
+      const copy = { ...ext.colWidths };
+      delete copy[fieldName];
+      ext.colWidths = Object.keys(copy).length > 0 ? copy : undefined;
     }
     if (ext.highlightRules) {
       const rem = ext.highlightRules.filter((r) => r.field !== fieldName);
@@ -388,7 +583,7 @@ function makeOptionDrafts(
       id: nextOptId(),
       origLabel: label,
       label,
-      color: customColors?.[label] ?? defaultNotionColorForValue(label),
+      color: lookupChoiceColor(label, customColors) ?? defaultNotionColorForValue(label),
     });
   }
   return out;
@@ -534,10 +729,18 @@ export function CollectionPropertyEditorForm({
     }
 
     const cleanDef = defaultValue.trim();
+    const preservedSourceId =
+      (propType === "select" || propType === "multiselect") &&
+      typeof initialSpec?.sourceCollectionId === "number" &&
+      Number.isFinite(initialSpec.sourceCollectionId) &&
+      initialSpec.sourceCollectionId > 0
+        ? Math.trunc(initialSpec.sourceCollectionId)
+        : undefined;
     const spec: CollectionFieldSpec = {
       name: cleanName,
       type: propType,
       ...(choices !== undefined ? { choices, choiceColors } : {}),
+      ...(preservedSourceId !== undefined ? { sourceCollectionId: preservedSourceId } : {}),
       ...(propType === "currency" ? { currencySymbol: currencySymbol || "$" } : {}),
       ...(propType === "relation" ? { relationTarget: relationTarget || "any" } : {}),
       ...(cleanDef ? { defaultValue: cleanDef } : {}),
@@ -1139,6 +1342,21 @@ export function CollectionPropertiesSheet({
       const annots: string[] = [];
       if (ftype === "relation") annots.push(`@relation(${spec?.relationTarget || "any"})`);
       if (ftype === "multiselect") annots.push(`@multiselect(${choices.join(",")})`);
+      if (ftype === "select" || ftype === "multiselect") {
+        const colorEntries = Object.entries(spec?.choiceColors ?? {}).filter(
+          ([k, v]) => k.trim() && ALL_NOTION_COLORS.includes(v),
+        );
+        if (colorEntries.length > 0) {
+          annots.push(`@colors(${colorEntries.map(([k, v]) => `${k.trim()}:${v}`).join(",")})`);
+        }
+        if (
+          typeof spec?.sourceCollectionId === "number" &&
+          Number.isFinite(spec.sourceCollectionId) &&
+          spec.sourceCollectionId > 0
+        ) {
+          annots.push(`@source(${Math.trunc(spec.sourceCollectionId)})`);
+        }
+      }
       if (ftype === "currency") annots.push(`@currency(${spec?.currencySymbol || "$"})`);
       if (ftype === "rating") annots.push("@rating");
       if (ftype === "progress") annots.push("@progress");

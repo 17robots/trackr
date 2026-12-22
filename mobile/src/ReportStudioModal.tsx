@@ -1,6 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
+import * as Sharing from "expo-sharing";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -40,13 +41,18 @@ import {
   IconTrash,
 } from "./Icons";
 import { useTheme } from "./theme";
+import { expandReportParamTemplate } from "./RunReportModal";
 import {
   encodeFlatDcf,
+  isBackingList,
   isCollectionBlock,
   isInternalPropKey,
+  isPageTile,
   isTemplateNode,
   isTrashedNode,
   monthStartIso,
+  pageTileTargetId,
+  parseCsvIds,
   parseCsvStrings,
   parseFlatDcf,
   todayIso,
@@ -240,6 +246,10 @@ export interface ReportStudioModalProps {
   onClose: () => void;
   onSave: (configDcf: string, existingBlock?: PageBlock) => Promise<void> | void;
   onDelete?: (block: PageBlock) => Promise<void> | void;
+  /** Render inline inside an existing Modal (avoids iOS stacked-Modal freezes). */
+  inline?: boolean;
+  /** Optional hook to register an Android back handler when rendered inline. */
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 type StudioTab = "setup" | "blocks" | "preview";
@@ -450,7 +460,7 @@ function parseReportBlockFull(block?: PageBlock | null): {
 
 /* ==================== Live Evaluation & Rendering Engine ==================== */
 
-type EvalVal = string | number | boolean | null;
+export type EvalVal = string | number | boolean | null;
 
 function toNum(v: EvalVal | undefined): number {
   if (typeof v === "number") return v;
@@ -463,20 +473,158 @@ function toNum(v: EvalVal | undefined): number {
   return NaN;
 }
 
+function isBlankVal(v: EvalVal | undefined): boolean {
+  return v === null || v === undefined || (typeof v === "string" && v.trim() === "");
+}
+
+function isTruthyVal(v: EvalVal | undefined): boolean {
+  if (v === null || v === undefined || v === false) return false;
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0 && !Number.isNaN(v);
+  const s = String(v).trim().toLowerCase();
+  return s !== "" && s !== "false" && s !== "0";
+}
+
+function cleanFloatVal(n: number): number {
+  return Math.abs(n) < 1e-12 ? 0 : Math.round(n * 1e10) / 1e10;
+}
+
+function textOfVal(v: EvalVal | undefined): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number") {
+    return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
+  }
+  return String(v);
+}
+
+function clampDigits(raw: EvalVal | undefined, fallback: number): number {
+  const n = toNum(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(10, Math.max(0, Math.round(n)));
+}
+
+function splitDateRangeText(raw: EvalVal | undefined): [string, string] | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  const m = s.match(
+    /^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)\s*(?:\.\.|->|→|to|–|—)\s*(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)$/i,
+  );
+  if (!m) return null;
+  return [m[1].trim(), m[2].trim()];
+}
+
+function parseIsoDayUtcMs(raw: EvalVal | undefined): number | null {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const dt = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isFinite(dt) ? dt : null;
+}
+
+function parseDateTimeUtcMs(raw: EvalVal | undefined): number | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+  if (!m) return null;
+  const hh = m[4] !== undefined ? Number(m[4]) : 0;
+  const mm = m[5] !== undefined ? Number(m[5]) : 0;
+  const ss = m[6] !== undefined ? Number(m[6]) : 0;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), hh, mm, ss);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function formatUtcIsoDay(ms: number): string {
+  const dt = new Date(ms);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function daysUntilDate(raw: EvalVal | undefined): number | null {
+  const target = parseIsoDayUtcMs(raw);
+  const todayMs = parseIsoDayUtcMs(todayIso());
+  if (target === null || todayMs === null) return null;
+  return Math.round((target - todayMs) / 86_400_000);
+}
+
+function diffDateUnit(
+  a: EvalVal | undefined,
+  b: EvalVal | undefined,
+  unit: string,
+): number | null {
+  const u = unit.trim().toLowerCase();
+  let daysDiff: number | null = null;
+  let aMs: number | null = null;
+  let bMs: number | null = null;
+
+  if (b === undefined) {
+    const range = splitDateRangeText(a);
+    if (range) {
+      bMs = parseDateTimeUtcMs(range[0]);
+      aMs = parseDateTimeUtcMs(range[1]);
+      if (aMs !== null && bMs !== null) daysDiff = (aMs - bMs) / 86_400_000;
+    } else if (parseDateTimeUtcMs(a) !== null) {
+      daysDiff = 1;
+    } else {
+      const n = toNum(a);
+      if (Number.isFinite(n)) daysDiff = n;
+    }
+  } else {
+    aMs = parseDateTimeUtcMs(a);
+    bMs = parseDateTimeUtcMs(b);
+    if (aMs !== null && bMs !== null) {
+      daysDiff = (aMs - bMs) / 86_400_000;
+    } else {
+      const an = toNum(a);
+      const bn = toNum(b);
+      if (Number.isFinite(an) && Number.isFinite(bn)) daysDiff = an - bn;
+    }
+  }
+  if (daysDiff === null) return null;
+
+  if (u === "d" || u === "day" || u === "days" || u === "") return cleanFloatVal(daysDiff);
+  if (u === "h" || u === "hr" || u === "hour" || u === "hours") return cleanFloatVal(daysDiff * 24);
+  if (u === "m" || u === "min" || u === "minute" || u === "minutes") return cleanFloatVal(daysDiff * 1440);
+  if (u === "w" || u === "wk" || u === "week" || u === "weeks") return cleanFloatVal(daysDiff / 7);
+  if (u === "mo" || u === "month" || u === "months") {
+    if (aMs !== null && bMs !== null) {
+      const da = new Date(aMs);
+      const db = new Date(bMs);
+      return cleanFloatVal(
+        (da.getUTCFullYear() - db.getUTCFullYear()) * 12 +
+          (da.getUTCMonth() - db.getUTCMonth()) +
+          (da.getUTCDate() - db.getUTCDate()) / 30,
+      );
+    }
+    return cleanFloatVal(daysDiff / 30.4375);
+  }
+  if (u === "y" || u === "yr" || u === "year" || u === "years") return cleanFloatVal(daysDiff / 365.25);
+  return cleanFloatVal(daysDiff);
+}
+
 function readNodeProp(node: TrackrNode, field: string): EvalVal {
   const f = field.trim();
   if (!f) return null;
   const low = f.toLowerCase();
-  if (low === "title" || low === "name") return node.title;
+  if (low === "title") return node.title;
   if (low === "id") return node.id;
+  if (low === "kind") return node.kind;
   if (low === "updated_at") return node.updated_at;
-  if (low === "body" || low === "body_md") return node.body_md;
+  if (low === "body" || low === "body_md" || low === "notes") return node.body_md;
+  if (low === "models") return (node.models ?? []).join(", ");
   if (node.props && Object.prototype.hasOwnProperty.call(node.props, f)) {
     return node.props[f] as PropValue;
   }
+  const norm = low.replace(/[\s_-]+/g, "");
   for (const [k, v] of Object.entries(node.props ?? {})) {
-    if (k.toLowerCase() === low) return v;
+    const kl = k.toLowerCase();
+    if (kl === low || kl.replace(/[\s_-]+/g, "") === norm) return v;
   }
+  if (low === "name") return node.title;
   return null;
 }
 
@@ -518,23 +666,118 @@ function formatVal(raw: EvalVal, format: ReportValueFormat, sym = "$"): string {
   return String(raw);
 }
 
-/** Safe recursive-descent expression evaluator for report formulas & calculations. */
-function evalExpression(
-  expr: string,
-  vars: Record<string, EvalVal>,
-  sourcesByName: Record<string, TrackrNode[]>,
-  row?: TrackrNode,
-): { ok: true; value: EvalVal } | { ok: false; error: string } {
-  const src = expr.trim();
-  if (!src) return { ok: true, value: "" };
+/* ---------------- Desktop-parity AST Expression Engine ---------------- */
 
-  type Tok =
-    | { t: "num"; v: number }
-    | { t: "str"; v: string }
-    | { t: "id"; v: string }
-    | { t: "op"; v: string };
+type ExprTok =
+  | { t: "num"; v: number }
+  | { t: "str"; v: string }
+  | { t: "id"; v: string }
+  | { t: "op"; v: string }
+  | { t: "eof"; v: "" };
 
-  const tokens: Tok[] = [];
+type ExprAst =
+  | { t: "lit"; v: EvalVal }
+  | { t: "var"; name: string }
+  | { t: "neg"; e: ExprAst }
+  | { t: "not"; e: ExprAst }
+  | { t: "bin"; op: string; l: ExprAst; r: ExprAst }
+  | { t: "call"; name: string; args: ExprAst[] };
+
+const MAX_REPORT_EXPR_DEPTH = 64;
+const MAX_REPORT_EVAL_STEPS = 50_000;
+const MAX_REPORT_AGG_DEPTH = 4;
+
+const REPORT_FUNCTIONS = new Set([
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "count",
+  "first",
+  "last",
+  "if",
+  "coalesce",
+  "if_blank",
+  "round",
+  "floor",
+  "ceil",
+  "abs",
+  "sqrt",
+  "currency",
+  "fixed",
+  "percent",
+  "concat",
+  "upper",
+  "lower",
+  "trim",
+  "len",
+  "empty",
+  "filled",
+  "num",
+  "number",
+  "prop",
+  "field",
+  "today",
+  "days",
+  "days_between",
+  "hours",
+  "hours_between",
+  "minutes",
+  "weeks",
+  "months",
+  "years",
+  "date_diff",
+  "datediff",
+  "add_days",
+  "date_add",
+  "start_date",
+  "end_date",
+  "days_until",
+  "days_since",
+  "is_today",
+  "is_overdue",
+  "this_week",
+  "contains",
+  "includes",
+  "starts_with",
+  "startswith",
+  "ends_with",
+  "endswith",
+  "matches",
+  "regex",
+  "in",
+  "has_tag",
+  "has_model",
+]);
+
+function stripScriptComments(raw: string): string {
+  let out = "";
+  let inQuote: string | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inQuote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < raw.length) out += raw[++i];
+      else if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inQuote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "/") {
+      while (i < raw.length && raw[i] !== "\n") i++;
+      if (i < raw.length) out += "\n";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function tokenizeReportExpr(src: string): ExprTok[] {
+  const tokens: ExprTok[] = [];
   let i = 0;
   while (i < src.length) {
     const ch = src[i];
@@ -542,11 +785,11 @@ function evalExpression(
       i++;
       continue;
     }
-    if (/[0-9.]/.test(ch)) {
+    if (/[0-9]/.test(ch) || (ch === "." && i + 1 < src.length && /[0-9]/.test(src[i + 1]))) {
       let j = i;
       while (j < src.length && /[0-9.]/.test(src[j])) j++;
       const n = Number(src.slice(i, j));
-      if (!Number.isFinite(n)) return { ok: false, error: "Invalid number" };
+      if (!Number.isFinite(n)) throw new Error(`Invalid number "${src.slice(i, j)}"`);
       tokens.push({ t: "num", v: n });
       i = j;
       continue;
@@ -555,17 +798,51 @@ function evalExpression(
       const q = ch;
       i++;
       let s = "";
-      while (i < src.length && src[i] !== q) {
+      let closed = false;
+      while (i < src.length) {
         if (src[i] === "\\" && i + 1 < src.length) {
           i++;
-          s += src[i];
-        } else {
-          s += src[i];
+          const esc = src[i];
+          if (esc === "n") s += "\n";
+          else if (esc === "t") s += "\t";
+          else s += esc;
+          i++;
+          continue;
         }
+        if (src[i] === q) {
+          closed = true;
+          i++;
+          break;
+        }
+        s += src[i];
         i++;
       }
-      i++;
+      if (!closed) throw new Error("Unterminated string literal");
       tokens.push({ t: "str", v: s });
+      continue;
+    }
+    if (ch === "[" || ch === "`") {
+      const closeCh = ch === "[" ? "]" : "`";
+      i++;
+      let name = "";
+      let closed = false;
+      while (i < src.length) {
+        if (src[i] === "\\" && i + 1 < src.length) {
+          i++;
+          name += src[i];
+          i++;
+          continue;
+        }
+        if (src[i] === closeCh) {
+          closed = true;
+          i++;
+          break;
+        }
+        name += src[i];
+        i++;
+      }
+      if (!closed) throw new Error(`Unterminated field reference (${ch}...${closeCh})`);
+      tokens.push({ t: "id", v: name.trim() });
       continue;
     }
     if (/[A-Za-z_]/.test(ch)) {
@@ -576,33 +853,209 @@ function evalExpression(
       continue;
     }
     const two = src.slice(i, i + 2);
-    if (two === ">=" || two === "<=" || two === "==" || two === "!=") {
+    if (two === ">=" || two === "<=" || two === "==" || two === "!=" || two === "&&" || two === "||") {
       tokens.push({ t: "op", v: two });
       i += 2;
       continue;
     }
-    if ("+-*/%(),><".includes(ch)) {
+    if ("+-*/%^(),><!".includes(ch)) {
       tokens.push({ t: "op", v: ch });
       i++;
       continue;
     }
-    return { ok: false, error: `Unexpected "${ch}"` };
+    throw new Error(`Unexpected "${ch}"`);
   }
+  tokens.push({ t: "eof", v: "" });
+  return tokens;
+}
 
+const reportAstCache = new Map<string, ExprAst>();
+
+function parseReportExprAst(src: string): ExprAst {
+  const key = src.trim();
+  const cached = reportAstCache.get(key);
+  if (cached) return cached;
+
+  const tokens = tokenizeReportExpr(key);
   let pos = 0;
-  let exprDepth = 0;
-  const MAX_EXPR_DEPTH = 64;
-  const enterDepth = () => {
-    exprDepth += 1;
-    if (exprDepth > MAX_EXPR_DEPTH) {
-      throw new Error("Expression exceeds maximum nesting depth");
+  let depth = 0;
+
+  const enter = () => {
+    depth++;
+    if (depth > MAX_REPORT_EXPR_DEPTH) throw new Error("Expression exceeds maximum nesting depth");
+  };
+  const leave = () => {
+    depth = Math.max(0, depth - 1);
+  };
+  const peek = (): ExprTok => tokens[pos] ?? { t: "eof", v: "" };
+  const next = (): ExprTok => {
+    const tok = peek();
+    if (pos < tokens.length) pos++;
+    return tok;
+  };
+  const isOp = (...ops: string[]) => {
+    const tok = peek();
+    return tok.t === "op" && ops.includes(tok.v);
+  };
+
+  const binary = (sub: () => ExprAst, ops: string[]): ExprAst => {
+    let left = sub();
+    while (isOp(...ops)) {
+      const op = (next() as { t: "op"; v: string }).v;
+      left = { t: "bin", op, l: left, r: sub() };
     }
+    return left;
   };
-  const leaveDepth = () => {
-    exprDepth = Math.max(0, exprDepth - 1);
+
+  const parseOr = (): ExprAst => binary(parseAnd, ["||"]);
+  const parseAnd = (): ExprAst => binary(parseEquality, ["&&"]);
+  const parseEquality = (): ExprAst => binary(parseCompare, ["==", "!="]);
+  const parseCompare = (): ExprAst => binary(parseAdd, [">", ">=", "<", "<="]);
+  const parseAdd = (): ExprAst => binary(parseMul, ["+", "-"]);
+  const parseMul = (): ExprAst => binary(parsePow, ["*", "/", "%"]);
+  const parsePow = (): ExprAst => binary(parseUnary, ["^"]);
+
+  const parseUnary = (): ExprAst => {
+    if (isOp("-")) {
+      next();
+      enter();
+      try {
+        return { t: "neg", e: parseUnary() };
+      } finally {
+        leave();
+      }
+    }
+    if (isOp("!")) {
+      next();
+      enter();
+      try {
+        return { t: "not", e: parseUnary() };
+      } finally {
+        leave();
+      }
+    }
+    if (isOp("+")) {
+      next();
+      enter();
+      try {
+        return parseUnary();
+      } finally {
+        leave();
+      }
+    }
+    return parsePrimary();
   };
-  const peek = (): Tok | undefined => tokens[pos];
-  const consume = (): Tok | undefined => tokens[pos++];
+
+  const parsePrimary = (): ExprAst => {
+    const tok = peek();
+    if (tok.t === "num") {
+      next();
+      return { t: "lit", v: tok.v };
+    }
+    if (tok.t === "str") {
+      next();
+      return { t: "lit", v: tok.v };
+    }
+    if (tok.t === "op" && tok.v === "(") {
+      next();
+      enter();
+      try {
+        const inner = parseOr();
+        if (isOp(")")) next();
+        return inner;
+      } finally {
+        leave();
+      }
+    }
+    if (tok.t === "id") {
+      next();
+      if (isOp("(")) {
+        next();
+        enter();
+        try {
+          const args: ExprAst[] = [];
+          if (!isOp(")") && peek().t !== "eof") {
+            args.push(parseOr());
+            while (isOp(",")) {
+              next();
+              args.push(parseOr());
+            }
+          }
+          if (isOp(")")) next();
+          const fn = tok.v.toLowerCase();
+          if (!REPORT_FUNCTIONS.has(fn)) {
+            throw new Error(`Unknown function "${tok.v}"`);
+          }
+          return { t: "call", name: fn, args };
+        } finally {
+          leave();
+        }
+      }
+      if (tok.v === "true") return { t: "lit", v: true };
+      if (tok.v === "false") return { t: "lit", v: false };
+      if (tok.v === "null") return { t: "lit", v: null };
+      return { t: "var", name: tok.v };
+    }
+    throw new Error(`Unexpected token "${tok.v || "end"}"`);
+  };
+
+  const ast = parseOr();
+  if (peek().t !== "eof") {
+    throw new Error(`Unexpected token "${peek().v}"`);
+  }
+  if (reportAstCache.size > 400) reportAstCache.clear();
+  reportAstCache.set(key, ast);
+  return ast;
+}
+
+interface ReportEvalBudget {
+  steps: number;
+  aggDepth: number;
+}
+
+function valuesEqualReport(l: EvalVal, r: EvalVal): boolean {
+  if (isBlankVal(l) && isBlankVal(r)) return true;
+  if (typeof l === "boolean" || typeof r === "boolean") {
+    if (isBlankVal(l) || isBlankVal(r)) return false;
+    return isTruthyVal(l) === isTruthyVal(r);
+  }
+  const ln = toNum(l);
+  const rn = toNum(r);
+  if (!isBlankVal(l) && !isBlankVal(r) && Number.isFinite(ln) && Number.isFinite(rn)) {
+    return Math.abs(ln - rn) < 1e-9;
+  }
+  return String(l ?? "").trim().toLowerCase() === String(r ?? "").trim().toLowerCase();
+}
+
+function compareValuesReport(op: string, l: EvalVal, r: EvalVal): boolean {
+  if (isBlankVal(l) || isBlankVal(r)) return false;
+  const ln = toNum(l);
+  const rn = toNum(r);
+  let cmp: number;
+  if (Number.isFinite(ln) && Number.isFinite(rn)) {
+    cmp = ln - rn;
+  } else {
+    const ls = String(l).trim();
+    const rs = String(r).trim();
+    cmp = ls < rs ? -1 : ls > rs ? 1 : 0;
+  }
+  if (op === ">") return cmp > 0;
+  if (op === ">=") return cmp >= 0;
+  if (op === "<") return cmp < 0;
+  return cmp <= 0;
+}
+
+function evalReportAst(
+  ast: ExprAst,
+  vars: Record<string, EvalVal>,
+  sourcesByName: Record<string, TrackrNode[]>,
+  row: TrackrNode | undefined,
+  currencySymbol: string,
+  budget: ReportEvalBudget,
+): EvalVal {
+  if (++budget.steps > MAX_REPORT_EVAL_STEPS) {
+    throw new Error("Expression exceeded evaluation limit");
+  }
 
   const lookupSource = (name: string): TrackrNode[] | undefined => {
     const low = name.trim().toLowerCase();
@@ -627,270 +1080,573 @@ function evalExpression(
     return null;
   };
 
-  const callFunc = (fnName: string, rawArgTokens: Tok[][]): EvalVal => {
-    const fn = fnName.toLowerCase();
-    const evalSub = (toks: Tok[]): EvalVal => {
-      const savedPos = pos;
-      const savedTokens = tokens.slice();
-      tokens.length = 0;
-      tokens.push(...toks);
-      pos = 0;
-      const val = parseCompare();
-      tokens.length = 0;
-      tokens.push(...savedTokens);
-      pos = savedPos;
-      return val;
-    };
+  const sourceNames = Object.keys(sourcesByName);
 
-    if (fn === "sum" || fn === "avg" || fn === "min" || fn === "max" || fn === "count") {
-      // Support sum(source.field) or sum(source, "field") or count(source)
-      let rows: TrackrNode[] | undefined;
-      let field = "";
-      if (rawArgTokens.length === 1 && rawArgTokens[0].length === 1 && rawArgTokens[0][0].t === "id") {
-        const parts = rawArgTokens[0][0].v.split(".");
-        rows = lookupSource(parts[0]);
-        field = parts.slice(1).join(".");
-      } else if (rawArgTokens.length >= 2 && rawArgTokens[0].length === 1 && rawArgTokens[0][0].t === "id") {
-        rows = lookupSource(rawArgTokens[0][0].v);
-        const fTok = rawArgTokens[1];
-        field =
-          fTok.length === 1 && (fTok[0].t === "str" || fTok[0].t === "id")
-            ? fTok[0].v
-            : String(evalSub(fTok) ?? "");
-      }
-      if (rows) {
-        if (fn === "count") {
-          if (!field) return rows.length;
-          return rows.filter((r) => {
-            const v = readNodeProp(r, field);
-            return v !== null && String(v).trim() !== "";
-          }).length;
-        }
-        const nums = rows
-          .map((r) => toNum(readNodeProp(r, field)))
-          .filter(Number.isFinite);
-        if (nums.length === 0) return 0;
-        if (fn === "sum") return nums.reduce((a, b) => a + b, 0);
-        if (fn === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
-        if (fn === "min") return Math.min(...nums);
-        return Math.max(...nums);
-      }
-      const vals = rawArgTokens.map((a) => toNum(evalSub(a))).filter(Number.isFinite);
-      if (fn === "count") return vals.length;
-      if (vals.length === 0) return 0;
-      if (fn === "sum") return vals.reduce((a, b) => a + b, 0);
-      if (fn === "avg") return vals.reduce((a, b) => a + b, 0) / vals.length;
-      if (fn === "min") return Math.min(...vals);
-      return Math.max(...vals);
+  const resolveSourceRowsForAgg = (fn: string, name?: EvalVal): TrackrNode[] => {
+    if (name === undefined) {
+      if (sourceNames.length === 1) return sourcesByName[sourceNames[0]] ?? [];
+      if (sourceNames.length === 0) throw new Error(`${fn}(): this report has no data source`);
+      throw new Error(
+        `${fn}() needs a source name (${sourceNames.map((n) => JSON.stringify(n)).join(", ")})`,
+      );
     }
-
-    const args = rawArgTokens.map(evalSub);
-    if (fn === "round") {
-      const n = toNum(args[0]);
-      // MOB-BUG-12: Clamp decimal places d to 0..10
-      const d = Number.isFinite(toNum(args[1]))
-        ? Math.min(10, Math.max(0, Math.round(toNum(args[1]))))
-        : 0;
-      const f = Math.pow(10, d);
-      return Number.isFinite(n) ? Math.round(n * f) / f : 0;
-    }
-    if (fn === "regex" || fn === "matches") {
-      // MOB-SEC-07: Guard regex against ReDoS
-      const text = String(args[0] ?? "");
-      const pat = String(args[1] ?? "");
-      if (text.length > 4096 || !isSafeRegexPattern(pat)) return false;
-      try {
-        return new RegExp(pat, "i").test(text);
-      } catch {
-        return false;
-      }
-    }
-    if (fn === "abs") {
-      const n = toNum(args[0]);
-      return Number.isFinite(n) ? Math.abs(n) : 0;
-    }
-    if (fn === "if") {
-      return args[0] ? (args[1] ?? "") : (args[2] ?? "");
-    }
-    if (fn === "lower") return String(args[0] ?? "").toLowerCase();
-    if (fn === "upper") return String(args[0] ?? "").toUpperCase();
-    return 0;
+    const rows = lookupSource(String(name ?? ""));
+    if (!rows) throw new Error(`Unknown source "${String(name ?? "")}"`);
+    return rows;
   };
 
-  function parseCompare(): EvalVal {
-    enterDepth();
+  const evalRowValues = (rows: TrackrNode[], rowExpr: string): EvalVal[] => {
+    if (budget.aggDepth >= MAX_REPORT_AGG_DEPTH) {
+      throw new Error("Nested aggregate expressions too deep");
+    }
+    const compiled = parseReportExprAst(rowExpr);
+    budget.aggDepth++;
     try {
-      let left = parseAddSub();
-      while (
-        peek()?.t === "op" &&
-        ["==", "!=", ">", ">=", "<", "<="].includes((peek() as { t: "op"; v: string }).v)
+      return rows.map((r) => evalReportAst(compiled, vars, sourcesByName, r, currencySymbol, budget));
+    } finally {
+      budget.aggDepth--;
+    }
+  };
+
+  switch (ast.t) {
+    case "lit":
+      return ast.v;
+    case "var":
+      return resolveIdent(ast.name);
+    case "not":
+      return !isTruthyVal(evalReportAst(ast.e, vars, sourcesByName, row, currencySymbol, budget));
+    case "neg": {
+      const v = evalReportAst(ast.e, vars, sourcesByName, row, currencySymbol, budget);
+      const n = toNum(v);
+      return isBlankVal(v) || !Number.isFinite(n) ? null : -n;
+    }
+    case "bin": {
+      const l = evalReportAst(ast.l, vars, sourcesByName, row, currencySymbol, budget);
+      if (ast.op === "||") {
+        return isTruthyVal(l)
+          ? l
+          : evalReportAst(ast.r, vars, sourcesByName, row, currencySymbol, budget);
+      }
+      if (ast.op === "&&") {
+        return isTruthyVal(l)
+          ? evalReportAst(ast.r, vars, sourcesByName, row, currencySymbol, budget)
+          : l;
+      }
+      const r = evalReportAst(ast.r, vars, sourcesByName, row, currencySymbol, budget);
+      if (ast.op === "==") return valuesEqualReport(l, r);
+      if (ast.op === "!=") return !valuesEqualReport(l, r);
+      if (ast.op === "+") {
+        if (
+          (typeof l === "string" || typeof r === "string") &&
+          (isBlankVal(l) || isBlankVal(r) || !Number.isFinite(toNum(l)) || !Number.isFinite(toNum(r)))
+        ) {
+          return `${textOfVal(l)}${textOfVal(r)}`;
+        }
+        const ln = toNum(l);
+        const rn = toNum(r);
+        return cleanFloatVal((Number.isFinite(ln) ? ln : 0) + (Number.isFinite(rn) ? rn : 0));
+      }
+      if (ast.op === "-" || ast.op === "*" || ast.op === "/" || ast.op === "%" || ast.op === "^") {
+        const ln = toNum(l);
+        const rn = toNum(r);
+        const a = Number.isFinite(ln) ? ln : 0;
+        const b = Number.isFinite(rn) ? rn : 0;
+        if (ast.op === "-") return cleanFloatVal(a - b);
+        if (ast.op === "*") return cleanFloatVal(a * b);
+        if (ast.op === "/") return b === 0 ? 0 : cleanFloatVal(a / b);
+        if (ast.op === "%") return b === 0 ? 0 : cleanFloatVal(a % b);
+        return cleanFloatVal(Math.pow(a, b));
+      }
+      return compareValuesReport(ast.op, l, r);
+    }
+    case "call": {
+      const fn = ast.name;
+      if (fn === "if") {
+        const cond = ast.args[0]
+          ? evalReportAst(ast.args[0], vars, sourcesByName, row, currencySymbol, budget)
+          : null;
+        const branch = isTruthyVal(cond) ? ast.args[1] : ast.args[2];
+        return branch
+          ? evalReportAst(branch, vars, sourcesByName, row, currencySymbol, budget)
+          : null;
+      }
+
+      // Source aggregate functions: support BOTH desktop quoted syntax
+      // (`sum("work", "Hours * Rate")`, `sum("Hours")`, `count("work", "Status == 'Done'")`)
+      // AND legacy unquoted syntax (`sum(work.Hours)`, `sum(work, "Hours")`, `count(work)`).
+      if (
+        fn === "sum" ||
+        fn === "avg" ||
+        fn === "min" ||
+        fn === "max" ||
+        fn === "count" ||
+        fn === "first" ||
+        fn === "last"
       ) {
-        const op = (consume() as { t: "op"; v: string }).v;
-        const right = parseAddSub();
-        const ln = toNum(left);
-        const rn = toNum(right);
-        const numeric = Number.isFinite(ln) && Number.isFinite(rn);
-        if (op === "==") left = numeric ? ln === rn : String(left ?? "") === String(right ?? "");
-        else if (op === "!=") left = numeric ? ln !== rn : String(left ?? "") !== String(right ?? "");
-        else if (op === ">") left = numeric ? ln > rn : String(left ?? "") > String(right ?? "");
-        else if (op === ">=") left = numeric ? ln >= rn : String(left ?? "") >= String(right ?? "");
-        else if (op === "<") left = numeric ? ln < rn : String(left ?? "") < String(right ?? "");
-        else left = numeric ? ln <= rn : String(left ?? "") <= String(right ?? "");
-      }
-      return left;
-    } finally {
-      leaveDepth();
-    }
-  }
+        let legacyRows: TrackrNode[] | undefined;
+        let legacyRowExpr = "";
 
-  function parseAddSub(): EvalVal {
-    let left = parseMulDiv();
-    while (peek()?.t === "op" && ((peek() as { t: "op"; v: string }).v === "+" || (peek() as { t: "op"; v: string }).v === "-")) {
-      const op = (consume() as { t: "op"; v: string }).v;
-      const right = parseMulDiv();
-      if (op === "+" && (typeof left === "string" || typeof right === "string") && (!Number.isFinite(toNum(left)) || !Number.isFinite(toNum(right)))) {
-        left = `${left ?? ""}${right ?? ""}`;
-      } else {
-        const ln = toNum(left);
-        const rn = toNum(right);
-        left = op === "+" ? (Number.isFinite(ln) ? ln : 0) + (Number.isFinite(rn) ? rn : 0) : (Number.isFinite(ln) ? ln : 0) - (Number.isFinite(rn) ? rn : 0);
-      }
-    }
-    return left;
-  }
-
-  function parseMulDiv(): EvalVal {
-    let left = parseUnary();
-    while (
-      peek()?.t === "op" &&
-      ["*", "/", "%"].includes((peek() as { t: "op"; v: string }).v)
-    ) {
-      const op = (consume() as { t: "op"; v: string }).v;
-      const right = parseUnary();
-      const ln = toNum(left);
-      const rn = toNum(right);
-      if (op === "*") left = (Number.isFinite(ln) ? ln : 0) * (Number.isFinite(rn) ? rn : 0);
-      else if (op === "/") left = rn ? (Number.isFinite(ln) ? ln : 0) / rn : 0;
-      else left = rn ? (Number.isFinite(ln) ? ln : 0) % rn : 0;
-    }
-    return left;
-  }
-
-  function parseUnary(): EvalVal {
-    enterDepth();
-    try {
-      if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "-") {
-        consume();
-        const val = parseUnary();
-        const n = toNum(val);
-        return Number.isFinite(n) ? -n : 0;
-      }
-      if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "+") {
-        consume();
-        return parseUnary();
-      }
-      return parsePrimary();
-    } finally {
-      leaveDepth();
-    }
-  }
-
-  function parsePrimary(): EvalVal {
-    const tok = peek();
-    if (!tok) return null;
-    if (tok.t === "num") {
-      consume();
-      return tok.v;
-    }
-    if (tok.t === "str") {
-      consume();
-      return tok.v;
-    }
-    if (tok.t === "op" && tok.v === "(") {
-      consume();
-      const val = parseCompare();
-      if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === ")") consume();
-      return val;
-    }
-    if (tok.t === "id") {
-      consume();
-      if (tok.v === "true") return true;
-      if (tok.v === "false") return false;
-      if (peek()?.t === "op" && (peek() as { t: "op"; v: string }).v === "(") {
-        consume(); // '('
-        const argGroups: Tok[][] = [];
-        let cur: Tok[] = [];
-        let depth = 0;
-        while (peek()) {
-          const t = consume()!;
-          if (t.t === "op" && t.v === "(") {
-            depth++;
-            cur.push(t);
-          } else if (t.t === "op" && t.v === ")") {
-            if (depth === 0) {
-              if (cur.length > 0) argGroups.push(cur);
-              break;
+        if (ast.args.length === 1 && ast.args[0].t === "var") {
+          const vName = ast.args[0].name;
+          if (vName.includes(".")) {
+            const parts = vName.split(".");
+            const found = lookupSource(parts[0]);
+            if (found) {
+              legacyRows = found;
+              legacyRowExpr = parts.slice(1).join(".");
             }
-            depth--;
-            cur.push(t);
-          } else if (t.t === "op" && t.v === "," && depth === 0) {
-            argGroups.push(cur);
-            cur = [];
-          } else {
-            cur.push(t);
+          } else if (fn === "count") {
+            const found = lookupSource(vName);
+            if (found) {
+              legacyRows = found;
+              legacyRowExpr = "";
+            }
+          }
+        } else if (ast.args.length >= 2 && ast.args[0].t === "var") {
+          const found = lookupSource(ast.args[0].name);
+          if (found) {
+            legacyRows = found;
+            const second = ast.args[1];
+            legacyRowExpr =
+              second.t === "var"
+                ? second.name
+                : String(
+                    evalReportAst(second, vars, sourcesByName, row, currencySymbol, budget) ?? "",
+                  ).trim();
           }
         }
-        return callFunc(tok.v, argGroups);
-      }
-      return resolveIdent(tok.v);
-    }
-    return null;
-  }
 
+        if (legacyRows !== undefined) {
+          if (fn === "count") {
+            if (!legacyRowExpr) return legacyRows.length;
+            return evalRowValues(legacyRows, legacyRowExpr).filter(isTruthyVal).length;
+          }
+          if (fn === "first" || fn === "last") {
+            const target = fn === "first" ? legacyRows[0] : legacyRows[legacyRows.length - 1];
+            if (!target) return "";
+            if (!legacyRowExpr) return target.title ?? "";
+            const compiled = parseReportExprAst(legacyRowExpr);
+            return evalReportAst(compiled, vars, sourcesByName, target, currencySymbol, budget) ?? "";
+          }
+          if (!legacyRowExpr) return 0;
+          const nums = evalRowValues(legacyRows, legacyRowExpr)
+            .filter((v) => !isBlankVal(v))
+            .map(toNum)
+            .filter(Number.isFinite);
+          if (nums.length === 0) return 0;
+          if (fn === "sum") return cleanFloatVal(nums.reduce((a, b) => a + b, 0));
+          if (fn === "avg") return cleanFloatVal(nums.reduce((a, b) => a + b, 0) / nums.length);
+          if (fn === "min") return Math.min(...nums);
+          return Math.max(...nums);
+        }
+
+        const args = ast.args.map((a) =>
+          evalReportAst(a, vars, sourcesByName, row, currencySymbol, budget),
+        );
+        const a0 = args[0] ?? null;
+
+        if (fn === "count") {
+          const rows = resolveSourceRowsForAgg(fn, args.length >= 1 ? a0 : undefined);
+          const cond = String(args[1] ?? "").trim();
+          if (!cond) return rows.length;
+          return evalRowValues(rows, cond).filter(isTruthyVal).length;
+        }
+
+        if (fn === "first" || fn === "last") {
+          const hasName = args.length >= 2;
+          const rows = resolveSourceRowsForAgg(fn, hasName ? a0 : undefined);
+          const fld = String((hasName ? args[1] : a0) ?? "").trim();
+          const target = fn === "first" ? rows[0] : rows[rows.length - 1];
+          if (!target) return "";
+          if (!fld) return target.title ?? "";
+          const direct = readNodeProp(target, fld);
+          if (direct !== null) return direct;
+          const compiled = parseReportExprAst(fld);
+          return evalReportAst(compiled, vars, sourcesByName, target, currencySymbol, budget) ?? "";
+        }
+
+        if (fn === "min" || fn === "max") {
+          const overSource =
+            sourceNames.length > 0 &&
+            typeof a0 === "string" &&
+            a0.trim() !== "" &&
+            !Number.isFinite(toNum(a0));
+          let nums: number[];
+          if (overSource) {
+            const hasName = args.length >= 2;
+            const rows = resolveSourceRowsForAgg(fn, hasName ? a0 : undefined);
+            const rowExpr = String((hasName ? args[1] : a0) ?? "").trim();
+            nums = rowExpr
+              ? evalRowValues(rows, rowExpr)
+                  .filter((v) => !isBlankVal(v))
+                  .map(toNum)
+                  .filter(Number.isFinite)
+              : [];
+          } else {
+            nums = args
+              .filter((v) => !isBlankVal(v))
+              .map(toNum)
+              .filter(Number.isFinite);
+          }
+          if (nums.length === 0) return overSource ? 0 : null;
+          return fn === "min" ? Math.min(...nums) : Math.max(...nums);
+        }
+
+        // sum / avg
+        if (
+          args.length >= 1 &&
+          typeof a0 === "string" &&
+          a0.trim() !== "" &&
+          !Number.isFinite(toNum(a0))
+        ) {
+          const hasName = args.length >= 2;
+          const rows = resolveSourceRowsForAgg(fn, hasName ? a0 : undefined);
+          const rowExpr = String((hasName ? args[1] : a0) ?? "").trim();
+          if (!rowExpr) return 0;
+          const nums = evalRowValues(rows, rowExpr)
+            .filter((v) => !isBlankVal(v))
+            .map(toNum)
+            .filter(Number.isFinite);
+          if (nums.length === 0) return 0;
+          const total = nums.reduce((s, x) => s + x, 0);
+          return cleanFloatVal(fn === "sum" ? total : total / nums.length);
+        }
+
+        // Fallback: numeric literal sum/avg e.g. sum(1, 2, 3)
+        const nums = args
+          .filter((v) => !isBlankVal(v))
+          .map(toNum)
+          .filter(Number.isFinite);
+        if (nums.length === 0) return 0;
+        const total = nums.reduce((s, x) => s + x, 0);
+        return cleanFloatVal(fn === "sum" ? total : total / nums.length);
+      }
+
+      const args = ast.args.map((a) =>
+        evalReportAst(a, vars, sourcesByName, row, currencySymbol, budget),
+      );
+      const a0 = args[0] ?? null;
+
+      if (fn === "prop" || fn === "field") {
+        return resolveIdent(isBlankVal(a0) ? "" : String(a0));
+      }
+      if (fn === "today") return todayIso();
+      if (fn === "coalesce" || fn === "if_blank") {
+        for (const a of args) {
+          if (!isBlankVal(a)) return a;
+        }
+        return null;
+      }
+      if (fn === "days" || fn === "days_between") {
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, "days");
+      }
+      if (fn === "hours" || fn === "hours_between") {
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, "hours");
+      }
+      if (fn === "minutes") {
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, "minutes");
+      }
+      if (fn === "weeks") {
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, "weeks");
+      }
+      if (fn === "months") {
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, "months");
+      }
+      if (fn === "years") {
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, "years");
+      }
+      if (fn === "date_diff" || fn === "datediff") {
+        const unit = args[2] !== undefined && !isBlankVal(args[2]) ? String(args[2]) : "days";
+        return diffDateUnit(a0, args.length >= 2 ? args[1] : undefined, unit);
+      }
+      if (fn === "add_days" || fn === "date_add") {
+        const baseMs = parseIsoDayUtcMs(a0);
+        const delta = toNum(args[1]);
+        if (baseMs === null || !Number.isFinite(delta)) return null;
+        return formatUtcIsoDay(baseMs + Math.round(delta) * 86_400_000);
+      }
+      if (fn === "start_date") {
+        const range = splitDateRangeText(a0);
+        if (range) return range[0].slice(0, 10);
+        const ms = parseIsoDayUtcMs(a0);
+        return ms !== null ? formatUtcIsoDay(ms) : null;
+      }
+      if (fn === "end_date") {
+        const range = splitDateRangeText(a0);
+        if (range) return range[1].slice(0, 10);
+        const ms = parseIsoDayUtcMs(a0);
+        return ms !== null ? formatUtcIsoDay(ms) : null;
+      }
+      if (fn === "days_until") return daysUntilDate(a0);
+      if (fn === "days_since") {
+        const d = daysUntilDate(a0);
+        return d === null ? null : -d;
+      }
+      if (fn === "is_today") return daysUntilDate(a0) === 0;
+      if (fn === "is_overdue") {
+        const d = daysUntilDate(a0);
+        return d !== null && d < 0;
+      }
+      if (fn === "this_week") {
+        const d = daysUntilDate(a0);
+        return d !== null && d >= 0 && d <= 7;
+      }
+      if (fn === "round") {
+        const n = toNum(a0);
+        if (!Number.isFinite(n)) return null;
+        const factor = Math.pow(10, clampDigits(args[1], 0));
+        return Math.round(n * factor) / factor;
+      }
+      if (fn === "floor") {
+        const n = toNum(a0);
+        return Number.isFinite(n) ? Math.floor(n) : null;
+      }
+      if (fn === "ceil") {
+        const n = toNum(a0);
+        return Number.isFinite(n) ? Math.ceil(n) : null;
+      }
+      if (fn === "abs") {
+        const n = toNum(a0);
+        return Number.isFinite(n) ? Math.abs(n) : null;
+      }
+      if (fn === "sqrt") {
+        const n = toNum(a0);
+        return Number.isFinite(n) && n >= 0 ? Math.sqrt(n) : null;
+      }
+      if (fn === "currency") {
+        const sym =
+          args[1] !== undefined && !isBlankVal(args[1]) ? String(args[1]) : currencySymbol || "$";
+        const n = toNum(a0);
+        return formatVal(Number.isFinite(n) ? n : 0, "currency", sym);
+      }
+      if (fn === "fixed") {
+        const n = toNum(a0);
+        return Number.isFinite(n) ? n.toFixed(clampDigits(args[1], 2)) : "0";
+      }
+      if (fn === "percent") {
+        const n = toNum(a0);
+        return Number.isFinite(n) ? `${Math.round(n * 100) / 100}%` : "0%";
+      }
+      if (fn === "concat") return args.map(textOfVal).join("");
+      if (fn === "upper") return textOfVal(a0).toUpperCase();
+      if (fn === "lower") return textOfVal(a0).toLowerCase();
+      if (fn === "trim") return textOfVal(a0).trim();
+      if (fn === "len") return isBlankVal(a0) ? 0 : String(a0).length;
+      if (fn === "empty") return isBlankVal(a0);
+      if (fn === "filled") return !isBlankVal(a0);
+      if (fn === "num" || fn === "number") {
+        const n = toNum(a0);
+        return Number.isFinite(n) ? n : 0;
+      }
+      if (fn === "contains" || fn === "includes") {
+        const needle = String(args[1] ?? "").toLowerCase();
+        return needle === "" ? true : String(a0 ?? "").toLowerCase().includes(needle);
+      }
+      if (fn === "starts_with" || fn === "startswith") {
+        return String(a0 ?? "").toLowerCase().startsWith(String(args[1] ?? "").toLowerCase());
+      }
+      if (fn === "ends_with" || fn === "endswith") {
+        return String(a0 ?? "").toLowerCase().endsWith(String(args[1] ?? "").toLowerCase());
+      }
+      if (fn === "regex" || fn === "matches") {
+        // MOB-SEC-07: Guard regex against ReDoS
+        const text = String(a0 ?? "");
+        const pat = String(args[1] ?? "");
+        if (!pat) return true;
+        if (text.length > 4096 || !isSafeRegexPattern(pat)) return false;
+        try {
+          return new RegExp(pat, "i").test(text);
+        } catch {
+          return false;
+        }
+      }
+      if (fn === "in") {
+        if (args.length < 2) return false;
+        const target = String(a0 ?? "").trim().toLowerCase();
+        return args.slice(1).some((x) => String(x ?? "").trim().toLowerCase() === target);
+      }
+      if (fn === "has_tag") {
+        const tag = String(a0 ?? "").replace(/^#/, "").trim().toLowerCase();
+        if (!tag || !row) return false;
+        const bodyLow = (row.body_md ?? "").toLowerCase();
+        if (
+          new RegExp(`#${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_-])`, "i").test(
+            bodyLow,
+          )
+        ) {
+          return true;
+        }
+        for (const [k, v] of Object.entries(row.props ?? {})) {
+          if (k.toLowerCase() === "tags" || k.toLowerCase() === "tag") {
+            const parts = String(v ?? "")
+              .toLowerCase()
+              .split(/[,\s]+/)
+              .map((s) => s.replace(/^#/, "").trim());
+            if (parts.includes(tag)) return true;
+          }
+        }
+        return false;
+      }
+      if (fn === "has_model") {
+        const m = String(a0 ?? "").trim().toLowerCase();
+        if (!m || !row) return false;
+        return (row.models ?? []).some((x) => x.toLowerCase() === m);
+      }
+      throw new Error(`Unknown function "${fn}"`);
+    }
+  }
+}
+
+/** Safe AST expression evaluator for report formulas, calculations & filter scripts. */
+export function evalExpression(
+  expr: string,
+  vars: Record<string, EvalVal>,
+  sourcesByName: Record<string, TrackrNode[]>,
+  row?: TrackrNode,
+  currencySymbol = "$",
+): { ok: true; value: EvalVal } | { ok: false; error: string } {
+  const src = (expr || "").trim();
+  if (!src) return { ok: true, value: "" };
   try {
-    const value = parseCompare();
+    const ast = parseReportExprAst(src);
+    const value = evalReportAst(ast, vars, sourcesByName, row, currencySymbol, {
+      steps: 0,
+      aggDepth: 0,
+    });
     return { ok: true, value };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Eval error" };
   }
 }
 
-function interpolateText(
+export function interpolateText(
   text: string,
   vars: Record<string, EvalVal>,
   sourcesByName: Record<string, TrackrNode[]>,
+  currencySymbol = "$",
 ): string {
   return (text || "").replace(/\{\{([^}]+)\}\}/g, (_, rawExpr: string) => {
-    const res = evalExpression(rawExpr, vars, sourcesByName);
+    const res = evalExpression(rawExpr, vars, sourcesByName, undefined, currencySymbol);
     if (!res.ok || res.value === null || res.value === undefined) return "";
-    return String(res.value);
+    return textOfVal(res.value);
   });
 }
 
-function resolveCollectionNodesMobile(
-  colBlk: PageBlock,
-  allNodes: TrackrNode[],
-): TrackrNode[] {
-  const cfg = parseFlatDcf(colBlk.config_dcf);
-  const tag = (cfg.collection_tag || "").trim();
-  const model = (cfg.model || "").trim();
-  const scope = (cfg.scope || "").trim();
-
-  const live = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-  if (tag) {
-    return live.filter((n) => String(n.props?._collection ?? "").trim() === tag);
+function descendantsOfPage(allNodes: TrackrNode[], rootId: number): TrackrNode[] {
+  const byParent = new Map<number | null, TrackrNode[]>();
+  for (const n of allNodes) {
+    let list = byParent.get(n.parent_id);
+    if (!list) {
+      list = [];
+      byParent.set(n.parent_id, list);
+    }
+    list.push(n);
   }
-  if (scope === "global" && model) {
-    return live.filter((n) => (n.models ?? []).includes(model));
+  const out: TrackrNode[] = [];
+  const seen = new Set<number>([rootId]);
+  const stack: number[] = [rootId];
+  while (stack.length > 0) {
+    const pid = stack.pop()!;
+    const children = byParent.get(pid);
+    if (!children) continue;
+    for (const child of children) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      out.push(child);
+      stack.push(child.id);
+    }
   }
-  const direct = live.filter((n) => n.parent_id === colBlk.container_id);
-  if (model) {
-    return direct.filter((n) => (n.models ?? []).includes(model));
-  }
-  return direct;
+  return out;
 }
 
-function resolveSourceRows(
+export function resolveCollectionNodesMobile(
+  colBlk: PageBlock,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[] = [],
+  visited = new Set<number>(),
+): TrackrNode[] {
+  if (visited.has(colBlk.id)) return [];
+  visited.add(colBlk.id);
+
+  const cfg = parseFlatDcf(colBlk.config_dcf);
+  const byId = new Map<number, TrackrNode>();
+
+  const blocksById = new Map<number, PageBlock>();
+  const pinnedDocIds = new Set<number>();
+  for (const blk of allBlocks) {
+    blocksById.set(blk.id, blk);
+    if (isPageTile(blk)) {
+      const nid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
+      if (nid > 0) pinnedDocIds.add(nid);
+    }
+  }
+
+  // 1. Pull in items from any tied-in Collection blocks (cycle-safe union)
+  const linkedBlockIds = parseCsvIds(cfg.source_collections);
+  for (const bid of linkedBlockIds) {
+    const srcBlock = blocksById.get(bid);
+    if (!srcBlock) continue;
+    const subNodes = resolveCollectionNodesMobile(
+      srcBlock,
+      allNodes,
+      allBlocks,
+      new Set(visited),
+    );
+    for (const n of subNodes) byId.set(n.id, n);
+  }
+
+  // 2. Own source query (if no linked collections OR own scope/source pages explicitly set)
+  const explicitPages = parseCsvIds(cfg.source_containers || cfg.source_ids);
+  const scope = (cfg.scope || "local").trim();
+  const hasOwnQuery =
+    linkedBlockIds.length === 0 || explicitPages.length > 0 || scope !== "none";
+
+  if (hasOwnQuery && (linkedBlockIds.length === 0 || cfg.include_own !== "false")) {
+    let list: TrackrNode[];
+    if (explicitPages.length > 0) {
+      const includeSubs = cfg.include_subtrees === "true";
+      const gathered = new Map<number, TrackrNode>();
+      for (const cid of explicitPages) {
+        const subset = includeSubs
+          ? descendantsOfPage(allNodes, cid)
+          : allNodes.filter((n) => n.parent_id === cid);
+        for (const n of subset) gathered.set(n.id, n);
+      }
+      list = Array.from(gathered.values());
+    } else if (scope === "global") {
+      list = allNodes;
+    } else if (scope === "subtree") {
+      list = descendantsOfPage(allNodes, colBlk.container_id);
+    } else {
+      list = allNodes.filter((n) => n.parent_id === colBlk.container_id);
+    }
+
+    const models = parseCsvStrings(cfg.models || cfg.model);
+    const collectionTag = (cfg.collection_tag || "").trim();
+
+    list = list.filter(
+      (n) =>
+        !isTrashedNode(n) &&
+        !isTemplateNode(n) &&
+        !isBackingList(n) &&
+        !pinnedDocIds.has(n.id),
+    );
+
+    if (models.length > 0) {
+      list = list.filter((n) => models.some((m) => (n.models ?? []).includes(m)));
+    }
+
+    if (collectionTag && scope === "local" && explicitPages.length === 0) {
+      list = list.filter((n) => String(n.props?._collection ?? "").trim() === collectionTag);
+    }
+
+    for (const n of list) byId.set(n.id, n);
+  }
+
+  return Array.from(byId.values());
+}
+
+export function resolveSourceRows(
   src: ReportDataSource,
   page: TrackrNode | null,
   allNodes: TrackrNode[],
@@ -913,13 +1669,14 @@ function resolveSourceRows(
     return { rows: [], error: `Collection for source "${src.name}" was deleted.` };
   }
   if (colBlk) {
-    rows = resolveCollectionNodesMobile(colBlk, allNodes);
+    rows = resolveCollectionNodesMobile(colBlk, allNodes, allBlocks);
   } else {
     rows = allNodes.filter(
       (n) =>
         (!page || n.parent_id === page.id) &&
         !isTemplateNode(n) &&
-        !isTrashedNode(n),
+        !isTrashedNode(n) &&
+        !isBackingList(n),
     );
     if (src.collectionTag?.trim()) {
       const tag = src.collectionTag.trim();
@@ -927,17 +1684,20 @@ function resolveSourceRows(
     }
   }
 
-  // Date field filter
+  // Date field filter (supports single ISO dates & inline date ranges)
   if (src.dateField?.trim()) {
     const df = src.dateField.trim();
     const startVal = (src.startDateParam ? params[src.startDateParam] : "")?.trim().slice(0, 10) ?? "";
     const endVal = (src.endDateParam ? params[src.endDateParam] : "")?.trim().slice(0, 10) ?? "";
     if (startVal || endVal) {
       rows = rows.filter((n) => {
-        const raw = String(readNodeProp(n, df) ?? "").trim().slice(0, 10);
-        if (!raw) return false;
-        if (startVal && raw < startVal) return false;
-        if (endVal && raw > endVal) return false;
+        const rawVal = readNodeProp(n, df);
+        const span = splitDateRangeText(rawVal);
+        const dayStart = span ? span[0].slice(0, 10) : String(rawVal ?? "").trim().slice(0, 10);
+        const dayEnd = span ? span[1].slice(0, 10) : dayStart;
+        if (!dayStart) return false;
+        if (startVal && dayEnd < startVal) return false;
+        if (endVal && dayStart > endVal) return false;
         return true;
       });
     }
@@ -996,6 +1756,46 @@ function resolveSourceRows(
     }
   }
 
+  // Scriptable Filter (supports bare param names, {{param}}, and full expression syntax)
+  if (src.filterScript?.trim()) {
+    const interpolated = src.filterScript.replace(/\{\{([^}]+)\}\}/g, (_, k: string) => {
+      const key = k.trim();
+      const val = Object.prototype.hasOwnProperty.call(params, key)
+        ? params[key]
+        : expandReportParamTemplate(`{{${key}}}`);
+      const resolved = val === `{{${key}}}` ? "" : val;
+      return JSON.stringify(resolved ?? "");
+    });
+    const cleanedScript = stripScriptComments(interpolated).trim();
+    if (cleanedScript) {
+      let scriptAst: ExprAst;
+      try {
+        scriptAst = parseReportExprAst(cleanedScript);
+      } catch (e) {
+        return {
+          rows: [],
+          error: `Filter script: ${e instanceof Error ? e.message : String(e)}`,
+        };
+      }
+      const scriptVars: Record<string, EvalVal> = {
+        today: todayIso(),
+        month_start: monthStartIso(),
+        ...params,
+      };
+      rows = rows.filter((n) => {
+        try {
+          const val = evalReportAst(scriptAst, scriptVars, {}, n, "$", {
+            steps: 0,
+            aggDepth: 0,
+          });
+          return isTruthyVal(val);
+        } catch {
+          return false;
+        }
+      });
+    }
+  }
+
   // Sort
   if (src.sortField?.trim()) {
     const sf = src.sortField.trim();
@@ -1016,7 +1816,7 @@ function resolveSourceRows(
   return { rows };
 }
 
-interface EvaluatedContext {
+export interface EvaluatedContext {
   vars: Record<string, EvalVal>;
   sourcesById: Record<string, TrackrNode[]>;
   sourcesByName: Record<string, TrackrNode[]>;
@@ -1026,7 +1826,7 @@ interface EvaluatedContext {
   totalRows: number;
 }
 
-function evaluateSpec(
+export function evaluateSpec(
   spec: ReportDocSpec,
   reportName: string,
   page: TrackrNode | null,
@@ -1072,7 +1872,7 @@ function evaluateSpec(
   for (const blk of spec.blocks) {
     if (blk.kind !== "calculations") continue;
     for (const row of blk.rows) {
-      const res = evalExpression(row.expr, vars, sourcesByName);
+      const res = evalExpression(row.expr, vars, sourcesByName, undefined, sym);
       if (res.ok) {
         calcResults[row.id] = {
           value: res.value,
@@ -1115,7 +1915,13 @@ function evalTableBlock(
     for (const col of blk.columns) {
       let val: EvalVal = null;
       if (col.mode === "formula") {
-        const r = evalExpression(col.formula ?? "", ctx.vars, ctx.sourcesByName, n);
+        const r = evalExpression(
+          col.formula ?? "",
+          ctx.vars,
+          ctx.sourcesByName,
+          n,
+          ctx.currencySymbol,
+        );
         val = r.ok ? r.value : "ERR";
       } else {
         val = readNodeProp(n, col.field ?? "title");
@@ -1254,19 +2060,19 @@ function renderExportOutput(
     const parts: string[] = [];
     for (const blk of spec.blocks) {
       if (blk.kind === "header") {
-        parts.push(`# ${interpolateText(blk.title, ctx.vars, ctx.sourcesByName)}`);
-        if (blk.subtitle) parts.push(`_${interpolateText(blk.subtitle, ctx.vars, ctx.sourcesByName)}_`);
+        parts.push(`# ${interpolateText(blk.title, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}`);
+        if (blk.subtitle) parts.push(`_${interpolateText(blk.subtitle, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}_`);
         parts.push("");
       } else if (blk.kind === "meta") {
         for (const p of [...blk.leftPairs, ...blk.rightPairs]) {
-          parts.push(`- **${p.label}:** ${interpolateText(p.value, ctx.vars, ctx.sourcesByName)}`);
+          parts.push(`- **${p.label}:** ${interpolateText(p.value, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}`);
         }
         parts.push("");
       } else if (blk.kind === "text") {
-        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName)}`);
-        parts.push(interpolateText(blk.markdown, ctx.vars, ctx.sourcesByName), "");
+        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}`);
+        parts.push(interpolateText(blk.markdown, ctx.vars, ctx.sourcesByName, ctx.currencySymbol), "");
       } else if (blk.kind === "table") {
-        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName)}`);
+        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}`);
         const td = evalTableBlock(blk, ctx);
         const clean = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
         parts.push(`| ${td.headers.map(clean).join(" | ")} |`);
@@ -1277,7 +2083,7 @@ function renderExportOutput(
         }
         parts.push("");
       } else if (blk.kind === "calculations") {
-        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName)}`);
+        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}`);
         for (const r of blk.rows) {
           const val = ctx.calcResults[r.id]?.formatted ?? "";
           parts.push(r.emphasize ? `- **${r.label}: ${val}**` : `- ${r.label}: ${val}`);
@@ -1287,7 +2093,13 @@ function renderExportOutput(
         const evalSuffix =
           blk.showEvaluated && blk.evalExpr
             ? (() => {
-                const ev = evalExpression(blk.evalExpr, ctx.vars, ctx.sourcesByName);
+                const ev = evalExpression(
+                  blk.evalExpr,
+                  ctx.vars,
+                  ctx.sourcesByName,
+                  undefined,
+                  ctx.currencySymbol,
+                );
                 return ev.ok
                   ? ` = ${formatVal(ev.value, blk.format ?? "number", ctx.currencySymbol)}`
                   : "";
@@ -1297,7 +2109,7 @@ function renderExportOutput(
       } else if (blk.kind === "divider") {
         parts.push("---", "");
       } else if (blk.kind === "items") {
-        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName)}`);
+        if (blk.heading) parts.push(`## ${interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)}`);
         const items = evalItemsBlock(blk, ctx);
         for (const it of items) {
           parts.push(`### ${it.title}`);
@@ -1319,10 +2131,10 @@ function renderExportOutput(
     if (blk.kind === "header") {
       bodyParts.push(
         `<header style="border-bottom:2px solid ${escapeHtml(accent)};padding-bottom:12px;margin-bottom:16px"><h1>${escapeHtml(
-          interpolateText(blk.title, ctx.vars, ctx.sourcesByName),
+          interpolateText(blk.title, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
         )}</h1>${
           blk.subtitle
-            ? `<p style="color:#666">${escapeHtml(interpolateText(blk.subtitle, ctx.vars, ctx.sourcesByName))}</p>`
+            ? `<p style="color:#666">${escapeHtml(interpolateText(blk.subtitle, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</p>`
             : ""
         }</header>`,
       );
@@ -1331,7 +2143,7 @@ function renderExportOutput(
         .map(
           (p) =>
             `<div><strong>${escapeHtml(p.label)}:</strong> ${escapeHtml(
-              interpolateText(p.value, ctx.vars, ctx.sourcesByName),
+              interpolateText(p.value, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
             )}</div>`,
         )
         .join("");
@@ -1339,8 +2151,8 @@ function renderExportOutput(
     } else if (blk.kind === "text") {
       bodyParts.push(
         `<section style="margin-bottom:16px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName))}</h2>` : ""
-        }<p>${escapeHtml(interpolateText(blk.markdown, ctx.vars, ctx.sourcesByName)).replace(/\n/g, "<br/>")}</p></section>`,
+          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
+        }<p>${escapeHtml(interpolateText(blk.markdown, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)).replace(/\n/g, "<br/>")}</p></section>`,
       );
     } else if (blk.kind === "table") {
       const td = evalTableBlock(blk, ctx);
@@ -1356,7 +2168,7 @@ function renderExportOutput(
         : "";
       bodyParts.push(
         `<section style="margin-bottom:18px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName))}</h2>` : ""
+          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
         }<table style="width:100%;border-collapse:collapse"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody>${tfoot}</table></section>`,
       );
     } else if (blk.kind === "calculations") {
@@ -1370,7 +2182,7 @@ function renderExportOutput(
         .join("");
       bodyParts.push(
         `<section style="margin-bottom:16px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName))}</h2>` : ""
+          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
         }${rowsHtml}</section>`,
       );
     } else if (blk.kind === "equation") {
@@ -1392,7 +2204,7 @@ function renderExportOutput(
         .join("");
       bodyParts.push(
         `<section style="margin-bottom:16px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName))}</h2>` : ""
+          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
         }${items}</section>`,
       );
     }
@@ -1413,6 +2225,8 @@ export function ReportStudioModal({
   onClose,
   onSave,
   onDelete,
+  inline = false,
+  onRegisterBackHandler,
 }: ReportStudioModalProps) {
   const { theme } = useTheme();
   const [tab, setTab] = useState<StudioTab>("setup");
@@ -1448,9 +2262,33 @@ export function ReportStudioModal({
     selected: string;
     onPick: (val: string) => void;
   } | null>(null);
+  const pickerStateRef = useRef(pickerState);
+  pickerStateRef.current = pickerState;
+  const wizardOpenRef = useRef(wizardOpen);
+  wizardOpenRef.current = wizardOpen;
 
   useEffect(() => {
-    if (!visible) return;
+    if (!inline || !visible || !onRegisterBackHandler) return;
+    onRegisterBackHandler(() => {
+      if (pickerStateRef.current) {
+        setPickerState(null);
+        return true;
+      }
+      if (wizardOpenRef.current) {
+        setWizardOpen(false);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [inline, visible, onRegisterBackHandler]);
+
+  useEffect(() => {
+    if (!visible) {
+      setPickerState(null);
+      setWizardOpen(false);
+      return;
+    }
     const parsed = parseReportBlockFull(existingBlock);
     setTab("setup");
     setName(parsed.name);
@@ -1460,13 +2298,10 @@ export function ReportStudioModal({
     setError("");
     setSaving(false);
 
-    const today = todayIso();
-    const mStart = monthStartIso();
+    const now = new Date();
     const defaults: Record<string, string> = {};
     for (const p of parsed.docSpec.params) {
-      defaults[p.key] = (p.defaultValue ?? "")
-        .replace(/\{\{\s*today\s*\}\}/gi, today)
-        .replace(/\{\{\s*month_start\s*\}\}/gi, mStart);
+      defaults[p.key] = expandReportParamTemplate(p.defaultValue ?? "", now);
     }
     setRuntimeParams(defaults);
   }, [visible, existingBlock]);
@@ -1494,8 +2329,21 @@ export function ReportStudioModal({
       });
   }, [visible, allBlocks, pageTitleById]);
 
+  const computeEvaluated = () => {
+    const merged: Record<string, string> = {};
+    const now = new Date();
+    for (const p of spec.params) {
+      const def = expandReportParamTemplate(p.defaultValue ?? "", now);
+      merged[p.key] =
+        runtimeParams[p.key] !== undefined
+          ? expandReportParamTemplate(runtimeParams[p.key], now)
+          : def;
+    }
+    return evaluateSpec(spec, name || "Report", page, allNodes, allBlocks, merged);
+  };
+
   const evaluated = useMemo(() => {
-    if (!visible) {
+    if (!visible || tab !== "preview") {
       return {
         vars: {},
         sourcesById: {},
@@ -1506,17 +2354,8 @@ export function ReportStudioModal({
         totalRows: 0,
       };
     }
-    const merged: Record<string, string> = {};
-    const today = todayIso();
-    const mStart = monthStartIso();
-    for (const p of spec.params) {
-      const def = (p.defaultValue ?? "")
-        .replace(/\{\{\s*today\s*\}\}/gi, today)
-        .replace(/\{\{\s*month_start\s*\}\}/gi, mStart);
-      merged[p.key] = runtimeParams[p.key] !== undefined ? runtimeParams[p.key] : def;
-    }
-    return evaluateSpec(spec, name || "Report", page, allNodes, allBlocks, merged);
-  }, [visible, spec, name, page, allNodes, allBlocks, runtimeParams]);
+    return computeEvaluated();
+  }, [visible, tab, spec, name, page, allNodes, allBlocks, runtimeParams]);
 
   // MOB-PERF-05: Memoize evaluated preview table blocks so typing doesn't recompute everything
   const previewTableById = useMemo(() => {
@@ -1601,7 +2440,8 @@ export function ReportStudioModal({
   };
 
   const handleCopyOutput = async () => {
-    const output = renderExportOutput(kind, name || "Report", spec, page, evaluated, runtimeParams);
+    const ev = tab === "preview" ? evaluated : computeEvaluated();
+    const output = renderExportOutput(kind, name || "Report", spec, page, ev, runtimeParams);
     await Clipboard.setStringAsync(output);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setCopiedNotice(true);
@@ -1615,15 +2455,38 @@ export function ReportStudioModal({
     setError("");
     let out: File | null = null;
     try {
+      const now = new Date();
+      const expandedParams: Record<string, string> = {};
+      for (const [k, v] of Object.entries(runtimeParams)) {
+        const exp = expandReportParamTemplate(v.trim(), now).trim();
+        if (exp) expandedParams[k] = exp;
+      }
       const res = await trackrApi.renderReport(server, workspaceId, existingBlock.id, {
-        params: runtimeParams,
+        params: Object.keys(expandedParams).length > 0 ? expandedParams : undefined,
       });
-      out = await writeTempExportFile(
-        "studio",
-        res.filename || `${name || "report"}.${kind}`,
-        res.bytes,
-      );
-      await Share.share({ url: out.uri, title: res.filename });
+      const filename = res.filename || `${name || "report"}.${kind}`;
+      out = await writeTempExportFile("studio", filename, res.bytes);
+      const ext = (filename.split(".").pop() || kind || "").toLowerCase();
+      const mimeType =
+        ext === "pdf"
+          ? "application/pdf"
+          : ext === "csv"
+            ? "text/csv"
+            : ext === "html" || ext === "htm"
+              ? "text/html"
+              : ext === "md" || ext === "markdown"
+                ? "text/markdown"
+                : ext === "json"
+                  ? "application/json"
+                  : "application/octet-stream";
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(out.uri, {
+          mimeType,
+          dialogTitle: filename,
+        });
+      } else {
+        await Share.share({ url: out.uri, title: filename });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Server render failed");
     } finally {
@@ -1683,7 +2546,8 @@ export function ReportStudioModal({
   };
 
   const handleShareOutput = async () => {
-    const output = renderExportOutput(kind, name || "Report", spec, page, evaluated, runtimeParams);
+    const ev = tab === "preview" ? evaluated : computeEvaluated();
+    const output = renderExportOutput(kind, name || "Report", spec, page, ev, runtimeParams);
     try {
       await Share.share({
         title: `${name || "Report"} (${kind.toUpperCase()})`,
@@ -1696,8 +2560,9 @@ export function ReportStudioModal({
 
   const accent = spec.style.accentColor || theme.accent;
 
-  return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+  if (inline && !visible) return null;
+
+  const content = (
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
@@ -1709,7 +2574,8 @@ export function ReportStudioModal({
               {existingBlock ? "Report Studio" : "New Report"}
             </Text>
             <Text style={[styles.headerSub, { color: theme.textMuted }]} numberOfLines={1}>
-              {kind.toUpperCase()} · {spec.blocks.length} blocks · {evaluated.totalRows} rows
+              {kind.toUpperCase()} · {spec.blocks.length} blocks
+              {tab === "preview" ? ` · ${evaluated.totalRows} rows` : ""}
             </Text>
           </View>
           {existingBlock && onDelete ? (
@@ -2129,7 +2995,6 @@ export function ReportStudioModal({
                     </Text>
                   </View>
                   {spec.sources.map((src) => {
-                    const rowCount = evaluated.sourcesById[src.id]?.length ?? 0;
                     return (
                       <View
                         key={src.id}
@@ -2137,7 +3002,7 @@ export function ReportStudioModal({
                       >
                         <View style={styles.rowBetween}>
                           <Text style={[styles.smallLabel, { color: theme.text }]}>
-                            {src.name || src.id} · {rowCount} rows
+                            {src.name || src.id}
                           </Text>
                           {spec.sources.length > 1 ? (
                             <Pressable
@@ -3353,7 +4218,7 @@ export function ReportStudioModal({
                 <View style={[styles.previewSheet, { backgroundColor: theme.bgCard, borderColor: theme.borderStrong }]}>
                   {spec.style.headerText ? (
                     <Text style={[styles.runningText, { color: theme.textMuted }]}>
-                      {interpolateText(spec.style.headerText, evaluated.vars, evaluated.sourcesByName)}
+                      {interpolateText(spec.style.headerText, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                     </Text>
                   ) : null}
 
@@ -3373,7 +4238,7 @@ export function ReportStudioModal({
                               { color: theme.text, textAlign: blk.align === "center" ? "center" : "left" },
                             ]}
                           >
-                            {interpolateText(blk.title, evaluated.vars, evaluated.sourcesByName)}
+                            {interpolateText(blk.title, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                           </Text>
                           {blk.subtitle ? (
                             <Text
@@ -3382,12 +4247,12 @@ export function ReportStudioModal({
                                 { color: theme.textMuted, textAlign: blk.align === "center" ? "center" : "left" },
                               ]}
                             >
-                              {interpolateText(blk.subtitle, evaluated.vars, evaluated.sourcesByName)}
+                              {interpolateText(blk.subtitle, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                             </Text>
                           ) : null}
                           {blk.rightTitle ? (
                             <Text style={[styles.pvRightTitle, { color: accent }]}>
-                              {interpolateText(blk.rightTitle, evaluated.vars, evaluated.sourcesByName)}
+                              {interpolateText(blk.rightTitle, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                             </Text>
                           ) : null}
                         </View>
@@ -3405,7 +4270,7 @@ export function ReportStudioModal({
                             <View key={pi} style={styles.rowBetween}>
                               <Text style={[styles.hintTxt, { color: theme.textMuted }]}>{pair.label}</Text>
                               <Text style={[styles.pvMetaVal, { color: theme.text }]}>
-                                {interpolateText(pair.value, evaluated.vars, evaluated.sourcesByName)}
+                                {interpolateText(pair.value, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                               </Text>
                             </View>
                           ))}
@@ -3418,11 +4283,11 @@ export function ReportStudioModal({
                         <View key={blk.id} style={styles.pvSection}>
                           {blk.heading ? (
                             <Text style={[styles.pvSectionHead, { color: theme.text }]}>
-                              {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName)}
+                              {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                             </Text>
                           ) : null}
                           <Text style={[styles.pvBody, { color: theme.textSoft }]}>
-                            {interpolateText(blk.markdown, evaluated.vars, evaluated.sourcesByName)}
+                            {interpolateText(blk.markdown, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                           </Text>
                         </View>
                       );
@@ -3434,7 +4299,7 @@ export function ReportStudioModal({
                         <View key={blk.id} style={styles.pvSection}>
                           {blk.heading ? (
                             <Text style={[styles.pvSectionHead, { color: theme.text }]}>
-                              {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName)}
+                              {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                             </Text>
                           ) : null}
                           {td.error ? (
@@ -3493,7 +4358,7 @@ export function ReportStudioModal({
                         <View key={blk.id} style={styles.pvSection}>
                           {blk.heading ? (
                             <Text style={[styles.pvSectionHead, { color: theme.text }]}>
-                              {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName)}
+                              {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                             </Text>
                           ) : null}
                           {blk.layout === "kpis" ? (
@@ -3543,7 +4408,13 @@ export function ReportStudioModal({
                     if (blk.kind === "equation") {
                       const ev =
                         blk.showEvaluated && blk.evalExpr
-                          ? evalExpression(blk.evalExpr, evaluated.vars, evaluated.sourcesByName)
+                          ? evalExpression(
+                              blk.evalExpr,
+                              evaluated.vars,
+                              evaluated.sourcesByName,
+                              undefined,
+                              evaluated.currencySymbol,
+                            )
                           : null;
                       return (
                         <View
@@ -3584,7 +4455,7 @@ export function ReportStudioModal({
                       <View key={blk.id} style={styles.pvSection}>
                         {blk.heading ? (
                           <Text style={[styles.pvSectionHead, { color: theme.text }]}>
-                            {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName)}
+                            {interpolateText(blk.heading, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                           </Text>
                         ) : null}
                         {items.length === 0 ? (
@@ -3624,7 +4495,7 @@ export function ReportStudioModal({
 
                   {spec.style.footerText ? (
                     <Text style={[styles.runningText, { color: theme.textMuted, marginTop: 8 }]}>
-                      {interpolateText(spec.style.footerText, evaluated.vars, evaluated.sourcesByName)}
+                      {interpolateText(spec.style.footerText, evaluated.vars, evaluated.sourcesByName, evaluated.currencySymbol)}
                     </Text>
                   ) : null}
                 </View>
@@ -3639,6 +4510,7 @@ export function ReportStudioModal({
           onClose={() => setPickerState(null)}
           title={pickerState?.title ?? "Select"}
           heightFraction={0.6}
+          inline
         >
           <ScrollView style={{ flex: 1, paddingHorizontal: 14 }}>
             {(pickerState?.options ?? []).map((opt) => {
@@ -3673,6 +4545,31 @@ export function ReportStudioModal({
           </ScrollView>
         </BottomSheet>
       </SafeAreaView>
+  );
+
+  if (inline) {
+    return (
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: theme.bg, zIndex: 50, elevation: 16 },
+        ]}
+      >
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      onRequestClose={() =>
+        pickerState ? setPickerState(null) : wizardOpen ? setWizardOpen(false) : onClose()
+      }
+    >
+      {content}
     </Modal>
   );
 }

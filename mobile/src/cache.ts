@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
-import { clearMutationQueue } from "./syncEngine";
+import { migrateServerMetaRecords } from "./hosts";
+import { clearMutationQueue, migrateMutationQueueServerId } from "./syncEngine";
 import type { TrackrNode, WorkspaceBootstrapResponse } from "./types";
 
 const CACHE_DIR_NAME = "trackr-offline-cache";
@@ -138,6 +139,25 @@ function safePart(raw: string, maxLen = 40): string {
   return (raw || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, maxLen) || "default";
 }
 
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Collision-free cache key prefix for a serverId, even when long MagicDNS hostnames
+ * share a common 32-char prefix.
+ */
+function safeServerKey(serverId: string): string {
+  const raw = serverId || "";
+  const cleaned = safePart(raw, 24);
+  return `${cleaned}_${fnv1aHex(raw)}`;
+}
+
 function ensureCacheDir(): Directory {
   const dir = cacheDir();
   if (!dir.exists) {
@@ -153,7 +173,7 @@ export interface CachedSnapshot {
 }
 
 function scopePrefix(serverId: string, vaultName: string, username?: string): string {
-  const s = safePart(serverId, 32);
+  const s = safeServerKey(serverId);
   const u = safePart(username || "anon", 24);
   const v = safePart(vaultName || "single", 32);
   return `${s}__${u}__${v}`;
@@ -440,11 +460,12 @@ export async function clearServerOfflineData(
 ): Promise<number> {
   const includeMutations = opts?.includeMutations ?? true;
   let deleted = 0;
-  const safeSrv = safePart(serverId, 32);
+  const safeSrv = safeServerKey(serverId);
+  const legacySafeSrv = safePart(serverId, 32);
 
   // Cancel any pending debounced snapshot writes for this server
   for (const [key, timer] of debouncedSaveTimers.entries()) {
-    if (key.startsWith(`${safeSrv}__`)) {
+    if (key.startsWith(`${safeSrv}__`) || key.startsWith(`${legacySafeSrv}__`)) {
       clearTimeout(timer);
       debouncedSaveTimers.delete(key);
     }
@@ -458,7 +479,9 @@ export async function clearServerOfflineData(
         const name = item.name || "";
         if (
           name.startsWith(`snap_${safeSrv}__`) ||
-          name.startsWith(`body_${safeSrv}__`)
+          name.startsWith(`body_${safeSrv}__`) ||
+          name.startsWith(`snap_${legacySafeSrv}__`) ||
+          name.startsWith(`body_${legacySafeSrv}__`)
         ) {
           try {
             item.delete();
@@ -476,12 +499,17 @@ export async function clearServerOfflineData(
   // Delete local page history files for this server from Paths.cache (and legacy Paths.document)
   const histPrefix = `hist_${safePart(serverId, 96)}`;
   const histPrefixShort = `hist_${safeSrv}__`;
+  const histPrefixLegacy = `hist_${legacySafeSrv}__`;
   for (const dir of [historyDir(), legacyHistoryDir()]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
         const name = item.name || "";
-        if (name.startsWith(histPrefixShort) || name.startsWith(histPrefix)) {
+        if (
+          name.startsWith(histPrefixShort) ||
+          name.startsWith(histPrefixLegacy) ||
+          name.startsWith(histPrefix)
+        ) {
           try {
             item.delete();
             deleted += 1;
@@ -508,6 +536,137 @@ export async function clearServerOfflineData(
   }
 
   return deleted;
+}
+
+/**
+ * Migrates cached snapshots, per-node body files, local page history, queued offline
+ * mutations, and server metadata (favorites, recents, last workspace) from `oldServerId`
+ * to `newServerId` so re-authenticating after a 401 session expiry never wipes offline edits.
+ */
+export async function migrateServerOfflineData(
+  oldServerId: string,
+  newServerId: string,
+): Promise<number> {
+  if (!oldServerId || !newServerId || oldServerId === newServerId) return 0;
+
+  let migrated = 0;
+  const oldSafeSrv = safeServerKey(oldServerId);
+  const oldLegacySafeSrv = safePart(oldServerId, 32);
+  const newSafeSrv = safeServerKey(newServerId);
+
+  // Cancel any pending debounced snapshot writes targeting oldServerId
+  for (const [key, timer] of debouncedSaveTimers.entries()) {
+    if (key.startsWith(`${oldSafeSrv}__`) || key.startsWith(`${oldLegacySafeSrv}__`)) {
+      clearTimeout(timer);
+      debouncedSaveTimers.delete(key);
+    }
+  }
+
+  // Migrate snapshot & per-node body files into cacheDir() under newSafeSrv
+  const targetCacheDir = ensureCacheDir();
+  const cachePrefixes = [
+    { from: `snap_${oldSafeSrv}__`, to: `snap_${newSafeSrv}__` },
+    { from: `body_${oldSafeSrv}__`, to: `body_${newSafeSrv}__` },
+    { from: `snap_${oldLegacySafeSrv}__`, to: `snap_${newSafeSrv}__` },
+    { from: `body_${oldLegacySafeSrv}__`, to: `body_${newSafeSrv}__` },
+  ];
+  for (const dir of [cacheDir(), legacyCacheDir()]) {
+    try {
+      if (!dir.exists) continue;
+      for (const item of dir.list()) {
+        if (!(item instanceof File)) continue;
+        const name = item.name || "";
+        const match = cachePrefixes.find((p) => name.startsWith(p.from));
+        if (!match) continue;
+        const nextName = `${match.to}${name.slice(match.from.length)}`;
+        const dest = new File(targetCacheDir, nextName);
+        try {
+          if (dest.exists) {
+            item.delete();
+          } else {
+            await item.move(dest);
+            migrated += 1;
+          }
+        } catch {
+          try {
+            const content = await item.text();
+            writeFileAtomicSync(targetCacheDir, nextName, content);
+            item.delete();
+            migrated += 1;
+          } catch {
+            // ignore individual migration error
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Migrate local page history files
+  const targetHistDir = historyDir();
+  if (!targetHistDir.exists) {
+    try {
+      targetHistDir.create({ intermediates: true, idempotent: true });
+    } catch {
+      // ignore
+    }
+  }
+  const oldHistFull = `hist_${safePart(oldServerId, 96)}__`;
+  const oldHistShort = `hist_${oldSafeSrv}__`;
+  const oldHistLegacy = `hist_${oldLegacySafeSrv}__`;
+  const newHistBase = safePart(newServerId, 96);
+  for (const dir of [historyDir(), legacyHistoryDir()]) {
+    try {
+      if (!dir.exists) continue;
+      for (const item of dir.list()) {
+        if (!(item instanceof File)) continue;
+        const name = item.name || "";
+        let suffix = "";
+        if (name.startsWith(oldHistFull)) suffix = name.slice(oldHistFull.length);
+        else if (name.startsWith(oldHistShort)) suffix = name.slice(oldHistShort.length);
+        else if (name.startsWith(oldHistLegacy)) suffix = name.slice(oldHistLegacy.length);
+        else continue;
+        const rawStem = suffix.endsWith(".json") ? suffix.slice(0, -".json".length) : suffix;
+        const nextStem = `${newHistBase}__${rawStem}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96);
+        const nextName = `hist_${nextStem}.json`;
+        const dest = new File(targetHistDir, nextName);
+        try {
+          if (dest.exists) {
+            item.delete();
+          } else {
+            await item.move(dest);
+            migrated += 1;
+          }
+        } catch {
+          try {
+            const content = await item.text();
+            writeFileAtomicSync(targetHistDir, nextName, content);
+            item.delete();
+            migrated += 1;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Migrate queued offline mutations and favorites/recents/last-workspace metadata
+  try {
+    migrated += await migrateMutationQueueServerId(oldServerId, newServerId);
+  } catch {
+    // ignore
+  }
+  try {
+    migrated += await migrateServerMetaRecords(oldServerId, newServerId);
+  } catch {
+    // ignore
+  }
+
+  return migrated;
 }
 
 /**

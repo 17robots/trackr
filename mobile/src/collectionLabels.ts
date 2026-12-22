@@ -1,4 +1,8 @@
 import { matchesSavedFilters } from "./filterEval";
+import {
+  resolveFieldValueForFilter,
+  type CollectionFieldEvalContext,
+} from "./formulas";
 import type { BaseFilterOp, TrackrNode } from "./types";
 
 export type ViewHighlightColor = "red" | "amber" | "green" | "blue" | "purple" | "gray";
@@ -108,8 +112,11 @@ export function encodeCollectionLabels(labels: readonly CollectionLabelSpec[]): 
 export function parseSummaryNumber(raw: string): number {
   const trimmed = raw.trim();
   if (!trimmed) return NaN;
-  const plain = Number(trimmed.replace(/[$,%\s]/g, ""));
-  if (Number.isFinite(plain)) return plain;
+  const cleaned = trimmed.replace(/[$€£¥,%\s]/g, "");
+  if (cleaned) {
+    const plain = Number(cleaned);
+    if (Number.isFinite(plain)) return plain;
+  }
   const hm =
     /^(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?(?:\s*(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?)?$/i.exec(
       trimmed,
@@ -127,13 +134,17 @@ export function parseSummaryNumber(raw: string): number {
   return NaN;
 }
 
+export interface CollectionLabelEvalOpts extends CollectionFieldEvalContext {
+  resolveFieldValue?: (
+    node: TrackrNode,
+    field: string,
+  ) => { raw: string; has: boolean } | undefined;
+}
+
 export function labelMatchesRows(
   label: CollectionLabelSpec,
   rows: readonly TrackrNode[],
-  opts?: {
-    allNodes?: TrackrNode[];
-    currentUsername?: string;
-  },
+  opts?: CollectionLabelEvalOpts,
 ): boolean {
   if (label.condition === "always") return true;
   if (label.condition === "count_eq") {
@@ -148,13 +159,21 @@ export function labelMatchesRows(
     const n = Number(label.value ?? "0");
     return Number.isFinite(n) && rows.length >= n;
   }
+  const resolveField =
+    opts?.resolveFieldValue ??
+    ((n: TrackrNode, f: string) =>
+      resolveFieldValueForFilter(n, f, {
+        ...opts,
+        allNodes: opts?.allNodes ?? rows,
+      }));
   if (label.condition === "sum_lt" || label.condition === "sum_gte") {
     const field = (label.field ?? "").trim();
     const threshold = Number(label.value ?? "0");
     if (!field || !Number.isFinite(threshold)) return false;
     let total = 0;
     for (const r of rows) {
-      const raw = r.props?.[field];
+      const resolved = resolveField(r, field);
+      const raw = resolved !== undefined ? resolved.raw : r.props?.[field];
       const txt = raw !== undefined && raw !== null ? String(raw) : "";
       const v = parseSummaryNumber(txt);
       if (Number.isFinite(v)) total += v;
@@ -168,8 +187,11 @@ export function labelMatchesRows(
   const filter = [{ id: label.id, field, op, value: label.value ?? "" }];
   const rowMatches = (r: TrackrNode) =>
     matchesSavedFilters(r, filter, {
-      allNodes: opts?.allNodes ?? [...rows],
+      allNodes: opts?.allNodes ?? rows,
+      nodesById: opts?.nodesById,
+      collectionNameByNodeId: opts?.collectionNameByNodeId,
       currentUsername: opts?.currentUsername ?? "",
+      resolveFieldValue: resolveField,
     });
 
   if (label.condition === "all_match") {
@@ -187,10 +209,7 @@ export function labelMatchesRows(
 export function activeCollectionLabels(
   labels: readonly CollectionLabelSpec[],
   rows: readonly TrackrNode[],
-  opts?: {
-    allNodes?: TrackrNode[];
-    currentUsername?: string;
-  },
+  opts?: CollectionLabelEvalOpts,
 ): CollectionLabelSpec[] {
   if (labels.length === 0) return [];
   return labels.filter((l) => labelMatchesRows(l, rows, opts));

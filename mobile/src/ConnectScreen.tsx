@@ -1,9 +1,10 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -40,6 +41,7 @@ interface ConnectScreenProps {
   servers: SavedServer[];
   activeServerId: string | null;
   connected: boolean;
+  reauthServer?: SavedServer | null;
   onSelectServer: (server: SavedServer) => void;
   onServerSaved: (server: SavedServer) => void;
   onRemoveServer: (serverId: string) => void;
@@ -55,6 +57,7 @@ export function ConnectScreen({
   servers,
   activeServerId,
   connected,
+  reauthServer,
   onSelectServer,
   onServerSaved,
   onRemoveServer,
@@ -98,6 +101,26 @@ export function ConnectScreen({
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
 
+  useEffect(() => {
+    if (!reauthServer) return;
+    setPrimaryUrl(reauthServer.activeUrl || reauthServer.urls[0] || "");
+    const extraFallback = (reauthServer.urls ?? []).find((u) => u !== reauthServer.activeUrl) ?? "";
+    setFallbackUrl(extraFallback);
+    setLabel(reauthServer.name || "");
+    if (reauthServer.username) setUsername(reauthServer.username);
+    if (reauthServer.activeVault) setPreferredVault(reauthServer.activeVault);
+  }, [reauthServer]);
+
+  useEffect(() => {
+    if (!scanning) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      setScanning(false);
+      setScannedLock(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [scanning]);
+
   const clearSensitiveState = () => {
     setPassword("");
     setAccessToken("");
@@ -122,12 +145,31 @@ export function ConnectScreen({
     chosenVault: ServerVault | null,
   ) => {
     const isMultiVault = meta.mode === "vaults";
-    const id = `${normalizeServerUrl(url).replace(/^https?:\/\//, "")}-${Date.now().toString(36)}`;
+    const normUrl = normalizeServerUrl(url);
+    const normUser = (userName || "").trim();
+    const matchesAccount = (s: SavedServer): boolean => {
+      if ((s.username ?? "").trim() !== normUser) return false;
+      if (normalizeServerUrl(s.activeUrl) === normUrl) return true;
+      return (s.urls ?? []).some((u) => normalizeServerUrl(u) === normUrl);
+    };
+    // Preserve existing serverId when re-authenticating into the same saved account
+    // so queued offline mutations, favorites, recents, and workspace prefs are kept intact.
+    const existingMatch =
+      (reauthServer && matchesAccount(reauthServer) ? reauthServer : undefined) ??
+      servers.find(matchesAccount);
+    const id =
+      existingMatch?.id ||
+      `${normUrl.replace(/^https?:\/\//, "")}-${Date.now().toString(36)}`;
+    const mergedUrls = Array.from(
+      new Set(
+        [url, ...urls, ...(existingMatch?.urls ?? [])].map(normalizeServerUrl).filter(Boolean),
+      ),
+    );
     const saved: SavedServer = {
       id,
-      name: label.trim() || serverDisplayName(url),
+      name: label.trim() || existingMatch?.name || serverDisplayName(url),
       activeUrl: url,
-      urls: Array.from(new Set([url, ...urls].map(normalizeServerUrl).filter(Boolean))),
+      urls: mergedUrls,
       mode: isMultiVault ? "vaults" : "single",
       activeVault: isMultiVault ? chosenVault?.name ?? vaults[0]?.name ?? "" : "",
       activeVaultTitle: isMultiVault
@@ -136,7 +178,10 @@ export function ConnectScreen({
       vaults,
       token,
       username: userName,
-      addedAt: Date.now(),
+      addedAt: existingMatch?.addedAt ?? Date.now(),
+      ...(existingMatch?.allowCleartextFallback !== undefined
+        ? { allowCleartextFallback: existingMatch.allowCleartextFallback }
+        : {}),
     };
     clearSensitiveState();
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -156,6 +201,9 @@ export function ConnectScreen({
     try {
       const reachable = await pickReachableServerUrl(urls, initialToken || undefined);
       if (!reachable) {
+        // Never retain an embedded QR token after a failed probe so it cannot leak to another server.
+        setAccessToken("");
+        setAuthToken("");
         setErrorMsg(
           "Could not reach server. Verify Tailscale or Wi-Fi and that Trackr is running.",
         );
@@ -218,8 +266,12 @@ export function ConnectScreen({
         return;
       }
 
-      // Single-vault server: check whether token auth is required
-      if (meta.auth && meta.auth !== "none" && !initialToken) {
+      // Single-vault server: local loopback servers return auth === "local" and need no token.
+      // Only prompt for a Bearer token when server explicitly requires token auth or returned a 401 probe.
+      if (meta.authRequired || (meta.auth === "token" && !initialToken)) {
+        if (meta.authRequired && initialToken) {
+          setErrorMsg("Access token was rejected by the server. Enter a valid access token.");
+        }
         setAuthKind("token");
         setStage("auth");
         return;
@@ -243,7 +295,9 @@ export function ConnectScreen({
     const cleanFallback = normalizeServerUrl(fallbackUrl);
     if (cleanFallback) urls.push(cleanFallback);
     const hintVault = extractVaultFromUrl(primaryUrl);
-    await inspectAndAdvance(urls, accessToken.trim(), hintVault);
+    // Never forward a stale accessToken from an earlier QR/flow to a manually entered URL.
+    setAccessToken("");
+    await inspectAndAdvance(urls, "", hintVault);
   };
 
   const executeAuthSubmit = async () => {
@@ -274,6 +328,13 @@ export function ConnectScreen({
           setAvailableVaults(vaults);
           if (vaults.length === 0) {
             setErrorMsg("Signed in, but this account has no accessible vaults on this server.");
+            return;
+          }
+          const matched = preferredVault
+            ? vaults.find((v) => v.name === preferredVault)
+            : undefined;
+          if (matched) {
+            finalizeServer(resolvedUrl, candidateUrls, check, token, userName, vaults, matched);
             return;
           }
           if (vaults.length === 1) {
@@ -368,7 +429,8 @@ export function ConnectScreen({
   // MOB-SEC-05: Prompt confirmation before sending credentials over cleartext HTTP
   const handleSignIn = async () => {
     if (!resolvedUrl || !probedMeta) return;
-    if (isCleartextHttpUrl(resolvedUrl) && accountMode !== "forgot") {
+    const sendsCredentials = authKind !== "account" || accountMode !== "forgot";
+    if (isCleartextHttpUrl(resolvedUrl) && sendsCredentials) {
       Alert.alert(
         "Unencrypted HTTP Connection",
         `You are about to send credentials to ${resolvedUrl} over unencrypted HTTP. Only continue if this is a trusted private LAN or VPN.`,
@@ -430,8 +492,8 @@ export function ConnectScreen({
           text: "Connect",
           onPress: () => {
             setPrimaryUrl(parsed.urls[0]);
-            if (parsed.urls[1]) setFallbackUrl(parsed.urls[1]);
-            if (parsed.token) setAccessToken(parsed.token);
+            setFallbackUrl(parsed.urls[1] ?? "");
+            setAccessToken(parsed.token ?? "");
             void inspectAndAdvance(
               parsed.urls,
               parsed.token ?? "",
@@ -483,7 +545,13 @@ export function ConnectScreen({
         <View style={styles.scannerOverlay}>
           <Text style={styles.scannerTitle}>Scan Trackr Server QR</Text>
           <View style={styles.scannerBox} />
-          <Pressable style={styles.scannerCancel} onPress={() => setScanning(false)}>
+          <Pressable
+            style={styles.scannerCancel}
+            onPress={() => {
+              setScanning(false);
+              setScannedLock(false);
+            }}
+          >
             <Text style={styles.scannerCancelTxt}>Cancel</Text>
           </Pressable>
         </View>
@@ -494,7 +562,7 @@ export function ConnectScreen({
   return (
     <KeyboardAvoidingView
       style={[styles.wrap, { backgroundColor: theme.bg }]}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={Platform.OS === "ios" && !onClose ? "padding" : undefined}
     >
       <View style={[styles.topHead, { borderBottomColor: theme.border }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -564,7 +632,20 @@ export function ConnectScreen({
                     </Pressable>
                     <Pressable
                       style={[styles.smallBtn, { borderColor: theme.border }]}
-                      onPress={() => onRemoveServer(srv.id)}
+                      onPress={() => {
+                        Alert.alert(
+                          "Remove Server",
+                          `Remove "${srv.name}"? This signs out of this server and deletes its offline cache and any unsynced local edits.`,
+                          [
+                            { text: "Cancel", style: "cancel" },
+                            {
+                              text: "Remove",
+                              style: "destructive",
+                              onPress: () => onRemoveServer(srv.id),
+                            },
+                          ],
+                        );
+                      }}
                     >
                       <IconTrash size={13} color={theme.err} />
                     </Pressable>
@@ -581,13 +662,17 @@ export function ConnectScreen({
             {stage === "url"
               ? "ADD TRACKR SERVER"
               : stage === "auth"
-                ? accountMode === "register"
-                  ? "CREATE ACCOUNT"
-                  : accountMode === "forgot"
-                    ? "FORGOT PASSWORD"
-                    : accountMode === "reset"
-                      ? "RESET PASSWORD"
-                      : "SIGN IN"
+                ? authKind === "token"
+                  ? "CONNECT WITH TOKEN"
+                  : authKind === "setup"
+                    ? "SERVER SETUP"
+                    : accountMode === "register"
+                      ? "CREATE ACCOUNT"
+                      : accountMode === "forgot"
+                        ? "FORGOT PASSWORD"
+                        : accountMode === "reset"
+                          ? "RESET PASSWORD"
+                          : "SIGN IN"
                 : "CHOOSE VAULT"}
           </Text>
 
@@ -622,7 +707,10 @@ export function ConnectScreen({
                     placeholder="https://trackr.example.com"
                     placeholderTextColor={theme.textDim}
                     value={primaryUrl}
-                    onChangeText={setPrimaryUrl}
+                    onChangeText={(text) => {
+                      setPrimaryUrl(text);
+                      setAccessToken("");
+                    }}
                     autoCapitalize="none"
                     autoCorrect={false}
                     keyboardType="url"
@@ -731,8 +819,8 @@ export function ConnectScreen({
                   </View>
                 )}
 
-                {/* Mode switcher: Account vs Token */}
-                {authKind !== "setup" && (
+                {/* Mode switcher: Account vs Token (multi-vault / account servers only) */}
+                {authKind !== "setup" && (probedMeta?.mode === "vaults" || probedMeta?.accounts) && (
                   <View
                     style={[
                       styles.segmented,
@@ -744,7 +832,11 @@ export function ConnectScreen({
                         styles.segBtn,
                         authKind === "account" && { backgroundColor: theme.bgCard },
                       ]}
-                      onPress={() => setAuthKind("account")}
+                      onPress={() => {
+                        setErrorMsg("");
+                        setInfoMsg("");
+                        setAuthKind("account");
+                      }}
                     >
                       <Text
                         style={[
@@ -760,7 +852,12 @@ export function ConnectScreen({
                         styles.segBtn,
                         authKind === "token" && { backgroundColor: theme.bgCard },
                       ]}
-                      onPress={() => setAuthKind("token")}
+                      onPress={() => {
+                        setErrorMsg("");
+                        setInfoMsg("");
+                        setAccountMode("signin");
+                        setAuthKind("token");
+                      }}
                     >
                       <Text
                         style={[
@@ -852,7 +949,7 @@ export function ConnectScreen({
                         >
                           <IconExternalLink size={14} color={theme.accent} />
                           <Text style={[styles.outlineTxt, { color: theme.accent }]}>
-                            Continue with {prov.name}
+                            Continue with {prov.label || prov.name || prov.id}
                           </Text>
                         </Pressable>
                       ))}

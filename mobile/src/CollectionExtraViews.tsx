@@ -14,6 +14,9 @@ import Svg, { Circle, Line, Path, Polyline, Rect, Text as SvgText } from "react-
 import { authenticatedImageSource, resolveBlobUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import { ChronicleView } from "./ChronicleView";
+import { pillColorsForOption, stripWikilinkBrackets } from "./CollectionPropertiesSheet";
+import { PAGE_VIEW_LABELS } from "./filterEval";
+import { evaluateComputedField, resolveFieldValueForFilter } from "./formulas";
 import {
   IconCalendar,
   IconCheck,
@@ -33,10 +36,15 @@ import { useTheme } from "./theme";
 import {
   formatRelativeDate,
   isInternalPropKey,
+  pageViewOf,
   pillColorsForValue,
   todayIso,
   type BaseViewStyle,
   type ChartKind,
+  type ChartMetric,
+  type FormField,
+  type ModelForm,
+  type NotionColor,
   type PageBlock,
   type PropValue,
   type SavedBaseView,
@@ -48,7 +56,11 @@ import {
 export interface DerivedCollectionField {
   name: string;
   kind: "select" | "checkbox" | "date" | "number" | "text";
+  fieldType?: string;
   choices: string[];
+  choiceColors?: Record<string, NotionColor>;
+  computed?: boolean;
+  modelField?: FormField;
 }
 
 export interface ExtraViewProps {
@@ -61,6 +73,14 @@ export interface ExtraViewProps {
   primarySelectField: DerivedCollectionField | null;
   server?: SavedServer | null;
   block?: PageBlock | null;
+  modelForm?: ModelForm | null;
+  formsByModel?: Record<string, ModelForm>;
+  currentUsername?: string;
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
+  resolveFieldValue?: (
+    node: TrackrNode,
+    field: string,
+  ) => { raw: string; has: boolean } | undefined;
   onOpenRow: (node: TrackrNode) => void;
   onOpenActionMenu: (node: TrackrNode) => void;
   onUpdateRowProps: (node: TrackrNode, patch: Record<string, PropValue | null>) => void;
@@ -79,6 +99,22 @@ const CHART_PALETTE = [
   "#ef4444",
   "#84cc16",
 ];
+
+function readNumericProp(raw: PropValue | undefined): number | null {
+  if (raw === undefined || raw === null || typeof raw === "boolean") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/[$€£¥,%\s]/g, "");
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatMetricNumber(n: number): string {
+  const rounded = Math.round(n * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -115,7 +151,9 @@ function extractDateRange(
   const rawStart =
     startField === "updated_at" ? node.updated_at : node.props?.[startField];
   const sStr = rawStart !== undefined && rawStart !== null ? String(rawStart).trim() : "";
-  const rangeMatch = sStr.match(/(\d{4}-\d{2}-\d{2})\s*(?:\.\.|to|–|—)\s*(\d{4}-\d{2}-\d{2})/i);
+  const rangeMatch = sStr.match(
+    /(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\s*(?:\.\.|->|→|to|–|—)\s*(\d{4}-\d{2}-\d{2})/i,
+  );
   if (rangeMatch) {
     return { start: rangeMatch[1], end: rangeMatch[2] };
   }
@@ -1617,6 +1655,7 @@ function parseMobileAtlasLod(raw: unknown): { tier: 1 | 2 | 3; minZoom: number; 
 
 function AtlasCollectionView({
   rows,
+  fields,
   activeSavedView,
   server,
   onOpenRow,
@@ -1628,6 +1667,18 @@ function AtlasCollectionView({
   const lodField = activeSavedView?.atlasLodField || "map_lod";
   const [zoom, setZoom] = useState(1);
   const [lodEnabled, setLodEnabled] = useState(activeSavedView?.atlasLodEnabled !== false);
+  const [viewportW, setViewportW] = useState(320);
+  const BASE_H = 220;
+
+  useEffect(() => {
+    setLodEnabled(activeSavedView?.atlasLodEnabled !== false);
+  }, [activeSavedView?.atlasLodEnabled]);
+
+  const colorFieldDef = useMemo(
+    () => (colorField ? fields.find((f) => f.name === colorField) : undefined),
+    [fields, colorField],
+  );
+
   const mapSource = useMemo(() => {
     if (!activeSavedView?.atlasMapUrl) return null;
     if (server) return authenticatedImageSource(server, activeSavedView.atlasMapUrl);
@@ -1645,8 +1696,10 @@ function AtlasCollectionView({
       const rx = Number(r.props?.[xField]);
       const ry = Number(r.props?.[yField]);
       if (Number.isFinite(rx) && Number.isFinite(ry) && r.props?.[xField] !== "" && r.props?.[yField] !== "") {
-        const cVal = colorField ? String(r.props?.[colorField] ?? "") : "";
-        const color = cVal ? pillColorsForValue(cVal, theme.mode).fg : theme.accent;
+        const cVal = colorField ? String(r.props?.[colorField] ?? "").trim() : "";
+        const color = cVal
+          ? pillColorsForOption(cVal, theme.mode, colorFieldDef?.choiceColors).fg
+          : theme.accent;
         const lodRaw =
           r.props?.[lodField] ??
           r.props?.map_lod ??
@@ -1668,7 +1721,7 @@ function AtlasCollectionView({
       }
     }
     return { pinned: p, unpinned: u };
-  }, [rows, xField, yField, colorField, lodField, theme.mode, theme.accent]);
+  }, [rows, xField, yField, colorField, colorFieldDef?.choiceColors, lodField, theme.mode, theme.accent]);
 
   const visiblePinned = useMemo(
     () => (lodEnabled ? pinned.filter((p) => zoom + 0.01 >= p.minZoom) : pinned),
@@ -1677,6 +1730,8 @@ function AtlasCollectionView({
   const hiddenCount = Math.max(0, pinned.length - visiblePinned.length);
 
   const selectedPin = pinned.find((p) => p.node.id === selectedPinId) ?? null;
+  const contentW = Math.max(120, Math.round(viewportW * zoom));
+  const contentH = Math.max(96, Math.round(BASE_H * zoom));
 
   return (
     <View style={{ gap: 10 }}>
@@ -1691,13 +1746,25 @@ function AtlasCollectionView({
               borderColor: theme.borderStrong,
               backgroundColor: theme.bgInput,
             }}
-            onPress={() => setZoom((z) => Math.max(0.5, +(z / 1.35).toFixed(2)))}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setZoom((z) => Math.max(0.5, +(z / 1.35).toFixed(2)));
+            }}
           >
             <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>−</Text>
           </Pressable>
-          <Text style={[styles.metaTxt, { color: theme.textSoft, minWidth: 38, textAlign: "center" }]}>
-            {Math.round(zoom * 100)}%
-          </Text>
+          <Pressable
+            onPress={() => {
+              if (zoom !== 1) {
+                void Haptics.selectionAsync();
+                setZoom(1);
+              }
+            }}
+          >
+            <Text style={[styles.metaTxt, { color: theme.textSoft, minWidth: 42, textAlign: "center" }]}>
+              {Math.round(zoom * 100)}%
+            </Text>
+          </Pressable>
           <Pressable
             style={{
               paddingHorizontal: 9,
@@ -1707,7 +1774,10 @@ function AtlasCollectionView({
               borderColor: theme.borderStrong,
               backgroundColor: theme.bgInput,
             }}
-            onPress={() => setZoom((z) => Math.min(6, +(z * 1.35).toFixed(2)))}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setZoom((z) => Math.min(6, +(z * 1.35).toFixed(2)));
+            }}
           >
             <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>+</Text>
           </Pressable>
@@ -1739,48 +1809,81 @@ function AtlasCollectionView({
       <View
         style={[
           styles.atlasCanvas,
-          { backgroundColor: theme.bgCard, borderColor: theme.border },
+          { height: BASE_H, backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
+        onLayout={(e) => {
+          const w = Math.round(e.nativeEvent.layout.width);
+          if (w > 0 && w !== viewportW) setViewportW(w);
+        }}
       >
-        {mapSource ? (
-          <Image source={mapSource} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        ) : (
-          <View style={styles.atlasGridBg}>
-            <Text style={[styles.metaTxt, { color: theme.textDim }]}>
-              Pin Map ({xField}, {yField})
-            </Text>
-          </View>
-        )}
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={zoom > 1.02}
+          contentContainerStyle={{
+            minWidth: viewportW,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <ScrollView
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={zoom > 1.02}
+            contentContainerStyle={{
+              minHeight: BASE_H,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <View style={{ width: contentW, height: contentH, position: "relative" }}>
+              {mapSource ? (
+                <Image
+                  source={mapSource}
+                  style={{ width: contentW, height: contentH }}
+                  resizeMode="cover"
+                />
+              ) : (
+                <View style={styles.atlasGridBg}>
+                  <Text style={[styles.metaTxt, { color: theme.textDim }]}>
+                    Pin Map ({xField}, {yField})
+                  </Text>
+                </View>
+              )}
 
-        {visiblePinned.map((pin) => {
-          const active = selectedPin?.node.id === pin.node.id;
-          const tierScale = pin.tier === 1 ? 1.05 : pin.tier === 2 ? 0.92 : 0.8;
-          return (
-            <Pressable
-              key={pin.node.id}
-              style={[
-                styles.atlasPin,
-                {
-                  left: `${pin.x}%`,
-                  top: `${pin.y}%`,
-                  backgroundColor: pin.color,
-                  borderColor: active ? "#ffffff" : theme.bg,
-                  transform: [
-                    { translateX: -11 },
-                    { translateY: -11 },
-                    { scale: active ? 1.25 : tierScale },
-                  ],
-                },
-              ]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setSelectedPinId(pin.node.id);
-              }}
-            >
-              <IconMapPin size={12} color="#ffffff" />
-            </Pressable>
-          );
-        })}
+              {visiblePinned.map((pin) => {
+                const active = selectedPin?.node.id === pin.node.id;
+                const tierScale = pin.tier === 1 ? 1.05 : pin.tier === 2 ? 0.92 : 0.8;
+                const px = (pin.x / 100) * contentW;
+                const py = (pin.y / 100) * contentH;
+                return (
+                  <Pressable
+                    key={pin.node.id}
+                    style={[
+                      styles.atlasPin,
+                      {
+                        left: px,
+                        top: py,
+                        backgroundColor: pin.color,
+                        borderColor: active ? "#ffffff" : theme.bg,
+                        transform: [
+                          { translateX: -11 },
+                          { translateY: -11 },
+                          { scale: active ? 1.25 : tierScale },
+                        ],
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setSelectedPinId(pin.node.id);
+                    }}
+                  >
+                    <IconMapPin size={12} color="#ffffff" />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        </ScrollView>
       </View>
 
       {selectedPin && (
@@ -1844,15 +1947,42 @@ function MatrixCollectionView({
   const selectFields = fields.filter((f) => f.kind === "select" || f.kind === "text");
   const rowField = activeSavedView?.matrixRowField || selectFields[0]?.name || fields[0]?.name || "";
   const colField = activeSavedView?.matrixColField || selectFields[1]?.name || fields[1]?.name || "";
+  const matrixMetric: ChartMetric = activeSavedView?.matrixMetric || "count";
+  const matrixValueField =
+    activeSavedView?.matrixValueField ||
+    fields.find((f) => f.kind === "number")?.name ||
+    "";
   const [pivotMode, setPivotMode] = useState(activeSavedView?.matrixMode === "pivot");
+
+  useEffect(() => {
+    setPivotMode(activeSavedView?.matrixMode === "pivot");
+  }, [activeSavedView?.matrixMode]);
+
+  const computePivotCell = (items: TrackrNode[]): { display: string; active: boolean } => {
+    if (matrixMetric === "count" || !matrixValueField) {
+      return { display: String(items.length), active: items.length > 0 };
+    }
+    const nums: number[] = [];
+    for (const it of items) {
+      const n = readNumericProp(it.props?.[matrixValueField]);
+      if (n !== null) nums.push(n);
+    }
+    if (nums.length === 0) return { display: "—", active: false };
+    let val = 0;
+    if (matrixMetric === "sum") val = nums.reduce((a, b) => a + b, 0);
+    else if (matrixMetric === "avg") val = nums.reduce((a, b) => a + b, 0) / nums.length;
+    else if (matrixMetric === "min") val = Math.min(...nums);
+    else if (matrixMetric === "max") val = Math.max(...nums);
+    return { display: formatMetricNumber(val), active: true };
+  };
 
   const { rowKeys, colKeys, cells } = useMemo(() => {
     const rSet = new Set<string>();
     const cSet = new Set<string>();
     const map = new Map<string, TrackrNode[]>();
     for (const r of rows) {
-      const rv = rowField ? String(r.props?.[rowField] ?? "").trim() || "None" : "All";
-      const cv = colField ? String(r.props?.[colField] ?? "").trim() || "None" : "All";
+      const rv = rowField ? stripWikilinkBrackets(String(r.props?.[rowField] ?? "")).trim() || "None" : "All";
+      const cv = colField ? stripWikilinkBrackets(String(r.props?.[colField] ?? "")).trim() || "None" : "All";
       rSet.add(rv);
       cSet.add(cv);
       const k = `${rv}\u0000${cv}`;
@@ -1872,6 +2002,9 @@ function MatrixCollectionView({
       <View style={styles.viewInfoRow}>
         <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
           {rowField || "Rows"} × {colField || "Cols"}
+          {pivotMode && matrixMetric !== "count" && matrixValueField
+            ? ` · ${matrixMetric.toUpperCase()} ${matrixValueField}`
+            : ""}
         </Text>
         <View style={styles.segWrap}>
           {(["cards", "pivot"] as const).map((m) => {
@@ -1930,16 +2063,17 @@ function MatrixCollectionView({
               </View>
               {colKeys.map((ck) => {
                 const items = cells.get(`${rk}\u0000${ck}`) ?? [];
+                const pivotCell = pivotMode ? computePivotCell(items) : null;
                 return (
                   <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.border }]}>
-                    {pivotMode ? (
+                    {pivotCell ? (
                       <Text
                         style={[
                           styles.pivotNum,
-                          { color: items.length > 0 ? theme.accent : theme.textDim },
+                          { color: pivotCell.active ? theme.accent : theme.textDim },
                         ]}
                       >
-                        {items.length}
+                        {pivotCell.display}
                       </Text>
                     ) : items.length === 0 ? (
                       <Text style={{ color: theme.textDim, fontSize: 12 }}>—</Text>
@@ -1991,10 +2125,14 @@ function TreeCollectionView({
 
   const { roots, childrenOf } = useMemo(() => {
     const idSet = new Set(rows.map((r) => r.id));
-    const titleToId = new Map(rows.map((r) => [(r.title || "").trim().toLowerCase(), r.id]));
-    const kids = new Map<number, TrackrNode[]>();
-    const rootList: TrackrNode[] = [];
+    const titleToId = new Map<string, number>();
+    for (const r of rows) {
+      const key = (r.title || "").trim().toLowerCase();
+      if (key && !titleToId.has(key)) titleToId.set(key, r.id);
+    }
 
+    // Resolve raw parent within the visible collection set
+    const parentOf = new Map<number, number | null>();
     for (const r of rows) {
       let pid: number | null = null;
       if (parentField) {
@@ -2002,16 +2140,37 @@ function TreeCollectionView({
         if (typeof raw === "number" && idSet.has(raw)) {
           pid = raw;
         } else if (typeof raw === "string" && raw.trim()) {
-          const clean = raw.replace(/^\[\[|\]\]$/g, "").trim();
+          const first = raw.split(",")[0].trim();
+          const clean = first.replace(/^\[\[|\]\]$/g, "").split("|")[0].trim();
           const asNum = Number(clean);
-          if (Number.isFinite(asNum) && idSet.has(asNum)) pid = asNum;
+          if (Number.isFinite(asNum) && asNum > 0 && idSet.has(asNum)) pid = asNum;
           else pid = titleToId.get(clean.toLowerCase()) ?? null;
         }
-      } else if (r.parent_id && idSet.has(r.parent_id)) {
+      } else if (r.parent_id !== null && idSet.has(r.parent_id)) {
         pid = r.parent_id;
       }
+      parentOf.set(r.id, pid !== null && pid !== r.id ? pid : null);
+    }
 
-      if (pid !== null && pid !== r.id) {
+    // Break cycles so every node is reachable from a root (matches web buildTreeHierarchy)
+    for (const r of rows) {
+      const seen = new Set<number>([r.id]);
+      let cur = parentOf.get(r.id) ?? null;
+      while (cur !== null) {
+        if (seen.has(cur)) {
+          parentOf.set(r.id, null);
+          break;
+        }
+        seen.add(cur);
+        cur = parentOf.get(cur) ?? null;
+      }
+    }
+
+    const kids = new Map<number, TrackrNode[]>();
+    const rootList: TrackrNode[] = [];
+    for (const r of rows) {
+      const pid = parentOf.get(r.id) ?? null;
+      if (pid !== null) {
         const arr = kids.get(pid) ?? [];
         arr.push(r);
         kids.set(pid, arr);
@@ -2094,14 +2253,23 @@ function TreeCollectionView({
  * ============================================================================ */
 function GraphCollectionView({
   rows,
+  fields,
   activeSavedView,
   onOpenRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const edgeField = activeSavedView?.graphEdgeField || "";
+  const colorField = (activeSavedView?.graphColorField || "").trim();
+  const layoutMode: "force" | "hierarchy" =
+    activeSavedView?.graphLayout === "hierarchy" ? "hierarchy" : "force";
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
-  const { positioned, edges } = useMemo(() => {
+  const colorFieldDef = useMemo(
+    () => (colorField ? fields.find((f) => f.name === colorField) : undefined),
+    [fields, colorField],
+  );
+
+  const { positioned, edges, legend } = useMemo(() => {
     const capped = rows.slice(0, 32);
     const idSet = new Set(capped.map((r) => r.id));
     const titleMap = new Map(capped.map((r) => [(r.title || "").trim().toLowerCase(), r.id]));
@@ -2111,18 +2279,14 @@ function GraphCollectionView({
     const cy = H / 2;
     const radius = Math.min(W, H) * 0.37;
 
-    const nodes = capped.map((r, i) => {
-      const angle = (i / Math.max(1, capped.length)) * Math.PI * 2 - Math.PI / 2;
-      return {
-        node: r,
-        x: cx + Math.cos(angle) * radius,
-        y: cy + Math.sin(angle) * radius,
-        color: CHART_PALETTE[i % CHART_PALETTE.length],
-      };
-    });
-    const byId = new Map(nodes.map((n) => [n.node.id, n]));
     const edgeList: Array<{ from: number; to: number }> = [];
     const seenEdge = new Set<string>();
+    const childrenOf = new Map<number, number[]>();
+    const inDegree = new Map<number, number>();
+    for (const r of capped) {
+      childrenOf.set(r.id, []);
+      inDegree.set(r.id, 0);
+    }
 
     const addEdge = (a: number, b: number) => {
       if (a === b || !idSet.has(a) || !idSet.has(b)) return;
@@ -2130,6 +2294,8 @@ function GraphCollectionView({
       if (seenEdge.has(k)) return;
       seenEdge.add(k);
       edgeList.push({ from: a, to: b });
+      childrenOf.get(a)?.push(b);
+      inDegree.set(b, (inDegree.get(b) ?? 0) + 1);
     };
 
     for (const r of capped) {
@@ -2157,8 +2323,103 @@ function GraphCollectionView({
         if (target) addEdge(r.id, target);
       }
     }
-    return { positioned: nodes, edges: edgeList, byId };
-  }, [rows, edgeField]);
+
+    const legendMap = new Map<string, string>();
+    const nodeColorFor = (r: TrackrNode, idx: number): string => {
+      if (!colorField) return CHART_PALETTE[idx % CHART_PALETTE.length];
+      const raw = String(r.props?.[colorField] ?? "").trim();
+      if (!raw) {
+        legendMap.set("Unassigned", theme.textDim);
+        return theme.textDim;
+      }
+      const label = stripWikilinkBrackets(raw).trim() || raw;
+      const fg = pillColorsForOption(raw, theme.mode, colorFieldDef?.choiceColors).fg;
+      if (!legendMap.has(label)) legendMap.set(label, fg);
+      return fg;
+    };
+
+    let nodes: Array<{ node: TrackrNode; x: number; y: number; color: string }>;
+    if (layoutMode === "hierarchy") {
+      // BFS depth assignment from roots (in-degree 0), with fallback for cycles
+      const depthOf = new Map<number, number>();
+      const queue: number[] = [];
+      for (const r of capped) {
+        if ((inDegree.get(r.id) ?? 0) === 0) {
+          depthOf.set(r.id, 0);
+          queue.push(r.id);
+        }
+      }
+      const bfs = () => {
+        let head = 0;
+        while (head < queue.length) {
+          const cur = queue[head++];
+          const d = depthOf.get(cur) ?? 0;
+          for (const nxt of childrenOf.get(cur) ?? []) {
+            if (!depthOf.has(nxt)) {
+              depthOf.set(nxt, d + 1);
+              queue.push(nxt);
+            }
+          }
+        }
+      };
+      bfs();
+      for (const r of capped) {
+        if (!depthOf.has(r.id)) {
+          depthOf.set(r.id, 0);
+          queue.push(r.id);
+          bfs();
+        }
+      }
+      const layers = new Map<number, TrackrNode[]>();
+      for (const r of capped) {
+        const d = depthOf.get(r.id) ?? 0;
+        const arr = layers.get(d) ?? [];
+        arr.push(r);
+        layers.set(d, arr);
+      }
+      const sortedDepths = Array.from(layers.keys()).sort((a, b) => a - b);
+      const numLayers = Math.max(1, sortedDepths.length);
+      const padX = 28;
+      const padY = 30;
+      const usableW = W - padX * 2;
+      const usableH = H - padY * 2;
+      const posById = new Map<number, { x: number; y: number }>();
+      sortedDepths.forEach((d, li) => {
+        const layerNodes = layers.get(d) ?? [];
+        const y = numLayers === 1 ? H / 2 : padY + (li / (numLayers - 1)) * usableH;
+        const count = layerNodes.length;
+        layerNodes.forEach((n, ni) => {
+          const x = count === 1 ? W / 2 : padX + (ni / (count - 1)) * usableW;
+          posById.set(n.id, { x, y });
+        });
+      });
+      nodes = capped.map((r, i) => {
+        const pos = posById.get(r.id) ?? { x: cx, y: cy };
+        return {
+          node: r,
+          x: pos.x,
+          y: pos.y,
+          color: nodeColorFor(r, i),
+        };
+      });
+    } else {
+      nodes = capped.map((r, i) => {
+        const angle = (i / Math.max(1, capped.length)) * Math.PI * 2 - Math.PI / 2;
+        return {
+          node: r,
+          x: cx + Math.cos(angle) * radius,
+          y: cy + Math.sin(angle) * radius,
+          color: nodeColorFor(r, i),
+        };
+      });
+    }
+
+    return {
+      positioned: nodes,
+      edges: edgeList,
+      legend: Array.from(legendMap.entries()).slice(0, 8),
+    };
+  }, [rows, edgeField, colorField, colorFieldDef?.choiceColors, layoutMode, theme.mode, theme.textDim]);
 
   const byId = useMemo(() => new Map(positioned.map((p) => [p.node.id, p])), [positioned]);
   const selected = selectedId ? byId.get(selectedId) ?? null : null;
@@ -2222,8 +2483,19 @@ function GraphCollectionView({
           })}
         </Svg>
         <Text style={[styles.metaTxt, { color: theme.textDim, textAlign: "center" }]}>
-          {positioned.length} nodes · {edges.length} connections (tap a node)
+          {positioned.length} nodes · {edges.length} connections ·{" "}
+          {layoutMode === "hierarchy" ? "Hierarchy" : "Force"} (tap a node)
         </Text>
+        {legend.length > 0 && (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8, paddingTop: 4 }}>
+            {legend.map(([label, col]) => (
+              <View key={label} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <View style={[styles.legendDot, { backgroundColor: col }]} />
+                <Text style={[styles.metaTxt, { color: theme.textSoft }]}>{label}</Text>
+              </View>
+            ))}
+          </View>
+        )}
       </View>
 
       {selected && (
@@ -2251,15 +2523,23 @@ function GraphCollectionView({
  * ============================================================================ */
 function HeatmapCollectionView({
   rows,
+  fields,
   activeSavedView,
   primaryDateField,
   onOpenRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const dateField = activeSavedView?.heatmapDateField || primaryDateField;
+  const heatmapMetric: "count" | "sum" =
+    activeSavedView?.heatmapMetric === "sum" ? "sum" : "count";
+  const heatmapValueField =
+    activeSavedView?.heatmapValueField ||
+    fields.find((f) => f.kind === "number")?.name ||
+    "";
+  const useSum = heatmapMetric === "sum" && Boolean(heatmapValueField);
   const [selectedIso, setSelectedIso] = useState<string>(todayIso());
 
-  const { byDate, maxCount, weeks } = useMemo(() => {
+  const { byDate, valueByDate, maxVal, weeks } = useMemo(() => {
     const map = new Map<string, TrackrNode[]>();
     const addHit = (iso: string, n: TrackrNode) => {
       const arr = map.get(iso) ?? [];
@@ -2277,9 +2557,19 @@ function HeatmapCollectionView({
       }
     }
 
+    const valMap = new Map<string, number>();
     let max = 1;
-    for (const arr of map.values()) {
-      if (arr.length > max) max = arr.length;
+    for (const [iso, arr] of map.entries()) {
+      let val = arr.length;
+      if (useSum) {
+        val = 0;
+        for (const n of arr) {
+          const num = readNumericProp(n.props?.[heatmapValueField]);
+          if (num !== null) val += num;
+        }
+      }
+      valMap.set(iso, val);
+      if (val > max) max = val;
     }
 
     const now = new Date();
@@ -2290,23 +2580,23 @@ function HeatmapCollectionView({
     // Align start to Sunday
     const alignedStart = addDays(startDay, -startDay.getDay());
 
-    const wkCols: Array<Array<{ iso: string; count: number }>> = [];
+    const wkCols: Array<Array<{ iso: string; value: number }>> = [];
     for (let w = 0; w < NUM_WEEKS; w++) {
-      const col: Array<{ iso: string; count: number }> = [];
+      const col: Array<{ iso: string; value: number }> = [];
       for (let d = 0; d < 7; d++) {
         const dt = addDays(alignedStart, w * 7 + d);
         const iso = isoFromDate(dt);
-        col.push({ iso, count: map.get(iso)?.length ?? 0 });
+        col.push({ iso, value: valMap.get(iso) ?? 0 });
       }
       wkCols.push(col);
     }
 
-    return { byDate: map, maxCount: max, weeks: wkCols };
-  }, [rows, dateField]);
+    return { byDate: map, valueByDate: valMap, maxVal: max, weeks: wkCols };
+  }, [rows, dateField, useSum, heatmapValueField]);
 
-  const cellColor = (count: number) => {
-    if (count === 0) return theme.bgElevated;
-    const ratio = count / maxCount;
+  const cellColor = (val: number) => {
+    if (val <= 0) return theme.bgElevated;
+    const ratio = val / maxVal;
     if (ratio <= 0.25) return theme.mode === "light" ? "#bae6fd" : "#1e3a5f";
     if (ratio <= 0.5) return theme.mode === "light" ? "#60a5fa" : "#1d4ed8";
     if (ratio <= 0.75) return theme.mode === "light" ? "#2563eb" : "#2563eb";
@@ -2314,13 +2604,14 @@ function HeatmapCollectionView({
   };
 
   const selectedItems = byDate.get(selectedIso) ?? [];
+  const selectedDayVal = valueByDate.get(selectedIso) ?? 0;
 
   return (
     <View style={{ gap: 10 }}>
       <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 12 }]}>
         <View style={styles.viewInfoRow}>
           <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
-            Activity by {dateField}
+            {useSum ? `Sum of ${heatmapValueField} by ${dateField}` : `Activity by ${dateField}`}
           </Text>
           <Text style={[styles.metaTxt, { color: theme.textMuted }]}>Last 18 weeks</Text>
         </View>
@@ -2336,7 +2627,7 @@ function HeatmapCollectionView({
                       style={[
                         styles.heatCell,
                         {
-                          backgroundColor: cellColor(cell.count),
+                          backgroundColor: cellColor(cell.value),
                           borderColor: sel ? theme.text : "transparent",
                           borderWidth: sel ? 1.5 : 0,
                         },
@@ -2357,6 +2648,7 @@ function HeatmapCollectionView({
       <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
         <Text style={[styles.subCardHead, { color: theme.textMuted }]}>
           {selectedIso} · {selectedItems.length} {selectedItems.length === 1 ? "item" : "items"}
+          {useSum ? ` · ${heatmapValueField}: ${formatMetricNumber(selectedDayVal)}` : ""}
         </Text>
         {selectedItems.length === 0 ? (
           <Text style={[styles.emptySmall, { color: theme.textDim, padding: 12 }]}>
@@ -2656,6 +2948,11 @@ function ChartCollectionView({
   fields,
   activeSavedView,
   primarySelectField,
+  modelForm,
+  formsByModel,
+  currentUsername,
+  collectionNameByNodeId,
+  resolveFieldValue,
   onPatchActiveView,
 }: ExtraViewProps) {
   const { theme } = useTheme();
@@ -2678,24 +2975,74 @@ function ChartCollectionView({
     fields.find((f) => f.kind === "number")?.name ||
     "";
 
+  const effectiveAllNodes = useMemo(() => allNodes ?? rows, [allNodes, rows]);
   const nodesById = useMemo(() => {
     const m = new Map<number, TrackrNode>();
-    for (const n of allNodes ?? []) m.set(n.id, n);
+    for (const n of effectiveAllNodes) m.set(n.id, n);
     return m;
-  }, [allNodes]);
+  }, [effectiveAllNodes]);
+
+  const fieldsByName = useMemo(() => {
+    const m = new Map<string, DerivedCollectionField>();
+    for (const f of fields) m.set(f.name, f);
+    return m;
+  }, [fields]);
+
+  const relationFields = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of fields) {
+      if (f.fieldType === "relation") s.add(f.name);
+    }
+    return s;
+  }, [fields]);
 
   const readChartDim = (r: TrackrNode, field: string): string => {
     if (!field) return "All";
+    if (field === "view") return PAGE_VIEW_LABELS[pageViewOf(r)];
+    if (field === "collection") {
+      const colName = collectionNameByNodeId?.get(r.id);
+      if (colName !== undefined && colName.trim()) return colName.trim();
+      if (r.parent_id !== null) {
+        const p = nodesById.get(r.parent_id);
+        if (p?.title) return p.title;
+      }
+      const tag = typeof r.props?._collection === "string" ? r.props._collection.trim() : "";
+      return tag || "Root";
+    }
     if (field === "_source" || field === "page") {
       if (r.parent_id !== null) {
         const p = nodesById.get(r.parent_id);
         if (p?.title) return p.title;
       }
       const tag = typeof r.props?._collection === "string" ? r.props._collection.trim() : "";
-      return tag || "Workspace";
+      return tag || (r.parent_id === null ? "Root" : "Workspace");
     }
     if (field === "title") return r.title || "Untitled";
     if (field === "updated_at") return (r.updated_at || "").slice(0, 10) || "Unknown";
+
+    const resolved =
+      resolveFieldValue?.(r, field) ??
+      resolveFieldValueForFilter(r, field, {
+        allNodes: effectiveAllNodes,
+        nodesById,
+        modelForm,
+        formsByModel,
+        relationFields,
+        collectionNameByNodeId,
+        currentUsername,
+      });
+    if (resolved !== undefined) {
+      const trimmed = resolved.raw.trim();
+      if (!trimmed) return "Unassigned";
+      const fd = fieldsByName.get(field);
+      if (fd?.kind === "checkbox") {
+        const low = trimmed.toLowerCase();
+        if (low === "true" || low === "yes") return "Checked";
+        if (low === "false" || low === "no") return "Unchecked";
+      }
+      return trimmed;
+    }
+
     const rawKey = r.props?.[field];
     if (rawKey === undefined || rawKey === null || rawKey === "") return "Unassigned";
     if (typeof rawKey === "boolean") return rawKey ? "Checked" : "Unchecked";
@@ -2715,13 +3062,34 @@ function ChartCollectionView({
   const readChartNumeric = (r: TrackrNode): number | null => {
     if (metric === "count") return 1;
     if (!valField) return null;
-    const raw = r.props?.[valField];
-    if (raw === undefined || raw === null || typeof raw === "boolean") return null;
-    if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
-    const trimmed = String(raw).trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed.replace(/[$,%\s]/g, ""));
-    return Number.isFinite(parsed) ? parsed : null;
+    const fd = fieldsByName.get(valField);
+    if (fd?.computed && fd.modelField) {
+      const res = evaluateComputedField(
+        r,
+        fd.modelField,
+        effectiveAllNodes,
+        formsByModel,
+        currentUsername,
+      );
+      if (!res) return null;
+      if (typeof res.numeric === "number" && Number.isFinite(res.numeric)) return res.numeric;
+      return readNumericProp(res.display);
+    }
+    const resolved =
+      resolveFieldValue?.(r, valField) ??
+      resolveFieldValueForFilter(r, valField, {
+        allNodes: effectiveAllNodes,
+        nodesById,
+        modelForm,
+        formsByModel,
+        relationFields,
+        collectionNameByNodeId,
+        currentUsername,
+      });
+    if (resolved !== undefined) {
+      return readNumericProp(resolved.raw);
+    }
+    return readNumericProp(r.props?.[valField]);
   };
 
   const hasSplit = Boolean(splitField && splitField !== groupField && chartKind !== "donut");
@@ -2773,7 +3141,23 @@ function ChartCollectionView({
     });
 
     return { series: top, splitKeys: sKeys, splitSeries: sSeries };
-  }, [rows, groupField, splitField, hasSplit, metric, valField, nodesById]);
+  }, [
+    rows,
+    groupField,
+    splitField,
+    hasSplit,
+    metric,
+    valField,
+    effectiveAllNodes,
+    nodesById,
+    fieldsByName,
+    relationFields,
+    modelForm,
+    formsByModel,
+    currentUsername,
+    collectionNameByNodeId,
+    resolveFieldValue,
+  ]);
 
   const maxVal = useMemo(() => {
     if (!hasSplit) return Math.max(1, ...series.map((s) => s.value));
@@ -2787,7 +3171,9 @@ function ChartCollectionView({
     return m;
   }, [hasSplit, stackMode, chartKind, series, splitSeries]);
 
-  const totalVal = series.reduce((a, b) => a + Math.max(0, b.value), 0) || 1;
+  const rawTotalVal = series.reduce((a, b) => a + Math.max(0, b.value), 0);
+  const displayTotalVal = Math.round(rawTotalVal * 100) / 100;
+  const donutDivisor = rawTotalVal > 0 ? rawTotalVal : 1;
 
   return (
     <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 12, gap: 10 }]}>
@@ -3079,35 +3465,48 @@ function ChartCollectionView({
         /* Donut chart */
         <View style={styles.donutWrap}>
           <Svg width={150} height={150} viewBox="0 0 150 150">
-            {(() => {
-              let startAngle = -Math.PI / 2;
-              const cx = 75;
-              const cy = 75;
-              const r = 56;
-              return series.map((s) => {
-                const frac = Math.max(0.01, s.value / totalVal);
-                const sweep = Math.min(Math.PI * 1.999, frac * Math.PI * 2);
-                const endAngle = startAngle + sweep;
-                const x1 = cx + r * Math.cos(startAngle);
-                const y1 = cy + r * Math.sin(startAngle);
-                const x2 = cx + r * Math.cos(endAngle);
-                const y2 = cy + r * Math.sin(endAngle);
-                const largeArc = sweep > Math.PI ? 1 : 0;
-                const d = `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`;
-                startAngle = endAngle;
-                return (
-                  <Path
-                    key={s.label}
-                    d={d}
-                    stroke={s.color}
-                    strokeWidth={20}
-                    fill="none"
-                  />
-                );
-              });
-            })()}
+            {rawTotalVal <= 0 ? (
+              <Circle
+                cx={75}
+                cy={75}
+                r={56}
+                stroke={theme.border}
+                strokeWidth={20}
+                fill="none"
+              />
+            ) : (
+              (() => {
+                let startAngle = -Math.PI / 2;
+                const cx = 75;
+                const cy = 75;
+                const r = 56;
+                return series
+                  .filter((s) => s.value > 0)
+                  .map((s) => {
+                    const frac = Math.max(0.01, s.value / donutDivisor);
+                    const sweep = Math.min(Math.PI * 1.999, frac * Math.PI * 2);
+                    const endAngle = startAngle + sweep;
+                    const x1 = cx + r * Math.cos(startAngle);
+                    const y1 = cy + r * Math.sin(startAngle);
+                    const x2 = cx + r * Math.cos(endAngle);
+                    const y2 = cy + r * Math.sin(endAngle);
+                    const largeArc = sweep > Math.PI ? 1 : 0;
+                    const d = `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`;
+                    startAngle = endAngle;
+                    return (
+                      <Path
+                        key={s.label}
+                        d={d}
+                        stroke={s.color}
+                        strokeWidth={20}
+                        fill="none"
+                      />
+                    );
+                  });
+              })()
+            )}
             <SvgText x={75} y={73} fontSize={16} fontWeight="700" fill={theme.text} textAnchor="middle">
-              {totalVal}
+              {displayTotalVal}
             </SvgText>
             <SvgText x={75} y={88} fontSize={10} fill={theme.textMuted} textAnchor="middle">
               total

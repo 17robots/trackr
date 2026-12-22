@@ -41,10 +41,18 @@ import {
   IconX,
   IconZap,
 } from "./Icons";
-import { fetchRecentEvents, type EventRecord, type SyncConflict } from "./syncEngine";
+import {
+  fetchRecentEvents,
+  loadMutationQueue,
+  removeMutation,
+  type EventRecord,
+  type SyncConflict,
+} from "./syncEngine";
 import { useTheme, type ThemePalette } from "./theme";
 import {
+  automationNeedsInputs,
   formatRelativeDate,
+  isBackingList,
   isCollectionPage,
   isTemplateNode,
   isTrashedNode,
@@ -82,6 +90,7 @@ export interface CommandPaletteModalProps {
   onOpenAppSettings?: () => void;
   onSwitchVault?: () => void;
   onRunAutomation?: (automation: Automation) => void;
+  isViewer?: boolean;
 }
 
 interface PaletteActionItem {
@@ -146,6 +155,7 @@ export function CommandPaletteModal({
   onOpenAppSettings,
   onSwitchVault,
   onRunAutomation,
+  isViewer = false,
 }: CommandPaletteModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
@@ -163,7 +173,7 @@ export function CommandPaletteModal({
   }, [visible]);
 
   const activeNodes = useMemo(
-    () => nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n)),
+    () => nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n)),
     [nodes],
   );
 
@@ -187,26 +197,29 @@ export function CommandPaletteModal({
       onClose();
       fn();
     };
-    const list: PaletteActionItem[] = [
-      {
-        kind: "action",
-        key: "act_new_page",
-        label: "New page",
-        subtitle: "Create a blank page in this workspace",
-        keywords: "create add note document new page",
-        icon: (c) => <IconPlus size={16} color={c} />,
-        onPress: wrap(onNewPage),
-      },
-      {
-        kind: "action",
-        key: "act_daily",
-        label: "Daily note",
-        subtitle: "Open or create today's journal note",
-        keywords: "today journal calendar daily note",
-        icon: (c) => <IconCalendar size={16} color={c} />,
-        onPress: wrap(onDailyNote),
-      },
-    ];
+    const list: PaletteActionItem[] = [];
+    if (!isViewer) {
+      list.push(
+        {
+          kind: "action",
+          key: "act_new_page",
+          label: "New page",
+          subtitle: "Create a blank page in this workspace",
+          keywords: "create add note document new page",
+          icon: (c) => <IconPlus size={16} color={c} />,
+          onPress: wrap(onNewPage),
+        },
+        {
+          kind: "action",
+          key: "act_daily",
+          label: "Daily note",
+          subtitle: "Open or create today's journal note",
+          keywords: "today journal calendar daily note",
+          icon: (c) => <IconCalendar size={16} color={c} />,
+          onPress: wrap(onDailyNote),
+        },
+      );
+    }
 
     if (onPageSettings) {
       list.push({
@@ -219,7 +232,7 @@ export function CommandPaletteModal({
         onPress: wrap(onPageSettings),
       });
     }
-    if (onAddBlock) {
+    if (!isViewer && onAddBlock) {
       list.push({
         kind: "action",
         key: "act_add_block",
@@ -319,7 +332,7 @@ export function CommandPaletteModal({
       });
     }
 
-    if (onRunAutomation) {
+    if (!isViewer && onRunAutomation) {
       for (const auto of manualAutomations) {
         list.push({
           kind: "action",
@@ -335,6 +348,7 @@ export function CommandPaletteModal({
 
     return list;
   }, [
+    isViewer,
     onClose,
     onNewPage,
     onDailyNote,
@@ -343,6 +357,7 @@ export function CommandPaletteModal({
     onOpenGraph,
     onOpenActivity,
     onOpenVaultHealth,
+    onOpenAutomations,
     onOpenTrash,
     onOpenServerAdmin,
     onOpenAppSettings,
@@ -889,6 +904,7 @@ export interface VaultHealthModalProps {
   allBlocks: PageBlock[];
   onOpenNode: (node: TrackrNode) => void;
   onCreatePage: (title: string) => void | Promise<void>;
+  isViewer?: boolean;
 }
 
 type HealthTab = "broken" | "orphans" | "empty" | "duplicates";
@@ -944,6 +960,7 @@ export function VaultHealthModal({
   allBlocks,
   onOpenNode,
   onCreatePage,
+  isViewer = false,
 }: VaultHealthModalProps) {
   const { theme } = useTheme();
   const [tab, setTab] = useState<HealthTab>("broken");
@@ -963,7 +980,7 @@ export function VaultHealthModal({
         duplicates: [] as DuplicateGroup[],
       };
     }
-    const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+    const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n));
     const activeById = new Map<number, TrackrNode>();
     const titleIdx = new Map<string, TrackrNode>();
     const byNormTitle = new Map<string, TrackrNode[]>();
@@ -1310,28 +1327,30 @@ export function VaultHealthModal({
                       {item.count}x
                     </Text>
                   </View>
-                  <Pressable
-                    onPress={() => void handleCreateBroken(item)}
-                    disabled={Boolean(creatingKey)}
-                    style={({ pressed }) => [
-                      styles.createStubBtn,
-                      {
-                        backgroundColor: pressed ? theme.accent : theme.accentBg,
-                        borderColor: theme.accentBorder,
-                      },
-                    ]}
-                  >
-                    {busy ? (
-                      <ActivityIndicator size="small" color={theme.accent} />
-                    ) : (
-                      <>
-                        <IconPlus size={13} color={theme.accent} />
-                        <Text style={[styles.createStubText, { color: theme.accent }]}>
-                          Create page
-                        </Text>
-                      </>
-                    )}
-                  </Pressable>
+                  {!isViewer && (
+                    <Pressable
+                      onPress={() => void handleCreateBroken(item)}
+                      disabled={Boolean(creatingKey)}
+                      style={({ pressed }) => [
+                        styles.createStubBtn,
+                        {
+                          backgroundColor: pressed ? theme.accent : theme.accentBg,
+                          borderColor: theme.accentBorder,
+                        },
+                      ]}
+                    >
+                      {busy ? (
+                        <ActivityIndicator size="small" color={theme.accent} />
+                      ) : (
+                        <>
+                          <IconPlus size={13} color={theme.accent} />
+                          <Text style={[styles.createStubText, { color: theme.accent }]}>
+                            Create page
+                          </Text>
+                        </>
+                      )}
+                    </Pressable>
+                  )}
                 </View>
                 <View style={styles.sourcesList}>
                   {item.sources.slice(0, 4).map((src) => (
@@ -1373,6 +1392,7 @@ export function VaultHealthModal({
         <FlatList
           data={filteredOrphans}
           keyExtractor={(item) => String(item.id)}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listPad}
           ListEmptyComponent={
             <View style={styles.emptyBox}>
@@ -1415,6 +1435,7 @@ export function VaultHealthModal({
         <FlatList
           data={filteredEmpty}
           keyExtractor={(item) => String(item.id)}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listPad}
           ListEmptyComponent={
             <View style={styles.emptyBox}>
@@ -1457,6 +1478,7 @@ export function VaultHealthModal({
         <FlatList
           data={filteredDuplicates}
           keyExtractor={(item) => item.key}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listPad}
           ListEmptyComponent={
             <View style={styles.emptyBox}>
@@ -1533,6 +1555,7 @@ export interface ConflictDiffModalProps {
   queueCount?: number;
   onClose: () => void;
   onResolve: (choice: "local" | "remote" | "both", conflict: SyncConflict) => void | Promise<void>;
+  onMutationRevUpdated?: (mutationId: string, nextRev: number) => void;
 }
 
 interface DiffLine {
@@ -1606,11 +1629,30 @@ export function ConflictDiffModal({
   queueCount = 1,
   onClose,
   onResolve,
+  onMutationRevUpdated,
 }: ConflictDiffModalProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const [viewMode, setViewMode] = useState<"unified" | "side">("unified");
   const [busyChoice, setBusyChoice] = useState<"local" | "remote" | "both" | null>(null);
+  const [resolveError, setResolveError] = useState("");
+  const mountedRef = useRef(true);
+  // Tracks the latest live mutation rev if an earlier Keep Mine / Merge failed offline
+  // (which coalesces and increments rev in the queue), so a subsequent resolution can
+  // cleanly delete the bumped entry instead of deadlocking on a stale rev.
+  const bumpedMutationRevRef = useRef<{ id: string; rev: number } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setResolveError("");
+    bumpedMutationRevRef.current = null;
+  }, [visible, conflict?.mutationId, conflict?.nodeId]);
 
   const diffLines = useMemo(() => {
     if (!conflict) return [];
@@ -1631,13 +1673,40 @@ export function ConflictDiffModal({
     async (choice: "local" | "remote" | "both") => {
       if (!conflict || busyChoice) return;
       setBusyChoice(choice);
+      setResolveError("");
       try {
         await onResolve(choice, conflict);
+        // If a prior offline Keep Mine / Merge bumped the mutation's rev, the parent's
+        // removeMutation(id, staleRev) was a no-op; clean up the exact bumped rev now.
+        const bumped = bumpedMutationRevRef.current;
+        if (conflict.mutationId && bumped && bumped.id === conflict.mutationId) {
+          await removeMutation(bumped.id, bumped.rev);
+          bumpedMutationRevRef.current = null;
+        }
+      } catch (err) {
+        if (conflict.mutationId) {
+          try {
+            const liveQueue = await loadMutationQueue();
+            const liveMut = liveQueue.find((m) => m.id === conflict.mutationId);
+            if (liveMut) {
+              bumpedMutationRevRef.current = { id: liveMut.id, rev: liveMut.rev };
+              onMutationRevUpdated?.(liveMut.id, liveMut.rev);
+            }
+          } catch {
+            // ignore queue inspection error
+          }
+        }
+        if (mountedRef.current) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setResolveError(
+            msg || "Could not save conflict resolution. Retry when online or choose Keep server's.",
+          );
+        }
       } finally {
-        setBusyChoice(null);
+        if (mountedRef.current) setBusyChoice(null);
       }
     },
-    [conflict, busyChoice, onResolve],
+    [conflict, busyChoice, onResolve, onMutationRevUpdated],
   );
 
   if (!visible || !conflict) return null;
@@ -1797,6 +1866,23 @@ export function ConflictDiffModal({
             </ScrollView>
           )}
 
+          {/* Resolution error banner */}
+          {resolveError ? (
+            <View
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                backgroundColor: theme.errBg,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: theme.err,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: theme.err, lineHeight: 17 }}>
+                {resolveError}
+              </Text>
+            </View>
+          ) : null}
+
           {/* 3 Resolution actions */}
           <View style={[styles.conflictFooter, { borderTopColor: theme.border }]}>
             <Pressable
@@ -1878,6 +1964,7 @@ export interface WorkspaceAutomationsModalProps {
   onRunAutomation: (automationId: number) => void;
   onToggleAutomation: (block: PageBlock, enabled: boolean) => void;
   onOpenPageAutomations: (node: TrackrNode) => void;
+  isViewer?: boolean;
 }
 
 export function WorkspaceAutomationsModal({
@@ -1889,9 +1976,15 @@ export function WorkspaceAutomationsModal({
   onRunAutomation,
   onToggleAutomation,
   onOpenPageAutomations,
+  isViewer = false,
 }: WorkspaceAutomationsModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
+
+  const closeThen = (fn: () => void) => {
+    onClose();
+    fn();
+  };
 
   const nodesById = useMemo(() => {
     const m = new Map<number, TrackrNode>();
@@ -1991,43 +2084,54 @@ export function WorkspaceAutomationsModal({
                     {host ? ` · on ${host.title || "Untitled"}` : ""}
                   </Text>
                 </View>
-                <Switch
-                  value={auto.enabled}
-                  onValueChange={(next) => onToggleAutomation(block, next)}
-                  trackColor={{ false: theme.borderStrong, true: theme.accent }}
-                />
+                {!isViewer && (
+                  <Switch
+                    value={auto.enabled}
+                    onValueChange={(next) => onToggleAutomation(block, next)}
+                    trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                  />
+                )}
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Pressable
-                  disabled={!auto.enabled || running}
-                  onPress={() => onRunAutomation(auto.id)}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 5,
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    borderRadius: 7,
-                    borderWidth: 1,
-                    borderColor: auto.enabled ? theme.accentBorder : theme.border,
-                    backgroundColor: auto.enabled ? theme.accentBg : theme.bgInput,
-                  }}
-                >
-                  {running ? (
-                    <ActivityIndicator size={11} color={theme.accent} />
-                  ) : (
-                    <IconPlay size={11} color={auto.enabled ? theme.accent : theme.textDim} filled />
-                  )}
-                  <Text style={{ fontSize: 12, fontWeight: "600", color: auto.enabled ? theme.accent : theme.textDim }}>
-                    Run now
-                  </Text>
-                </Pressable>
+                {!isViewer && (
+                  <Pressable
+                    disabled={!auto.enabled || running}
+                    onPress={() => {
+                      const needsSheet =
+                        automationNeedsInputs(auto) ||
+                        auto.inputs.length > 0 ||
+                        Boolean(auto.trigger?.secret);
+                      if (needsSheet) {
+                        closeThen(() => onRunAutomation(auto.id));
+                      } else {
+                        onRunAutomation(auto.id);
+                      }
+                    }}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 7,
+                      borderWidth: 1,
+                      borderColor: auto.enabled ? theme.accentBorder : theme.border,
+                      backgroundColor: auto.enabled ? theme.accentBg : theme.bgInput,
+                    }}
+                  >
+                    {running ? (
+                      <ActivityIndicator size={11} color={theme.accent} />
+                    ) : (
+                      <IconPlay size={11} color={auto.enabled ? theme.accent : theme.textDim} filled />
+                    )}
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: auto.enabled ? theme.accent : theme.textDim }}>
+                      Run now
+                    </Text>
+                  </Pressable>
+                )}
                 {host && (
                   <Pressable
-                    onPress={() => {
-                      onClose();
-                      onOpenPageAutomations(host);
-                    }}
+                    onPress={() => closeThen(() => onOpenPageAutomations(host))}
                     style={{
                       flexDirection: "row",
                       alignItems: "center",
@@ -2042,7 +2146,7 @@ export function WorkspaceAutomationsModal({
                   >
                     <IconEdit size={11} color={theme.textSoft} />
                     <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textSoft }}>
-                      Configure
+                      {isViewer ? "View" : "Configure"}
                     </Text>
                   </Pressable>
                 )}

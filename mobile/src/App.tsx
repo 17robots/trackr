@@ -5,11 +5,13 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  BackHandler,
   PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -20,6 +22,7 @@ import {
   clearServerOfflineData,
   deleteCachedNodeBody,
   loadCachedSnapshot,
+  migrateServerOfflineData,
   saveCachedSnapshot,
   scheduleCachedSnapshotSave,
   updateCachedNodeBody,
@@ -58,9 +61,11 @@ import { RunReportModal } from "./RunReportModal";
 import { SearchModal } from "./SearchModal";
 import { ServerAdminModal } from "./ServerAdminModal";
 import { SettingsModal } from "./SettingsModal";
-import { DRAWER_WIDTH, SidebarDrawer } from "./SidebarDrawer";
+import type { NewRowTemplateData } from "./CollectionView";
+import { SidebarDrawer } from "./SidebarDrawer";
 import {
   enqueueMutation,
+  loadMutationQueue,
   removeMutation,
   requeueConflictMutations,
   useLiveDeltaSync,
@@ -81,6 +86,7 @@ import {
   automationNeedsInputs,
   encodeFlatDcf,
   formatRelativeDate,
+  isBackingList,
   isCollectionBlock,
   isCollectionPage,
   isTemplateNode,
@@ -178,6 +184,7 @@ function TrackrMobileInner() {
   const activeConflict = conflictQueue[0] ?? null;
   const [initialEventSeq, setInitialEventSeq] = useState<number>(0);
   const [connectSheetOpen, setConnectSheetOpen] = useState(false);
+  const [connectReauthServer, setConnectReauthServer] = useState<SavedServer | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureParentId, setCaptureParentId] = useState<number | null>(null);
@@ -199,7 +206,26 @@ function TrackrMobileInner() {
   );
   const toastAnim = useRef(new Animated.Value(0)).current;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const modalTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchingBodyIdsRef = useRef<Set<number>>(new Set());
+
+  const deferAfterModalClose = useCallback((fn: () => void, delayMs = 260) => {
+    if (modalTransitionTimerRef.current) clearTimeout(modalTransitionTimerRef.current);
+    modalTransitionTimerRef.current = setTimeout(() => {
+      modalTransitionTimerRef.current = null;
+      fn();
+    }, delayMs);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (modalTransitionTimerRef.current) {
+        clearTimeout(modalTransitionTimerRef.current);
+        modalTransitionTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const bodiesCacheRef = useRef<Record<string, string>>({});
   const saveStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -215,6 +241,9 @@ function TrackrMobileInner() {
   const blockSaveSeqRef = useRef<Map<number, number>>(new Map());
   const blockSaveChainRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const refreshPendingCountRef = useRef<(() => Promise<number>) | null>(null);
+  const activePageFlushRef = useRef<(() => void) | null>(null);
+  const { width: winWidth } = useWindowDimensions();
+  const drawerWidth = Math.min(316, Math.round(winWidth * 0.84));
 
   // MOB-BUG-13: Clean up timers on unmount
   useEffect(() => {
@@ -230,6 +259,19 @@ function TrackrMobileInner() {
   );
   const activeServerRef = useRef<SavedServer | null>(null);
   activeServerRef.current = activeServer;
+
+  const isViewer = useMemo(() => {
+    if (!activeServer?.activeVault) return false;
+    const v = activeServer.vaults?.find((x) => x.name === activeServer.activeVault);
+    return v?.role === "viewer";
+  }, [activeServer]);
+
+  const isVaultOwner = useMemo(() => {
+    if (!activeServer) return false;
+    if (activeServer.mode === "single") return true;
+    const v = activeServer.vaults?.find((x) => x.name === activeServer.activeVault);
+    return !v?.role || v.role === "owner" || v.role === "admin";
+  }, [activeServer]);
 
   const activeWsIdRef = useRef<number>(0);
   activeWsIdRef.current = activeWsId;
@@ -247,10 +289,11 @@ function TrackrMobileInner() {
   );
 
   const selectedNodeId = activeTab?.nodeId ?? null;
-  const selectedNode = useMemo(
-    () => (selectedNodeId !== null ? nodesById.get(selectedNodeId) ?? null : null),
-    [nodesById, selectedNodeId],
-  );
+  const selectedNode = useMemo(() => {
+    if (selectedNodeId === null) return null;
+    const n = nodesById.get(selectedNodeId) ?? null;
+    return n && !isTrashedNode(n) ? n : null;
+  }, [nodesById, selectedNodeId]);
 
   // Build ancestor breadcrumbs for the active page
   const breadcrumbs = useMemo(() => {
@@ -367,22 +410,21 @@ function TrackrMobileInner() {
 
   const closeTab = useCallback(
     (tabId: string) => {
-      setTabs((prev) => {
-        if (prev.length <= 1) {
-          const fresh = createInitialTab(null);
-          setActiveTabId(fresh.id);
-          return [fresh];
-        }
-        const idx = prev.findIndex((t) => t.id === tabId);
-        const remaining = prev.filter((t) => t.id !== tabId);
-        if (tabId === activeTabId) {
-          const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
-          if (nextActive) setActiveTabId(nextActive.id);
-        }
-        return remaining;
-      });
+      if (tabs.length <= 1) {
+        const fresh = createInitialTab(null);
+        setTabs([fresh]);
+        setActiveTabId(fresh.id);
+        return;
+      }
+      const idx = tabs.findIndex((t) => t.id === tabId);
+      const remaining = tabs.filter((t) => t.id !== tabId);
+      setTabs(remaining);
+      if (tabId === activeTabId) {
+        const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+        if (nextActive) setActiveTabId(nextActive.id);
+      }
     },
-    [activeTabId],
+    [tabs, activeTabId],
   );
 
   const goBackInActiveTab = useCallback(() => {
@@ -390,11 +432,23 @@ function TrackrMobileInner() {
       prev.map((t) => {
         if (t.id !== activeTabId || t.backStack.length === 0) return t;
         const nextStack = [...t.backStack];
-        const prevNodeId = nextStack.pop() ?? null;
+        let prevNodeId: number | null = null;
+        while (nextStack.length > 0) {
+          const candidate = nextStack.pop() ?? null;
+          if (candidate === null) {
+            prevNodeId = null;
+            break;
+          }
+          const candNode = nodesById.get(candidate);
+          if (candNode && !isTrashedNode(candNode) && !isBackingList(candNode)) {
+            prevNodeId = candidate;
+            break;
+          }
+        }
         return { ...t, nodeId: prevNodeId, backStack: nextStack };
       }),
     );
-  }, [activeTabId]);
+  }, [activeTabId, nodesById]);
 
   // Spring Drawer helpers + live left-edge swipe gesture
   const openDrawer = useCallback(() => {
@@ -425,7 +479,9 @@ function TrackrMobileInner() {
       toValue: 0,
       duration: 165,
       useNativeDriver: true,
-    }).start(() => setDrawerOpen(false));
+    }).start(({ finished }) => {
+      if (finished) setDrawerOpen(false);
+    });
   }, [drawerAnim]);
 
   const toggleDrawer = useCallback(() => {
@@ -442,11 +498,11 @@ function TrackrMobileInner() {
           setDrawerOpen(true);
         },
         onPanResponderMove: (_evt, g) => {
-          const progress = Math.max(0, Math.min(1, g.dx / DRAWER_WIDTH));
+          const progress = Math.max(0, Math.min(1, g.dx / drawerWidth));
           drawerAnim.setValue(progress);
         },
         onPanResponderRelease: (_evt, g) => {
-          if (g.dx > DRAWER_WIDTH * 0.25 || g.vx > 0.45) {
+          if (g.dx > drawerWidth * 0.25 || g.vx > 0.45) {
             snapDrawerOpen();
           } else {
             closeDrawer();
@@ -456,8 +512,24 @@ function TrackrMobileInner() {
           closeDrawer();
         },
       }),
-    [drawerOpen, drawerAnim, snapDrawerOpen, closeDrawer],
+    [drawerOpen, drawerAnim, drawerWidth, snapDrawerOpen, closeDrawer],
   );
+
+  // Android hardware Back button: close sidebar drawer or pop tab back-stack before exiting
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (drawerOpen) {
+        closeDrawer();
+        return true;
+      }
+      if ((activeTab?.backStack.length ?? 0) > 0) {
+        goBackInActiveTab();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [drawerOpen, closeDrawer, activeTab?.backStack.length, goBackInActiveTab]);
 
   // Initial load from SecureStore
   useEffect(() => {
@@ -476,14 +548,18 @@ function TrackrMobileInner() {
 
   // Ensure the active tab points to a valid node on first load
   const ensureDefaultNodeSelected = useCallback((list: TrackrNode[]) => {
+    const isUsable = (x: TrackrNode) =>
+      !isTrashedNode(x) && !isTemplateNode(x) && !isBackingList(x);
     const first =
-      list.find((x) => !isTrashedNode(x) && !isTemplateNode(x) && x.parent_id === null) ??
-      list.find((x) => !isTrashedNode(x) && !isTemplateNode(x)) ??
+      list.find((x) => isUsable(x) && x.parent_id === null) ??
+      list.find(isUsable) ??
       null;
     if (!first) return;
     setTabs((prev) => {
       const hasValid = prev.some(
-        (t) => t.nodeId !== null && list.some((n) => n.id === t.nodeId && !isTrashedNode(n)),
+        (t) =>
+          t.nodeId !== null &&
+          list.some((n) => n.id === t.nodeId && !isTrashedNode(n) && !isBackingList(n)),
       );
       if (hasValid) return prev;
       return prev.map((t, idx) => (idx === 0 ? { ...t, nodeId: first.id } : t));
@@ -493,15 +569,32 @@ function TrackrMobileInner() {
   // Load vault data (offline snapshot first -> live bootstrap with failover)
   const loadVault = useCallback(
     async (server: SavedServer, wsId?: number, opts?: { silent?: boolean; resetScope?: boolean }) => {
+      if (opts?.silent) {
+        const curSrv = activeServerRef.current;
+        const curWs = activeWsIdRef.current;
+        if (
+          !curSrv ||
+          curSrv.id !== server.id ||
+          curSrv.activeVault !== server.activeVault ||
+          (wsId !== undefined && curWs > 0 && wsId !== curWs)
+        ) {
+          return;
+        }
+      }
       const epoch = opts?.silent ? scopeEpochRef.current : ++scopeEpochRef.current;
       const isStale = () => epoch !== scopeEpochRef.current;
 
       // MOB-SEC-04: Clear previous server/vault in-memory state immediately when switching scopes
       if (opts?.resetScope) {
+        activePageFlushRef.current?.();
         bodiesCacheRef.current = {};
         lastBootstrapRef.current = null;
+        fetchingBodyIdsRef.current.clear();
+        setLoadingBodyId(null);
+        setConflictQueue([]);
         setWorkspaces([]);
         setActiveWsId(0);
+        setInitialEventSeq(0);
         setNodes([]);
         setBlocks([]);
         setModels([]);
@@ -540,12 +633,70 @@ function TrackrMobileInner() {
         if (cached) {
           bodiesCacheRef.current = { ...cached.bodiesById };
           lastBootstrapRef.current = cached.bootstrap;
+          const pendingQueue = await loadMutationQueue().catch(() => [] as QueuedMutation[]);
+          if (isStale()) return;
+          const pendingUpdates = pendingQueue.filter(
+            (m) =>
+              m.type === "updateNode" &&
+              m.serverId === server.id &&
+              m.vault === server.activeVault &&
+              m.wsId === cached.bootstrap.workspace_id &&
+              typeof m.nodeId === "number",
+          );
+          const pendingTrashIds = new Set(
+            pendingQueue
+              .filter(
+                (m) =>
+                  m.type === "trashNode" &&
+                  m.serverId === server.id &&
+                  m.vault === server.activeVault &&
+                  m.wsId === cached.bootstrap.workspace_id &&
+                  typeof m.nodeId === "number",
+              )
+              .map((m) => m.nodeId as number),
+          );
           const hydratedNodes = cached.bootstrap.nodes.map((n) => {
             const b = cached.bodiesById[String(n.id)];
-            return b !== undefined ? { ...n, body_md: b, body_omitted: false } : n;
+            let cur: TrackrNode = b !== undefined ? { ...n, body_md: b, body_omitted: false } : n;
+            if (pendingTrashIds.has(cur.id)) {
+              cur = { ...cur, props: { ...cur.props, _trashed: true } };
+            }
+            for (const mut of pendingUpdates) {
+              if (mut.nodeId !== cur.id) continue;
+              const p = mut.payload as {
+                title?: string;
+                body_md?: string;
+                view_mode?: string;
+                parent_id?: number | null;
+                models?: string[];
+                props?: Record<string, PropValue | null>;
+              };
+              const nextProps = { ...cur.props };
+              if (p.props) {
+                for (const [k, v] of Object.entries(p.props)) {
+                  if (v === null) delete nextProps[k];
+                  else nextProps[k] = v;
+                }
+              }
+              cur = {
+                ...cur,
+                title: p.title !== undefined ? p.title : cur.title,
+                body_md: p.body_md !== undefined ? p.body_md : cur.body_md,
+                view_mode: p.view_mode !== undefined ? p.view_mode : cur.view_mode,
+                parent_id: p.parent_id !== undefined ? p.parent_id : cur.parent_id,
+                models: p.models !== undefined ? p.models : cur.models,
+                props: nextProps,
+                body_omitted: p.body_md !== undefined ? false : cur.body_omitted,
+              };
+              if (p.body_md !== undefined) {
+                bodiesCacheRef.current[String(cur.id)] = p.body_md;
+              }
+            }
+            return cur;
           });
           setWorkspaces(cached.bootstrap.workspaces ?? []);
           setActiveWsId(cached.bootstrap.workspace_id);
+          setInitialEventSeq(cached.bootstrap.event_seq ?? 0);
           setModels(cached.bootstrap.models ?? []);
           setFormsByModelId(cached.bootstrap.forms_by_model_id ?? {});
           setBlocks(cached.bootstrap.blocks ?? []);
@@ -678,7 +829,20 @@ function TrackrMobileInner() {
         if (isStale()) return;
         setConnected(false);
         if (err instanceof TrackrHttpError && err.status === 401) {
-          Alert.alert("Session expired", "Sign in again from Vaults & Settings.");
+          Alert.alert(
+            "Session expired",
+            "Sign in again to resume syncing without losing offline edits.",
+            [
+              { text: "Later", style: "cancel" },
+              {
+                text: "Sign in again",
+                onPress: () => {
+                  setConnectReauthServer(currentServer);
+                  setConnectSheetOpen(true);
+                },
+              },
+            ],
+          );
         }
       } finally {
         if (!isStale()) setRefreshing(false);
@@ -914,6 +1078,10 @@ function TrackrMobileInner() {
       },
     ) => {
       if (!activeServer || activeWsId <= 0) return;
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
+      const existingNodeBefore = nodesById.get(nodeId);
       // Optimistic local update
       setNodes((prev) =>
         prev.map((n) => {
@@ -933,7 +1101,7 @@ function TrackrMobileInner() {
             parent_id: patch.parent_id !== undefined ? patch.parent_id : n.parent_id,
             models: patch.models !== undefined ? patch.models : n.models,
             props: nextProps,
-            body_omitted: false,
+            body_omitted: patch.body_md !== undefined ? false : n.body_omitted,
           };
         }),
       );
@@ -964,37 +1132,87 @@ function TrackrMobileInner() {
       });
 
       try {
-        const updated = await trackrApi.updateNode(activeServer, activeWsId, nodeId, patch);
+        const updated = await trackrApi.updateNode(srv, wsId, nodeId, patch);
+        void updateCachedNodeBody(
+          srv.id,
+          srv.activeVault,
+          wsId,
+          updated,
+          srv.username,
+        );
+        if (epoch !== scopeEpochRef.current) return;
         bodiesCacheRef.current[String(updated.id)] = updated.body_md;
         setConnected(true);
         setNodes((prev) =>
           prev.map((n) => (n.id === updated.id ? { ...updated, body_omitted: false } : n)),
         );
-        void updateCachedNodeBody(
-          activeServer.id,
-          activeServer.activeVault,
-          activeWsId,
-          updated,
-          activeServer.username,
-        );
       } catch (err) {
         // MOB-BUG-06: Only enqueue offline mutation on network / transient 5xx / 408 / 429 errors
         if (isNetworkOrTransientError(err)) {
-          const existingNode = nodesById.get(nodeId);
+          const sameScope = epoch === scopeEpochRef.current;
+          const existingNode = existingNodeBefore ?? (sameScope ? nodesRef.current.find((n) => n.id === nodeId) : undefined);
+          if (sameScope && patch.body_md !== undefined) {
+            bodiesCacheRef.current[String(nodeId)] = patch.body_md;
+          }
+          if (existingNode) {
+            const nextProps = { ...existingNode.props };
+            if (patch.props) {
+              for (const [k, v] of Object.entries(patch.props)) {
+                if (v === null) delete nextProps[k];
+                else nextProps[k] = v;
+              }
+            }
+            const nextBodyOmitted =
+              patch.body_md !== undefined ? false : existingNode.body_omitted;
+            const offlineNode: TrackrNode = {
+              ...existingNode,
+              title: patch.title !== undefined ? patch.title : existingNode.title,
+              body_md: patch.body_md !== undefined ? patch.body_md : existingNode.body_md,
+              view_mode: patch.view_mode !== undefined ? patch.view_mode : existingNode.view_mode,
+              parent_id: patch.parent_id !== undefined ? patch.parent_id : existingNode.parent_id,
+              models: patch.models !== undefined ? patch.models : existingNode.models,
+              props: nextProps,
+              body_omitted: nextBodyOmitted,
+            };
+            if (patch.body_md !== undefined || !existingNode.body_omitted) {
+              void updateCachedNodeBody(
+                srv.id,
+                srv.activeVault,
+                wsId,
+                offlineNode,
+                srv.username,
+              );
+            }
+            if (sameScope && lastBootstrapRef.current) {
+              const nextNodesList = nodesRef.current.map((n) =>
+                n.id === nodeId ? offlineNode : n,
+              );
+              scheduleCachedSnapshotSave(
+                srv.id,
+                srv.activeVault,
+                { ...lastBootstrapRef.current, nodes: nextNodesList, blocks: blocksRef.current },
+                bodiesCacheRef.current,
+                wsId,
+                srv.username,
+              );
+            }
+          }
           await enqueueMutation({
             type: "updateNode",
-            serverId: activeServer.id,
-            vault: activeServer.activeVault,
-            wsId: activeWsId,
+            serverId: srv.id,
+            vault: srv.activeVault,
+            wsId,
             nodeId,
             baseUpdatedAt: existingNode?.updated_at,
             payload: patch,
           });
-          void refreshPendingCountRef.current?.();
-          setConnected(false);
-        } else {
+          if (sameScope) {
+            void refreshPendingCountRef.current?.();
+            setConnected(false);
+          }
+        } else if (epoch === scopeEpochRef.current) {
           showToast(err instanceof Error ? err.message : "Save rejected by server", "error");
-          void loadVault(activeServer, activeWsId, { silent: true });
+          void loadVault(srv, wsId, { silent: true });
         }
         throw err;
       }
@@ -1011,11 +1229,24 @@ function TrackrMobileInner() {
       embedInBody = false,
     ) => {
       if (!activeServer || activeWsId <= 0) return;
-      const saved = await trackrApi.upsertBlock(activeServer, activeWsId, {
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
+      const saved = await trackrApi.upsertBlock(srv, wsId, {
         container_id: containerId,
         kind,
         config_dcf: configDcf,
       });
+      if (saved.page) {
+        void updateCachedNodeBody(
+          srv.id,
+          srv.activeVault,
+          wsId,
+          saved.page,
+          srv.username,
+        );
+      }
+      if (epoch !== scopeEpochRef.current) return;
       setBlocks((prev) => [...prev.filter((b) => b.id !== saved.id), saved]);
       if (saved.page) {
         const updatedPage = saved.page;
@@ -1023,15 +1254,8 @@ function TrackrMobileInner() {
         setNodes((prev) =>
           prev.map((n) => (n.id === updatedPage.id ? { ...updatedPage, body_omitted: false } : n)),
         );
-        void updateCachedNodeBody(
-          activeServer.id,
-          activeServer.activeVault,
-          activeWsId,
-          updatedPage,
-          activeServer.username,
-        );
       } else if (embedInBody) {
-        const host = nodesById.get(containerId);
+        const host = nodesRef.current.find((n) => n.id === containerId) ?? nodesById.get(containerId);
         const marker = `:::trackr-embed ${saved.id}:::`;
         if (host && !(host.body_md || "").includes(marker)) {
           const base = (host.body_md || "").trimEnd();
@@ -1052,6 +1276,7 @@ function TrackrMobileInner() {
       if (!activeServer || activeWsId <= 0) return;
       const srv = activeServer;
       const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
       const seq = (blockSaveSeqRef.current.get(nextBlock.id) ?? 0) + 1;
       blockSaveSeqRef.current.set(nextBlock.id, seq);
 
@@ -1082,11 +1307,12 @@ function TrackrMobileInner() {
         .then(async () => {
           try {
             const saved = await trackrApi.upsertBlock(srv, wsId, savePayload);
+            if (epoch !== scopeEpochRef.current) return;
             setConnected(true);
             if (blockSaveSeqRef.current.get(saved.id) !== seq) return;
             setBlocks((prev) => {
               const nextBlocks = prev.map((b) => (b.id === saved.id ? saved : b));
-              if (lastBootstrapRef.current) {
+              if (epoch === scopeEpochRef.current && lastBootstrapRef.current) {
                 scheduleCachedSnapshotSave(
                   srv.id,
                   srv.activeVault,
@@ -1107,11 +1333,17 @@ function TrackrMobileInner() {
                 wsId,
                 payload: savePayload,
               });
-              void refreshPendingCountRef.current?.();
-              setConnected(false);
-            } else if (blockSaveSeqRef.current.get(nextBlock.id) === seq) {
+              if (epoch === scopeEpochRef.current) {
+                void refreshPendingCountRef.current?.();
+                setConnected(false);
+              }
+            } else if (
+              epoch === scopeEpochRef.current &&
+              blockSaveSeqRef.current.get(nextBlock.id) === seq
+            ) {
               showToast(err instanceof Error ? err.message : "Failed to update block", "error");
               void loadVault(srv, wsId, { silent: true });
+              throw err;
             }
           }
         });
@@ -1207,6 +1439,16 @@ function TrackrMobileInner() {
           }
           return next;
         });
+        const fallback = nodesRef.current.find(
+          (n) => !idSet.has(n.id) && !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
+        );
+        setTabs((prev) =>
+          prev.map((t) => ({
+            ...t,
+            nodeId: t.nodeId !== null && idSet.has(t.nodeId) ? (fallback?.id ?? null) : t.nodeId,
+            backStack: t.backStack.filter((id) => !idSet.has(id)),
+          })),
+        );
         showToast(`Moved ${rowIds.length} items to Trash`, "info");
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Trash failed", "error");
@@ -1311,8 +1553,23 @@ function TrackrMobileInner() {
   const handleCreatePage = useCallback(
     async (input: NewPageInput): Promise<TrackrNode | null> => {
       if (!activeServer || activeWsId <= 0) return null;
+      if (isViewer) {
+        showToast("Read-only access — cannot create pages", "error");
+        return null;
+      }
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
       try {
-        const made = await trackrApi.createPage(activeServer, activeWsId, input);
+        const made = await trackrApi.createPage(srv, wsId, input);
+        void updateCachedNodeBody(
+          srv.id,
+          srv.activeVault,
+          wsId,
+          made.node,
+          srv.username,
+        );
+        if (epoch !== scopeEpochRef.current) return made.node;
         const newNodes = [made.node, ...made.pages];
         for (const n of newNodes) {
           bodiesCacheRef.current[String(n.id)] = n.body_md;
@@ -1329,37 +1586,32 @@ function TrackrMobileInner() {
         } else {
           openNodeInCurrentTab(made.node.id);
         }
-        void updateCachedNodeBody(
-          activeServer.id,
-          activeServer.activeVault,
-          activeWsId,
-          made.node,
-          activeServer.username,
-        );
         showToast(`Created "${made.node.title || "Untitled"}"`, "ok");
         return made.node;
       } catch (err) {
         if (isNetworkOrTransientError(err)) {
           await enqueueMutation({
             type: "createPage",
-            serverId: activeServer.id,
-            vault: activeServer.activeVault,
-            wsId: activeWsId,
+            serverId: srv.id,
+            vault: srv.activeVault,
+            wsId,
             payload: input as unknown as Record<string, unknown>,
           });
-          void refreshPendingCountRef.current?.();
-          setConnected(false);
-          setCaptureOpen(false);
-          showToast(
-            `Saved "${input.title || "Untitled"}" offline — will sync when online`,
-            "info",
-          );
+          if (epoch === scopeEpochRef.current) {
+            void refreshPendingCountRef.current?.();
+            setConnected(false);
+            setCaptureOpen(false);
+            showToast(
+              `Saved "${input.title || "Untitled"}" offline — will sync when online`,
+              "info",
+            );
+          }
           return null;
         }
         throw err;
       }
     },
-    [activeServer, activeWsId, handleLoadCollectionRows, openNodeInCurrentTab, showToast],
+    [activeServer, activeWsId, isViewer, handleLoadCollectionRows, openNodeInCurrentTab, showToast],
   );
 
   const handleChangePageView = useCallback(
@@ -1448,6 +1700,10 @@ function TrackrMobileInner() {
       openNodeInCurrentTab(existing.id);
       return;
     }
+    if (isViewer) {
+      showToast(`No daily note for ${today} (read-only access)`, "info");
+      return;
+    }
     try {
       const created = await handleCreatePage({
         title: today,
@@ -1461,7 +1717,7 @@ function TrackrMobileInner() {
     } catch (err) {
       Alert.alert("Could not create Daily Note", err instanceof Error ? err.message : "Error");
     }
-  }, [closeDrawer, nodes, handleCreatePage, openNodeInCurrentTab]);
+  }, [closeDrawer, nodes, isViewer, showToast, handleCreatePage, openNodeInCurrentTab]);
 
   const handleRunButtonBlock = useCallback(
     (blk: PageBlock) => {
@@ -1494,6 +1750,10 @@ function TrackrMobileInner() {
         }
         return;
       }
+      if (isViewer) {
+        showToast("Read-only access — cannot create items", "info");
+        return;
+      }
       const host = nodesById.get(blk.container_id) ?? selectedNode;
       setCaptureBlock(null);
       setCaptureParentId(host?.id ?? null);
@@ -1501,7 +1761,7 @@ function TrackrMobileInner() {
       setCaptureInitialProps(null);
       setCaptureOpen(true);
     },
-    [blocks, triggerAutomation, handleOpenOrCreateToday, nodesById, openNodeInCurrentTab, selectedNode, showToast],
+    [blocks, triggerAutomation, handleOpenOrCreateToday, nodesById, openNodeInCurrentTab, isViewer, selectedNode, showToast],
   );
 
   const handleOpenWikilink = useCallback(
@@ -1515,6 +1775,10 @@ function TrackrMobileInner() {
         openNodeInCurrentTab(found.id);
         return;
       }
+      if (isViewer) {
+        showToast(`Page "${target.trim()}" not found`, "info");
+        return;
+      }
       Alert.alert("Page Not Found", `Create a new page titled "${target.trim()}"?`, [
         { text: "Cancel", style: "cancel" },
         {
@@ -1523,18 +1787,32 @@ function TrackrMobileInner() {
             void handleCreatePage({
               title: target.trim(),
               parent_id: selectedNode?.parent_id ?? null,
+            }).catch((err) => {
+              showToast(err instanceof Error ? err.message : "Could not create page", "error");
             });
           },
         },
       ]);
     },
-    [nodes, handleCreatePage, selectedNode?.parent_id, openNodeInCurrentTab],
+    [nodes, isViewer, showToast, handleCreatePage, selectedNode?.parent_id, openNodeInCurrentTab],
   );
 
   const handleTrashNode = useCallback(
     async (node: TrackrNode) => {
       if (!activeServer || activeWsId <= 0) return;
-      const applyLocalTrash = (updatedMap?: Map<number, TrackrNode>) => {
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
+      const applyLocalTrash = (
+        updatedMap?: Map<number, TrackrNode>,
+        trashedBlockIds?: Set<number>,
+      ) => {
+        const trashedIds = new Set<number>([node.id]);
+        if (updatedMap) {
+          for (const [id, u] of updatedMap.entries()) {
+            if (isTrashedNode(u)) trashedIds.add(id);
+          }
+        }
         setNodes((prev) =>
           prev.map(
             (n) =>
@@ -1542,62 +1820,111 @@ function TrackrMobileInner() {
               (n.id === node.id ? { ...n, props: { ...n.props, _trashed: true } } : n),
           ),
         );
+        setBlocks((prev) =>
+          prev.filter(
+            (b) =>
+              !(trashedBlockIds && trashedBlockIds.has(b.id)) &&
+              !trashedIds.has(b.container_id),
+          ),
+        );
         setCollectionRowsByBlockId((prev) => {
           const next: Record<number, TrackrNode[]> = {};
           for (const [k, list] of Object.entries(prev)) {
-            next[Number(k)] = list.filter((r) => r.id !== node.id);
+            const bid = Number(k);
+            if (trashedBlockIds && trashedBlockIds.has(bid)) continue;
+            next[bid] = list.filter((r) => !trashedIds.has(r.id));
           }
           return next;
         });
-        const fallback = nodes.find(
-          (n) => n.id !== node.id && !isTrashedNode(n) && !isTemplateNode(n),
+        const fallback = nodesRef.current.find(
+          (n) =>
+            !trashedIds.has(n.id) &&
+            !isTrashedNode(n) &&
+            !isTemplateNode(n) &&
+            !isBackingList(n),
         );
         setTabs((prev) =>
-          prev.map((t) =>
-            t.nodeId === node.id ? { ...t, nodeId: fallback?.id ?? null } : t,
-          ),
+          prev.map((t) => ({
+            ...t,
+            nodeId:
+              t.nodeId !== null && trashedIds.has(t.nodeId)
+                ? (fallback?.id ?? null)
+                : t.nodeId,
+            backStack: t.backStack.filter((id) => !trashedIds.has(id)),
+          })),
         );
       };
 
       try {
-        const step = await trackrApi.trashNode(activeServer, activeWsId, node.id);
+        const step = await trackrApi.trashNode(srv, wsId, node.id);
+        if (epoch !== scopeEpochRef.current) return;
         const updatedMap = new Map(step.nodes.map((n) => [n.id, n]));
-        applyLocalTrash(updatedMap);
+        const trashedBlockIds = new Set(step.blocks ?? []);
+        applyLocalTrash(updatedMap, trashedBlockIds);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         showToast(`Moved "${node.title || "Untitled"}" to Trash`, "info");
       } catch (err) {
         if (isNetworkOrTransientError(err)) {
-          applyLocalTrash();
+          if (epoch === scopeEpochRef.current) {
+            applyLocalTrash();
+          }
           await enqueueMutation({
             type: "trashNode",
-            serverId: activeServer.id,
-            vault: activeServer.activeVault,
-            wsId: activeWsId,
+            serverId: srv.id,
+            vault: srv.activeVault,
+            wsId,
             nodeId: node.id,
             payload: { nodeId: node.id },
           });
-          void refreshPendingCountRef.current?.();
-          setConnected(false);
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          showToast(`Queued "${node.title || "Untitled"}" for Trash (offline)`, "info");
+          if (epoch === scopeEpochRef.current) {
+            void refreshPendingCountRef.current?.();
+            setConnected(false);
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            showToast(`Queued "${node.title || "Untitled"}" for Trash (offline)`, "info");
+          }
           return;
         }
-        Alert.alert("Trash failed", err instanceof Error ? err.message : "Could not trash page");
+        if (epoch === scopeEpochRef.current) {
+          Alert.alert("Trash failed", err instanceof Error ? err.message : "Could not trash page");
+        }
       }
     },
-    [activeServer, activeWsId, nodes, showToast],
+    [activeServer, activeWsId, showToast],
   );
 
   const handleRestoreNode = useCallback(
     async (node: TrackrNode) => {
       if (!activeServer || activeWsId <= 0) return;
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
       try {
-        const res = await trackrApi.restoreNode(activeServer, activeWsId, node.id);
+        const res = await trackrApi.restoreNode(srv, wsId, node.id);
+        if (epoch !== scopeEpochRef.current) return;
         const updatedMap = new Map(res.nodes.map((n) => [n.id, n]));
-        setNodes((prev) => prev.map((n) => updatedMap.get(n.id) ?? n));
+        setNodes((prev) => {
+          const seen = new Set<number>();
+          const merged = prev.map((n) => {
+            seen.add(n.id);
+            return updatedMap.get(n.id) ?? n;
+          });
+          for (const u of res.nodes) {
+            if (!seen.has(u.id)) merged.push(u);
+          }
+          return merged;
+        });
+        if (Array.isArray(res.blocks) && res.blocks.length > 0) {
+          setBlocks((prev) => {
+            const byId = new Map(prev.map((b) => [b.id, b]));
+            for (const blk of res.blocks) byId.set(blk.id, blk);
+            return Array.from(byId.values());
+          });
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch (err) {
-        Alert.alert("Restore failed", err instanceof Error ? err.message : "Error");
+        if (epoch === scopeEpochRef.current) {
+          Alert.alert("Restore failed", err instanceof Error ? err.message : "Error");
+        }
       }
     },
     [activeServer, activeWsId],
@@ -1624,27 +1951,35 @@ function TrackrMobileInner() {
     [activeServer, activeWsId],
   );
 
-  const handleEmptyTrash = useCallback(async () => {
-    if (!activeServer || activeWsId <= 0) return;
+  const handleEmptyTrash = useCallback(async (): Promise<boolean> => {
+    if (!activeServer || activeWsId <= 0) return false;
+    const srv = activeServer;
+    const wsId = activeWsId;
+    const epoch = scopeEpochRef.current;
     try {
-      await trackrApi.emptyTrash(activeServer, activeWsId);
+      await trackrApi.emptyTrash(srv, wsId);
+      if (epoch !== scopeEpochRef.current) return true;
       setNodes((prev) => {
         for (const n of prev) {
           if (isTrashedNode(n)) {
             delete bodiesCacheRef.current[String(n.id)];
             deleteCachedNodeBody(
-              activeServer.id,
-              activeServer.activeVault,
-              activeWsId,
+              srv.id,
+              srv.activeVault,
+              wsId,
               n.id,
-              activeServer.username,
+              srv.username,
             );
           }
         }
         return prev.filter((n) => !isTrashedNode(n));
       });
+      return true;
     } catch (err) {
-      Alert.alert("Empty trash failed", err instanceof Error ? err.message : "Error");
+      if (epoch === scopeEpochRef.current) {
+        Alert.alert("Empty trash failed", err instanceof Error ? err.message : "Error");
+      }
+      return false;
     }
   }, [activeServer, activeWsId]);
 
@@ -1652,41 +1987,52 @@ function TrackrMobileInner() {
     (nodeId: number) => {
       if (!activeServer) return;
       const favKey = metaScopeKey(activeServer.id, activeServer.activeVault);
-      setFavoriteIds((prev) => {
-        const removing = prev.includes(nodeId);
-        const next = removing ? prev.filter((id) => id !== nodeId) : [nodeId, ...prev];
-        void saveFavoriteIds(favKey, next);
-        showToast(removing ? "Removed from Favorites" : "Pinned to Favorites", "info");
-        return next;
-      });
+      const removing = favoriteIds.includes(nodeId);
+      const next = removing ? favoriteIds.filter((id) => id !== nodeId) : [nodeId, ...favoriteIds];
+      setFavoriteIds(next);
+      void saveFavoriteIds(favKey, next);
+      showToast(removing ? "Removed from Favorites" : "Pinned to Favorites", "info");
     },
-    [activeServer, showToast],
+    [activeServer, favoriteIds, showToast],
   );
 
   // Server & Vault management handlers
   const handleServerSaved = (srv: SavedServer) => {
-    // PERF-06: Purge offline cache & metadata for any replaced server ID sharing activeUrl
-    const replaced = servers.filter((s) => s.activeUrl === srv.activeUrl && s.id !== srv.id);
+    activePageFlushRef.current?.();
+    const sameAccount = (s: SavedServer) =>
+      s.activeUrl === srv.activeUrl && (s.username ?? "") === (srv.username ?? "");
+    // Preserve offline queue, snapshots, and metadata when re-authenticating the same account
+    const replaced = servers.filter((s) => sameAccount(s) && s.id !== srv.id);
     for (const old of replaced) {
-      void clearServerOfflineData(old.id);
-      void clearServerMetaRecords(old.id);
+      void migrateServerOfflineData(old.id, srv.id);
     }
-    const filtered = servers.filter((s) => s.activeUrl !== srv.activeUrl);
+    const filtered = servers.filter((s) => !sameAccount(s) && s.id !== srv.id);
     persistServers([srv, ...filtered], srv.id);
     setConnectSheetOpen(false);
+    setConnectReauthServer(null);
   };
 
   const handleSelectServer = (srv: SavedServer) => {
+    activePageFlushRef.current?.();
     persistServers(servers, srv.id);
   };
 
   const handleRemoveServer = (serverId: string) => {
+    activePageFlushRef.current?.();
+    const removedSrv = servers.find((s) => s.id === serverId);
+    if (removedSrv && removedSrv.token) {
+      void trackrApi.logout(removedSrv).catch(() => {});
+    }
     // MOB-SEC-04: Purge offline snapshots, bodies, page history, sync queue & metadata for removed server
     void clearServerOfflineData(serverId);
     void clearServerMetaRecords(serverId);
     if (activeServerId === serverId) {
+      scopeEpochRef.current += 1;
       bodiesCacheRef.current = {};
       lastBootstrapRef.current = null;
+      fetchingBodyIdsRef.current.clear();
+      setLoadingBodyId(null);
+      setConflictQueue([]);
       setNodes([]);
       setBlocks([]);
       setModels([]);
@@ -1696,6 +2042,9 @@ function TrackrMobileInner() {
       setRecentIds([]);
       setWorkspaces([]);
       setActiveWsId(0);
+      setInitialEventSeq(0);
+    } else {
+      setConflictQueue((prev) => prev.filter((item) => item.mutation.serverId !== serverId));
     }
     const next = servers.filter((s) => s.id !== serverId);
     const nextActive = activeServerId === serverId ? next[0]?.id ?? null : activeServerId;
@@ -1716,6 +2065,7 @@ function TrackrMobileInner() {
 
   const handleSwitchVault = (vault: ServerVault) => {
     if (!activeServer) return;
+    activePageFlushRef.current?.();
     const next = servers.map((s) =>
       s.id === activeServer.id
         ? { ...s, activeVault: vault.name, activeVaultTitle: vault.title || vault.name }
@@ -1724,16 +2074,34 @@ function TrackrMobileInner() {
     persistServers(next, activeServer.id);
   };
 
+  const handleSwitchWorkspace = useCallback(
+    (wsId: number) => {
+      const srv = activeServerRef.current;
+      if (!srv || wsId <= 0) return;
+      activePageFlushRef.current?.();
+      const freshTab = createInitialTab(null);
+      setTabs([freshTab]);
+      setActiveTabId(freshTab.id);
+      void loadVault(srv, wsId, { resetScope: true });
+    },
+    [loadVault],
+  );
+
   const trashedNodes = useMemo(
     () => nodes.filter((n) => isTrashedNode(n)),
     [nodes],
   );
 
   const recentOrUpdatedNodes = useMemo(() => {
-    const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+    const active = nodes.filter(
+      (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
+    );
     const recList = recentIds
       .map((id) => nodesById.get(id))
-      .filter((x): x is TrackrNode => x !== undefined && !isTrashedNode(x) && !isTemplateNode(x));
+      .filter(
+        (x): x is TrackrNode =>
+          x !== undefined && !isTrashedNode(x) && !isTemplateNode(x) && !isBackingList(x),
+      );
     if (recList.length > 0) return recList.slice(0, 8);
     return [...active]
       .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))
@@ -1810,6 +2178,29 @@ function TrackrMobileInner() {
         }
         return next;
       });
+      const removedOrTrashedIds = new Set<number>(deletedIds);
+      for (const upd of changedNodes) {
+        if (isTrashedNode(upd)) removedOrTrashedIds.add(upd.id);
+      }
+      if (removedOrTrashedIds.size > 0) {
+        const fallback = nodesRef.current.find(
+          (n) =>
+            !removedOrTrashedIds.has(n.id) &&
+            !isTrashedNode(n) &&
+            !isTemplateNode(n) &&
+            !isBackingList(n),
+        );
+        setTabs((prev) =>
+          prev.map((t) => ({
+            ...t,
+            nodeId:
+              t.nodeId !== null && removedOrTrashedIds.has(t.nodeId)
+                ? (fallback?.id ?? null)
+                : t.nodeId,
+            backStack: t.backStack.filter((id) => !removedOrTrashedIds.has(id)),
+          })),
+        );
+      }
       const curLoadedRows = collectionRowsByBlockIdRef.current;
       const loadedBlockIds = Object.keys(curLoadedRows)
         .map(Number)
@@ -1931,6 +2322,10 @@ function TrackrMobileInner() {
     onOnlineChange: (online) => {
       setConnected(online);
     },
+    onAuthExpired: () => {
+      setConnected(false);
+      showToast("Session expired — sign in again from Vaults & Settings", "error");
+    },
   });
   refreshPendingCountRef.current = liveSync.refreshPendingCount;
 
@@ -1966,14 +2361,36 @@ function TrackrMobileInner() {
     setCaptureOpen(true);
   }, []);
   const handleAddCollectionItemCb = useCallback(
-    (blk?: PageBlock | null, initialProps?: Record<string, PropValue>) => {
+    (
+      blk?: PageBlock | null,
+      initialProps?: Record<string, PropValue>,
+      templateData?: NewRowTemplateData,
+    ) => {
+      if (isViewer) return;
+      if (templateData && blk) {
+        const cfg = parseFlatDcf(blk.config_dcf);
+        const mergedProps: Record<string, PropValue> = {
+          ...(cfg.collection_tag ? { _collection: cfg.collection_tag } : {}),
+          ...(initialProps ?? {}),
+        };
+        void handleCreatePage({
+          title: "Untitled",
+          parent_id: blk.container_id,
+          collection_block: blk.id,
+          body_md: templateData.body_md ?? "",
+          models: templateData.models ?? [],
+          view_mode: templateData.view_mode,
+          props: mergedProps,
+        });
+        return;
+      }
       setCaptureBlock(blk ?? null);
       setCaptureParentId(selectedNode?.id ?? null);
       setCaptureModel(null);
       setCaptureInitialProps(initialProps ?? null);
       setCaptureOpen(true);
     },
-    [selectedNode?.id],
+    [isViewer, handleCreatePage, selectedNode?.id],
   );
   const handleRunRowAutoCb = useCallback(
     (autoId: number, rowNode: TrackrNode) => triggerAutomation(autoId, rowNode.id),
@@ -1996,9 +2413,9 @@ function TrackrMobileInner() {
     setSearchOpen(true);
   }, []);
   const handleCreateCanvasChildCb = useCallback(
-    async (parent: TrackrNode) => {
+    async (parent: TrackrNode, title?: string) => {
       await handleCreatePage({
-        title: "Canvas Diagram",
+        title: title?.trim() || "Canvas Diagram",
         parent_id: parent.id,
         view_mode: "canvas",
         body_md: "",
@@ -2092,6 +2509,8 @@ function TrackrMobileInner() {
             loadingBody={loadingBodyId === selectedNode.id}
             refreshing={refreshing}
             isFavorite={favoriteIds.includes(selectedNode.id)}
+            isViewer={isViewer}
+            registerFlushRef={activePageFlushRef}
             runningAutomationKey={runningAutomationKey}
             onRefresh={handleRefreshActive}
             onSelectNode={handleSelectNodeCb}
@@ -2146,21 +2565,23 @@ function TrackrMobileInner() {
                 </View>
 
                 <View style={styles.newTabActions}>
-                  <Pressable
-                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                    onPress={() => {
-                      setCaptureBlock(null);
-                      setCaptureParentId(null);
-                      setCaptureModel(null);
-                      setCaptureInitialProps(null);
-                      setCaptureOpen(true);
-                    }}
-                  >
-                    <IconPlus size={15} color={theme.accentText} />
-                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                      New page
-                    </Text>
-                  </Pressable>
+                  {!isViewer && (
+                    <Pressable
+                      style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                      onPress={() => {
+                        setCaptureBlock(null);
+                        setCaptureParentId(null);
+                        setCaptureModel(null);
+                        setCaptureInitialProps(null);
+                        setCaptureOpen(true);
+                      }}
+                    >
+                      <IconPlus size={15} color={theme.accentText} />
+                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                        New page
+                      </Text>
+                    </Pressable>
+                  )}
 
                   <Pressable
                     style={[
@@ -2186,7 +2607,7 @@ function TrackrMobileInner() {
                 </View>
 
                 {/* 4-Card Onboarding Starter when workspace is empty or on new tab */}
-                {recentOrUpdatedNodes.length === 0 && (
+                {!isViewer && recentOrUpdatedNodes.length === 0 && (
                   <View style={{ gap: 10 }}>
                     <Text style={[styles.recentHeadTxt, { color: theme.textMuted }]}>
                       GET STARTED
@@ -2203,6 +2624,11 @@ function TrackrMobileInner() {
                               void handleCreatePage({
                                 title: "Welcome Note",
                                 body_md: "# Welcome to Trackr\n\n- [ ] Capture an idea\n- [ ] Link a [[Second Page]]\n",
+                              }).catch((err) => {
+                                showToast(
+                                  err instanceof Error ? err.message : "Could not create page",
+                                  "error",
+                                );
                               }),
                           },
                           {
@@ -2215,6 +2641,11 @@ function TrackrMobileInner() {
                                 title: "Tasks",
                                 view_mode: "collection",
                                 body_md: "",
+                              }).catch((err) => {
+                                showToast(
+                                  err instanceof Error ? err.message : "Could not create page",
+                                  "error",
+                                );
                               }),
                           },
                           {
@@ -2227,6 +2658,11 @@ function TrackrMobileInner() {
                                 title: "Canvas Board",
                                 view_mode: "canvas",
                                 body_md: "",
+                              }).catch((err) => {
+                                showToast(
+                                  err instanceof Error ? err.message : "Could not create page",
+                                  "error",
+                                );
                               }),
                           },
                           {
@@ -2239,6 +2675,11 @@ function TrackrMobileInner() {
                                 title: "Playground",
                                 body_md:
                                   "# Playground\n\n:::trackr-row 6:text 6:text\n### Left Column\n- [ ] Try `/2col` or `/grid`\n- [ ] Tap any `#tag` to search\n:::trackr-col\n### Right Column\n> [!tip]+ Collapsible Callout\n> Edit cells side-by-side!\n:::\n",
+                              }).catch((err) => {
+                                showToast(
+                                  err instanceof Error ? err.message : "Could not create page",
+                                  "error",
+                                );
                               }),
                           },
                         ] as const
@@ -2391,6 +2832,7 @@ function TrackrMobileInner() {
         pendingOfflineCount={pendingOfflineCount}
         vaultName={navVaultLabel}
         hidden={isEditingPage}
+        isViewer={isViewer}
         onToggleDrawer={toggleDrawer}
         onOpenSearch={() => {
           closeDrawer();
@@ -2439,6 +2881,7 @@ function TrackrMobileInner() {
         connected={connected}
         activeServer={activeServer}
         activeWorkspace={activeWorkspace}
+        isViewer={isViewer}
         onClose={closeDrawer}
         onSnapOpen={snapDrawerOpen}
         onOpenNode={(n) => openNodeInCurrentTab(n.id)}
@@ -2455,7 +2898,7 @@ function TrackrMobileInner() {
           setCaptureInitialProps(null);
           setCaptureOpen(true);
         }}
-        onOpenPageSettings={(n) => setPageSettingsNodeId(n.id)}
+        onOpenPageSettings={handleOpenPageSettingsCb}
         onRenamePage={async (n, nextTitle) => {
           await handleSavePatch(n.id, { title: nextTitle });
         }}
@@ -2474,7 +2917,7 @@ function TrackrMobileInner() {
         connected={connected}
         onClose={() => setVaultSheetOpen(false)}
         onSwitchVault={handleSwitchVault}
-        onSwitchWorkspace={(wsId) => void loadVault(activeServer, wsId)}
+        onSwitchWorkspace={handleSwitchWorkspace}
         onSelectServer={handleSelectServer}
         onServerUrlUpdated={handleServerUrlUpdated}
         onAddServer={() => setConnectSheetOpen(true)}
@@ -2484,7 +2927,12 @@ function TrackrMobileInner() {
         onOpenActivity={() => setActivityOpen(true)}
         onOpenVaultHealth={() => setVaultHealthOpen(true)}
         onRemoveServer={handleRemoveServer}
-        onRefreshVault={() => void loadVault(activeServer, activeWsId || undefined)}
+        onRefreshVault={(resolvedUrl) => {
+          const targetServer = resolvedUrl
+            ? { ...activeServer, activeUrl: resolvedUrl }
+            : activeServer;
+          void loadVault(targetServer, activeWsId || undefined);
+        }}
       />
 
       <QuickCaptureModal
@@ -2545,7 +2993,9 @@ function TrackrMobileInner() {
           }}
           onSelectNode={(n) => openNodeInCurrentTab(n.id)}
           onOpenNodeNewTab={(n) => openNodeInNewTab(n.id)}
-          onCreatePage={(title) => void handleCreatePage({ title, body_md: "" })}
+          onCreatePage={
+            !isViewer ? (title) => void handleCreatePage({ title, body_md: "" }) : undefined
+          }
         />
       )}
 
@@ -2561,6 +3011,8 @@ function TrackrMobileInner() {
           models={models}
           formsByModelId={formsByModelId}
           runningAutomationKey={runningAutomationKey}
+          isViewer={isViewer}
+          isVaultOwner={isVaultOwner}
           onClose={() => setPageSettingsNodeId(null)}
           onOpenNode={(n) => openNodeInCurrentTab(n.id)}
           onSavePatch={handleSavePatch}
@@ -2570,7 +3022,16 @@ function TrackrMobileInner() {
           onUpdateBlock={handleUpdateBlock}
           onCreateBlock={(cid, kind, dcf) => handleCreateBlock(cid, kind, dcf, false)}
           onTrashBlock={(blk) => void handleTrashBlock(blk)}
-          onRunAutomation={(autoId, opts) => triggerAutomation(autoId, undefined, opts)}
+          onRunAutomation={(autoId, opts) => {
+            const blk = blocks.find((b) => b.id === autoId && b.kind === "automation");
+            const parsed = blk ? parseAutomationBlock(blk) : null;
+            if (parsed && automationNeedsInputs(parsed)) {
+              setPageSettingsNodeId(null);
+              deferAfterModalClose(() => triggerAutomation(autoId, undefined, opts), 380);
+            } else {
+              triggerAutomation(autoId, undefined, opts);
+            }
+          }}
           onBulkImport={handleBulkImport}
           onRefreshVault={() => loadVault(activeServer, activeWsId || undefined)}
           onNotify={(msg) => showToast(msg, "ok")}
@@ -2586,34 +3047,43 @@ function TrackrMobileInner() {
           automations={allAutomations}
           activeNodeId={selectedNodeId}
           vaultTitle={navVaultLabel}
+          isViewer={isViewer}
           onOpenNode={(n, inNewTab) =>
             inNewTab ? openNodeInNewTab(n.id) : openNodeInCurrentTab(n.id)
           }
-          onNewPage={() => {
-            setCaptureBlock(null);
-            setCaptureParentId(selectedNode?.id ?? null);
-            setCaptureModel(null);
-            setCaptureInitialProps(null);
-            setCaptureOpen(true);
-          }}
+          onNewPage={() =>
+            deferAfterModalClose(() => {
+              setCaptureBlock(null);
+              setCaptureParentId(selectedNode?.id ?? null);
+              setCaptureModel(null);
+              setCaptureInitialProps(null);
+              setCaptureOpen(true);
+            })
+          }
           onDailyNote={() => void handleOpenOrCreateToday()}
           onPageSettings={
             selectedNode
               ? () => {
-                  setPageSettingsInitialTab("general");
-                  setPageSettingsNodeId(selectedNode.id);
+                  const targetId = selectedNode.id;
+                  deferAfterModalClose(() => {
+                    setPageSettingsInitialTab("general");
+                    setPageSettingsNodeId(targetId);
+                  });
                 }
               : undefined
           }
-          onOpenGraph={() => setGraphOpen(true)}
-          onOpenActivity={() => setActivityOpen(true)}
-          onOpenVaultHealth={() => setVaultHealthOpen(true)}
-          onOpenAutomations={() => setWorkspaceAutomationsOpen(true)}
-          onOpenTrash={() => setTrashOpen(true)}
-          onOpenServerAdmin={() => setServerAdminOpen(true)}
-          onOpenAppSettings={() => setSettingsOpen(true)}
-          onSwitchVault={() => setVaultSheetOpen(true)}
-          onRunAutomation={(auto) => triggerAutomation(auto.id, selectedNode?.id)}
+          onOpenGraph={() => deferAfterModalClose(() => setGraphOpen(true))}
+          onOpenActivity={() => deferAfterModalClose(() => setActivityOpen(true))}
+          onOpenVaultHealth={() => deferAfterModalClose(() => setVaultHealthOpen(true))}
+          onOpenAutomations={() => deferAfterModalClose(() => setWorkspaceAutomationsOpen(true))}
+          onOpenTrash={() => deferAfterModalClose(() => setTrashOpen(true))}
+          onOpenServerAdmin={() => deferAfterModalClose(() => setServerAdminOpen(true))}
+          onOpenAppSettings={() => deferAfterModalClose(() => setSettingsOpen(true))}
+          onSwitchVault={() => deferAfterModalClose(() => setVaultSheetOpen(true))}
+          onRunAutomation={(auto) => {
+            const targetItemId = selectedNode?.id;
+            deferAfterModalClose(() => triggerAutomation(auto.id, targetItemId));
+          }}
         />
       )}
 
@@ -2624,7 +3094,22 @@ function TrackrMobileInner() {
           allNodes={nodes}
           allBlocks={blocks}
           runningAutomationKey={runningAutomationKey}
-          onRunAutomation={(autoId) => triggerAutomation(autoId)}
+          isViewer={isViewer}
+          onRunAutomation={(autoId) => {
+            const blk = blocks.find((b) => b.id === autoId && b.kind === "automation");
+            const parsed = blk ? parseAutomationBlock(blk) : null;
+            if (
+              parsed &&
+              (automationNeedsInputs(parsed) ||
+                parsed.inputs.length > 0 ||
+                Boolean(parsed.trigger?.secret))
+            ) {
+              setWorkspaceAutomationsOpen(false);
+              deferAfterModalClose(() => triggerAutomation(autoId));
+            } else {
+              triggerAutomation(autoId);
+            }
+          }}
           onToggleAutomation={(blk, nextEnabled) => {
             const parsed = parseAutomationBlock(blk);
             if (!parsed?.rawJson) return;
@@ -2633,8 +3118,11 @@ function TrackrMobileInner() {
             void handleUpdateBlock({ ...blk, config_dcf: encodeFlatDcf(cfg) });
           }}
           onOpenPageAutomations={(hostNode) => {
-            setPageSettingsInitialTab("automations");
-            setPageSettingsNodeId(hostNode.id);
+            const targetId = hostNode.id;
+            deferAfterModalClose(() => {
+              setPageSettingsInitialTab("automations");
+              setPageSettingsNodeId(targetId);
+            });
           }}
         />
       )}
@@ -2677,6 +3165,7 @@ function TrackrMobileInner() {
           onClose={() => setVaultHealthOpen(false)}
           allNodes={nodes}
           allBlocks={blocks}
+          isViewer={isViewer}
           onOpenNode={(n) => openNodeInCurrentTab(n.id)}
           onCreatePage={async (title) => {
             await handleCreatePage({ title, body_md: "" });
@@ -2684,7 +3173,22 @@ function TrackrMobileInner() {
         />
       )}
 
-      {activeConflict !== null && (
+      {activeConflict !== null &&
+        !vaultSheetOpen &&
+        !captureOpen &&
+        !searchOpen &&
+        pageSettingsNodeId === null &&
+        !paletteOpen &&
+        !workspaceAutomationsOpen &&
+        runReportBlock === null &&
+        !graphOpen &&
+        !activityOpen &&
+        !vaultHealthOpen &&
+        !serverAdminOpen &&
+        !settingsOpen &&
+        !trashOpen &&
+        !connectSheetOpen &&
+        pendingAutomation === null && (
         <ConflictDiffModal
           visible={activeConflict !== null}
           conflict={activeConflict.conflict}
@@ -2694,8 +3198,31 @@ function TrackrMobileInner() {
               prev.filter((item) => item.mutation.id !== activeConflict.mutation.id),
             )
           }
+          onMutationRevUpdated={(id, nextRev) =>
+            setConflictQueue((prev) =>
+              prev.map((item) =>
+                item.mutation.id === id
+                  ? { ...item, mutation: { ...item.mutation, rev: nextRev } }
+                  : item,
+              ),
+            )
+          }
           onResolve={async (choice, c) => {
             const targetMutation = activeConflict.mutation;
+            // Verify conflict belongs to the currently active server/vault/workspace before writing
+            if (
+              !activeServer ||
+              activeWsId <= 0 ||
+              targetMutation.serverId !== activeServer.id ||
+              targetMutation.vault !== activeServer.activeVault ||
+              targetMutation.wsId !== activeWsId
+            ) {
+              setConflictQueue((prev) =>
+                prev.filter((item) => item.mutation.id !== targetMutation.id),
+              );
+              showToast("Skipped conflict from another vault or workspace", "info");
+              return;
+            }
             const rawPatch = (c.localPatch ?? {}) as {
               title?: string;
               body_md?: string;
@@ -2870,18 +3397,19 @@ function TrackrMobileInner() {
           connected={connected}
           workspaces={workspaces}
           activeWorkspace={activeWorkspace}
-          onSelectWorkspace={(ws) => void loadVault(activeServer, ws.id, { resetScope: true })}
+          isViewer={isViewer}
+          onSelectWorkspace={(ws) => handleSwitchWorkspace(ws.id)}
           onCreateWorkspace={handleCreateWorkspace}
           onRenameWorkspace={handleRenameWorkspace}
           onDeleteWorkspace={handleDeleteWorkspace}
           onClose={() => setSettingsOpen(false)}
           onSelectServer={handleSelectServer}
           onSwitchVault={handleSwitchVault}
-          onAddServer={() => setConnectSheetOpen(true)}
+          onAddServer={() => deferAfterModalClose(() => setConnectSheetOpen(true))}
           onRemoveServer={handleRemoveServer}
           onServerUrlUpdated={handleServerUrlUpdated}
           onToggleCleartextFallback={handleToggleCleartextFallback}
-          onOpenServerAdmin={() => setServerAdminOpen(true)}
+          onOpenServerAdmin={() => deferAfterModalClose(() => setServerAdminOpen(true))}
           onCacheCleared={() => {
             bodiesCacheRef.current = {};
           }}
@@ -2899,6 +3427,8 @@ function TrackrMobileInner() {
           trashedNodes={trashedNodes}
           server={activeServer}
           wsId={activeWsId}
+          isViewer={isViewer}
+          isVaultOwner={isVaultOwner}
           onClose={() => setTrashOpen(false)}
           onRestore={(n) => void handleRestoreNode(n)}
           onPurge={(n) => void handlePurgeNode(n)}
@@ -2910,25 +3440,32 @@ function TrackrMobileInner() {
             await trackrApi.purgeBlock(activeServer, activeWsId, blk.id);
             void loadVault(activeServer, activeWsId || undefined, { silent: true });
           }}
-          onEmptyTrash={() => void handleEmptyTrash()}
+          onEmptyTrash={() => handleEmptyTrash()}
         />
       )}
 
       {connectSheetOpen && (
         <BottomSheet
           visible={connectSheetOpen}
-          onClose={() => setConnectSheetOpen(false)}
+          onClose={() => {
+            setConnectSheetOpen(false);
+            setConnectReauthServer(null);
+          }}
           heightFraction={0.9}
         >
           <ConnectScreen
             servers={servers}
             activeServerId={activeServerId}
             connected={connected}
+            reauthServer={connectReauthServer}
             onSelectServer={handleSelectServer}
             onServerSaved={handleServerSaved}
             onRemoveServer={handleRemoveServer}
             onServerUrlUpdated={handleServerUrlUpdated}
-            onClose={() => setConnectSheetOpen(false)}
+            onClose={() => {
+              setConnectSheetOpen(false);
+              setConnectReauthServer(null);
+            }}
           />
         </BottomSheet>
       )}

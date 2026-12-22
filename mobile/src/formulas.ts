@@ -1,8 +1,9 @@
 // Safe expression evaluator, column summaries, and highlight rule evaluation for Trackr Mobile.
 // Ported from web/src/formulas.ts and web/src/collection/highlightRules.ts.
 
-import { matchesSavedFilters, parseDateExpr, systemClock } from "./filterEval";
+import { matchesSavedFilters, PAGE_VIEW_LABELS, parseDateExpr, systemClock } from "./filterEval";
 import {
+  pageViewOf,
   parseCheckboxValue,
   todayIso,
   type BaseFilter,
@@ -59,8 +60,11 @@ export interface FormulaContext {
   allNodes?: readonly TrackrNode[];
   nodesById?: Map<number, TrackrNode>;
   formsByModel?: Record<string, ModelForm>;
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
   currentUsername?: string;
   currencySymbol?: string;
+  /** Internal cycle-detection stack for formula-to-formula / rollup references. */
+  _visiting?: Set<string>;
 }
 
 const MAX_EXPR_DEPTH = 64;
@@ -607,7 +611,7 @@ function splitDateRangeRaw(raw: FormulaVal): [string, string] | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim();
   const m = s.match(
-    /^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)\s*(?:\.\.|->|to)\s*(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)$/i,
+    /^(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)\s*(?:\.\.|->|→|—|–|to)\s*(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?)$/i,
   );
   if (!m) return null;
   return [m[1].trim(), m[2].trim()];
@@ -1202,14 +1206,32 @@ export function readNodeField(node: TrackrNode, name: string, ctx?: FormulaConte
   if (low === "id") return node.id;
   if (low === "updated_at") return node.updated_at;
   if (low === "models") return node.models.join(", ");
+  if (low === "view") return PAGE_VIEW_LABELS[pageViewOf(node)];
   if (low === "page") {
     if (node.parent_id === null) return "Root";
     if (ctx?.nodesById) return ctx.nodesById.get(node.parent_id)?.title ?? "Workspace";
     if (!ctx?.allNodes) return "Root";
     return getNodeTreeIndex(ctx.allNodes).byId.get(node.parent_id)?.title ?? "Workspace";
   }
+  if (low === "collection") {
+    const colName = ctx?.collectionNameByNodeId?.get(node.id);
+    if (colName !== undefined) return colName;
+    if (node.parent_id !== null) {
+      if (ctx?.nodesById) return ctx.nodesById.get(node.parent_id)?.title ?? "Workspace";
+      if (ctx?.allNodes) return getNodeTreeIndex(ctx.allNodes).byId.get(node.parent_id)?.title ?? "Workspace";
+    }
+    const tag = typeof node.props?._collection === "string" ? node.props._collection.trim() : "";
+    return tag || "Root";
+  }
   if (ctx?.formsByModel) {
-    const computed = computedFieldValue(node, name, ctx.allNodes ?? [], ctx.formsByModel);
+    const computed = computedFieldValue(
+      node,
+      name,
+      ctx.allNodes ?? [],
+      ctx.formsByModel,
+      ctx.currentUsername,
+      ctx._visiting,
+    );
     if (computed !== undefined) return computed;
   }
   const props = node.props ?? {};
@@ -1489,24 +1511,81 @@ export function evaluateFormula(
 
 /* ---------------- Column Summaries ---------------- */
 
-function readSummaryRaw(node: TrackrNode, field: string): PropValue | undefined {
+export interface ColumnSummaryOptions {
+  allNodes?: readonly TrackrNode[];
+  formsByModel?: Record<string, ModelForm>;
+  currentUsername?: string;
+}
+
+function readSummaryRaw(
+  node: TrackrNode,
+  field: string,
+  opts?: ColumnSummaryOptions,
+): PropValue | undefined {
   if (field === "title") return node.title;
   if (field === "updated_at") return node.updated_at;
+  if (opts?.formsByModel) {
+    for (const m of node.models) {
+      const f = opts.formsByModel[m]?.fields.find((fld) => fld.name === field);
+      if (!f || !isComputedField(f)) continue;
+      const res = evaluateComputedField(
+        node,
+        f,
+        opts.allNodes ?? [],
+        opts.formsByModel,
+        opts.currentUsername,
+      );
+      if (!res || res.error || res.display === "") return undefined;
+      if (
+        res.numeric !== undefined &&
+        res.percent === undefined &&
+        res.display === formatFormulaNumber(res.numeric)
+      ) {
+        return res.numeric;
+      }
+      return res.display;
+    }
+  }
   return node.props?.[field];
+}
+
+/** Parses numbers, currency/percent strings, and human durations ("2h 30m" -> 2.5, "90m" -> 1.5, "1.5h" -> 1.5). */
+function parseColumnSummaryNumber(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return NaN;
+  const cleaned = trimmed.replace(/[$€£¥,%\s]/g, "");
+  if (cleaned !== "") {
+    const plain = Number(cleaned);
+    if (Number.isFinite(plain)) return plain;
+  }
+  const hm =
+    /^(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?(?:\s*(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?)?$/i.exec(
+      trimmed,
+    );
+  if (hm) {
+    const hrs = Number(hm[1]);
+    const mins = hm[2] ? Number(hm[2]) : 0;
+    if (Number.isFinite(hrs) && Number.isFinite(mins)) return hrs + mins / 60;
+  }
+  const mm = /^(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?$/i.exec(trimmed);
+  if (mm) {
+    const mins = Number(mm[1]);
+    if (Number.isFinite(mins)) return mins / 60;
+  }
+  return NaN;
 }
 
 export function computeColumnSummary(
   rows: TrackrNode[],
   field: string,
   agg: ColumnSummaryAgg,
+  opts?: ColumnSummaryOptions,
 ): string {
   if (agg === "none") return "";
   if (agg === "count") return `${rows.length}`;
 
-  const vals = rows.map((n) => {
-    const raw = readSummaryRaw(n, field);
-    return raw === undefined || raw === null ? "" : String(raw).trim();
-  });
+  const rawVals = rows.map((n) => readSummaryRaw(n, field, opts));
+  const vals = rawVals.map((raw) => (raw === undefined || raw === null ? "" : String(raw).trim()));
 
   if (agg === "filled") return `${vals.filter((v) => v !== "").length} filled`;
   if (agg === "empty") return `${vals.filter((v) => v === "").length} empty`;
@@ -1520,17 +1599,13 @@ export function computeColumnSummary(
     return `${uniq} unique`;
   }
   if (agg === "checked" || agg === "pct_checked") {
-    const checked = rows.filter((n) => parseCheckboxValue(readSummaryRaw(n, field))).length;
+    const checked = rawVals.filter((raw) => parseCheckboxValue(raw)).length;
     if (agg === "checked") return `${checked}/${rows.length} checked`;
     const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
     return `${pct}% checked`;
   }
 
-  const nums = vals
-    .map((v) => v.replace(/[$€£¥,%\s]/g, ""))
-    .filter((v) => v !== "")
-    .map(Number)
-    .filter((n) => Number.isFinite(n));
+  const nums = vals.map(parseColumnSummaryNumber).filter((n) => Number.isFinite(n));
 
   if (nums.length === 0) return "--";
   if (agg === "sum") {
@@ -1541,8 +1616,14 @@ export function computeColumnSummary(
     const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
     return `Avg ${avg.toFixed(1)}`;
   }
-  if (agg === "min") return `Min ${Math.min(...nums)}`;
-  if (agg === "max") return `Max ${Math.max(...nums)}`;
+  if (agg === "min") {
+    const mn = Math.min(...nums);
+    return `Min ${Number.isInteger(mn) ? mn : Number(mn.toFixed(2))}`;
+  }
+  if (agg === "max") {
+    const mx = Math.max(...nums);
+    return `Max ${Number.isInteger(mx) ? mx : Number(mx.toFixed(2))}`;
+  }
   return "";
 }
 
@@ -1550,6 +1631,9 @@ export function evaluateRollup(
   node: TrackrNode,
   spec: RollupSpec,
   allNodes: readonly TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
+  currentUsername?: string,
+  _visiting?: Set<string>,
 ): ComputedResult {
   const relKey = spec.relation.trim();
   if (!relKey) return { display: "0", numeric: 0, kind: "rollup" };
@@ -1564,11 +1648,27 @@ export function evaluateRollup(
     };
   }
 
+  const readLinkedVal = (item: TrackrNode, propKey: string): FormulaVal | undefined => {
+    if (formsByModel && propKey) {
+      const comp = computedFieldValue(
+        item,
+        propKey,
+        allNodes,
+        formsByModel,
+        currentUsername,
+        _visiting,
+      );
+      if (comp !== undefined) return comp;
+    }
+    const raw = item.props?.[propKey];
+    return raw === undefined ? undefined : raw;
+  };
+
   if (spec.agg === "percent_done") {
     const propKey = (spec.prop || "status").trim();
     let doneCount = 0;
     for (const item of linked) {
-      if (isDonePropValue(item.props?.[propKey])) doneCount++;
+      if (isDonePropValue(readLinkedVal(item, propKey))) doneCount++;
     }
     const pct = linked.length === 0 ? 0 : Math.round((doneCount / linked.length) * 100);
     return {
@@ -1582,7 +1682,7 @@ export function evaluateRollup(
   const propKey = (spec.prop || "").trim();
   const nums = linked
     .map((item) => {
-      const raw = item.props?.[propKey];
+      const raw = readLinkedVal(item, propKey);
       return raw === undefined || raw === null || String(raw).trim() === "" ? NaN : toFormulaNumber(raw);
     })
     .filter((x) => Number.isFinite(x));
@@ -1606,11 +1706,19 @@ export function evaluateRollup(
 
 export function evaluateComputedField(
   node: TrackrNode,
-  field: Pick<FormField, "doc">,
+  field: Pick<FormField, "doc"> & { name?: string },
   allNodes: readonly TrackrNode[],
   formsByModel?: Record<string, ModelForm>,
   currentUsername?: string,
+  _visiting?: Set<string>,
 ): ComputedResult | null {
+  const visitKey = field.name ? `${node.id}:${field.name}` : null;
+  if (visitKey && _visiting?.has(visitKey)) {
+    return { display: "ERR", kind: "formula", error: "Circular formula reference" };
+  }
+  const nextVisiting = new Set(_visiting);
+  if (visitKey) nextVisiting.add(visitKey);
+
   const fExpr = formulaExprOf(field);
   if (fExpr !== null) {
     const trimmed = fExpr.trim();
@@ -1618,7 +1726,9 @@ export function evaluateComputedField(
     try {
       const result = evalNode(compileExprOrThrow(trimmed), node, {
         allNodes,
+        formsByModel,
         currentUsername,
+        _visiting: nextVisiting,
       });
       if (result === null || result === undefined) return { display: "", kind: "formula" };
       if (typeof result === "number") {
@@ -1643,7 +1753,7 @@ export function evaluateComputedField(
   }
   const rSpec = rollupSpecOf(field);
   if (rSpec !== null) {
-    return evaluateRollup(node, rSpec, allNodes);
+    return evaluateRollup(node, rSpec, allNodes, formsByModel, currentUsername, nextVisiting);
   }
   return null;
 }
@@ -1653,12 +1763,32 @@ export function computedFieldValue(
   name: string,
   allNodes: readonly TrackrNode[],
   formsByModel: Record<string, ModelForm>,
+  currentUsername?: string,
+  _visiting?: Set<string>,
 ): FormulaVal | undefined {
   for (const m of node.models) {
     const field = formsByModel[m]?.fields.find((f) => f.name === name);
     if (!field || !isComputedField(field)) continue;
-    const res = evaluateComputedField(node, field, allNodes, formsByModel);
-    if (!res || res.error || res.display === "") return null;
+    const visitKey = `${node.id}:${field.name}`;
+    if (_visiting?.has(visitKey)) {
+      throw new Error(`Circular formula reference: ${field.name}`);
+    }
+    const res = evaluateComputedField(
+      node,
+      field,
+      allNodes,
+      formsByModel,
+      currentUsername,
+      _visiting,
+    );
+    if (!res) return null;
+    if (res.error) {
+      if (res.error.includes("Circular formula reference")) {
+        throw new Error(res.error);
+      }
+      return null;
+    }
+    if (res.display === "") return null;
     return res.numeric !== undefined && res.percent === undefined && res.display === formatFormulaNumber(res.numeric)
       ? res.numeric
       : res.display;
@@ -1666,10 +1796,106 @@ export function computedFieldValue(
   return undefined;
 }
 
+export interface CollectionFieldEvalContext {
+  allNodes?: readonly TrackrNode[];
+  nodesById?: Map<number, TrackrNode>;
+  modelForm?: ModelForm | null;
+  formsByModel?: Record<string, ModelForm>;
+  relationFields?: ReadonlySet<string>;
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
+  currentUsername?: string;
+}
+
+function findModelFieldForNode(
+  node: TrackrNode,
+  field: string,
+  ctx?: CollectionFieldEvalContext,
+): FormField | undefined {
+  const fromPrimary = ctx?.modelForm?.fields.find((f) => f.name === field);
+  if (fromPrimary) return fromPrimary;
+  if (ctx?.formsByModel) {
+    for (const m of node.models) {
+      const f = ctx.formsByModel[m]?.fields.find((x) => x.name === field);
+      if (f) return f;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolves virtual (`view`, `page`, `collection`), computed (`@formula` / `@rollup`),
+ * and relation fields to their display value for saved filters, highlight rules,
+ * status labels, grouping, and charts. Returns `undefined` for ordinary raw props
+ * so callers can fall back to standard raw prop handling.
+ */
+export function resolveFieldValueForFilter(
+  node: TrackrNode,
+  field: string,
+  ctx?: CollectionFieldEvalContext,
+): { raw: string; has: boolean } | undefined {
+  if (field === "view") {
+    return { raw: PAGE_VIEW_LABELS[pageViewOf(node)], has: true };
+  }
+  if (field === "page" || field === "_source") {
+    if (node.parent_id === null) return { raw: "Root", has: true };
+    const byId = ctx?.nodesById ?? (ctx?.allNodes ? getNodeTreeIndex(ctx.allNodes).byId : undefined);
+    return { raw: byId?.get(node.parent_id)?.title ?? "Workspace", has: true };
+  }
+  if (field === "collection") {
+    const colName = ctx?.collectionNameByNodeId?.get(node.id);
+    if (colName !== undefined) return { raw: colName, has: true };
+    if (node.parent_id !== null) {
+      const byId = ctx?.nodesById ?? (ctx?.allNodes ? getNodeTreeIndex(ctx.allNodes).byId : undefined);
+      const pTitle = byId?.get(node.parent_id)?.title;
+      if (pTitle) return { raw: pTitle, has: true };
+    }
+    const tag = typeof node.props?._collection === "string" ? node.props._collection.trim() : "";
+    return { raw: tag || "Root", has: true };
+  }
+
+  const f = findModelFieldForNode(node, field, ctx);
+  if (f && isComputedField(f)) {
+    const res = evaluateComputedField(
+      node,
+      f,
+      ctx?.allNodes ?? [],
+      ctx?.formsByModel,
+      ctx?.currentUsername,
+    );
+    return { raw: res ? res.display : "", has: true };
+  }
+
+  const isRelation =
+    Boolean(ctx?.relationFields?.has(field)) ||
+    Boolean(f && /@relation\b/i.test(f.doc || ""));
+  if (isRelation) {
+    const props = node.props ?? {};
+    const hasProp = Object.prototype.hasOwnProperty.call(props, field);
+    const v = props[field];
+    if (v === undefined || v === null || v === "") {
+      return { raw: "", has: hasProp };
+    }
+    const byId = ctx?.nodesById ?? (ctx?.allNodes ? getNodeTreeIndex(ctx.allNodes).byId : undefined);
+    if (byId) {
+      const ids = parseIdListProp(v);
+      const titles = ids
+        .map((id) => byId.get(id)?.title)
+        .filter((t): t is string => Boolean(t && t.trim()));
+      if (titles.length > 0) {
+        return { raw: titles.join(", "), has: true };
+      }
+    }
+    return { raw: String(v), has: true };
+  }
+
+  return undefined;
+}
+
 export interface FilterScriptContext {
   allNodes?: readonly TrackrNode[];
   nodesById?: Map<number, TrackrNode>;
   formsByModel?: Record<string, ModelForm>;
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
   currentUsername?: string;
 }
 
@@ -1723,6 +1949,7 @@ export function compileFilterScript(rawScript: string): CompiledFilterScript {
             allNodes: ctx?.allNodes,
             nodesById: ctx?.nodesById,
             formsByModel: ctx?.formsByModel,
+            collectionNameByNodeId: ctx?.collectionNameByNodeId,
             currentUsername: ctx?.currentUsername,
           }),
         );
@@ -1767,9 +1994,16 @@ export function filtersToScript(filters: readonly BaseFilter[]): string {
 export function evaluateHighlightRules(
   node: TrackrNode,
   rules: ViewHighlightRule[] | undefined,
-  ctx: { allNodes?: readonly TrackrNode[]; nodesById?: Map<number, TrackrNode>; currentUsername?: string } = {},
+  ctx: CollectionFieldEvalContext & {
+    resolveFieldValue?: (
+      node: TrackrNode,
+      field: string,
+    ) => { raw: string; has: boolean } | undefined;
+  } = {},
 ): ViewHighlightColor | null {
   if (!rules || rules.length === 0) return null;
+  const resolveFieldValue =
+    ctx.resolveFieldValue ?? ((n: TrackrNode, f: string) => resolveFieldValueForFilter(n, f, ctx));
   for (const rule of rules) {
     if (!rule || !rule.field?.trim() || !rule.op?.trim()) continue;
     const matched = matchesSavedFilters(
@@ -1785,7 +2019,9 @@ export function evaluateHighlightRules(
       {
         allNodes: ctx.allNodes,
         nodesById: ctx.nodesById,
+        collectionNameByNodeId: ctx.collectionNameByNodeId,
         currentUsername: ctx.currentUsername,
+        resolveFieldValue,
       },
     );
     if (matched) return rule.color;

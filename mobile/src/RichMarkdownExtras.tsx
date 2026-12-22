@@ -26,7 +26,13 @@ import {
   IconZap,
 } from "./Icons";
 import { useTheme } from "./theme";
-import { isInternalPropKey, isTrashedNode, type TrackrNode } from "./types";
+import {
+  isBackingList,
+  isInternalPropKey,
+  isTemplateNode,
+  isTrashedNode,
+  type TrackrNode,
+} from "./types";
 
 // ============================================================================
 // 1. CalloutBlock (GitHub / Obsidian Callouts)
@@ -1459,6 +1465,8 @@ export const TransclusionCard = memo(function TransclusionCard({
       allNodes.find(
         (n) =>
           !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          !isBackingList(n) &&
           (n.title.trim().toLowerCase() === lower || (numericId > 0 && n.id === numericId)),
       ) ?? null;
 

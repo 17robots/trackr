@@ -23,7 +23,9 @@ export interface TrashModalProps {
   onPurge: (node: TrackrNode) => void;
   onRestoreBlock?: (block: TrashedBlock) => Promise<void>;
   onPurgeBlock?: (block: TrashedBlock) => Promise<void>;
-  onEmptyTrash: () => void;
+  onEmptyTrash: () => void | boolean | Promise<void | boolean>;
+  isViewer?: boolean;
+  isVaultOwner?: boolean;
 }
 
 export function TrashModal({
@@ -37,6 +39,8 @@ export function TrashModal({
   onRestoreBlock,
   onPurgeBlock,
   onEmptyTrash,
+  isViewer = false,
+  isVaultOwner = true,
 }: TrashModalProps) {
   const { theme } = useTheme();
   const [tab, setTab] = useState<"pages" | "blocks">("pages");
@@ -50,17 +54,22 @@ export function TrashModal({
       const res = await trackrApi.listTrashBlocks(server, wsId);
       setTrashedBlocks(Array.isArray(res.blocks) ? res.blocks : []);
     } catch {
-      setTrashedBlocks([]);
+      // Preserve existing trashedBlocks on transient/network fetch errors instead of clearing them
     } finally {
       setLoadingBlocks(false);
     }
   };
 
   useEffect(() => {
+    setTrashedBlocks([]);
+    setTab("pages");
+  }, [server?.id, server?.activeVault, wsId]);
+
+  useEffect(() => {
     if (visible && server && wsId) {
       void loadBlocks();
     }
-  }, [visible, server?.id, wsId]);
+  }, [visible, server?.id, server?.activeVault, wsId]);
 
   const totalCount = trashedNodes.length + trashedBlocks.length;
 
@@ -93,7 +102,7 @@ export function TrashModal({
       heightFraction={0.76}
       headerRight={
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          {totalCount > 0 && (
+          {!isViewer && isVaultOwner && totalCount > 0 && (
             <Pressable
               onPress={() => {
                 Alert.alert(
@@ -105,9 +114,27 @@ export function TrashModal({
                       text: "Empty Trash",
                       style: "destructive",
                       onPress: () => {
-                        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-                        setTrashedBlocks([]);
-                        onEmptyTrash();
+                        void (async () => {
+                          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                          try {
+                            const result = await onEmptyTrash();
+                            if (result === false) return;
+                            if (result === true) {
+                              setTrashedBlocks([]);
+                            } else if (server && wsId) {
+                              // Re-query server trash blocks so a swallowed 403/network error in
+                              // onEmptyTrash never wipes still-trashed blocks from the UI.
+                              await loadBlocks();
+                            } else {
+                              setTrashedBlocks([]);
+                            }
+                          } catch (err) {
+                            Alert.alert(
+                              "Empty Trash Failed",
+                              err instanceof Error ? err.message : String(err),
+                            );
+                          }
+                        })();
                       },
                     },
                   ],
@@ -171,35 +198,39 @@ export function TrashModal({
                   {formatRelativeDate(item.updated_at)}
                 </Text>
               </View>
-              <Pressable
-                style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                onPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  onRestore(item);
-                }}
-              >
-                <IconRestore size={14} color={theme.ok} />
-                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                onPress={() => {
-                  Alert.alert(
-                    "Delete Permanently",
-                    `Permanently delete "${item.title || "Untitled"}"?`,
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Delete",
-                        style: "destructive",
-                        onPress: () => onPurge(item),
-                      },
-                    ],
-                  );
-                }}
-              >
-                <IconTrash size={14} color={theme.err} />
-              </Pressable>
+              {!isViewer && (
+                <>
+                  <Pressable
+                    style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    onPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      onRestore(item);
+                    }}
+                  >
+                    <IconRestore size={14} color={theme.ok} />
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    onPress={() => {
+                      Alert.alert(
+                        "Delete Permanently",
+                        `Permanently delete "${item.title || "Untitled"}"?`,
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Delete",
+                            style: "destructive",
+                            onPress: () => onPurge(item),
+                          },
+                        ],
+                      );
+                    }}
+                  >
+                    <IconTrash size={14} color={theme.err} />
+                  </Pressable>
+                </>
+              )}
             </View>
           )}
         />
@@ -230,59 +261,63 @@ export function TrashModal({
                   {item.trashed_at ? ` · ${formatRelativeDate(item.trashed_at)}` : ""}
                 </Text>
               </View>
-              <Pressable
-                style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                onPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  void (async () => {
-                    try {
-                      if (onRestoreBlock) {
-                        await onRestoreBlock(item);
-                      } else if (server && wsId) {
-                        await trackrApi.restoreBlock(server, wsId, item.id);
-                      }
-                      setTrashedBlocks((prev) => prev.filter((b) => b.id !== item.id));
-                    } catch (err) {
-                      Alert.alert("Restore failed", err instanceof Error ? err.message : String(err));
-                    }
-                  })();
-                }}
-              >
-                <IconRestore size={14} color={theme.ok} />
-                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-                onPress={() => {
-                  Alert.alert(
-                    "Delete Block Permanently",
-                    `Permanently delete "${blockTitleOf(item)}"?`,
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Delete",
-                        style: "destructive",
-                        onPress: () => {
-                          void (async () => {
-                            try {
-                              if (onPurgeBlock) {
-                                await onPurgeBlock(item);
-                              } else if (server && wsId) {
-                                await trackrApi.purgeBlock(server, wsId, item.id);
-                              }
-                              setTrashedBlocks((prev) => prev.filter((b) => b.id !== item.id));
-                            } catch (err) {
-                              Alert.alert("Delete failed", err instanceof Error ? err.message : String(err));
-                            }
-                          })();
-                        },
-                      },
-                    ],
-                  );
-                }}
-              >
-                <IconTrash size={14} color={theme.err} />
-              </Pressable>
+              {!isViewer && (
+                <>
+                  <Pressable
+                    style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    onPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      void (async () => {
+                        try {
+                          if (onRestoreBlock) {
+                            await onRestoreBlock(item);
+                          } else if (server && wsId) {
+                            await trackrApi.restoreBlock(server, wsId, item.id);
+                          }
+                          setTrashedBlocks((prev) => prev.filter((b) => b.id !== item.id));
+                        } catch (err) {
+                          Alert.alert("Restore failed", err instanceof Error ? err.message : String(err));
+                        }
+                      })();
+                    }}
+                  >
+                    <IconRestore size={14} color={theme.ok} />
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    onPress={() => {
+                      Alert.alert(
+                        "Delete Block Permanently",
+                        `Permanently delete "${blockTitleOf(item)}"?`,
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Delete",
+                            style: "destructive",
+                            onPress: () => {
+                              void (async () => {
+                                try {
+                                  if (onPurgeBlock) {
+                                    await onPurgeBlock(item);
+                                  } else if (server && wsId) {
+                                    await trackrApi.purgeBlock(server, wsId, item.id);
+                                  }
+                                  setTrashedBlocks((prev) => prev.filter((b) => b.id !== item.id));
+                                } catch (err) {
+                                  Alert.alert("Delete failed", err instanceof Error ? err.message : String(err));
+                                }
+                              })();
+                            },
+                          },
+                        ],
+                      );
+                    }}
+                  >
+                    <IconTrash size={14} color={theme.err} />
+                  </Pressable>
+                </>
+              )}
             </View>
           )}
         />

@@ -55,10 +55,12 @@ const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
 const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|TODO|QUOTE)\]([+-])?(?:\s+(.*))?$/i;
 const FOOTNOTE_DEF_RE = /^\[\^([^\]]+)\]:\s*(.*)$/;
 
-function headingSlug(text: string): string {
+export function slugifyHeading(text: string): string {
   return (text || "")
     .toLowerCase()
-    .replace(/[^\w\s-]/g, "")
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => (a || t).trim())
+    .replace(/[*_~`]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, "")
     .trim()
     .replace(/\s+/g, "-");
 }
@@ -102,8 +104,44 @@ function stripObsidianComments(raw: string): string {
 }
 
 function parseTableRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return trimmed.split("|").map((c) => c.trim());
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) {
+    let bs = 0;
+    for (let j = s.length - 2; j >= 0 && s[j] === "\\"; j -= 1) bs += 1;
+    if (bs % 2 === 0) s = s.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let cur = "";
+  let inWikilink = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+      continue;
+    }
+    if (!inWikilink && ch === "[" && s[i + 1] === "[" && s.indexOf("]]", i + 2) !== -1) {
+      inWikilink = true;
+      cur += "[[";
+      i += 1;
+      continue;
+    }
+    if (inWikilink && ch === "]" && s[i + 1] === "]") {
+      inWikilink = false;
+      cur += "]]";
+      i += 1;
+      continue;
+    }
+    if (ch === "|" && !inWikilink) {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
 function extractRowBlockIds(spec: string): number[] {
@@ -232,14 +270,14 @@ function parseBlocksAndFootnotes(raw: string): {
       continue;
     }
 
-    // Headings
-    const hMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+    // Headings (H1–H6)
+    const hMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
     if (hMatch) {
       blocks.push({
         type: "heading",
         level: hMatch[1].length,
         text: hMatch[2],
-        slug: headingSlug(hMatch[2]),
+        slug: slugifyHeading(hMatch[2]),
       });
       i += 1;
       continue;
@@ -290,7 +328,7 @@ function parseBlocksAndFootnotes(raw: string): {
     }
 
     // Bullet / Ordered / Task list
-    if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
+    if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
       const rawItems: Array<{
         lineIndex: number;
         indentCols: number;
@@ -300,9 +338,9 @@ function parseBlocksAndFootnotes(raw: string): {
       }> = [];
       while (
         i < lines.length &&
-        (/^\s*[-*+]\s+/.test(lines[i]) || /^\s*\d+\.\s+/.test(lines[i]))
+        (/^\s*[-*+]\s+/.test(lines[i]) || /^\s*\d+[.)]\s+/.test(lines[i]))
       ) {
-        const m = /^(\s*)([-*+]|\d+\.)\s+(.*)$/.exec(lines[i]);
+        const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
         if (m) {
           const indentCols = m[1].replace(/\t/g, "  ").length;
           let itemText = m[3];
@@ -329,7 +367,7 @@ function parseBlocksAndFootnotes(raw: string): {
       const items: ListItem[] = rawItems.map((it) => {
         const relCols = Math.max(0, it.indentCols - baseIndent);
         const depth = Math.min(4, Math.floor(relCols / 2));
-        const isOrdered = /^\d+\.$/.test(it.rawMarker);
+        const isOrdered = /^\d+[.)]$/.test(it.rawMarker);
         const marker = isOrdered ? it.rawMarker : depth === 0 ? "•" : depth === 1 ? "◦" : "▪";
         return {
           lineIndex: it.lineIndex,
@@ -354,10 +392,10 @@ function parseBlocksAndFootnotes(raw: string): {
       if (FOOTNOTE_DEF_RE.test(ct)) break;
       if (EMBED_LINE_RE.test(ct) || ROW_LINE_RE.test(ct) || ct === ":::trackr-text:::" || ct === ":::") break;
       if (IMG_LINE_RE.test(ct)) break;
-      if (/^#{1,4}\s+/.test(ct)) break;
+      if (/^#{1,6}\s+/.test(ct)) break;
       if (/^([-*_])\1{2,}$/.test(ct)) break;
       if (ct.startsWith(">")) break;
-      if (/^\s*[-*+]\s+/.test(cur) || /^\s*\d+\.\s+/.test(cur)) break;
+      if (/^\s*[-*+]\s+/.test(cur) || /^\s*\d+[.)]\s+/.test(cur)) break;
       if (ct.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) break;
       pBuf.push(cur);
       i += 1;
@@ -372,15 +410,19 @@ function parseBlocksAndFootnotes(raw: string): {
   return { blocks, footnotes };
 }
 
-/** Toggle a markdown task checkbox on a given 0-based line index. */
+/** Toggle a markdown task checkbox on a given 0-based line index (unordered or ordered list). */
 export function toggleTaskCheckboxInMarkdown(bodyMd: string, lineIndex: number): string {
+  if (!Number.isInteger(lineIndex) || lineIndex < 0) return bodyMd;
   const lines = (bodyMd || "").replace(/\r\n/g, "\n").split("\n");
-  if (lineIndex < 0 || lineIndex >= lines.length) return bodyMd;
+  if (lineIndex >= lines.length) return bodyMd;
   const line = lines[lineIndex];
-  const updated = line.replace(/^(\s*[-*+]\s+\[)([ xX])(\]\s+)/, (_m, pre, mark, post) => {
-    const next = mark.toLowerCase() === "x" ? " " : "x";
-    return `${pre}${next}${post}`;
-  });
+  const updated = line.replace(
+    /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)/,
+    (_m, pre, mark, post) => {
+      const next = mark.toLowerCase() === "x" ? " " : "x";
+      return `${pre}${next}${post}`;
+    },
+  );
   if (updated === line) return bodyMd;
   lines[lineIndex] = updated;
   return lines.join("\n");
@@ -435,6 +477,8 @@ export interface MarkdownViewProps {
   onJumpToHeading?: (slug: string) => void;
   onHeadingLayout?: (slug: string, y: number) => void;
   onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
+  /** Optional mapping from 0-based line index in `text` to original 0-based line index in `bodyMd` (-1 for synthetic lines). */
+  sourceLines?: number[];
   onRenderEmbedBlock?: (blockId: number) => React.ReactNode;
 }
 
@@ -448,6 +492,7 @@ export const MarkdownView = memo(function MarkdownView({
   onJumpToHeading,
   onHeadingLayout,
   onToggleTask,
+  sourceLines,
   onRenderEmbedBlock,
 }: MarkdownViewProps) {
   const { theme } = useTheme();
@@ -462,7 +507,7 @@ export const MarkdownView = memo(function MarkdownView({
   const renderInline = (input: string): React.ReactNode[] => {
     // Splits on [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, #tag
     const parts = input.split(
-      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|\$[^$\n]+\$|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
+      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
     );
     return parts.map((part, idx) => {
       if (!part) return null;
@@ -482,7 +527,7 @@ export const MarkdownView = memo(function MarkdownView({
             onPress={() => {
               void Haptics.selectionAsync();
               if (target.startsWith("#")) {
-                onJumpToHeading?.(headingSlug(target.slice(1)));
+                onJumpToHeading?.(slugifyHeading(target.slice(1)));
               } else {
                 onOpenWikilink?.(target);
               }
@@ -521,7 +566,7 @@ export const MarkdownView = memo(function MarkdownView({
             onPress={() => {
               void Haptics.selectionAsync();
               if (href.startsWith("#")) {
-                onJumpToHeading?.(headingSlug(href.slice(1)));
+                onJumpToHeading?.(slugifyHeading(href.slice(1)));
               } else if (/^(https?:|mailto:)/i.test(href)) {
                 void openSafeExternalUrl(href);
               } else {
@@ -643,7 +688,17 @@ export const MarkdownView = memo(function MarkdownView({
 
           case "heading": {
             const fontSize =
-              block.level === 1 ? 22 : block.level === 2 ? 18.5 : block.level === 3 ? 16 : 14.5;
+              block.level === 1
+                ? 22
+                : block.level === 2
+                  ? 18.5
+                  : block.level === 3
+                    ? 16
+                    : block.level === 4
+                      ? 14.5
+                      : block.level === 5
+                        ? 13.5
+                        : 12.5;
             return (
               <View
                 key={bIdx}
@@ -660,8 +715,10 @@ export const MarkdownView = memo(function MarkdownView({
                     {
                       fontSize,
                       lineHeight: Math.round(fontSize * 1.35),
-                      color: theme.text,
-                      marginTop: bIdx === 0 ? 0 : 12,
+                      color: block.level >= 6 ? theme.textMuted : theme.text,
+                      marginTop: bIdx === 0 ? 0 : block.level >= 5 ? 8 : 12,
+                      letterSpacing: block.level >= 6 ? 0.3 : -0.3,
+                      textTransform: block.level >= 6 ? "uppercase" : "none",
                     },
                   ]}
                 >
@@ -745,20 +802,37 @@ export const MarkdownView = memo(function MarkdownView({
                     style={[styles.listRow, { paddingLeft: item.depth * 18 }]}
                   >
                     {item.task ? (
-                      <Pressable
-                        hitSlop={8}
-                        style={styles.taskBox}
-                        onPress={() => {
-                          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                          onToggleTask?.(item.lineIndex, !item.task!.checked);
-                        }}
-                      >
-                        {item.task.checked ? (
-                          <IconCheckSquare size={17} color={theme.ok} />
-                        ) : (
-                          <IconSquare size={17} color={theme.textMuted} />
-                        )}
-                      </Pressable>
+                      onToggleTask ? (
+                        <Pressable
+                          hitSlop={8}
+                          style={styles.taskBox}
+                          onPress={() => {
+                            const mappedLine =
+                              sourceLines &&
+                              item.lineIndex >= 0 &&
+                              item.lineIndex < sourceLines.length
+                                ? sourceLines[item.lineIndex]
+                                : item.lineIndex;
+                            if (mappedLine < 0) return;
+                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                            onToggleTask(mappedLine, !item.task!.checked);
+                          }}
+                        >
+                          {item.task.checked ? (
+                            <IconCheckSquare size={17} color={theme.ok} />
+                          ) : (
+                            <IconSquare size={17} color={theme.textMuted} />
+                          )}
+                        </Pressable>
+                      ) : (
+                        <View style={styles.taskBox}>
+                          {item.task.checked ? (
+                            <IconCheckSquare size={17} color={theme.ok} />
+                          ) : (
+                            <IconSquare size={17} color={theme.textMuted} />
+                          )}
+                        </View>
+                      )
                     ) : (
                       <Text style={[styles.listMarker, { color: theme.textMuted }]}>
                         {item.marker}
@@ -799,9 +873,10 @@ export const MarkdownView = memo(function MarkdownView({
                     {block.headers.map((h, ci) => (
                       <Text
                         key={ci}
+                        selectable
                         style={[styles.tableCell, styles.tableHeadCell, { color: theme.text }]}
                       >
-                        {h}
+                        {renderInline(h)}
                       </Text>
                     ))}
                   </View>
@@ -819,9 +894,10 @@ export const MarkdownView = memo(function MarkdownView({
                       {block.headers.map((_, ci) => (
                         <Text
                           key={ci}
+                          selectable
                           style={[styles.tableCell, { color: theme.textSoft }]}
                         >
-                          {row[ci] ?? ""}
+                          {renderInline(row[ci] ?? "")}
                         </Text>
                       ))}
                     </View>

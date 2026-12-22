@@ -12,6 +12,8 @@ const MAX_COLUMNS = 4;
 
 export interface RowText {
   text: string;
+  /** Optional 0-based line indices in the original bodyMd for each line of `text`. */
+  sourceLines?: number[];
 }
 
 export type RowItem = number | RowText;
@@ -161,23 +163,33 @@ function fenceCloses(open: Fence, text: string): boolean {
   return Boolean(m && m[1][0] === open.ch && m[1].length >= open.len && m[2].trim() === "");
 }
 
-function trimBlankLines(lines: readonly string[]): string {
+function trimBlankCellLines(
+  entries: readonly { text: string; line: number }[],
+): { text: string; sourceLines: number[] } {
   let s = 0;
-  let e = lines.length;
-  while (s < e && lines[s].trim() === "") s += 1;
-  while (e > s && lines[e - 1].trim() === "") e -= 1;
-  return lines.slice(s, e).join("\n");
+  let e = entries.length;
+  while (s < e && entries[s].text.trim() === "") s += 1;
+  while (e > s && entries[e - 1].text.trim() === "") e -= 1;
+  const sliced = entries.slice(s, e);
+  return {
+    text: sliced.map((x) => unescapeCellLine(x.text)).join("\n"),
+    sourceLines: sliced.map((x) => x.line),
+  };
 }
 
-function readCells(lines: readonly string[], from: number, count: number): { texts: string[]; end: number } {
+function readCells(
+  lines: readonly string[],
+  from: number,
+  count: number,
+): { cells: { text: string; sourceLines: number[] }[]; end: number } {
   const scan = (fences: boolean) => {
-    const cells: string[][] = [[]];
+    const cells: { text: string; line: number }[][] = [[]];
     let fence: Fence | null = null;
     let crossed = false;
     for (let k = from; k < lines.length; k += 1) {
       const text = lines[k];
       if (fence) {
-        cells[cells.length - 1].push(text);
+        cells[cells.length - 1].push({ text, line: k });
         if (fenceCloses(fence, text)) fence = null;
         else if (isRowLine(text)) crossed = true;
         continue;
@@ -190,28 +202,29 @@ function readCells(lines: readonly string[], from: number, count: number): { tex
       }
       if (parseHeader(text)) return { cells, end: k - 1, sound: !crossed };
       if (fences) fence = fenceOpens(text);
-      cells[cells.length - 1].push(text);
+      cells[cells.length - 1].push({ text, line: k });
     }
     return { cells, end: lines.length - 1, sound: fence === null && !crossed };
   };
   let r = scan(true);
   if (!r.sound) r = scan(false);
-  return { texts: r.cells.map((c) => trimBlankLines(c.map(unescapeCellLine))), end: r.end };
+  return { cells: r.cells.map(trimBlankCellLines), end: r.end };
 }
 
-function fillTexts(row: BlockRow, texts: readonly string[]): void {
+function fillTexts(row: BlockRow, cells: readonly { text: string; sourceLines: number[] }[]): void {
   let k = 0;
   for (const c of row) {
     for (let s = 0; s < c.items.length; s += 1) {
       if (!isTextItem(c.items[s])) continue;
-      c.items[s] = { text: texts[k] ?? "" };
+      const cell = cells[k];
+      c.items[s] = cell ? { text: cell.text, sourceLines: cell.sourceLines } : { text: "" };
       k += 1;
     }
   }
-  for (; k < texts.length; k += 1) {
-    if (texts[k] === "") continue;
+  for (; k < cells.length; k += 1) {
+    if (cells[k].text === "") continue;
     if (row.length === 0) row.push({ w: 0, items: [] });
-    row[row.length - 1].items.push({ text: texts[k] });
+    row[row.length - 1].items.push({ text: cells[k].text, sourceLines: cells[k].sourceLines });
   }
 }
 
@@ -245,10 +258,10 @@ export function parseBody(bodyMd: string): BodyPart[] {
       i += 1;
       continue;
     }
-    const cells = readCells(lines, i + 1, rowTexts(head.row).length);
-    fillTexts(head.row, cells.texts);
-    out.push({ kind: "row", row: head.row, start: i, end: cells.end });
-    i = cells.end + 1;
+    const read = readCells(lines, i + 1, rowTexts(head.row).length);
+    fillTexts(head.row, read.cells);
+    out.push({ kind: "row", row: head.row, start: i, end: read.end });
+    i = read.end + 1;
   }
   return out;
 }
@@ -269,7 +282,7 @@ export function sanitizeRow(raw: BlockRow, valid: (id: number) => boolean, seen:
     const items: RowItem[] = [];
     for (const x of c.items) {
       if (isTextItem(x)) {
-        items.push({ text: x.text });
+        items.push(x.sourceLines ? { text: x.text, sourceLines: x.sourceLines } : { text: x.text });
         continue;
       }
       if (!valid(x) || seen.has(x)) continue;
@@ -297,6 +310,21 @@ function dissolvedText(row: BlockRow): string {
     .join("\n\n");
 }
 
+function dissolvedLines(row: BlockRow, fallbackLine: number): { text: string; line: number }[] {
+  const nonEmpty = rowTexts(row).filter((t) => t.text.trim() !== "");
+  const out: { text: string; line: number }[] = [];
+  nonEmpty.forEach((cell, idx) => {
+    if (idx > 0) out.push({ text: "", line: -1 });
+    const split = cell.text.split("\n");
+    for (let i = 0; i < split.length; i += 1) {
+      const srcLine =
+        cell.sourceLines && i < cell.sourceLines.length ? cell.sourceLines[i] : fallbackLine;
+      out.push({ text: split[i], line: srcLine });
+    }
+  });
+  return out;
+}
+
 export function readBody(bodyMd: string, valid?: (id: number) => boolean): BodyPart[] {
   const ok = valid ?? (() => true);
   const seen = new Set<number>();
@@ -308,7 +336,7 @@ export function readBody(bodyMd: string, valid?: (id: number) => boolean): BodyP
   };
   for (const p of parseBody(bodyMd)) {
     if (apart && !(p.kind === "line" && p.text.trim() === "")) {
-      out.push({ kind: "line", text: "", line: p.kind === "line" ? p.line : p.start });
+      out.push({ kind: "line", text: "", line: -1 });
     }
     apart = false;
     if (p.kind === "line") {
@@ -320,10 +348,10 @@ export function readBody(bodyMd: string, valid?: (id: number) => boolean): BodyP
       out.push({ ...p, row });
       continue;
     }
-    const text = dissolvedText(p.row);
-    if (text === "") continue;
-    if (out.length > 0 && !blankLast()) out.push({ kind: "line", text: "", line: p.start });
-    for (const line of text.split("\n")) out.push({ kind: "line", text: line, line: p.start });
+    const dLines = dissolvedLines(p.row, p.start);
+    if (dLines.length === 0) continue;
+    if (out.length > 0 && !blankLast()) out.push({ kind: "line", text: "", line: -1 });
+    for (const dl of dLines) out.push({ kind: "line", text: dl.text, line: dl.line });
     apart = true;
   }
   return out;
@@ -331,6 +359,28 @@ export function readBody(bodyMd: string, valid?: (id: number) => boolean): BodyP
 
 export function writeBody(parts: readonly BodyPart[]): string {
   return parts.map((p) => (p.kind === "line" ? p.text : formatBlockRow(p.row))).join("\n");
+}
+
+/**
+ * Normalizes a page body against valid block IDs (matching web/src/docEmbeds.ts):
+ * drops unknown/duplicate block IDs, dissolves dead rows back to plain Markdown,
+ * and ensures a trailing newline after a trailing row.
+ */
+export function normalizeBlockMarkers(
+  bodyMd: string,
+  valid: readonly PageBlock[] | ((id: number) => boolean),
+): string {
+  const ok =
+    typeof valid === "function"
+      ? valid
+      : (() => {
+          const validIds = new Set(valid.map((b) => b.id));
+          return (id: number) => validIds.has(id);
+        })();
+  const parts = readBody(bodyMd, ok);
+  const written = writeBody(parts);
+  if (parts.length > 0 && parts[parts.length - 1].kind === "row") return `${written}\n`;
+  return written;
 }
 
 export interface BodyRow {
@@ -395,7 +445,9 @@ interface BlockSpot {
 
 const isRowEntry = (x: BodyEntry): x is BlockRow => Array.isArray(x);
 
-function loadEntries(bodyMd: string): Loaded {
+function loadEntries(bodyMd: string, valid?: (id: number) => boolean): Loaded {
+  const ok = valid ?? (() => true);
+  const seen = new Set<number>();
   const entries: BodyEntry[] = [];
   const starts: number[] = [];
   for (const p of parseBody(bodyMd)) {
@@ -404,13 +456,8 @@ function loadEntries(bodyMd: string): Loaded {
       starts.push(p.line);
       continue;
     }
-    const cols = p.row
-      .filter((c) => c.items.length > 0)
-      .map((c) => ({
-        w: c.w,
-        items: c.items.map((x) => (typeof x === "number" ? x : { text: x.text })),
-      }));
-    if (isLiveRow(cols)) {
+    const cols = sanitizeRow(p.row, ok, seen);
+    if (cols) {
       entries.push(cols);
       starts.push(p.start);
       continue;
@@ -560,9 +607,14 @@ export interface MoveResult {
   item: number | null;
 }
 
-export function setTextCell(bodyMd: string, id: number, text: string): string {
+export function setTextCell(
+  bodyMd: string,
+  id: number,
+  text: string,
+  valid?: (id: number) => boolean,
+): string {
   if (id >= 0) return bodyMd;
-  const loaded = loadEntries(bodyMd);
+  const loaded = loadEntries(bodyMd, valid);
   const item = resolveItem(loaded.entries, id);
   if (item === null || !isTextItem(item) || item.text === text) return bodyMd;
   item.text = text;
@@ -574,6 +626,7 @@ export function insertTextRow(
   cols: number,
   rowsPerCol = 1,
   atLine?: number,
+  valid?: (id: number) => boolean,
 ): MoveResult {
   const colCount = Math.max(1, Math.min(MAX_COLUMNS, Math.floor(cols)));
   const stackCount = Math.max(1, Math.min(8, Math.floor(rowsPerCol)));
@@ -584,7 +637,7 @@ export function insertTextRow(
     items: Array.from({ length: stackCount }, () => ({ text: "" })),
   }));
   const firstCell = row[0].items[0];
-  const loaded = loadEntries(bodyMd);
+  const loaded = loadEntries(bodyMd, valid);
   const fresh = new Set<BlockRow>([row]);
   const where =
     atLine !== undefined && Number.isFinite(atLine)
@@ -595,8 +648,12 @@ export function insertTextRow(
   return { body, item: itemIdOf(loaded.entries, firstCell) };
 }
 
-export function addTextCell(bodyMd: string, id: number): MoveResult {
-  const loaded = loadEntries(bodyMd);
+export function addTextCell(
+  bodyMd: string,
+  id: number,
+  valid?: (id: number) => boolean,
+): MoveResult {
+  const loaded = loadEntries(bodyMd, valid);
   const item = resolveItem(loaded.entries, id);
   const spot = item === null ? null : findSpot(loaded.entries, item);
   if (!spot) return { body: bodyMd, item: null };
@@ -612,8 +669,12 @@ export function addTextCell(bodyMd: string, id: number): MoveResult {
   return { body, item: itemIdOf(loaded.entries, cell) };
 }
 
-export function addTextCellBelow(bodyMd: string, id: number): MoveResult {
-  const loaded = loadEntries(bodyMd);
+export function addTextCellBelow(
+  bodyMd: string,
+  id: number,
+  valid?: (id: number) => boolean,
+): MoveResult {
+  const loaded = loadEntries(bodyMd, valid);
   const item = resolveItem(loaded.entries, id);
   const spot = item === null ? null : findSpot(loaded.entries, item);
   if (!spot) return { body: bodyMd, item: null };
@@ -630,8 +691,9 @@ export function resizeRowColumns(
   left: number,
   leftW: number,
   rightW: number,
+  valid?: (id: number) => boolean,
 ): string {
-  const loaded = loadEntries(bodyMd);
+  const loaded = loadEntries(bodyMd, valid);
   const at = findLead(loaded.entries, lead);
   if (at < 0) return bodyMd;
   const row = loaded.entries[at] as BlockRow;
@@ -642,23 +704,37 @@ export function resizeRowColumns(
   return serializeEntries(loaded.entries, new Set(), bodyMd);
 }
 
-export function equalizeRow(bodyMd: string, lead: number): string {
-  const loaded = loadEntries(bodyMd);
+export function equalizeRow(
+  bodyMd: string,
+  lead: number,
+  valid?: (id: number) => boolean,
+): string {
+  const loaded = loadEntries(bodyMd, valid);
   const at = findLead(loaded.entries, lead);
   if (at < 0) return bodyMd;
   evenRow(loaded.entries[at] as BlockRow);
   return serializeEntries(loaded.entries, new Set(), bodyMd);
 }
 
-export function removeTextCell(bodyMd: string, id: number): string {
-  const loaded = loadEntries(bodyMd);
+export function removeTextCell(
+  bodyMd: string,
+  id: number,
+  valid?: (id: number) => boolean,
+): string {
+  const loaded = loadEntries(bodyMd, valid);
   const item = resolveItem(loaded.entries, id);
   if (item === null || !takeItem(loaded.entries, item)) return bodyMd;
   return serializeEntries(loaded.entries, new Set(), bodyMd);
 }
 
 export type PageFlowSegment =
-  | { kind: "prose"; text: string; startLine: number }
+  | {
+      kind: "prose";
+      text: string;
+      startLine: number;
+      /** 0-based line index in original bodyMd for each line of `text`, or -1 for synthetic blank separator lines. */
+      sourceLines?: number[];
+    }
   | {
       kind: "row";
       row: BlockRow;
@@ -709,20 +785,29 @@ export function buildPageRenderFlow(
   let textSeq = 0;
 
   let proseLines: string[] = [];
+  let proseSourceLines: number[] = [];
   let proseStart = 0;
 
   const flushProse = () => {
     const joined = proseLines.join("\n");
     if (joined.trim().length > 0) {
-      segments.push({ kind: "prose", text: joined, startLine: proseStart });
+      const firstReal = proseSourceLines.find((l) => l >= 0);
+      segments.push({
+        kind: "prose",
+        text: joined,
+        startLine: firstReal !== undefined ? firstReal : proseStart,
+        sourceLines: proseSourceLines,
+      });
     }
     proseLines = [];
+    proseSourceLines = [];
   };
 
   for (const p of parts) {
     if (p.kind === "line") {
-      if (proseLines.length === 0) proseStart = p.line;
+      if (proseLines.length === 0) proseStart = p.line >= 0 ? p.line : 0;
       proseLines.push(p.text);
+      proseSourceLines.push(p.line);
       continue;
     }
     flushProse();

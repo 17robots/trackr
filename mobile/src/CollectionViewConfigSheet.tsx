@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -66,6 +67,7 @@ import {
 import { useTheme } from "./theme";
 import {
   effectiveDateGroupBucket,
+  isBackingList,
   isTemplateNode,
   isTrashedNode,
   parseCheckboxValue,
@@ -440,6 +442,7 @@ function OptionPickerModal({
   selectedValue,
   onSelect,
   onClose,
+  inline = false,
 }: {
   visible: boolean;
   title: string;
@@ -447,43 +450,80 @@ function OptionPickerModal({
   selectedValue: string;
   onSelect: (value: string) => void;
   onClose: () => void;
+  inline?: boolean;
 }) {
   const { theme } = useTheme();
+  const listEl = (
+    <ScrollView
+      contentContainerStyle={styles.pickerList}
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+    >
+      {options.map((opt) => {
+        const active = opt.value === selectedValue;
+        return (
+          <Pressable
+            key={`${opt.value}::${opt.label}`}
+            style={({ pressed }) => [
+              styles.pickerRow,
+              {
+                backgroundColor: active ? theme.accentBg : pressed ? theme.surfaceHover : "transparent",
+                borderColor: active ? theme.accentBorder : theme.border,
+              },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onSelect(opt.value);
+              onClose();
+            }}
+          >
+            <Text
+              style={[
+                styles.pickerRowLabel,
+                { color: active ? theme.accent : theme.text, fontWeight: active ? "600" : "400" },
+              ]}
+              numberOfLines={1}
+            >
+              {opt.label}
+            </Text>
+            {active && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+
+  if (inline) {
+    if (!visible) return null;
+    return (
+      <View style={[StyleSheet.absoluteFill, styles.inlineOverlayRoot]}>
+        <Pressable
+          style={[StyleSheet.absoluteFill, { backgroundColor: theme.backdrop }]}
+          onPress={onClose}
+        />
+        <View
+          style={[
+            styles.inlineOverlaySheet,
+            { backgroundColor: theme.surface, borderTopColor: theme.borderStrong },
+          ]}
+        >
+          <View style={[styles.inlineOverlayHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.inlineOverlayTitle, { color: theme.text }]} numberOfLines={1}>
+              {title}
+            </Text>
+            <Pressable style={styles.iconCloseBtn} onPress={onClose} hitSlop={8}>
+              <IconX size={18} color={theme.textMuted} />
+            </Pressable>
+          </View>
+          {listEl}
+        </View>
+      </View>
+    );
+  }
+
   return (
     <BottomSheet visible={visible} onClose={onClose} title={title} maxHeightFraction={0.68}>
-      <ScrollView contentContainerStyle={styles.pickerList} keyboardShouldPersistTaps="handled">
-        {options.map((opt) => {
-          const active = opt.value === selectedValue;
-          return (
-            <Pressable
-              key={`${opt.value}::${opt.label}`}
-              style={({ pressed }) => [
-                styles.pickerRow,
-                {
-                  backgroundColor: active ? theme.accentBg : pressed ? theme.surfaceHover : "transparent",
-                  borderColor: active ? theme.accentBorder : theme.border,
-                },
-              ]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                onSelect(opt.value);
-                onClose();
-              }}
-            >
-              <Text
-                style={[
-                  styles.pickerRowLabel,
-                  { color: active ? theme.accent : theme.text, fontWeight: active ? "600" : "400" },
-                ]}
-                numberOfLines={1}
-              >
-                {opt.label}
-              </Text>
-              {active && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+      {listEl}
     </BottomSheet>
   );
 }
@@ -988,9 +1028,12 @@ function LayoutSubSettingsPanel({
                   styles.textInput,
                   { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
                 ]}
-                value={view.atlasXField || "map_x"}
-                onChangeText={(txt) => onPatch({ atlasXField: txt.trim() || "map_x" })}
+                value={view.atlasXField ?? ""}
+                onChangeText={(txt) => onPatch({ atlasXField: txt.trim() || undefined })}
+                placeholder="map_x"
+                placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
+                autoCorrect={false}
               />
             </View>
             <View style={{ flex: 1 }}>
@@ -1000,9 +1043,12 @@ function LayoutSubSettingsPanel({
                   styles.textInput,
                   { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
                 ]}
-                value={view.atlasYField || "map_y"}
-                onChangeText={(txt) => onPatch({ atlasYField: txt.trim() || "map_y" })}
+                value={view.atlasYField ?? ""}
+                onChangeText={(txt) => onPatch({ atlasYField: txt.trim() || undefined })}
+                placeholder="map_y"
+                placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
+                autoCorrect={false}
               />
             </View>
           </View>
@@ -1303,16 +1349,24 @@ export function CollectionViewsSheet({
   const editingViewRef = useRef<ExtendedSavedBaseView | null>(null);
   editingViewRef.current = editingView;
   const editSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasViewsVisibleRef = useRef(false);
+  const flushPendingEditSaveRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    if (!visible) return;
-    if (editSaveTimerRef.current) {
-      clearTimeout(editSaveTimerRef.current);
-      editSaveTimerRef.current = null;
+    const justOpened = visible && !wasViewsVisibleRef.current;
+    const justClosed = !visible && wasViewsVisibleRef.current;
+    wasViewsVisibleRef.current = visible;
+    if (justClosed) {
+      flushPendingEditSaveRef.current();
+      setPickerState(null);
+      return;
     }
+    if (!justOpened) return;
+    flushPendingEditSaveRef.current();
     setCreatingNew(false);
     setEditingView(null);
     setEditLayoutGridOpen(false);
+    setPickerState(null);
     setNewViewName("");
     setNewViewType("table");
     setNewViewDraft({});
@@ -1320,10 +1374,7 @@ export function CollectionViewsSheet({
 
   useEffect(() => {
     return () => {
-      if (editSaveTimerRef.current) {
-        clearTimeout(editSaveTimerRef.current);
-        editSaveTimerRef.current = null;
-      }
+      flushPendingEditSaveRef.current();
     };
   }, []);
 
@@ -1409,6 +1460,7 @@ export function CollectionViewsSheet({
       }
     }
   }, [commitEditedView]);
+  flushPendingEditSaveRef.current = flushPendingEditSave;
 
   const patchEditingView = useCallback(
     (patch: Partial<ExtendedSavedBaseView>, debounce = false) => {
@@ -1435,6 +1487,10 @@ export function CollectionViewsSheet({
   );
 
   const handleCloseSheet = () => {
+    if (pickerState) {
+      setPickerState(null);
+      return;
+    }
     flushPendingEditSave();
     onClose();
   };
@@ -1517,7 +1573,6 @@ export function CollectionViewsSheet({
     : "";
 
   return (
-    <>
       <BottomSheet
         visible={visible}
         onClose={handleCloseSheet}
@@ -1529,6 +1584,7 @@ export function CollectionViewsSheet({
               : "Views"
         }
         maxHeightFraction={0.88}
+        contentStyle={pickerState ? { minHeight: 360 } : undefined}
         headerLeft={
           inSubPanel ? (
             <Pressable
@@ -2174,17 +2230,17 @@ export function CollectionViewsSheet({
             </View>
           )}
         </ScrollView>
-      </BottomSheet>
 
-      <OptionPickerModal
-        visible={pickerState !== null}
-        title={pickerState?.title ?? ""}
-        options={pickerState?.options ?? []}
-        selectedValue={pickerState?.selectedValue ?? ""}
-        onSelect={(val) => pickerState?.onSelect(val)}
-        onClose={() => setPickerState(null)}
-      />
-    </>
+        <OptionPickerModal
+          inline
+          visible={pickerState !== null}
+          title={pickerState?.title ?? ""}
+          options={pickerState?.options ?? []}
+          selectedValue={pickerState?.selectedValue ?? ""}
+          onSelect={(val) => pickerState?.onSelect(val)}
+          onClose={() => setPickerState(null)}
+        />
+      </BottomSheet>
   );
 }
 
@@ -2225,6 +2281,7 @@ export function CollectionViewConfigSheet({
   draftActiveIdRef.current = draftActiveId;
   const wasVisibleRef = useRef(false);
   const configSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushConfigSaveRef = useRef<() => void>(() => {});
 
   const [pickerState, setPickerState] = useState<{
     title: string;
@@ -2235,12 +2292,16 @@ export function CollectionViewConfigSheet({
 
   useEffect(() => {
     const justOpened = visible && !wasVisibleRef.current;
+    const justClosed = !visible && wasVisibleRef.current;
     wasVisibleRef.current = visible;
-    if (!justOpened) return;
-    if (configSaveTimerRef.current) {
-      clearTimeout(configSaveTimerRef.current);
-      configSaveTimerRef.current = null;
+    if (justClosed) {
+      flushConfigSaveRef.current();
+      setPickerState(null);
+      return;
     }
+    if (!justOpened) return;
+    flushConfigSaveRef.current();
+    setPickerState(null);
     const baseViews: ExtendedSavedBaseView[] =
       views.length > 0
         ? views.map(cloneView)
@@ -2265,10 +2326,7 @@ export function CollectionViewConfigSheet({
 
   useEffect(() => {
     return () => {
-      if (configSaveTimerRef.current) {
-        clearTimeout(configSaveTimerRef.current);
-        configSaveTimerRef.current = null;
-      }
+      flushConfigSaveRef.current();
     };
   }, []);
 
@@ -2358,6 +2416,7 @@ export function CollectionViewConfigSheet({
       }
     }
   }, [onSaveViews]);
+  flushConfigSaveRef.current = flushConfigSave;
 
   const patchActiveView = (patch: Partial<ExtendedSavedBaseView>, debounce = false) => {
     const targetId = draftActiveIdRef.current || activeView.id;
@@ -2518,6 +2577,10 @@ export function CollectionViewConfigSheet({
   /* ---- Close / Done ---- */
 
   const handleCloseConfig = () => {
+    if (pickerState) {
+      setPickerState(null);
+      return;
+    }
     flushConfigSave();
     onClose();
   };
@@ -2632,7 +2695,6 @@ export function CollectionViewConfigSheet({
   };
 
   return (
-    <>
       <BottomSheet
         visible={visible}
         onClose={handleCloseConfig}
@@ -2814,7 +2876,7 @@ export function CollectionViewConfigSheet({
                       {needsVal && (
                         <View style={styles.fieldGroupCompact}>
                           <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                            {isAmount ? "Duration (e.g. 7d, 2w, 30m)" : "Value"}
+                            {isAmount ? "Duration (e.g. 7 days, 7d, 2w, 30m)" : "Value"}
                           </Text>
                           <TextInput
                             style={[
@@ -2823,23 +2885,33 @@ export function CollectionViewConfigSheet({
                             ]}
                             value={f.value}
                             onChangeText={(val) => handleUpdateFilter(idx, { value: val }, true)}
-                            placeholder={isAmount ? "7d" : "Value, {{user}}, me(), or today"}
+                            placeholder={isAmount ? "7 days" : "Value, {{user}}, me(), or today"}
                             placeholderTextColor={theme.textDim}
                           />
                           <View style={styles.hintChipRow}>
                             {(isAmount
-                              ? ["24h", "7d", "30d", "90d"]
-                              : ["{{user}}", "me()", "today", "true"]
+                              ? [
+                                  { label: "24h", value: "24 hours" },
+                                  { label: "7d", value: "7 days" },
+                                  { label: "30d", value: "30 days" },
+                                  { label: "90d", value: "90 days" },
+                                ]
+                              : [
+                                  { label: "{{user}}", value: "{{user}}" },
+                                  { label: "me()", value: "me()" },
+                                  { label: "today", value: "today" },
+                                  { label: "true", value: "true" },
+                                ]
                             ).map((tok) => (
                               <Pressable
-                                key={tok}
+                                key={tok.label}
                                 style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
                                 onPress={() => {
                                   void Haptics.selectionAsync();
-                                  handleUpdateFilter(idx, { value: tok });
+                                  handleUpdateFilter(idx, { value: tok.value });
                                 }}
                               >
-                                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>{tok}</Text>
+                                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>{tok.label}</Text>
                               </Pressable>
                             ))}
                           </View>
@@ -3249,64 +3321,6 @@ export function CollectionViewConfigSheet({
                   );
                 })
               )}
-
-              {/* Filter Script Editor (filterScript parity with desktop) */}
-              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 8 }]}>
-                <View style={styles.sectionHeadRow}>
-                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
-                    Filter Script (Advanced)
-                  </Text>
-                  {filters.length > 0 && (
-                    <Pressable
-                      onPress={() => {
-                        const script = filtersToScript(filters);
-                        if (script) patchActiveView({ filterScript: script });
-                      }}
-                    >
-                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
-                        Convert rules
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-                <TextInput
-                  style={[
-                    styles.textInput,
-                    {
-                      minHeight: 68,
-                      textAlignVertical: "top",
-                      fontFamily: "monospace",
-                      backgroundColor: theme.bgInput,
-                      borderColor: theme.borderStrong,
-                      color: theme.text,
-                    },
-                  ]}
-                  multiline
-                  value={activeView.filterScript ?? ""}
-                  onChangeText={(txt) =>
-                    patchActiveView({ filterScript: txt.trim() ? txt : undefined }, true)
-                  }
-                  placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
-                  placeholderTextColor={theme.textDim}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                {(() => {
-                  const raw = (activeView.filterScript || "").trim();
-                  if (!raw) return null;
-                  const compiled = compileFilterScript(raw);
-                  return (
-                    <Text
-                      style={{
-                        fontSize: 11.5,
-                        color: compiled.ok ? theme.ok : theme.err,
-                      }}
-                    >
-                      {compiled.ok ? "Valid filter script" : `Syntax error: ${compiled.error}`}
-                    </Text>
-                  );
-                })()}
-              </View>
             </View>
           )}
 
@@ -3435,79 +3449,21 @@ export function CollectionViewConfigSheet({
                   );
                 })
               )}
-
-              {/* Filter Script Editor (filterScript parity with desktop) */}
-              <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 8 }]}>
-                <View style={styles.sectionHeadRow}>
-                  <Text style={[styles.sectionSubTitle, { color: theme.text }]}>
-                    Filter Script (Advanced)
-                  </Text>
-                  {filters.length > 0 && (
-                    <Pressable
-                      onPress={() => {
-                        const script = filtersToScript(filters);
-                        if (script) patchActiveView({ filterScript: script });
-                      }}
-                    >
-                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
-                        Convert rules
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-                <TextInput
-                  style={[
-                    styles.textInput,
-                    {
-                      minHeight: 68,
-                      textAlignVertical: "top",
-                      fontFamily: "monospace",
-                      backgroundColor: theme.bgInput,
-                      borderColor: theme.borderStrong,
-                      color: theme.text,
-                    },
-                  ]}
-                  multiline
-                  value={activeView.filterScript ?? ""}
-                  onChangeText={(txt) =>
-                    patchActiveView({ filterScript: txt.trim() ? txt : undefined }, true)
-                  }
-                  placeholder='e.g. status != "done" && (priority == "high" || is_overdue(due))'
-                  placeholderTextColor={theme.textDim}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                {(() => {
-                  const raw = (activeView.filterScript || "").trim();
-                  if (!raw) return null;
-                  const compiled = compileFilterScript(raw);
-                  return (
-                    <Text
-                      style={{
-                        fontSize: 11.5,
-                        color: compiled.ok ? theme.ok : theme.err,
-                      }}
-                    >
-                      {compiled.ok ? "Valid filter script" : `Syntax error: ${compiled.error}`}
-                    </Text>
-                  );
-                })()}
-              </View>
             </View>
           )}
 
         </ScrollView>
-      </BottomSheet>
 
-      <OptionPickerModal
-        visible={pickerState !== null}
-        title={pickerState?.title ?? ""}
-        options={pickerState?.options ?? []}
-        selectedValue={pickerState?.selectedValue ?? ""}
-        onSelect={(val) => pickerState?.onSelect(val)}
-        onClose={() => setPickerState(null)}
-      />
-    </>
+        <OptionPickerModal
+          inline
+          visible={pickerState !== null}
+          title={pickerState?.title ?? ""}
+          options={pickerState?.options ?? []}
+          selectedValue={pickerState?.selectedValue ?? ""}
+          onSelect={(val) => pickerState?.onSelect(val)}
+          onClose={() => setPickerState(null)}
+        />
+      </BottomSheet>
   );
 }
 
@@ -3523,6 +3479,7 @@ export interface RelationPickerSheetProps {
   relationModel?: string;
   excludeNodeId?: number;
   multi?: boolean;
+  inline?: boolean;
   onClose: () => void;
   onConfirm: (ids: number[]) => void;
 }
@@ -3535,25 +3492,32 @@ export function RelationPickerSheet({
   relationModel,
   excludeNodeId,
   multi = true,
+  inline = false,
   onClose,
   onConfirm,
 }: RelationPickerSheetProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<number[]>(selectedIds);
+  const wasVisibleRef = useRef(false);
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const selectedKey = selectedIds.join(",");
 
   useEffect(() => {
-    if (visible) {
-      setPicked(selectedIds);
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (justOpened) {
+      setPicked(selectedIdsRef.current);
       setQuery("");
     }
-  }, [visible, selectedIds]);
+  }, [visible, selectedKey]);
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
     const targetModel = (relationModel || "").trim().toLowerCase();
     const list = allNodes.filter((n) => {
-      if (isTrashedNode(n) || isTemplateNode(n)) return false;
+      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
       if (excludeNodeId !== undefined && n.id === excludeNodeId) return false;
       if (q) {
         const hitTitle = (n.title || "").toLowerCase().includes(q);
@@ -3590,41 +3554,38 @@ export function RelationPickerSheet({
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  return (
-    <BottomSheet
-      visible={visible}
-      onClose={onClose}
-      title={relationModel ? `${title} (${relationModel})` : title}
-      heightFraction={0.8}
-      headerRight={
-        <View style={styles.headerActions}>
-          {picked.length > 0 && (
-            <Pressable
-              style={[styles.ghostHeaderBtn, { borderColor: theme.border }]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setPicked([]);
-              }}
-            >
-              <Text style={[styles.ghostHeaderBtnText, { color: theme.textMuted }]}>Clear</Text>
-            </Pressable>
-          )}
-          <Pressable
-            style={[styles.saveBtn, { backgroundColor: theme.accent }]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onConfirm(picked);
-              onClose();
-            }}
-          >
-            <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
-            <Text style={[styles.saveBtnText, { color: theme.accentText }]}>
-              Done{picked.length > 0 ? ` (${picked.length})` : ""}
-            </Text>
-          </Pressable>
-        </View>
-      }
-    >
+  const headerTitle = relationModel ? `${title} (${relationModel})` : title;
+  const headerRightEl = (
+    <View style={styles.headerActions}>
+      {picked.length > 0 && (
+        <Pressable
+          style={[styles.ghostHeaderBtn, { borderColor: theme.border }]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setPicked([]);
+          }}
+        >
+          <Text style={[styles.ghostHeaderBtnText, { color: theme.textMuted }]}>Clear</Text>
+        </Pressable>
+      )}
+      <Pressable
+        style={[styles.saveBtn, { backgroundColor: theme.accent }]}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          onConfirm(picked);
+          onClose();
+        }}
+      >
+        <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
+        <Text style={[styles.saveBtnText, { color: theme.accentText }]}>
+          Done{picked.length > 0 ? ` (${picked.length})` : ""}
+        </Text>
+      </Pressable>
+    </View>
+  );
+
+  const pickerBody = (
+    <>
       <View style={[styles.searchBoxWrap, { borderBottomColor: theme.border }]}>
         <View style={[styles.searchBox, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}>
           <IconSearch size={15} color={theme.textMuted} />
@@ -3643,7 +3604,12 @@ export function RelationPickerSheet({
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.pickerList} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={inline ? { maxHeight: 280 } : undefined}
+        contentContainerStyle={styles.pickerList}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+      >
         {candidates.length === 0 ? (
           <View style={[styles.emptyCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
             <IconFileText size={20} color={theme.textDim} />
@@ -3683,6 +3649,43 @@ export function RelationPickerSheet({
           })
         )}
       </ScrollView>
+    </>
+  );
+
+  if (inline) {
+    if (!visible) return null;
+    return (
+      <View
+        style={[
+          styles.inlineRelPanel,
+          { backgroundColor: theme.bgCard, borderColor: theme.borderStrong },
+        ]}
+      >
+        <View style={[styles.inlineOverlayHeader, { borderBottomColor: theme.border }]}>
+          <Text style={[styles.inlineOverlayTitle, { color: theme.text }]} numberOfLines={1}>
+            {headerTitle}
+          </Text>
+          <View style={styles.headerActions}>
+            {headerRightEl}
+            <Pressable style={styles.iconCloseBtn} onPress={onClose} hitSlop={8}>
+              <IconX size={16} color={theme.textMuted} />
+            </Pressable>
+          </View>
+        </View>
+        {pickerBody}
+      </View>
+    );
+  }
+
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title={headerTitle}
+      heightFraction={0.8}
+      headerRight={headerRightEl}
+    >
+      {pickerBody}
     </BottomSheet>
   );
 }
@@ -3705,6 +3708,7 @@ export interface RichPropertyWidgetProps {
   allNodes?: TrackrNode[];
   excludeNodeId?: number;
   readonly?: boolean;
+  inlineRelationPicker?: boolean;
   onChange: (next: PropValue | null) => void;
   onOpenNode?: (node: TrackrNode) => void;
 }
@@ -3715,6 +3719,7 @@ export function RichPropertyWidget({
   allNodes = [],
   excludeNodeId,
   readonly = false,
+  inlineRelationPicker = false,
   onChange,
   onOpenNode,
 }: RichPropertyWidgetProps) {
@@ -3723,6 +3728,64 @@ export function RichPropertyWidget({
   const [relPickerOpen, setRelPickerOpen] = useState(false);
 
   const strVal = value === undefined || value === null ? "" : String(value);
+  const isNumericWidget = field.type === "currency" || field.type === "number";
+  const externalNumText = useMemo(() => {
+    if (!isNumericWidget || !strVal) return "";
+    return field.type === "currency"
+      ? strVal.replace(/^[^\d.-]+/, "").replace(/,/g, "")
+      : strVal;
+  }, [isNumericWidget, field.type, strVal]);
+
+  const [numDraft, setNumDraft] = useState<string>(externalNumText);
+  const numFocusedRef = useRef(false);
+
+  useEffect(() => {
+    numFocusedRef.current = false;
+    setNumDraft(externalNumText);
+    setEditingLink(false);
+  }, [field.name, field.type, excludeNodeId]);
+
+  useEffect(() => {
+    if (!numFocusedRef.current) {
+      setNumDraft(externalNumText);
+    }
+  }, [externalNumText]);
+
+  const handleNumericChange = (txt: string) => {
+    setNumDraft(txt);
+    const cleaned = txt.replace(/,/g, "").trim();
+    if (!cleaned) {
+      onChange(null);
+      return;
+    }
+    if (cleaned === "-" || cleaned === "." || cleaned === "-." || cleaned.endsWith(".")) {
+      return;
+    }
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) {
+      onChange(n);
+    }
+  };
+
+  const handleNumericBlur = () => {
+    numFocusedRef.current = false;
+    const cleaned = numDraft.replace(/,/g, "").trim();
+    if (!cleaned) {
+      setNumDraft("");
+      onChange(null);
+      return;
+    }
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) {
+      onChange(n);
+      setNumDraft(String(n));
+    } else {
+      setNumDraft(externalNumText);
+    }
+  };
+
+  const numericKeyboardType =
+    Platform.OS === "ios" ? "numbers-and-punctuation" : "numeric";
 
   // 1. Rating (1-5 tappable stars)
   if (field.type === "rating") {
@@ -3826,10 +3889,12 @@ export function RichPropertyWidget({
   // 3. Currency (formatted with symbol + numeric input)
   if (field.type === "currency") {
     const sym = field.currencySymbol || "$";
-    const numCleaned = strVal.replace(/^[^\d.-]+/, "").replace(/,/g, "");
-    const parsed = Number(numCleaned);
+    const draftCleaned = numDraft.replace(/,/g, "").trim();
+    const parsed = draftCleaned && draftCleaned !== "-" && draftCleaned !== "." && draftCleaned !== "-."
+      ? Number(draftCleaned)
+      : NaN;
     const formatted =
-      strVal.trim() !== "" && Number.isFinite(parsed)
+      Number.isFinite(parsed)
         ? `${parsed < 0 ? "-" : ""}${sym}${Math.abs(parsed).toLocaleString(undefined, {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2,
@@ -3842,16 +3907,13 @@ export function RichPropertyWidget({
           <TextInput
             style={[styles.currencyInput, { color: theme.text }]}
             editable={!readonly}
-            keyboardType="decimal-pad"
-            value={numCleaned}
-            onChangeText={(txt) => {
-              const t = txt.trim();
-              if (!t) onChange(null);
-              else {
-                const n = Number(t);
-                onChange(Number.isFinite(n) ? n : t);
-              }
+            keyboardType={numericKeyboardType}
+            value={numDraft}
+            onFocus={() => {
+              numFocusedRef.current = true;
             }}
+            onChangeText={handleNumericChange}
+            onBlur={handleNumericBlur}
             placeholder="0.00"
             placeholderTextColor={theme.textDim}
           />
@@ -3900,8 +3962,13 @@ export function RichPropertyWidget({
                 { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
               ]}
               editable={!readonly}
+              autoFocus={editingLink}
               value={strVal}
-              onChangeText={(txt) => onChange(txt.trim() ? txt : null)}
+              onFocus={() => setEditingLink(true)}
+              onChangeText={(txt) => {
+                if (!editingLink) setEditingLink(true);
+                onChange(txt.trim() ? txt : null);
+              }}
               placeholder="https://example.com"
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
@@ -3960,8 +4027,13 @@ export function RichPropertyWidget({
                 { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
               ]}
               editable={!readonly}
+              autoFocus={editingLink}
               value={strVal}
-              onChangeText={(txt) => onChange(txt.trim() ? txt : null)}
+              onFocus={() => setEditingLink(true)}
+              onChangeText={(txt) => {
+                if (!editingLink) setEditingLink(true);
+                onChange(txt.trim() ? txt : null);
+              }}
               placeholder="name@example.com"
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
@@ -4156,6 +4228,7 @@ export function RichPropertyWidget({
           relationModel={field.relationTarget}
           excludeNodeId={excludeNodeId}
           multi
+          inline={inlineRelationPicker}
           onClose={() => setRelPickerOpen(false)}
           onConfirm={(ids) => {
             onChange(ids.length > 0 ? ids.join(",") : null);
@@ -4189,6 +4262,27 @@ export function RichPropertyWidget({
     );
   }
 
+  if (field.type === "number") {
+    return (
+      <TextInput
+        style={[
+          styles.textInput,
+          { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+        ]}
+        editable={!readonly}
+        keyboardType={numericKeyboardType}
+        value={numDraft}
+        onFocus={() => {
+          numFocusedRef.current = true;
+        }}
+        onChangeText={handleNumericChange}
+        onBlur={handleNumericBlur}
+        placeholder={`Enter ${field.name}...`}
+        placeholderTextColor={theme.textDim}
+      />
+    );
+  }
+
   return (
     <TextInput
       style={[
@@ -4196,16 +4290,11 @@ export function RichPropertyWidget({
         { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
       ]}
       editable={!readonly}
-      keyboardType={field.type === "number" ? "numeric" : "default"}
+      keyboardType="default"
       value={strVal}
       onChangeText={(txt) => {
         if (!txt.trim()) onChange(null);
-        else if (field.type === "number") {
-          const n = Number(txt);
-          onChange(Number.isFinite(n) ? n : txt);
-        } else {
-          onChange(txt);
-        }
+        else onChange(txt);
       }}
       placeholder={`Enter ${field.name}...`}
       placeholderTextColor={theme.textDim}
@@ -4763,5 +4852,36 @@ const styles = StyleSheet.create({
   relAddChipText: {
     fontSize: 12,
     fontWeight: "500",
+  },
+  inlineOverlayRoot: {
+    zIndex: 50,
+    justifyContent: "flex-end",
+  },
+  inlineOverlaySheet: {
+    maxHeight: "82%",
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderTopWidth: 1,
+    overflow: "hidden",
+  },
+  inlineOverlayHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  inlineOverlayTitle: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: "600",
+  },
+  inlineRelPanel: {
+    marginTop: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: "hidden",
   },
 });

@@ -27,6 +27,8 @@ export interface BottomSheetProps {
   /** Fixed height as fraction of viewport when using FlatList inside. */
   heightFraction?: number;
   avoidKeyboard?: boolean;
+  /** Render inline inside an absolute-fill View instead of a native Modal (avoids iOS stacked-Modal freezes). */
+  inline?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -40,6 +42,7 @@ export function BottomSheet({
   maxHeightFraction = 0.86,
   heightFraction,
   avoidKeyboard = true,
+  inline = false,
   contentStyle,
   children,
 }: BottomSheetProps) {
@@ -71,7 +74,7 @@ export function BottomSheet({
       progress.stopAnimation();
       Animated.timing(progress, {
         toValue: 0,
-        duration: 180,
+        duration: 150,
         useNativeDriver: true,
       }).start(({ finished }) => {
         if (finished) {
@@ -179,6 +182,40 @@ export function BottomSheet({
     </Animated.View>
   );
 
+  const content = (
+    <View style={inline ? styles.inlineRoot : styles.root}>
+      <Animated.View
+        style={[
+          styles.backdrop,
+          {
+            backgroundColor: theme.backdrop,
+            opacity: backdropOpacity,
+          },
+        ]}
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+      </Animated.View>
+
+      {avoidKeyboard ? (
+        <KeyboardAvoidingView
+          style={styles.kav}
+          behavior={Platform.OS === "ios" ? "padding" : inline ? undefined : "height"}
+          pointerEvents="box-none"
+        >
+          {sheetBody}
+        </KeyboardAvoidingView>
+      ) : (
+        <View style={styles.kav} pointerEvents="box-none">
+          {sheetBody}
+        </View>
+      )}
+    </View>
+  );
+
+  if (inline) {
+    return content;
+  }
+
   return (
     <Modal
       visible={rendered}
@@ -187,33 +224,7 @@ export function BottomSheet({
       statusBarTranslucent
       onRequestClose={onClose}
     >
-      <View style={styles.root}>
-        <Animated.View
-          style={[
-            styles.backdrop,
-            {
-              backgroundColor: theme.backdrop,
-              opacity: backdropOpacity,
-            },
-          ]}
-        >
-          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        </Animated.View>
-
-        {avoidKeyboard ? (
-          <KeyboardAvoidingView
-            style={styles.kav}
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
-            pointerEvents="box-none"
-          >
-            {sheetBody}
-          </KeyboardAvoidingView>
-        ) : (
-          <View style={styles.kav} pointerEvents="box-none">
-            {sheetBody}
-          </View>
-        )}
-      </View>
+      {content}
     </Modal>
   );
 }
@@ -223,6 +234,12 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "flex-end",
   },
+  inlineRoot: {
+    ...StyleSheet.absoluteFill,
+    justifyContent: "flex-end",
+    zIndex: 999,
+    elevation: 24,
+  },
   backdrop: {
     position: "absolute",
     top: 0,
@@ -231,6 +248,7 @@ const styles = StyleSheet.create({
     left: 0,
   },
   kav: {
+    flex: 1,
     width: "100%",
     justifyContent: "flex-end",
   },

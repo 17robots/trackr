@@ -1,6 +1,7 @@
 import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import * as Sharing from "expo-sharing";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -19,11 +20,61 @@ import { IconFileText, IconPlay } from "./Icons";
 import { useTheme } from "./theme";
 import { parseFlatDcf, type PageBlock, type SavedServer } from "./types";
 
-interface ReportParamSpec {
+export interface ReportParamSpec {
   key: string;
   label: string;
   type?: string;
   defaultValue?: string;
+}
+
+function formatLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Expands report date template tokens (`{{today}}`, `{{month_start}}`, `{{month_end}}`,
+ * `{{week_start}}`, `{{week_end}}`, `{{year_start}}`, `{{year_end}}`, `{{yesterday}}`,
+ * `{{tomorrow}}`) into local `YYYY-MM-DD` strings.
+ */
+export function expandReportParamTemplate(raw: string, now: Date = new Date()): string {
+  if (!raw || !raw.includes("{{")) return raw;
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  const dow = now.getDay(); // 0=Sun..6=Sat
+  const mondayOffset = (dow + 6) % 7;
+
+  const tokens: Record<string, string> = {
+    today: formatLocalIsoDate(new Date(y, m, d)),
+    yesterday: formatLocalIsoDate(new Date(y, m, d - 1)),
+    tomorrow: formatLocalIsoDate(new Date(y, m, d + 1)),
+    month_start: formatLocalIsoDate(new Date(y, m, 1)),
+    month_end: formatLocalIsoDate(new Date(y, m + 1, 0)),
+    week_start: formatLocalIsoDate(new Date(y, m, d - mondayOffset)),
+    week_end: formatLocalIsoDate(new Date(y, m, d - mondayOffset + 6)),
+    year_start: `${y}-01-01`,
+    year_end: `${y}-12-31`,
+  };
+
+  return raw.replace(
+    /\{\{\s*(today|yesterday|tomorrow|month_start|month_end|week_start|week_end|year_start|year_end)\s*\}\}/gi,
+    (_, key: string) => tokens[key.toLowerCase()] ?? "",
+  );
+}
+
+/** Resolves initial runtime parameter defaults for a report, expanding date template tokens. */
+export function resolveReportParamDefaults(
+  params: readonly ReportParamSpec[],
+  now: Date = new Date(),
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of params) {
+    out[p.key] = expandReportParamTemplate(p.defaultValue ?? "", now);
+  }
+  return out;
 }
 
 export interface RunReportModalProps {
@@ -60,6 +111,18 @@ function parseReportMeta(block: PageBlock | null): {
   }
 }
 
+function mimeTypeForReport(filename: string, kind: string): string {
+  const ext = (filename.split(".").pop() || kind || "").toLowerCase();
+  if (ext === "pdf") return "application/pdf";
+  if (ext === "csv") return "text/csv";
+  if (ext === "html" || ext === "htm") return "text/html";
+  if (ext === "md" || ext === "markdown") return "text/markdown";
+  if (ext === "json") return "application/json";
+  if (ext === "xlsx") return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  if (ext === "docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  return "application/octet-stream";
+}
+
 export function RunReportModal({
   visible,
   server,
@@ -74,17 +137,28 @@ export function RunReportModal({
   const [filename, setFilename] = useState("");
   const [running, setRunning] = useState(false);
   const [statusNote, setStatusNote] = useState("");
+  const initKeyRef = useRef<string>("");
+  const paramsRef = useRef(meta.params);
+  paramsRef.current = meta.params;
+
+  const paramSig = useMemo(
+    () => meta.params.map((p) => `${p.key}=${p.defaultValue ?? ""}`).join("|"),
+    [meta.params],
+  );
 
   useEffect(() => {
-    if (!visible) return;
-    const init: Record<string, string> = {};
-    for (const p of meta.params) {
-      init[p.key] = p.defaultValue ?? "";
+    if (!visible) {
+      initKeyRef.current = "";
+      return;
     }
-    setParamVals(init);
+    const nextKey = `${reportBlock?.id ?? 0}:${paramSig}`;
+    if (initKeyRef.current === nextKey) return;
+    initKeyRef.current = nextKey;
+
+    setParamVals(resolveReportParamDefaults(paramsRef.current));
     setFilename("");
     setStatusNote("");
-  }, [visible, reportBlock?.id, meta.params]);
+  }, [visible, reportBlock?.id, paramSig]);
 
   const handleRender = async () => {
     if (!server || !workspaceId || !reportBlock || running) return;
@@ -92,13 +166,16 @@ export function RunReportModal({
     setStatusNote("");
     let out: File | null = null;
     try {
+      const now = new Date();
       const cleanParams: Record<string, string> = {};
       for (const [k, v] of Object.entries(paramVals)) {
-        if (v.trim()) cleanParams[k] = v.trim();
+        const expanded = expandReportParamTemplate(v.trim(), now).trim();
+        if (expanded) cleanParams[k] = expanded;
       }
+      const expandedFilename = expandReportParamTemplate(filename.trim(), now).trim();
       const res = await trackrApi.renderReport(server, workspaceId, reportBlock.id, {
         params: Object.keys(cleanParams).length > 0 ? cleanParams : undefined,
-        filename: filename.trim() || undefined,
+        filename: expandedFilename || undefined,
       });
       out = await writeTempExportFile(
         "report",
@@ -113,10 +190,18 @@ export function RunReportModal({
           : `Rendered ${res.filename}`;
       setStatusNote(note);
       onNotify?.(note);
-      await Share.share({
-        url: out.uri,
-        title: res.filename,
-      });
+      const mimeType = mimeTypeForReport(res.filename || "", meta.kind);
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(out.uri, {
+          mimeType,
+          dialogTitle: res.filename || `Share ${meta.name}`,
+        });
+      } else {
+        await Share.share({
+          url: out.uri,
+          title: res.filename,
+        });
+      }
     } catch (err) {
       Alert.alert(
         "Render failed",
@@ -162,7 +247,10 @@ export function RunReportModal({
                   ]}
                   value={paramVals[p.key] ?? ""}
                   onChangeText={(v) => setParamVals((prev) => ({ ...prev, [p.key]: v }))}
-                  placeholder={p.defaultValue || `Enter ${p.label || p.key}...`}
+                  placeholder={
+                    (p.defaultValue ? expandReportParamTemplate(p.defaultValue) : "") ||
+                    `Enter ${p.label || p.key}...`
+                  }
                   placeholderTextColor={theme.textDim}
                   keyboardType={p.type === "number" ? "numeric" : "default"}
                 />

@@ -1,7 +1,22 @@
 // Filter evaluator and KPI/Query dashboard engines for Trackr Mobile.
 // Ported from web/src/filterEval.ts and web/src/dashboard/dashboardEngine.ts.
 
-import { isTemplateNode, isTrashedNode, type BaseFilter, type BaseFilterOp, type TrackrNode } from "./types";
+import {
+  isBackingList,
+  isTemplateNode,
+  isTrashedNode,
+  pageViewOf,
+  type BaseFilter,
+  type BaseFilterOp,
+  type PageView,
+  type TrackrNode,
+} from "./types";
+
+export const PAGE_VIEW_LABELS: Record<PageView, string> = {
+  text: "Page",
+  canvas: "Canvas",
+  collection: "Collection",
+};
 
 export type FilterUnit = "minute" | "hour" | "day" | "week" | "month" | "year";
 
@@ -70,8 +85,12 @@ function localMidnight(clock: FilterClock, day: number): number {
 function unitOf(word: string): FilterUnit | null {
   let w = word.toLowerCase();
   if (w.length > 1 && w.endsWith("s")) w = w.slice(0, -1);
-  if (w === "minute" || w === "min") return "minute";
-  if (w === "hour" || w === "day" || w === "week" || w === "month" || w === "year") return w;
+  if (w === "m" || w === "min" || w === "minute") return "minute";
+  if (w === "h" || w === "hr" || w === "hour") return "hour";
+  if (w === "d" || w === "day") return "day";
+  if (w === "w" || w === "wk" || w === "week") return "week";
+  if (w === "mo" || w === "mon" || w === "month") return "month";
+  if (w === "y" || w === "yr" || w === "year") return "year";
   return null;
 }
 
@@ -212,7 +231,7 @@ function numberOf(text: string): number | null {
   const t = text.trim().replace(/%$/, "");
   if (t === "") return null;
   const n = Number(t);
-  return Number.isNaN(n) ? null : n;
+  return Number.isFinite(n) ? n : null;
 }
 
 const DAY_PREFIX = /^\d{4}-\d{2}-\d{2}/;
@@ -310,43 +329,91 @@ export function resolveFilterValue(value: string, currentUsername = ""): string 
   return value.replace(/\{\{\s*user\s*\}\}/gi, currentUsername);
 }
 
+export interface SavedFilterEvalOpts {
+  allNodes?: readonly TrackrNode[];
+  nodesById?: Map<number, TrackrNode>;
+  currentUsername?: string;
+  clock?: FilterClock;
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
+  resolveFieldValue?: (
+    node: TrackrNode,
+    field: string,
+  ) => { raw: string; has: boolean } | undefined;
+}
+
+function parentTitleForFilter(
+  node: TrackrNode,
+  opts?: Pick<SavedFilterEvalOpts, "allNodes" | "nodesById">,
+): string {
+  if (node.parent_id === null) return "Root";
+  if (opts?.nodesById) {
+    return opts.nodesById.get(node.parent_id)?.title ?? "Workspace";
+  }
+  if (opts?.allNodes) {
+    return opts.allNodes.find((n) => n.id === node.parent_id)?.title ?? "Workspace";
+  }
+  return "Workspace";
+}
+
 export function matchesSavedFilters(
   node: TrackrNode,
   filters: readonly BaseFilter[],
-  opts?: {
-    allNodes?: readonly TrackrNode[];
-    nodesById?: Map<number, TrackrNode>;
-    currentUsername?: string;
-    clock?: FilterClock;
-  },
+  opts?: SavedFilterEvalOpts,
 ): boolean {
   if (!filters || filters.length === 0) return true;
   const clock = opts?.clock ?? systemClock();
   const currentUsername = opts?.currentUsername ?? "";
   for (const f of filters) {
     if (f.disabled || !f.field?.trim() || !f.op?.trim()) continue;
+    const props = node.props ?? {};
+    const hasProp = Object.prototype.hasOwnProperty.call(props, f.field);
     let raw = "";
-    if (f.field === "title") {
+    let has = false;
+    const custom = opts?.resolveFieldValue?.(node, f.field);
+    if (custom !== undefined) {
+      raw = custom.raw;
+      has = custom.has;
+    } else if (f.field === "title") {
       raw = node.title || "";
+      has = true;
+    } else if (f.field === "view") {
+      raw = PAGE_VIEW_LABELS[pageViewOf(node)];
+      has = true;
+    } else if (f.field === "created_at") {
+      const created = (node as TrackrNode & { created_at?: string }).created_at;
+      raw =
+        created !== undefined && created !== null
+          ? String(created)
+          : Object.prototype.hasOwnProperty.call(props, "created_at") && props.created_at !== undefined && props.created_at !== null
+            ? String(props.created_at)
+            : "";
+      has = true;
     } else if (f.field === "updated_at") {
       raw = node.updated_at || "";
-    } else if (f.field === "page" && (opts?.nodesById || opts?.allNodes)) {
-      raw =
-        node.parent_id !== null
-          ? (opts.nodesById
-              ? opts.nodesById.get(node.parent_id)?.title
-              : opts.allNodes?.find((n) => n.id === node.parent_id)?.title) ?? ""
-          : "Root";
-    } else {
-      const v = node.props?.[f.field];
+      has = true;
+    } else if (f.field === "page" || f.field === "_source") {
+      raw = parentTitleForFilter(node, opts);
+      has = true;
+    } else if (f.field === "collection") {
+      const colName = opts?.collectionNameByNodeId?.get(node.id);
+      if (colName !== undefined) {
+        raw = colName;
+      } else if (node.parent_id !== null && (opts?.nodesById || opts?.allNodes)) {
+        raw = parentTitleForFilter(node, opts);
+      } else {
+        const tag = typeof props._collection === "string" ? props._collection.trim() : "";
+        raw = tag || "Root";
+      }
+      has = true;
+    } else if (hasProp) {
+      const v = props[f.field];
       raw = v !== undefined && v !== null ? String(v) : "";
+      has = true;
+    } else if (f.field === "id") {
+      raw = String(node.id);
+      has = true;
     }
 
-    const has =
-      f.field in (node.props ?? {}) ||
-      f.field === "title" ||
-      f.field === "updated_at" ||
-      f.field === "page";
     const hasUserToken = /\{\{\s*user\s*\}\}/i.test(f.value) || /^me\(\)$/i.test((f.value || "").trim());
     const resolvedVal = resolveFilterValue(f.value ?? "", currentUsername);
     if (hasUserToken && !resolvedVal.trim() && (f.op === "is" || f.op === "contains")) {
@@ -396,7 +463,7 @@ function scopeNodes(nodes: readonly TrackrNode[], cfg: Record<string, string>): 
   const tag = (cfg.collection_tag || "").trim();
   const model = (cfg.model || "").trim();
   return nodes.filter((n) => {
-    if (isTrashedNode(n) || isTemplateNode(n)) return false;
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
     if (tag && String(n.props?._collection ?? "") !== tag) return false;
     if (model && !n.models.includes(model)) return false;
     return true;
@@ -407,20 +474,18 @@ function applyStructuredFilter(
   nodes: TrackrNode[],
   cfg: Record<string, string>,
   clock: FilterClock = systemClock(),
+  allNodes?: readonly TrackrNode[],
 ): TrackrNode[] {
   const field = (cfg.filter_field || "").trim();
   if (!field) return nodes;
   const op = ((cfg.filter_op || "is").trim() || "is") as BaseFilterOp;
   const val = cfg.filter_value ?? "";
-  return nodes.filter((n) => {
-    const raw =
-      field === "title"
-        ? n.title
-        : field === "updated_at"
-          ? n.updated_at
-          : String(n.props?.[field] ?? "");
-    return rowHolds(raw, { field, op, value: val }, clock);
-  });
+  return nodes.filter((n) =>
+    matchesSavedFilters(n, [{ id: "_widget", field, op, value: val }], {
+      allNodes,
+      clock,
+    }),
+  );
 }
 
 function formatNumber(n: number, metric: MetricAggKind): string {
@@ -440,7 +505,7 @@ export function evaluateMetricWidget(
   clock: FilterClock = systemClock(),
 ): MetricResult {
   const scoped = scopeNodes(allNodes, cfg);
-  const items = applyStructuredFilter(scoped, cfg, clock);
+  const items = applyStructuredFilter(scoped, cfg, clock, allNodes);
   const metric = ((cfg.metric || "count").trim() || "count") as MetricAggKind;
   const field = (cfg.field || "").trim();
   const prefix = cfg.prefix ?? "";
@@ -530,7 +595,7 @@ export function evaluateQueryWidget(
   extraQuery = "",
   clock: FilterClock = systemClock(),
 ): QueryResult {
-  let items = applyStructuredFilter(scopeNodes(allNodes, cfg), cfg, clock);
+  let items = applyStructuredFilter(scopeNodes(allNodes, cfg), cfg, clock, allNodes);
   const combinedQuery = `${cfg.query || ""} ${extraQuery}`.trim();
   if (combinedQuery) {
     const tokens = combinedQuery.split(/\s+/).filter(Boolean);
