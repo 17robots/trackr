@@ -39,7 +39,7 @@ export function ShortcutsModal(props: {
             <h3>Keyboard Shortcuts &amp; Guide</h3>
             <div class="muted" style="margin-top: 2px">
               {tab() === "shortcuts"
-                ? "Single-key shortcuts activate whenever you aren't typing in a field (Ctrl works in place of ⌘)."
+                ? "Ctrl works in place of ⌘ on Linux & Windows (Alt+… fallbacks also work if opened in a browser)."
                 : "Start simple like Markdown — unlock collections, models, automations, and 17 views as you need them."}
             </div>
           </div>

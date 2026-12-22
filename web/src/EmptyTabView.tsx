@@ -1,13 +1,16 @@
-import { For, Show } from "solid-js";
-import type { TrackrNode } from "./api";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
 import { pageIcon } from "./pageView";
+import { fuzzyMatch } from "./paletteHelpers";
 
 export interface EmptyTabViewProps {
+  allNodes?: TrackrNode[];
   pinnedNodes?: TrackrNode[];
   recentNodes: TrackrNode[];
   rootPages: TrackrNode[];
   nodeIconOf: (node: TrackrNode, fallback: string) => string;
   onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
+  onCreatePageWithTitle?: (title: string, inNewTab?: boolean) => void;
   onOpenQuickOpen: () => void;
   onOpenQuickCapture?: () => void;
   onNewPage: () => void;
@@ -20,9 +23,59 @@ export interface EmptyTabViewProps {
 }
 
 export function EmptyTabView(props: EmptyTabViewProps) {
+  const [query, setQuery] = createSignal("");
+  const [activeIdx, setActiveIdx] = createSignal(0);
+
+  const searchableNodes = createMemo(() => {
+    const src = props.allNodes ?? [...(props.pinnedNodes ?? []), ...props.recentNodes, ...props.rootPages];
+    const seen = new Set<number>();
+    const out: TrackrNode[] = [];
+    for (const n of src) {
+      if (seen.has(n.id) || isTemplateNode(n) || isTrashedNode(n)) continue;
+      seen.add(n.id);
+      out.push(n);
+    }
+    return out;
+  });
+
+  const quickHits = createMemo(() => {
+    const q = query().trim();
+    if (!q) return [];
+    const scored: { node: TrackrNode; score: number }[] = [];
+    for (const n of searchableNodes()) {
+      const m = fuzzyMatch(q, n.title || "Untitled");
+      if (m) scored.push({ node: n, score: m.score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.node.title.localeCompare(b.node.title));
+    return scored.slice(0, 8).map((s) => s.node);
+  });
+
+  const hasExactHit = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    if (!q) return false;
+    return quickHits().some((n) => n.title.trim().toLowerCase() === q);
+  });
+
+  const canCreateInline = () => Boolean(props.onCreatePageWithTitle && query().trim() && !hasExactHit());
+  const totalResults = () => quickHits().length + (canCreateInline() ? 1 : 0);
+
   const handleNodeClick = (n: TrackrNode, e: MouseEvent) => {
     props.onOpenNode(n, e.metaKey || e.ctrlKey);
   };
+
+  function runSelected(inNewTab: boolean) {
+    const hits = quickHits();
+    const idx = activeIdx();
+    if (idx < hits.length) {
+      const target = hits[idx];
+      if (target) props.onOpenNode(target, inNewTab);
+      return;
+    }
+    const q = query().trim();
+    if (q && props.onCreatePageWithTitle) {
+      props.onCreatePageWithTitle(q, inNewTab);
+    }
+  }
 
   return (
     <div class="empty-tab-view">
@@ -32,6 +85,113 @@ export function EmptyTabView(props: EmptyTabViewProps) {
           <div class="empty-tab-subtitle">
             Plain Markdown when you want focus. Collections, Models, and Automations when you want structure.
           </div>
+        </div>
+
+        <div class="empty-tab-search-wrap">
+          <div class="empty-tab-search-box">
+            <span class="empty-tab-search-icon">⌕</span>
+            <input
+              type="text"
+              class="empty-tab-search-input"
+              placeholder="Jump to a page or type a title to create…"
+              aria-label="Jump to or create a page"
+              value={query()}
+              ref={(el) => {
+                queueMicrotask(() => {
+                  if (!el.isConnected) return;
+                  if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+                  el.focus();
+                });
+              }}
+              onInput={(e) => {
+                setQuery(e.currentTarget.value);
+                setActiveIdx(0);
+              }}
+              onKeyDown={(e) => {
+                const mod = e.metaKey || e.ctrlKey;
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (query()) {
+                    setQuery("");
+                    setActiveIdx(0);
+                  } else {
+                    e.currentTarget.blur();
+                  }
+                  return;
+                }
+                if (mod && !e.altKey && (e.key.toLowerCase() === "n" || e.code === "KeyN") && query().trim() && props.onCreatePageWithTitle) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.onCreatePageWithTitle(query().trim(), e.shiftKey);
+                  return;
+                }
+                const count = totalResults();
+                if (e.key === "ArrowDown" && count > 0) {
+                  e.preventDefault();
+                  setActiveIdx((activeIdx() + 1) % count);
+                  return;
+                }
+                if (e.key === "ArrowUp" && count > 0) {
+                  e.preventDefault();
+                  setActiveIdx((activeIdx() - 1 + count) % count);
+                  return;
+                }
+                if (e.key === "Enter" && query().trim()) {
+                  e.preventDefault();
+                  runSelected(mod);
+                }
+              }}
+            />
+            <Show when={query()}>
+              <button
+                type="button"
+                class="empty-tab-search-clear"
+                title="Clear (Esc)"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery("");
+                  setActiveIdx(0);
+                }}
+              >
+                ×
+              </button>
+            </Show>
+          </div>
+          <Show when={query().trim().length > 0}>
+            <div class="empty-tab-search-results" role="listbox">
+              <For each={quickHits()}>
+                {(n, idx) => (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={activeIdx() === idx() ? "true" : "false"}
+                    class={activeIdx() === idx() ? "empty-tab-search-item active" : "empty-tab-search-item"}
+                    onMouseEnter={() => setActiveIdx(idx())}
+                    onClick={(e) => handleNodeClick(n, e)}
+                  >
+                    <span class="empty-tab-link-icon">{props.nodeIconOf(n, pageIcon(n))}</span>
+                    <span class="empty-tab-link-title">{n.title}</span>
+                    <span class="muted" style="font-size: 11px; margin-left: auto">↵ Open</span>
+                  </button>
+                )}
+              </For>
+              <Show when={canCreateInline()}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={activeIdx() === quickHits().length ? "true" : "false"}
+                  class={activeIdx() === quickHits().length ? "empty-tab-search-item is-create active" : "empty-tab-search-item is-create"}
+                  onMouseEnter={() => setActiveIdx(quickHits().length)}
+                  onClick={(e) => props.onCreatePageWithTitle?.(query().trim(), e.metaKey || e.ctrlKey)}
+                >
+                  <span class="empty-tab-link-icon">+</span>
+                  <span class="empty-tab-link-title">New Page “{query().trim()}”</span>
+                  <span class="kbd" style="margin-left: auto">⌘N</span>
+                </button>
+              </Show>
+            </div>
+          </Show>
         </div>
 
         <div class="empty-tab-blocks">
@@ -45,7 +205,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
               <strong>Write a note</strong>
               <span>Blank Markdown page</span>
             </span>
-            <span class="kbd">Alt+N</span>
+            <span class="kbd">⌘N</span>
           </button>
 
           <Show when={props.onNewCollectionPage}>
@@ -124,7 +284,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             onClick={() => props.onOpenDailyNote()}
           >
             <span class="empty-tab-action-label">Today's daily note</span>
-            <span class="kbd">Alt+D</span>
+            <span class="kbd">⌘D</span>
           </button>
           <button
             type="button"

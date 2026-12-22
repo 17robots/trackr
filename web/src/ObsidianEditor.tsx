@@ -91,6 +91,7 @@ import { ensureVimExCommands, exitVimInsertIfLoaded, getLoadedVim, loadVimRuntim
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
 import { canEdit } from "./app/access";
 import type { HistoryEntry } from "./app/modalState";
+import { isSameLogicalNode } from "./app/optimisticNodes";
 import { undoHost, undoKeyOf, type TextFallback } from "./undoHost";
 
 export type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
@@ -118,7 +119,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       return null;
     }
   };
-  const editingSamePage = () => currentNodeId() === dirtyNodeId;
+  const editingSamePage = () => isSameLogicalNode(currentNodeId(), dirtyNodeId);
 
   const liveCompartment = new Compartment();
   const embedCompartment = new Compartment();
@@ -1161,6 +1162,17 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       cmView.dispatch({ selection: { anchor: at }, scrollIntoView: true });
       cmView.focus();
     };
+    const onGetCursorState = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ cursorHead: number | null }>).detail;
+      if (!detail || !cmView) return;
+      detail.cursorHead = cmView.state.selection.main.head;
+    };
+    const onRestoreCursorState = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ cursorHead?: number }>).detail;
+      if (detail?.cursorHead === undefined || !cmView) return;
+      const clamped = Math.max(0, Math.min(cmView.state.doc.length, detail.cursorHead));
+      cmView.dispatch({ selection: { anchor: clamped } });
+    };
     let pendingVimG = 0;
     // Whether Vim is partway through a command (an operator, a motion or a count).
     const vimCommandPending = () => {
@@ -1430,9 +1442,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     host?.addEventListener("trackr:editor-cursor", onCursorAsk);
     host?.addEventListener("trackr:editor-select-block", onSelectBlock);
     host?.addEventListener("trackr:editor-focus-line", onFocusLine);
+    host?.addEventListener("trackr:editor-get-state", onGetCursorState);
+    host?.addEventListener("trackr:editor-restore-state", onRestoreCursorState);
     return () => {
       unregisterDrop();
       host?.removeEventListener("trackr:editor-focus-line", onFocusLine);
+      host?.removeEventListener("trackr:editor-get-state", onGetCursorState);
+      host?.removeEventListener("trackr:editor-restore-state", onRestoreCursorState);
       window.removeEventListener("pointerdown", onDocPointerDown, { capture: true });
       wrap?.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
       host?.removeEventListener("trackr:editor-focus-edge", onFocusEdge);
@@ -1528,7 +1544,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         // row's widget with a text cell being typed in, the cursor, undo of other
         // edits) stays as it is, and an edit not yet saved still saves (the page's
         // own fix of it, such as a row put back at the end, included).
-        const samePage = valueNodeId === lastNodeId;
+        const samePage = isSameLogicalNode(lastNodeId, valueNodeId);
         if (!samePage) {
           dirty = false;
           resetUndoSession(cmView);
@@ -1560,7 +1576,10 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   createEffect(
     () => props.currentNode?.id ?? null,
     (nextId) => {
-      if (nextId === lastVimNodeId) return;
+      if (isSameLogicalNode(lastVimNodeId, nextId)) {
+        lastVimNodeId = nextId;
+        return;
+      }
       lastVimNodeId = nextId;
       if (!cmView || !props.vimMode) return;
       exitVimInsertIfLoaded(cmView);

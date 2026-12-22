@@ -161,6 +161,7 @@ function TrackrMobileInner() {
   const [favoriteIds, setFavoriteIds] = useState<number[]>([]);
   const [recentIds, setRecentIds] = useState<number[]>([]);
   const [isEditingPage, setIsEditingPage] = useState(false);
+  const [autoEditNodeId, setAutoEditNodeId] = useState<number | null>(null);
 
   // Drawer & Bottom Sheets
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -240,6 +241,9 @@ function TrackrMobileInner() {
   collectionRowsByBlockIdRef.current = collectionRowsByBlockId;
   const blockSaveSeqRef = useRef<Map<number, number>>(new Map());
   const blockSaveChainRef = useRef<Map<number, Promise<unknown>>>(new Map());
+  const nodeSaveSeqRef = useRef<Map<number, number>>(new Map());
+  const nodeSaveChainRef = useRef<Map<number, Promise<unknown>>>(new Map());
+  const dailyNoteInFlightRef = useRef(false);
   const refreshPendingCountRef = useRef<(() => Promise<number>) | null>(null);
   const activePageFlushRef = useRef<(() => void) | null>(null);
   const { width: winWidth } = useWindowDimensions();
@@ -746,16 +750,75 @@ function TrackrMobileInner() {
         if (isStale()) return;
 
         const mergedBodies: Record<string, string> = { ...bodiesCacheRef.current };
+        const pendingAfterBoot = await loadMutationQueue().catch(() => [] as QueuedMutation[]);
+        if (isStale()) return;
+        const pendingLiveUpdates = pendingAfterBoot.filter(
+          (m) =>
+            m.type === "updateNode" &&
+            m.serverId === currentServer.id &&
+            m.vault === currentServer.activeVault &&
+            m.wsId === boot.workspace_id &&
+            typeof m.nodeId === "number",
+        );
+        const pendingLiveTrashIds = new Set(
+          pendingAfterBoot
+            .filter(
+              (m) =>
+                m.type === "trashNode" &&
+                m.serverId === currentServer.id &&
+                m.vault === currentServer.activeVault &&
+                m.wsId === boot.workspace_id &&
+                typeof m.nodeId === "number",
+            )
+            .map((m) => m.nodeId as number),
+        );
         const nextNodes = (boot.nodes ?? []).map((n) => {
+          let cur: TrackrNode;
           if (!n.body_omitted) {
             mergedBodies[String(n.id)] = n.body_md;
-            return n;
+            cur = n;
+          } else {
+            const localBody = mergedBodies[String(n.id)];
+            cur = localBody !== undefined ? { ...n, body_md: localBody } : n;
           }
-          const localBody = mergedBodies[String(n.id)];
-          return localBody !== undefined ? { ...n, body_md: localBody } : n;
+          if (pendingLiveTrashIds.has(cur.id)) {
+            cur = { ...cur, props: { ...cur.props, _trashed: true } };
+          }
+          for (const mut of pendingLiveUpdates) {
+            if (mut.nodeId !== cur.id) continue;
+            const p = mut.payload as {
+              title?: string;
+              body_md?: string;
+              view_mode?: string;
+              parent_id?: number | null;
+              models?: string[];
+              props?: Record<string, PropValue | null>;
+            };
+            const nextProps = { ...cur.props };
+            if (p.props) {
+              for (const [k, v] of Object.entries(p.props)) {
+                if (v === null) delete nextProps[k];
+                else nextProps[k] = v;
+              }
+            }
+            cur = {
+              ...cur,
+              title: p.title !== undefined ? p.title : cur.title,
+              body_md: p.body_md !== undefined ? p.body_md : cur.body_md,
+              view_mode: p.view_mode !== undefined ? p.view_mode : cur.view_mode,
+              parent_id: p.parent_id !== undefined ? p.parent_id : cur.parent_id,
+              models: p.models !== undefined ? p.models : cur.models,
+              props: nextProps,
+              body_omitted: p.body_md !== undefined ? false : cur.body_omitted,
+            };
+            if (p.body_md !== undefined) {
+              mergedBodies[String(cur.id)] = p.body_md;
+            }
+          }
+          return cur;
         });
         bodiesCacheRef.current = mergedBodies;
-        lastBootstrapRef.current = boot;
+        lastBootstrapRef.current = { ...boot, nodes: nextNodes };
 
         setConnected(true);
         // MOB-BUG-06: Do NOT reset pendingOfflineCount to 0 here; liveSync.pendingCount is the source of truth
@@ -801,7 +864,7 @@ function TrackrMobileInner() {
         void saveCachedSnapshot(
           currentServer.id,
           currentServer.activeVault,
-          boot,
+          { ...boot, nodes: nextNodes },
           mergedBodies,
           boot.workspace_id,
           currentServer.username,
@@ -860,6 +923,13 @@ function TrackrMobileInner() {
     setActiveTabId(freshTab.id);
     void loadVault(activeServer, undefined, { resetScope: true });
   }, [booting, activeServer?.id, activeServer?.activeVault, loadVault]);
+
+  // Ensure isEditingPage resets whenever PageScreen unmounts (blank tab, closed tab, vault switch)
+  useEffect(() => {
+    if (!selectedNode) {
+      setIsEditingPage(false);
+    }
+  }, [selectedNode]);
 
   // Lazy load full page body whenever selectedNode has body_omitted
   useEffect(() => {
@@ -1082,6 +1152,8 @@ function TrackrMobileInner() {
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
       const existingNodeBefore = nodesById.get(nodeId);
+      const seq = (nodeSaveSeqRef.current.get(nodeId) ?? 0) + 1;
+      nodeSaveSeqRef.current.set(nodeId, seq);
       // Optimistic local update
       setNodes((prev) =>
         prev.map((n) => {
@@ -1131,91 +1203,113 @@ function TrackrMobileInner() {
         return next;
       });
 
-      try {
-        const updated = await trackrApi.updateNode(srv, wsId, nodeId, patch);
-        void updateCachedNodeBody(
-          srv.id,
-          srv.activeVault,
-          wsId,
-          updated,
-          srv.username,
-        );
-        if (epoch !== scopeEpochRef.current) return;
-        bodiesCacheRef.current[String(updated.id)] = updated.body_md;
-        setConnected(true);
-        setNodes((prev) =>
-          prev.map((n) => (n.id === updated.id ? { ...updated, body_omitted: false } : n)),
-        );
-      } catch (err) {
-        // MOB-BUG-06: Only enqueue offline mutation on network / transient 5xx / 408 / 429 errors
-        if (isNetworkOrTransientError(err)) {
-          const sameScope = epoch === scopeEpochRef.current;
-          const existingNode = existingNodeBefore ?? (sameScope ? nodesRef.current.find((n) => n.id === nodeId) : undefined);
-          if (sameScope && patch.body_md !== undefined) {
-            bodiesCacheRef.current[String(nodeId)] = patch.body_md;
-          }
-          if (existingNode) {
-            const nextProps = { ...existingNode.props };
-            if (patch.props) {
-              for (const [k, v] of Object.entries(patch.props)) {
-                if (v === null) delete nextProps[k];
-                else nextProps[k] = v;
+      const prevChain = nodeSaveChainRef.current.get(nodeId) ?? Promise.resolve();
+      const job = prevChain
+        .catch(() => undefined)
+        .then(async () => {
+          try {
+            const updated = await trackrApi.updateNode(srv, wsId, nodeId, patch);
+            void updateCachedNodeBody(
+              srv.id,
+              srv.activeVault,
+              wsId,
+              updated,
+              srv.username,
+            );
+            if (epoch !== scopeEpochRef.current) return;
+            setConnected(true);
+            // Ignore stale out-of-order server response when a newer local patch is already queued
+            if (nodeSaveSeqRef.current.get(updated.id) !== seq) return;
+            bodiesCacheRef.current[String(updated.id)] = updated.body_md;
+            setNodes((prev) =>
+              prev.map((n) => (n.id === updated.id ? { ...updated, body_omitted: false } : n)),
+            );
+            setCollectionRowsByBlockId((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const [bid, list] of Object.entries(next)) {
+                if (list.some((r) => r.id === updated.id)) {
+                  changed = true;
+                  next[Number(bid)] = list.map((r) =>
+                    r.id === updated.id ? { ...updated, body_omitted: false } : r,
+                  );
+                }
               }
-            }
-            const nextBodyOmitted =
-              patch.body_md !== undefined ? false : existingNode.body_omitted;
-            const offlineNode: TrackrNode = {
-              ...existingNode,
-              title: patch.title !== undefined ? patch.title : existingNode.title,
-              body_md: patch.body_md !== undefined ? patch.body_md : existingNode.body_md,
-              view_mode: patch.view_mode !== undefined ? patch.view_mode : existingNode.view_mode,
-              parent_id: patch.parent_id !== undefined ? patch.parent_id : existingNode.parent_id,
-              models: patch.models !== undefined ? patch.models : existingNode.models,
-              props: nextProps,
-              body_omitted: nextBodyOmitted,
-            };
-            if (patch.body_md !== undefined || !existingNode.body_omitted) {
-              void updateCachedNodeBody(
-                srv.id,
-                srv.activeVault,
+              return changed ? next : prev;
+            });
+          } catch (err) {
+            // MOB-BUG-06: Only enqueue offline mutation on network / transient 5xx / 408 / 429 errors
+            if (isNetworkOrTransientError(err)) {
+              const sameScope = epoch === scopeEpochRef.current;
+              const existingNode = existingNodeBefore ?? (sameScope ? nodesRef.current.find((n) => n.id === nodeId) : undefined);
+              if (sameScope && patch.body_md !== undefined) {
+                bodiesCacheRef.current[String(nodeId)] = patch.body_md;
+              }
+              if (existingNode) {
+                const nextProps = { ...existingNode.props };
+                if (patch.props) {
+                  for (const [k, v] of Object.entries(patch.props)) {
+                    if (v === null) delete nextProps[k];
+                    else nextProps[k] = v;
+                  }
+                }
+                const nextBodyOmitted =
+                  patch.body_md !== undefined ? false : existingNode.body_omitted;
+                const offlineNode: TrackrNode = {
+                  ...existingNode,
+                  title: patch.title !== undefined ? patch.title : existingNode.title,
+                  body_md: patch.body_md !== undefined ? patch.body_md : existingNode.body_md,
+                  view_mode: patch.view_mode !== undefined ? patch.view_mode : existingNode.view_mode,
+                  parent_id: patch.parent_id !== undefined ? patch.parent_id : existingNode.parent_id,
+                  models: patch.models !== undefined ? patch.models : existingNode.models,
+                  props: nextProps,
+                  body_omitted: nextBodyOmitted,
+                };
+                if (patch.body_md !== undefined || !existingNode.body_omitted) {
+                  void updateCachedNodeBody(
+                    srv.id,
+                    srv.activeVault,
+                    wsId,
+                    offlineNode,
+                    srv.username,
+                  );
+                }
+                if (sameScope && lastBootstrapRef.current) {
+                  const nextNodesList = nodesRef.current.map((n) =>
+                    n.id === nodeId ? offlineNode : n,
+                  );
+                  scheduleCachedSnapshotSave(
+                    srv.id,
+                    srv.activeVault,
+                    { ...lastBootstrapRef.current, nodes: nextNodesList, blocks: blocksRef.current },
+                    bodiesCacheRef.current,
+                    wsId,
+                    srv.username,
+                  );
+                }
+              }
+              await enqueueMutation({
+                type: "updateNode",
+                serverId: srv.id,
+                vault: srv.activeVault,
                 wsId,
-                offlineNode,
-                srv.username,
-              );
+                nodeId,
+                baseUpdatedAt: existingNode?.updated_at,
+                payload: patch,
+              });
+              if (sameScope) {
+                void refreshPendingCountRef.current?.();
+                setConnected(false);
+              }
+            } else if (epoch === scopeEpochRef.current) {
+              showToast(err instanceof Error ? err.message : "Save rejected by server", "error");
+              void loadVault(srv, wsId, { silent: true });
             }
-            if (sameScope && lastBootstrapRef.current) {
-              const nextNodesList = nodesRef.current.map((n) =>
-                n.id === nodeId ? offlineNode : n,
-              );
-              scheduleCachedSnapshotSave(
-                srv.id,
-                srv.activeVault,
-                { ...lastBootstrapRef.current, nodes: nextNodesList, blocks: blocksRef.current },
-                bodiesCacheRef.current,
-                wsId,
-                srv.username,
-              );
-            }
+            throw err;
           }
-          await enqueueMutation({
-            type: "updateNode",
-            serverId: srv.id,
-            vault: srv.activeVault,
-            wsId,
-            nodeId,
-            baseUpdatedAt: existingNode?.updated_at,
-            payload: patch,
-          });
-          if (sameScope) {
-            void refreshPendingCountRef.current?.();
-            setConnected(false);
-          }
-        } else if (epoch === scopeEpochRef.current) {
-          showToast(err instanceof Error ? err.message : "Save rejected by server", "error");
-          void loadVault(srv, wsId, { silent: true });
-        }
-        throw err;
-      }
+        });
+      nodeSaveChainRef.current.set(nodeId, job);
+      return job;
     },
     [activeServer, activeWsId, nodesById, showToast, loadVault],
   );
@@ -1495,11 +1589,22 @@ function TrackrMobileInner() {
       if (!activeServer || activeWsId <= 0) return;
       try {
         const res = await trackrApi.insertTemplate(activeServer, activeWsId, targetNode.id, templateId);
-        if (res.node) {
-          bodiesCacheRef.current[String(res.node.id)] = res.node.body_md;
-          setNodes((prev) =>
-            prev.map((n) => (n.id === res.node.id ? { ...res.node, body_omitted: false } : n)),
-          );
+        const insertedPages = Array.isArray(res.pages) ? res.pages : [];
+        if (res.node || insertedPages.length > 0) {
+          const allUpdated: TrackrNode[] = [
+            ...(res.node ? [{ ...res.node, body_omitted: false }] : []),
+            ...insertedPages.map((p) => ({ ...p, body_omitted: false })),
+          ];
+          for (const p of allUpdated) {
+            bodiesCacheRef.current[String(p.id)] = p.body_md;
+          }
+          setNodes((prev) => {
+            const byId = new Map(allUpdated.map((p) => [p.id, p]));
+            const updated = prev.map((n) => byId.get(n.id) ?? n);
+            const existingIds = new Set(prev.map((n) => n.id));
+            const brandNew = allUpdated.filter((p) => !existingIds.has(p.id));
+            return brandNew.length > 0 ? [...updated, ...brandNew] : updated;
+          });
         }
         if (Array.isArray(res.blocks) && res.blocks.length > 0) {
           setBlocks((prev) => {
@@ -1579,11 +1684,17 @@ function TrackrMobileInner() {
           return [...prev.filter((x) => !ids.has(x.id)), ...newNodes];
         });
         if (made.blocks.length > 0) {
-          setBlocks((prev) => [...prev, ...made.blocks]);
+          setBlocks((prev) => {
+            const ids = new Set(made.blocks.map((b) => b.id));
+            return [...prev.filter((b) => !ids.has(b.id)), ...made.blocks];
+          });
         }
         if (input.collection_block) {
           handleLoadCollectionRows(input.collection_block);
         } else {
+          if (!isCollectionPage(made.node) && (!made.node.body_md || made.node.body_md.endsWith("- [ ] "))) {
+            setAutoEditNodeId(made.node.id);
+          }
           openNodeInCurrentTab(made.node.id);
         }
         showToast(`Created "${made.node.title || "Untitled"}"`, "ok");
@@ -1693,7 +1804,7 @@ function TrackrMobileInner() {
     closeDrawer();
     const today = todayIso();
     const existing = nodes.find(
-      (n) => !isTrashedNode(n) && !isTemplateNode(n) && n.title.trim() === today,
+      (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && n.title.trim() === today,
     );
     if (existing) {
       void Haptics.selectionAsync();
@@ -1704,11 +1815,13 @@ function TrackrMobileInner() {
       showToast(`No daily note for ${today} (read-only access)`, "info");
       return;
     }
+    if (dailyNoteInFlightRef.current) return;
+    dailyNoteInFlightRef.current = true;
     try {
       const created = await handleCreatePage({
         title: today,
         body_md: `## ${today}\n\n- [ ] `,
-        props: { Date: today },
+        props: { date: today },
       });
       if (created) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1716,6 +1829,8 @@ function TrackrMobileInner() {
       }
     } catch (err) {
       Alert.alert("Could not create Daily Note", err instanceof Error ? err.message : "Error");
+    } finally {
+      dailyNoteInFlightRef.current = false;
     }
   }, [closeDrawer, nodes, isViewer, showToast, handleCreatePage, openNodeInCurrentTab]);
 
@@ -1769,7 +1884,7 @@ function TrackrMobileInner() {
       const clean = target.trim().toLowerCase();
       if (!clean) return;
       const found = nodes.find(
-        (n) => !isTrashedNode(n) && !isTemplateNode(n) && n.title.trim().toLowerCase() === clean,
+        (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && n.title.trim().toLowerCase() === clean,
       );
       if (found) {
         openNodeInCurrentTab(found.id);
@@ -2381,6 +2496,8 @@ function TrackrMobileInner() {
           models: templateData.models ?? [],
           view_mode: templateData.view_mode,
           props: mergedProps,
+        }).catch((err) => {
+          showToast(err instanceof Error ? err.message : "Could not create item", "error");
         });
         return;
       }
@@ -2544,6 +2661,10 @@ function TrackrMobileInner() {
             onNotify={handleNotifyCb}
             onEditingChange={setIsEditingPage}
             onSaveStatusChange={handleSaveStatusChange}
+            autoEdit={autoEditNodeId === selectedNode.id}
+            onAutoEditConsumed={() =>
+              setAutoEditNodeId((cur) => (cur === selectedNode.id ? null : cur))
+            }
           />
         ) : (
           /* Trackr Blank / New Tab Picker View */
@@ -2674,7 +2795,7 @@ function TrackrMobileInner() {
                               void handleCreatePage({
                                 title: "Playground",
                                 body_md:
-                                  "# Playground\n\n:::trackr-row 6:text 6:text\n### Left Column\n- [ ] Try `/2col` or `/grid`\n- [ ] Tap any `#tag` to search\n:::trackr-col\n### Right Column\n> [!tip]+ Collapsible Callout\n> Edit cells side-by-side!\n:::\n",
+                                  "# Playground\n\n:::trackr-row 6:text 6:text\n### Left Column\n- [ ] Try `/2col` or `/grid`\n- [ ] Tap any `#tag` to search\n:::trackr-text:::\n### Right Column\n> [!tip]+ Collapsible Callout\n> Edit cells side-by-side!\n:::\n",
                               }).catch((err) => {
                                 showToast(
                                   err instanceof Error ? err.message : "Could not create page",
@@ -2840,8 +2961,16 @@ function TrackrMobileInner() {
         }}
         onOpenCapture={() => {
           closeDrawer();
-          setCaptureBlock(null);
-          setCaptureParentId(selectedNode?.id ?? null);
+          if (selectedNode && isCollectionPage(selectedNode)) {
+            const primaryCol = blocks.find(
+              (b) => b.container_id === selectedNode.id && isCollectionBlock(b),
+            );
+            setCaptureBlock(primaryCol ?? null);
+            setCaptureParentId(primaryCol ? selectedNode.id : null);
+          } else {
+            setCaptureBlock(null);
+            setCaptureParentId(selectedNode?.id ?? null);
+          }
           setCaptureModel(null);
           setCaptureInitialProps(null);
           setCaptureOpen(true);
@@ -2994,7 +3123,12 @@ function TrackrMobileInner() {
           onSelectNode={(n) => openNodeInCurrentTab(n.id)}
           onOpenNodeNewTab={(n) => openNodeInNewTab(n.id)}
           onCreatePage={
-            !isViewer ? (title) => void handleCreatePage({ title, body_md: "" }) : undefined
+            !isViewer
+              ? (title) =>
+                  void handleCreatePage({ title, body_md: "" }).catch((err) => {
+                    showToast(err instanceof Error ? err.message : "Could not create page", "error");
+                  })
+              : undefined
           }
         />
       )}
@@ -3053,11 +3187,37 @@ function TrackrMobileInner() {
           }
           onNewPage={() =>
             deferAfterModalClose(() => {
-              setCaptureBlock(null);
-              setCaptureParentId(selectedNode?.id ?? null);
+              if (selectedNode && isCollectionPage(selectedNode)) {
+                const primaryCol = blocks.find(
+                  (b) => b.container_id === selectedNode.id && isCollectionBlock(b),
+                );
+                setCaptureBlock(primaryCol ?? null);
+                setCaptureParentId(primaryCol ? selectedNode.id : null);
+              } else {
+                setCaptureBlock(null);
+                setCaptureParentId(selectedNode?.id ?? null);
+              }
               setCaptureModel(null);
               setCaptureInitialProps(null);
               setCaptureOpen(true);
+            })
+          }
+          onCreatePage={
+            !isViewer
+              ? (title) =>
+                  void handleCreatePage({
+                    title,
+                    parent_id: selectedNode && !isCollectionPage(selectedNode) ? selectedNode.id : null,
+                    body_md: "",
+                  }).catch((err) => {
+                    showToast(err instanceof Error ? err.message : "Could not create page", "error");
+                  })
+              : undefined
+          }
+          onFullTextSearch={(q) =>
+            deferAfterModalClose(() => {
+              setSearchInitialQuery(q);
+              setSearchOpen(true);
             })
           }
           onDailyNote={() => void handleOpenOrCreateToday()}

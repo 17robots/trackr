@@ -135,9 +135,9 @@ export interface PagePropsDeps {
   rootPages: Accessor<TrackrNode[]>;
   setPaletteMode: Setter<PaletteMode | null>;
   setQuickCaptureOpen: Setter<boolean>;
-  instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  instantCreateDoc: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   instantCreateCollectionPage: () => Promise<void>;
-  instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   openPlayground: () => Promise<void>;
   setNewPageModal: Setter<NewPageModalState | null>;
   openDailyNote: () => Promise<void>;
@@ -416,10 +416,13 @@ export function createPageProps(deps: PagePropsDeps) {
         .map((id) => nodesById().get(id))
         .filter((n): n is TrackrNode => Boolean(n && !isTemplateNode(n)));
     return {
+      get allNodes() { return nodes(); },
       get pinnedNodes() { return liveNodes(pinnedIds()); },
       get recentNodes() { return liveNodes(recentIds()); },
       get rootPages() { return rootPages(); },
       nodeIconOf,
+      onCreatePageWithTitle: (title: string, inNewTab?: boolean) =>
+        void instantCreateDoc(title, null, inNewTab ? "newTab" : "current"),
       onOpenQuickOpen: () => setPaletteMode("open"),
       onOpenQuickCapture: () => setQuickCaptureOpen(true),
       onNewPage: () => void instantCreateDoc(),

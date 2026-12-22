@@ -14,6 +14,7 @@ import {
 } from "./offlineEdits";
 import type { BodyChangeHow, HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { resolveNodeId, waitForRealNodeId } from "./optimisticNodes";
 
 export interface PageBodyDeps {
   setNodes: (next: NodesUpdate) => void;
@@ -172,11 +173,23 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   function saveBody(wsId: number, nodeId: number, body: string) {
     const c = client();
     const baseUrl = normBaseUrl(c.baseUrl);
-    const key = bodySaveKey(baseUrl, wsId, nodeId);
+    const resolvedId = resolveNodeId(nodeId);
+    const key = bodySaveKey(baseUrl, wsId, resolvedId);
     if (isSameVaultWorkspace(baseUrl, wsId)) {
-      setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, body_md: body } : n)));
+      setNodes((prev) =>
+        prev.map((n) => (n.id === nodeId || n.id === resolvedId ? { ...n, body_md: body } : n)),
+      );
     }
-    return bodySaves.save(key, body, (b) => c.updateNode(wsId, nodeId, { body_md: b }));
+    return bodySaves.save(key, body, async (b) => {
+      const targetId = resolvedId > 0 ? resolvedId : await waitForRealNodeId(nodeId);
+      if (targetId === null) {
+        // Optimistic create didn't resolve to a server ID (e.g., offline-only draft); keep local copy.
+        const local = nodesById().get(nodeId) ?? nodesById().get(resolvedId);
+        if (local) return { ...local, body_md: b };
+        throw new Error("Page has not been saved to the server yet");
+      }
+      return c.updateNode(wsId, targetId, { body_md: b });
+    });
   }
 
   // An upload that ends after its page closed or changed: swap the placeholder in that

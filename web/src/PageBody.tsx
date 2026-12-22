@@ -92,6 +92,8 @@ import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pa
 import type { NodePageViewProps } from "./NodePageView";
 import type { BodyChangeHow } from "./app/modalState";
 import { BLOCK_PLACE_REQUEST, type BlockPlaceRequest } from "./app/blockAdd";
+import { isSameLogicalNode } from "./app/optimisticNodes";
+import { getCachedAttachments, setCachedAttachments } from "./app/viewStateMemory";
 
 const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
@@ -193,6 +195,11 @@ export function createDraftOwner(
     () => node().id,
     (nodeId) => {
       if (nodeId === loadedId) return;
+      if (loadedId !== null && isSameLogicalNode(loadedId, nodeId)) {
+        loadedId = nodeId;
+        loaded = node();
+        return;
+      }
       if (loadedId !== null) onLeave();
       loadedId = nodeId;
       loaded = node();
@@ -352,15 +359,19 @@ export function createPageBody(props: PageBodyProps) {
   });
 
   async function refreshAttachments(nodeId: number) {
-    if (!props.onListAttachments) {
+    if (!props.onListAttachments || nodeId <= 0) {
       setAttachments([]);
       return;
     }
+    const cached = getCachedAttachments(nodeId);
+    // Clear previous page's attachments immediately on cache miss to prevent layout flicker.
+    setAttachments(cached ?? []);
     try {
       const list = await props.onListAttachments(nodeId);
-      if (props.node.id === nodeId) setAttachments(list);
+      setCachedAttachments(nodeId, list);
+      if (isSameLogicalNode(props.node.id, nodeId)) setAttachments(list);
     } catch {
-      if (props.node.id === nodeId) setAttachments([]);
+      if (isSameLogicalNode(props.node.id, nodeId) && !cached) setAttachments([]);
     }
   }
 
@@ -370,8 +381,12 @@ export function createPageBody(props: PageBodyProps) {
     setAttUploading(true);
     try {
       const att = await props.onUploadFile(file, nodeId);
-      if (att && props.node.id === nodeId) {
-        setAttachments((prev) => [att, ...prev.filter((a) => a.id !== att.id)]);
+      if (att && isSameLogicalNode(props.node.id, nodeId)) {
+        setAttachments((prev) => {
+          const next = [att, ...prev.filter((a) => a.id !== att.id)];
+          setCachedAttachments(nodeId, next);
+          return next;
+        });
       }
       return att;
     } finally {
@@ -393,7 +408,12 @@ export function createPageBody(props: PageBodyProps) {
   async function deleteAttachment(att: Attachment) {
     if (!props.onDeleteAttachment) return;
     if (await props.onDeleteAttachment(att.id)) {
-      setAttachments((prev) => prev.filter((a) => a.id !== att.id));
+      const nodeId = props.node.id;
+      setAttachments((prev) => {
+        const next = prev.filter((a) => a.id !== att.id);
+        setCachedAttachments(nodeId, next);
+        return next;
+      });
     }
   }
 

@@ -2,7 +2,6 @@ import { createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
 import {
   isSidebarHidden,
   isTemplateNode,
-  isTrashedNode,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
@@ -21,6 +20,7 @@ import { isLoopbackOrigin, savedServerLabel, serverOrigin } from "./servers";
 import type { SyncPillState } from "./syncStatus";
 import { canEdit } from "./app/access";
 import type { SavedSearch } from "./app/workspaceSettings";
+import { rankSidebarFilterHits } from "./paletteHelpers";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
@@ -378,14 +378,8 @@ export function Sidebar(props: SidebarProps) {
     );
   }
 
-  // Filtering shows every matching page, collection rows included, in one list.
-  const filterHits = createMemo(() => {
-    const q = filterTerm();
-    if (!q) return [];
-    return props.nodes
-      .filter((n) => !isTemplateNode(n) && !isTrashedNode(n) && n.title.toLowerCase().includes(q))
-      .slice(0, 50);
-  });
+  // Filtering shows every matching page (fuzzy ranked), collection rows included, in one list.
+  const filterHits = createMemo(() => rankSidebarFilterHits(props.nodes, treeFilter(), 50));
 
   return (
     <aside class="sidebar">
@@ -404,11 +398,18 @@ export function Sidebar(props: SidebarProps) {
               e.preventDefault();
               if (treeFilter()) setTreeFilter("");
               else filterInputEl?.blur();
+            } else if (e.key === "ArrowDown") {
+              const firstItem = filterInputEl?.closest(".sidebar")?.querySelector(".sidebar-scroll .tree-item");
+              if (firstItem instanceof HTMLElement) {
+                e.preventDefault();
+                firstItem.focus();
+              }
             } else if (e.key === "Enter" && filterTerm()) {
               const firstHit = filterHits()[0];
               if (firstHit) {
                 e.preventDefault();
-                props.onOpenNode(firstHit);
+                if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(firstHit);
+                else props.onOpenNode(firstHit);
               }
             }
           }}

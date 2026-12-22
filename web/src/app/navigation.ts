@@ -11,6 +11,7 @@ import type { PeekState } from "./modalState";
 import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
 import { PAGE_TILE, pageTileTargetId } from "../pageTile";
 import { isCollectionPage, isRow } from "../pageView";
+import { markFreshNamedPage, registerOptimisticCreate } from "./optimisticNodes";
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -35,6 +36,9 @@ export interface NavigationDeps {
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
   setPeekReturnFocusEl: (el: HTMLElement) => void;
+  takeOptimisticId?: () => number;
+  reconcileOptimisticNodeId?: (oldId: number, newId: number) => void;
+  markLocalMutation?: () => void;
 }
 
 export function createNavigationActions(deps: NavigationDeps) {
@@ -45,6 +49,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     commitBlock, peekState, peekNode, setPaletteOpen,
     activeTab, setPendingHeadingTarget, currentPage, showToast,
     setGlobalError, setPeekReturnFocusEl,
+    takeOptimisticId, reconcileOptimisticNodeId, markLocalMutation,
   } = deps;
 
   function openCollectionInCurrentTab(blk: PageBlock) {
@@ -85,13 +90,24 @@ export function createNavigationActions(deps: NavigationDeps) {
   let navHistoryIdx = -1;
   let navJumping = false;
   const [canGoBack, setCanGoBack] = createSignal(false);
+  const [canGoForward, setCanGoForward] = createSignal(false);
+
+  function syncNavFlags() {
+    setCanGoBack(navHistoryIdx > 0);
+    setCanGoForward(navHistoryIdx >= 0 && navHistoryIdx < navHistory.length - 1);
+  }
+
+  function replaceNavHistoryId(oldId: number, newId: number) {
+    if (oldId === newId) return;
+    navHistory = navHistory.map((id) => (id === oldId ? newId : id));
+  }
 
   function recordNavJump(pageId: number) {
     if (navJumping) return;
     if (navHistory[navHistoryIdx] === pageId) return;
     navHistory = [...navHistory.slice(0, navHistoryIdx + 1), pageId].slice(-50);
     navHistoryIdx = navHistory.length - 1;
-    setCanGoBack(navHistoryIdx > 0);
+    syncNavFlags();
   }
 
   function applyNavJump(pageId: number) {
@@ -111,7 +127,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function navJumpBack() {
     if (navHistoryIdx <= 0) return;
     navHistoryIdx -= 1;
-    setCanGoBack(navHistoryIdx > 0);
+    syncNavFlags();
     const target = navHistory[navHistoryIdx];
     if (target !== undefined) applyNavJump(target);
   }
@@ -119,7 +135,7 @@ export function createNavigationActions(deps: NavigationDeps) {
   function navJumpForward() {
     if (navHistoryIdx >= navHistory.length - 1) return;
     navHistoryIdx += 1;
-    setCanGoBack(navHistoryIdx > 0);
+    syncNavFlags();
     const target = navHistory[navHistoryIdx];
     if (target !== undefined) applyNavJump(target);
   }
@@ -233,12 +249,65 @@ export function createNavigationActions(deps: NavigationDeps) {
         guard++;
       }
     }
+    const initialBody = `# ${clean}\n\n`;
+    if (takeOptimisticId) {
+      const tempId = takeOptimisticId();
+      const optimistic: TrackrNode = {
+        id: tempId,
+        workspace_id: ws.id,
+        parent_id: targetParentId,
+        kind: "page",
+        title: clean,
+        body_md: initialBody,
+        view_mode: "",
+        updated_at: new Date().toISOString(),
+        models: [],
+        props: {},
+      };
+      markFreshNamedPage(tempId);
+      setNodes((prev) => [...prev, optimistic]);
+      markLocalMutation?.();
+      showToast(`Created [[${clean}]]`);
+      if (inNewTab) openNodeInNewTab(optimistic);
+      else openNode(optimistic);
+
+      const createPromise = client()
+        .createNode(ws.id, {
+          title: clean,
+          parent_id: targetParentId,
+          body_md: initialBody,
+        })
+        .then((created) => {
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === tempId
+                ? {
+                    ...created,
+                    title: n.title !== optimistic.title ? n.title : created.title,
+                    body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
+                  }
+                : n,
+            ),
+          );
+          reconcileOptimisticNodeId?.(tempId, created.id);
+          return created.id;
+        })
+        .catch((e) => {
+          setNodes((prev) => prev.filter((n) => n.id !== tempId));
+          setGlobalError(e instanceof Error ? e.message : String(e));
+          return null;
+        });
+      registerOptimisticCreate(tempId, createPromise);
+      await createPromise;
+      return;
+    }
     try {
       const created = await client().createNode(ws.id, {
         title: clean,
         parent_id: targetParentId,
-        body_md: `# ${clean}\n\n`,
+        body_md: initialBody,
       });
+      markFreshNamedPage(created.id);
       setNodes((prev) => [...prev, created]);
       showToast(`Created [[${clean}]]`);
       if (inNewTab) openNodeInNewTab(created);
@@ -250,7 +319,8 @@ export function createNavigationActions(deps: NavigationDeps) {
 
   return {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, openNodeInSplit,
-    navJumpBack, navJumpForward, canGoBack, openNodeInNewTab, openDocTileAsPage,
+    navJumpBack, navJumpForward, canGoBack, canGoForward, replaceNavHistoryId,
+    openNodeInNewTab, openDocTileAsPage,
     openNodeFromCollection, handleChangePeekMode, openNode, openWikilink,
   };
 }

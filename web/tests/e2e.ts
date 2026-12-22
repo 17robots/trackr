@@ -4002,7 +4002,7 @@ async function run() {
       assert(hubPage!.menuClosed && text!.menuClosed, "Escape closes the ⋯ menu");
       const order = [
         "page-view-option:text", "page-view-option:canvas", "page-view-option:collection",
-        "page-menu-new-tab", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-cover", "page-menu-outline", "page-menu-pin",
+        "page-menu-new-tab", "page-menu-reveal", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-cover", "page-menu-outline", "page-menu-pin",
         "page-share-open", "page-export-open", "page-menu-template", "page-menu-delete",
       ];
       const shared = order.filter((c) => !["page-menu-history", "page-menu-attach"].includes(c));
@@ -4254,7 +4254,7 @@ async function run() {
         await sleep(500);
         return { items, step: 'done' };
       })()`) as { items: string[]; step: string };
-      const want = ["page-ctx-new-tab", "page-ctx-split", "page-ctx-pin", "page-ctx-new-child", "page-ctx-rename", "page-ctx-settings", "page-ctx-move", "page-ctx-delete"];
+      const want = ["page-ctx-new-tab", "page-ctx-split", "page-ctx-pin", "page-ctx-hide", "page-ctx-new-child", "page-ctx-rename", "page-ctx-settings", "page-ctx-move", "page-ctx-delete"];
       assert(JSON.stringify(menu.items) === JSON.stringify(want), `every page has the one context menu: ${JSON.stringify(menu)}`);
       assert(menu.step === "done" && (await getNode(note.id)).title === "S100 Renamed", `Rename from the menu renames the text page: ${JSON.stringify(menu)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);

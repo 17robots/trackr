@@ -242,6 +242,7 @@ export function PaneContent(props: PaneContentProps) {
           </Show>
           <NodePageView
             {...ctx.sharedPageProps(cur)}
+            tabId={tab().id}
             paneActive={paneActive()}
             onSelectSibling={props.openPage}
             onChangeDisplayMode={peekOverParent()}

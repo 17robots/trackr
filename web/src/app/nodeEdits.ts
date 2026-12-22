@@ -35,6 +35,7 @@ import { buildModelSchemaFromFields, buildPresetModelSchema } from "./modelGradu
 import { isNetworkLikeError, queueOfflinePropEdit, queueOfflineTitleEdit } from "./offlineEdits";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 import type { NodesUpdate } from "./workspaceHelpers";
+import { resolveNodeId, waitForRealNodeId } from "./optimisticNodes";
 
 export interface NodeEditDeps {
   client: () => TrackrClient;
@@ -659,12 +660,20 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       return;
     }
 
-    const setTitle = (title: string) =>
-      setRawNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, title } : n)));
+    const setTitle = (title: string) => {
+      const resolvedId = resolveNodeId(node.id);
+      setRawNodes((prev) =>
+        prev.map((n) => (n.id === node.id || n.id === resolvedId ? { ...n, title } : n)),
+      );
+    };
     const renameOnServer = async (from: string, to: string, onlyIds?: ReadonlySet<number>) => {
       setTitle(to);
       try {
-        const updatedSelf = await client().updateNode(ws.id, node.id, { title: to });
+        const targetId = await waitForRealNodeId(node.id);
+        if (targetId === null) {
+          return { ids: [] as number[], links: 0, skipped: 0 };
+        }
+        const updatedSelf = await client().updateNode(ws.id, targetId, { title: to });
         setRawNodes((prev) =>
           prev.map((n) =>
             n.id === updatedSelf.id

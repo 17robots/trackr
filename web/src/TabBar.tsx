@@ -21,7 +21,9 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   /** A synced device's sync state; absent on home and unsynced vaults. */
   canReopenClosedTab?: boolean;
   canGoBack?: boolean;
+  canGoForward?: boolean;
   onGoBack?: () => void;
+  onGoForward?: () => void;
   tabDisplayInfo: (tab: WorkspaceTab) => { icon: string; title: string };
   getNewTabCandidates: (query: string) => C[];
   onToggleSidebar: () => void;
@@ -88,6 +90,34 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
       >
         <IconSidebar size={15} />
       </button>
+      <Show when={props.onGoBack || props.onGoForward}>
+        <div class="tabbar-nav-group tabbar-desktop-only">
+          <button
+            type="button"
+            class="tabbar-nav-btn"
+            disabled={!props.canGoBack}
+            aria-label="Go back"
+            title="Back (⌘Alt+←)"
+            onClick={() => props.onGoBack?.()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="tabbar-nav-btn"
+            disabled={!props.canGoForward}
+            aria-label="Go forward"
+            title="Forward (⌘Alt+→)"
+            onClick={() => props.onGoForward?.()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </div>
+      </Show>
       <Show when={props.canGoBack && props.onGoBack}>
         <button
           type="button"
@@ -101,7 +131,17 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </svg>
         </button>
       </Show>
-      <div class="tab-strip" role="tablist" aria-label="Open tabs">
+      <div
+        class="tab-strip"
+        role="tablist"
+        aria-label="Open tabs"
+        onDblClick={(e) => {
+          if (e.target === e.currentTarget) {
+            e.preventDefault();
+            props.onNewBlankTab();
+          }
+        }}
+      >
         <For each={props.tabs}>
           {(t, idx) => {
             const info = () => props.tabDisplayInfo(t);
@@ -178,7 +218,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                   const top = Math.min(e.clientY, window.innerHeight - 240);
                   setCtxMenu({ tab: t, tabIndex: idx(), left, top });
                 }}
-                title={`${info().title} · Drag to reorder · Right-click for options · Middle-click or Alt+W to close`}
+                title={`${info().title} · Drag to reorder · Right-click for options · Middle-click or ⌘W to close`}
               >
                 <span class="ws-tab-icon">{info().icon}</span>
                 <span class="ws-tab-title">{info().title}</span>
@@ -188,7 +228,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                 <button
                   type="button"
                   class="ws-tab-close"
-                  title="Close tab (W / Alt+W)"
+                  title="Close tab (⌘W)"
                   aria-label={`Close tab ${info().title}`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -260,7 +300,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
             >
               <span>×</span>
               <span class="popover-item-label">Close Tab</span>
-              <span class="muted" style="font-size: 10.5px">Alt+W</span>
+              <span class="muted" style="font-size: 10.5px">⌘W</span>
             </button>
             <Show when={props.onCloseOtherTabs && props.tabs.length > 1}>
               <button
@@ -300,7 +340,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
               >
                 <span>↺</span>
                 <span class="popover-item-label">Reopen Closed Tab</span>
-                <span class="muted" style="font-size: 10.5px">Alt+⇧T</span>
+                <span class="muted" style="font-size: 10.5px">⌘⇧T</span>
               </button>
             </Show>
           </div>
@@ -312,7 +352,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           type="button"
           class={props.newTabPickerOpen ? "tab-new-btn active" : "tab-new-btn"}
           aria-label="New tab"
-          title="New tab (T / Alt+T · Shift+click for quick picker)"
+          title="New tab (⌘T · Shift+click for quick picker)"
           onClick={(e) => {
             if (e.shiftKey) props.onToggleNewTabPicker();
             else props.onNewBlankTab();
@@ -400,7 +440,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <button
           type="button"
           class={props.splitTabId ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
-          title={props.splitTabId ? "Close Split View (Alt+S)" : "Split View Side-by-Side (Alt+S)"}
+          title={props.splitTabId ? "Close Split View (⌘⇧\\)" : "Split View Side-by-Side (⌘⇧\\)"}
           onClick={() => props.onToggleSplitView()}
         >
           <span>◫</span>

@@ -78,6 +78,16 @@ export function QuickCaptureModal({
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const wasVisibleRef = useRef(false);
+  const titleInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const bodyInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    const timer = setTimeout(() => {
+      titleInputRef.current?.focus();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [visible]);
 
   // UX-10: Only reset capture form on false -> true visibility transitions so background
   // live-sync refreshes of `blocks` never erase text the user is actively typing.
@@ -366,6 +376,7 @@ export function QuickCaptureModal({
 
         {/* Title */}
         <TextInput
+          ref={titleInputRef}
           style={[
             styles.titleInput,
             { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -380,7 +391,8 @@ export function QuickCaptureModal({
           placeholderTextColor={theme.textMuted}
           value={title}
           onChangeText={setTitle}
-          autoFocus
+          returnKeyType="next"
+          onSubmitEditing={() => bodyInputRef.current?.focus()}
         />
 
         {/* Target selector */}
@@ -600,6 +612,7 @@ export function QuickCaptureModal({
         <View style={{ gap: 6 }}>
           <Text style={[styles.label, { color: theme.textMuted }]}>NOTES</Text>
           <TextInput
+            ref={bodyInputRef}
             style={[
               styles.bodyInput,
               { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Trackr",
     "slug": "trackr-mobile",
-    "version": "0.25.1",
+    "version": "0.26.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#191919",
@@ -40,7 +40,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Trackr to scan server QR codes and take photos for notes."
+          "cameraPermission": "Allow Trackr to scan server QR codes and take photos for notes.",
+          "recordAudioAndroid": false
         }
       ],
       [
