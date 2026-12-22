@@ -33,7 +33,7 @@ struct RateBucket {
   count: i64,
 }
 
-struct RelayApp {
+nocopy struct RelayApp {
   store: *core.RelayStore,
   // Fast, allocation-free mutex guarding in-memory rate_buckets.
   lock: sync.Mutex,

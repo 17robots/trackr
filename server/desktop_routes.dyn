@@ -650,7 +650,7 @@ fn desktop_state_path() str in region {
   return strings.format("{}/{}", vault_host.dir, DesktopStateFile)
 }
 
-struct DesktopStateSnapshot {
+nocopy struct DesktopStateSnapshot {
   servers: [MaxRemoteOrigins]SavedDesktopServer,
   servers_count: usize,
   last_vault_buf: [512]u8,

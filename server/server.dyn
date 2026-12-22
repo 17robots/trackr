@@ -41,7 +41,7 @@ struct PresenceEntry {
   name_len: usize,
 }
 
-struct ServerApp {
+nocopy struct ServerApp {
   engine: *core.Engine,
   // Fast, allocation-free mutex for in-memory ServerApp fields (presence, sync status, flags).
   lock: sync.Mutex,

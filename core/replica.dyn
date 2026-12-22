@@ -317,7 +317,7 @@ fn synced_table_index(name: str) i64 {
   return -1
 }
 
-struct SyncSchemaCache {
+nocopy struct SyncSchemaCache {
   loaded: [8]bool,
   cols: [8][]ColumnRow,
   keys_count: [8]usize,

@@ -22,7 +22,7 @@ use sq "vendor/sqlite"
 const MaxConnOAuthStates: usize = 128
 const ConnOAuthTtlSec: i64 = 600
 
-struct StoredConnOAuthState {
+nocopy struct StoredConnOAuthState {
   used: bool,
   ws_id: i64,
   user_id: i64,
@@ -52,7 +52,7 @@ struct PendingConnOAuth {
   return_to: str,
 }
 
-struct ConnOAuthStore {
+nocopy struct ConnOAuthStore {
   states: [128]StoredConnOAuthState,
 }
 
@@ -121,8 +121,7 @@ fn take_conn_oauth_state(state: str, expect_vault: str, expect_user: i64, check_
           // Do not consume another user's pending OAuth state (API-SEC-11).
           break
         }
-        matched = slot.*
-        slot.used = false
+        matched = #take(slot)
         found = true
         break
       }

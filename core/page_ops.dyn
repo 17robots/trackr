@@ -285,7 +285,7 @@ pub fn create_page(eng: *Engine, in: NewPage) MadePage!io.IoErr in region {
 
 // --- Copying a template's blocks ---
 
-struct CloneCtx {
+nocopy struct CloneCtx {
   workspace_id: i64,
   actor: str,
   // Each copied block's id -> its copy's.

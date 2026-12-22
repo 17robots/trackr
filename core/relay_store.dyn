@@ -27,7 +27,7 @@ struct RelaySeenSlot {
   last_written: i64,
 }
 
-pub struct RelayStore {
+pub nocopy struct RelayStore {
   db: orm.Db,
   blobs_dir: str,
   seen_cache: [RelaySeenCacheSize]RelaySeenSlot,

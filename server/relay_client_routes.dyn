@@ -312,6 +312,7 @@ pub fn run_relay_sync_round_with_pool(app: *ServerApp, pool: *core.SafeHttpPool)
   keys := core.vault_keys_from_master_hex(cfg.master_key_hex, cfg.salt_hex) catch {
     return record_relay_sync_err(app, &cfg, cfg.pulled_seq, "invalid local encryption key")
   }
+  defer core.wipe_vault_keys(&keys)
 
   pulled := cfg.pulled_seq
 
@@ -451,6 +452,7 @@ fn handle_vault_relay_join(
     try send_json(res, 400, encode_error("failed to derive vault encryption key"))
     return
   }
+  defer core.wipe_vault_keys(&keys)
   if !core.verify_key_check(&keys, key_check) {
     try send_json(res, 403, encode_error("wrong sync passphrase for this encrypted vault"))
     return
@@ -517,6 +519,7 @@ fn handle_vault_relay_create(
     try send_json(res, 400, encode_error("failed to derive vault encryption key"))
     return
   }
+  defer core.wipe_vault_keys(&keys)
   vault_label: str = "Trackr Vault"
   {
     sq.checkout(&app.db_gate)
@@ -773,6 +776,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
       unlocked := false
       if passphrase.len > 0 && salt_hex.len > 0 {
         k := core.derive_vault_keys(passphrase, salt_hex) catch .{}
+        defer core.wipe_vault_keys(&k)
         if core.verify_key_check(&k, key_check) {
           unlocked = true
           if name_enc.len > 0 {
@@ -869,6 +873,7 @@ fn handle_vault_relay_compact(res: *http.Response, req: *const http.Request, app
       try send_json(res, 500, encode_error("invalid local encryption key"))
       return
     }
+    defer core.wipe_vault_keys(&keys)
     env_b64 := core.seal_envelope_b64(&keys, cfg.vault_uid, cfg.device_id, snap_json) catch {
       try send_json(res, 500, encode_error("failed to encrypt snapshot"))
       return

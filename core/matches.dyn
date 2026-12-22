@@ -66,7 +66,7 @@ pub struct GraphNode {
   tiled: bool,
 }
 
-pub struct Graph {
+pub nocopy struct Graph {
   nodes: []GraphNode,
   index: map[i64]usize,
   blocks: []ContainerBlock,
@@ -370,7 +370,7 @@ pub fn collection_rows(eng: *const Engine, workspace_id: i64, block_id: i64) []N
 }
 
 // A scope (see the top of this file) read from a trigger or a step's match.
-pub struct PickScope {
+pub nocopy struct PickScope {
   collection_block: i64,
   members: map[i64]bool,
   container_id: i64,

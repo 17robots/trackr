@@ -63,7 +63,7 @@ fn tell(message: str) {
 }
 
 // running is false when no local server was started (a --url window).
-struct LocalServer {
+nocopy struct LocalServer {
   running: bool,
   child: *process.Child,
   url: str,

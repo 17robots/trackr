@@ -68,6 +68,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
       testing.expect(false, "derive keys1 failed")
       return
     }
+    defer wipe_vault_keys(&keys1)
     name_enc := seal_meta_b64(&keys1, "custom-uid-1234", "Personal Notes") catch ""
     rv := relay_create_vault(relay, acc.id, "custom-uid-1234", salt, keys1.key_check_hex, name_enc, "Arch Desktop") catch {
       testing.expect(false, "relay_create_vault failed")
@@ -129,6 +130,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
       testing.expect(false, "derive keys2 failed")
       return
     }
+    defer wipe_vault_keys(&keys2)
     testing.expect(verify_key_check(&keys2, join2.key_check_hex), "dev2 passphrase passes key check")
     configure_relay_sync(dev2, .{
       enabled: 1,

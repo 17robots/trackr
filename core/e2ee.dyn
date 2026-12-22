@@ -31,7 +31,7 @@ const NonceBytes: usize = 12
 const TagBytes: usize = 16
 const HeaderBytes: usize = 1 + NonceBytes + TagBytes
 
-pub struct VaultKeys {
+pub nocopy struct VaultKeys {
   master_key: [32]u8,
   delta_key: [32]u8,
   blob_key: [32]u8,
@@ -60,7 +60,7 @@ fn expand_subkeys(master: []const u8, salt_bytes: []const u8, salt_hex: str) Vau
   check_bytes: [16]u8
   kdf.hkdf(check_bytes[..], salt_bytes, master, "trackr-e2ee-v1-check") catch { fail .InvalidInput }
   out.key_check_hex = hex.encode_str(check_bytes[..])
-  return out
+  return #take(&out)
 }
 
 pub fn derive_vault_keys_with_iters(
@@ -96,6 +96,12 @@ pub fn vault_keys_from_master_hex(master_hex: str, salt_hex: str) VaultKeys!io.I
       return try expand_subkeys(master_bytes, salt_bytes, strings.trim(salt_hex))
     }
   }
+}
+
+pub fn wipe_vault_keys(keys: *VaultKeys) {
+  crypto_core.zeroize(keys.master_key[..])
+  crypto_core.zeroize(keys.delta_key[..])
+  crypto_core.zeroize(keys.blob_key[..])
 }
 
 pub fn master_key_hex(keys: *const VaultKeys) str in region {

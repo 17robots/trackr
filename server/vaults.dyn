@@ -39,7 +39,7 @@ const NoVault: usize = MaxVaults
 // One open vault. app and table live here for the whole run, so their
 // addresses stay valid for the workers that hold them; a removed copy keeps
 // its slot, marked removed, and is skipped from then on.
-struct VaultSlot {
+nocopy struct VaultSlot {
   // At /v/name/; always vaultname.valid. Immutable once published (stored in vault_host.slot_mem).
   name: str,
   // The file is DIR/file.trackr (or full_path when external is true).
@@ -62,7 +62,7 @@ struct VaultSlot {
   table: http.Router<ServerApp>,
 }
 
-struct VaultHost {
+nocopy struct VaultHost {
   dir: str,
   // Fast, allocation-free mutex guarding slots[], count, slot.removed, slot.in_flight, and slot.title_buf.
   lock: sync.Mutex,

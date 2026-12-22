@@ -12,7 +12,7 @@ use json "core/encoding/json"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
 
-pub struct Engine {
+pub nocopy struct Engine {
   db: orm.Db,
   blobs_dir_buf: [512]u8,
   blobs_dir_len: usize,
