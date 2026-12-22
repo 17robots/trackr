@@ -120,6 +120,16 @@ fn has_id(set: *const map[i64]bool, id: i64) bool {
   return (id in set)
 }
 
+fn node_exists(eng: *const Engine, workspace_id: i64, id: i64) bool in region {
+  rows := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT id FROM nodes WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  ) catch []
+  return rows.len > 0
+}
+
 fn is_trashed_node(eng: *const Engine, workspace_id: i64, id: i64) bool in region {
   rows := orm.query_sql<IdRow>(
     &eng.db,
@@ -235,7 +245,7 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
   node_set: map[i64]bool
   for root in node_ids {
     if root in node_set { continue }
-    _ = get_node(eng, workspace_id, root) catch { continue }
+    if !node_exists(eng, workspace_id, root) { continue }
     if is_trashed_node(eng, workspace_id, root) { continue }
     for id in try live_subtree(eng, workspace_id, root) { push_unique(&nodes, &node_set, id) }
   }

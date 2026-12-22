@@ -78,6 +78,8 @@ export interface CommandPaletteModalProps {
   vaultTitle?: string;
   onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
   onNewPage: () => void;
+  onCreatePage?: (title: string) => void;
+  onFullTextSearch?: (query: string) => void;
   onDailyNote: () => void;
   onPageSettings?: () => void;
   onAddBlock?: () => void;
@@ -143,6 +145,8 @@ export function CommandPaletteModal({
   vaultTitle,
   onOpenNode,
   onNewPage,
+  onCreatePage,
+  onFullTextSearch,
   onDailyNote,
   onPageSettings,
   onAddBlock,
@@ -403,10 +407,58 @@ export function CommandPaletteModal({
       })
       .slice(0, q ? 50 : 25);
 
+    const rawQ = query.trim();
     const out: PaletteRow[] = [];
     if (matchedPages.length > 0 && q.length > 0) {
       out.push({ kind: "header", key: "hdr_pages", title: "PAGES", count: matchedPages.length });
       out.push(...matchedPages);
+    }
+    if (rawQ.length > 0) {
+      const quickItems: PaletteActionItem[] = [];
+      const hasExactPage = activeNodes.some((n) => (n.title || "").trim().toLowerCase() === q);
+      if (
+        !isViewer &&
+        onCreatePage &&
+        !hasExactPage &&
+        !rawQ.startsWith("#") &&
+        !rawQ.startsWith("model:")
+      ) {
+        quickItems.push({
+          kind: "action",
+          key: "act_create_query_page",
+          label: `Create page "${rawQ}"`,
+          subtitle: "Create and open immediately",
+          keywords: rawQ,
+          icon: (c) => <IconPlus size={16} color={c} />,
+          onPress: () => {
+            onClose();
+            onCreatePage(rawQ);
+          },
+        });
+      }
+      if (onFullTextSearch) {
+        quickItems.push({
+          kind: "action",
+          key: "act_fts_search",
+          label: `Full-text search "${rawQ}"`,
+          subtitle: "Search note bodies, #tags & models",
+          keywords: rawQ,
+          icon: (c) => <IconSearch size={16} color={c} />,
+          onPress: () => {
+            onClose();
+            onFullTextSearch(rawQ);
+          },
+        });
+      }
+      if (quickItems.length > 0) {
+        out.push({
+          kind: "header",
+          key: "hdr_quick",
+          title: "QUICK ACTIONS",
+          count: quickItems.length,
+        });
+        out.push(...quickItems);
+      }
     }
     if (matchedActions.length > 0) {
       out.push({
@@ -422,7 +474,7 @@ export function CommandPaletteModal({
       out.push(...matchedPages);
     }
     return out;
-  }, [query, actions, activeNodes, nodesById]);
+  }, [query, actions, activeNodes, nodesById, isViewer, onCreatePage, onFullTextSearch, onClose]);
 
   const handleSubmit = useCallback(() => {
     const first = rows.find((r) => r.kind !== "header");

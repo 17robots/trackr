@@ -255,6 +255,21 @@ export function SearchModal({
               onChangeText={setQuery}
               autoFocus
               returnKeyType="search"
+              onSubmitEditing={() => {
+                if (combinedResults.length > 0) {
+                  onClose();
+                  onSelectNode(combinedResults[0]);
+                } else if (
+                  onCreatePage &&
+                  query.trim() &&
+                  !query.trim().startsWith("#") &&
+                  !query.trim().startsWith("model:")
+                ) {
+                  const title = query.trim();
+                  onClose();
+                  onCreatePage(title);
+                }
+              }}
             />
             {searching ? (
               <ActivityIndicator size="small" color={theme.accent} />

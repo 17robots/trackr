@@ -1139,6 +1139,39 @@
   color: var(--text);
 }
 
+.tabbar-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.tabbar-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, opacity 110ms ease;
+}
+
+.tabbar-nav-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.tabbar-nav-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
 /* --- Sidebar tree icons and expand motion --- */
 
 .tree-icon {
@@ -1676,6 +1709,103 @@
   font-size: 13px;
   color: var(--muted);
   line-height: 1.5;
+}
+
+.empty-tab-search-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.empty-tab-search-box {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 110ms ease, box-shadow 110ms ease;
+}
+
+.empty-tab-search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.empty-tab-search-icon {
+  color: var(--muted);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.empty-tab-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+
+.empty-tab-search-input::placeholder {
+  color: var(--muted);
+}
+
+.empty-tab-search-clear {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.empty-tab-search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.empty-tab-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.empty-tab-search-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 90ms ease, color 90ms ease;
+}
+
+.empty-tab-search-item:hover,
+.empty-tab-search-item.active {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.empty-tab-search-item.is-create {
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .empty-tab-blocks {

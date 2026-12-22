@@ -218,7 +218,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       return;
     }
     if (e.key === ":" && vimMode() && !mod && !e.altKey && !hasOpenModal() && !isTypingTarget(e.target)) {
-      const t = e.target instanceof HTMLElement ? e.target : null;
+      const t =
+        typeof HTMLElement !== "undefined" && e.target instanceof HTMLElement ? e.target : null;
       const inEditorText = Boolean(t?.closest(".cm-editor") && !t.closest(".cm-embed-slot"));
       if (!inEditorText) {
         e.preventDefault();
@@ -250,8 +251,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setPaletteMode(paletteMode() === "commands" ? null : "commands");
       return;
     }
-    // Alt+M -> Move the page on screen under another page or into a collection (works even while editing!)
-    if (e.altKey && !mod && !e.shiftKey && (low === "m" || e.code === "KeyM")) {
+    // Ctrl/⌘+M and Alt+M -> Move the page on screen under another page or into a collection (works even while editing!)
+    if (((mod && !e.altKey) || (e.altKey && !mod)) && !e.shiftKey && !hasOpenModal() && (low === "m" || e.code === "KeyM")) {
       const target = peekNode() ?? currentPage();
       if (target) {
         e.preventDefault();
@@ -299,44 +300,64 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
       return;
     }
-    // Alt+[ / Alt+] (and Alt+PageUp/PageDown) -> Cycle previous / next open tab (works anywhere!)
+    // Ctrl+Tab / Ctrl+Shift+Tab, ⌘⇧[ / ⌘⇧], and Alt+[ / Alt+] -> Cycle previous / next open tab (works anywhere!)
     if (
-      e.altKey &&
-      !mod &&
-      !e.shiftKey &&
-      (e.key === "[" ||
-        e.key === "]" ||
-        e.code === "BracketLeft" ||
-        e.code === "BracketRight" ||
-        e.key === "PageUp" ||
-        e.key === "PageDown")
+      (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") ||
+      (mod && e.shiftKey && !e.altKey && (e.key === "{" || e.key === "}" || e.code === "BracketLeft" || e.code === "BracketRight")) ||
+      (e.altKey &&
+        !mod &&
+        !e.shiftKey &&
+        (e.key === "[" ||
+          e.key === "]" ||
+          e.code === "BracketLeft" ||
+          e.code === "BracketRight" ||
+          e.key === "PageUp" ||
+          e.key === "PageDown"))
     ) {
       e.preventDefault();
       e.stopPropagation();
-      const prev = e.key === "[" || e.code === "BracketLeft" || e.key === "PageUp";
+      const prev =
+        (e.key === "Tab" && e.shiftKey) ||
+        e.key === "[" ||
+        e.key === "{" ||
+        e.code === "BracketLeft" ||
+        e.key === "PageUp";
       stepOpenTab(prev ? -1 : 1);
       return;
     }
-    // Alt+Shift+[ / Alt+Shift+] -> Vim-style Jump History Back / Forward across pages
+    // Alt+Shift+[ / Alt+Shift+] and Ctrl/⌘+Alt+←/→ -> Jump History Back / Forward across pages
     if (
-      e.altKey &&
-      !mod &&
-      e.shiftKey &&
-      (e.key === "{" || e.key === "}" || e.code === "BracketLeft" || e.code === "BracketRight")
+      (e.altKey &&
+        !mod &&
+        e.shiftKey &&
+        (e.key === "{" || e.key === "}" || e.code === "BracketLeft" || e.code === "BracketRight")) ||
+      (mod && e.altKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"))
     ) {
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "{" || e.code === "BracketLeft") navJumpBack();
+      if (e.key === "{" || e.code === "BracketLeft" || e.key === "ArrowLeft") navJumpBack();
       else navJumpForward();
       return;
     }
-    // Alt+1..9 -> Jump directly to Tab 1–9 (when no modal/palette is open)
-    if (e.altKey && !mod && !e.shiftKey && !hasOpenModal() && (e.key >= "1" && e.key <= "9" || /^Digit[1-9]$/.test(e.code))) {
+    // Alt+1..9 and Ctrl/⌘+1..9 -> Jump directly to Tab 1–9 (when no modal/palette is open)
+    if (
+      ((e.altKey && !mod) || (mod && !e.altKey)) &&
+      !e.shiftKey &&
+      !hasOpenModal() &&
+      ((e.key >= "1" && e.key <= "9") || /^Digit[1-9]$/.test(e.code))
+    ) {
       const idx = (e.key >= "1" && e.key <= "9" ? Number(e.key) : Number(e.code.slice(5))) - 1;
       if (activatePrimaryTabByIndex(idx)) {
         e.preventDefault();
         e.stopPropagation();
       }
+      return;
+    }
+    // Ctrl/⌘+Shift+\ -> Toggle Split View (alongside Alt+S)
+    if (mod && e.shiftKey && !e.altKey && (e.key === "|" || e.key === "\\" || e.code === "Backslash")) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSplitView();
       return;
     }
     // Alt+\ -> Jump focus between Left ↔ Right split pane (works anywhere, even while editing!)
@@ -362,30 +383,124 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       swapSplitPanes();
       return;
     }
-    // Alt+Shift+T -> Reopen last closed tab
-    if (e.altKey && e.shiftKey && !mod && (low === "t" || e.code === "KeyT")) {
+    // Alt+Shift+T / Ctrl/⌘+Shift+T -> Reopen last closed tab
+    if (
+      ((e.altKey && !mod) || (mod && !e.altKey)) &&
+      e.shiftKey &&
+      (low === "t" || e.code === "KeyT")
+    ) {
       e.preventDefault();
       e.stopPropagation();
       handleReopenClosedTab();
       return;
     }
-    // Alt+T -> Open new blank tab (works anywhere, even while editing a Page!)
-    if (e.altKey && !e.shiftKey && !mod && (low === "t" || e.code === "KeyT")) {
+    // Alt+T / Ctrl/⌘+T -> Open new blank tab (works anywhere, even while editing a Page!)
+    if (
+      ((e.altKey && !mod) || (mod && !e.altKey)) &&
+      !e.shiftKey &&
+      (low === "t" || e.code === "KeyT")
+    ) {
       e.preventDefault();
       e.stopPropagation();
       openBlankTab();
       return;
     }
-    // Alt+W -> Close current split pane (if focused) or current tab (opens a blank tab if last!)
-    if (e.altKey && !e.shiftKey && !mod && (low === "w" || e.code === "KeyW")) {
+    // Alt+W / Ctrl/⌘+W -> Close current split pane (if focused) or current tab (opens a blank tab if last!)
+    // Preserve Ctrl+W inside CodeMirror when Vim mode is active (Vim word-delete / window prefix).
+    if (
+      ((e.altKey && !mod) || (mod && !e.altKey)) &&
+      !e.shiftKey &&
+      (low === "w" || e.code === "KeyW")
+    ) {
+      const t =
+        typeof HTMLElement !== "undefined" && e.target instanceof HTMLElement ? e.target : null;
+      const vimUsesCtrlW =
+        vimMode() &&
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        Boolean(t?.closest(".cm-editor") && !t.closest(".cm-embed-slot"));
+      if (!vimUsesCtrlW) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (splitTabId() && activePane() === "split") {
+          closeSplitPane();
+        } else {
+          const curTab = activeTab();
+          if (curTab) closeTab(curTab.id);
+        }
+        return;
+      }
+    }
+    // Alt+N / Ctrl/⌘+N -> New page (works anywhere, including while typing in a note!)
+    if (
+      ((e.altKey && !mod) || (mod && !e.altKey)) &&
+      !e.shiftKey &&
+      !hasOpenModal() &&
+      (low === "n" || e.code === "KeyN")
+    ) {
       e.preventDefault();
       e.stopPropagation();
-      if (splitTabId() && activePane() === "split") {
-        closeSplitPane();
-      } else {
-        const curTab = activeTab();
-        if (curTab) closeTab(curTab.id);
+      if (!canEdit()) {
+        showToast(VIEW_ONLY_MESSAGE);
+        return;
       }
+      newChildPageOnScreen();
+      return;
+    }
+    // Ctrl/⌘+D and Alt+D -> Open Today's Daily Note (works anywhere; preserves Vim Ctrl+D half-page scroll inside editor)
+    if (
+      ((mod && !e.altKey) || (e.altKey && !mod)) &&
+      !e.shiftKey &&
+      !hasOpenModal() &&
+      (low === "d" || e.code === "KeyD")
+    ) {
+      const t =
+        typeof HTMLElement !== "undefined" && e.target instanceof HTMLElement ? e.target : null;
+      const vimUsesCtrlD =
+        vimMode() &&
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        Boolean(t?.closest(".cm-editor") && !t.closest(".cm-embed-slot"));
+      if (!vimUsesCtrlD) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return;
+        }
+        void openDailyNote();
+        return;
+      }
+    }
+    // Alt+Q -> Toggle Quick Capture (works anywhere, including while typing!)
+    if (e.altKey && !mod && !e.shiftKey && (low === "q" || e.code === "KeyQ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!canEdit()) {
+        showToast(VIEW_ONLY_MESSAGE);
+        return;
+      }
+      setPaletteOpen(false);
+      setShortcutsOpen(false);
+      setQuickCaptureOpen(!quickCaptureOpen());
+      return;
+    }
+    // Ctrl/⌘+0 and Alt+0 -> Focus Sidebar tree (works anywhere!)
+    if (
+      ((mod && !e.altKey) || (e.altKey && !mod)) &&
+      !e.shiftKey &&
+      !hasOpenModal() &&
+      (e.key === "0" || e.code === "Digit0")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (sidebarCollapsed()) setSidebarCollapsed(false);
+      queueMicrotask(() => {
+        const first = document.querySelector(".sidebar .tree-item");
+        if (first instanceof HTMLElement) first.focus();
+      });
       return;
     }
     if (mod && !e.altKey && (low === "j" || e.code === "KeyJ")) {
@@ -690,48 +805,13 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       return;
     }
 
-    // Alt + quick navigation shortcuts (when not typing)
-    if (e.altKey && !mod && !isTypingTarget(e.target)) {
-      if (low === "n") {
-        e.preventDefault();
-        if (!canEdit()) {
-          showToast(VIEW_ONLY_MESSAGE);
-          return;
-        }
-        newChildPageOnScreen();
-        return;
-      }
-      if (low === "q") {
-        e.preventDefault();
-        if (!canEdit()) {
-          showToast(VIEW_ONLY_MESSAGE);
-          return;
-        }
-        setQuickCaptureOpen(!quickCaptureOpen());
-        return;
-      }
-      if (low === "d") {
-        e.preventDefault();
-        if (!canEdit()) {
-          showToast(VIEW_ONLY_MESSAGE);
-          return;
-        }
-        void openDailyNote();
-        return;
-      }
-      if (e.key === "0") {
-        e.preventDefault();
-        if (sidebarCollapsed()) setSidebarCollapsed(false);
-        queueMicrotask(() => {
-          const first = document.querySelector(".sidebar .tree-item");
-          if (first instanceof HTMLElement) first.focus();
-        });
-        return;
-      }
-    }
-
     // Sidebar arrow-key navigation strictly scoped to .tree-item nodes inside .sidebar (WAI-ARIA TreeView)
-    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const activeEl =
+      typeof document !== "undefined" &&
+      typeof HTMLElement !== "undefined" &&
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     if (
       activeEl &&
       activeEl.classList.contains("tree-item") &&

@@ -1,14 +1,15 @@
 # Trackr
 
-A fast, local-first, page-based workspace engine written in **Dyn** (`dyn-orm` + upcoming **DCF** schema engine) with a swappable **SolidJS 2.0** client.
+A fast, local-first, page-based **Desktop & Mobile** workspace app written in **Dyn** (`dyn-orm` + **DCF** schema engine) with an embedded **SolidJS 2.0** UI.
 
 ## Architecture
 
 - **`core/`** — Pure Dyn library engine (zero HTTP, zero UI). Owns Workspaces, Models (DCF schema seam), unified Pages (each drawn as a text, canvas or collection view; a page's Markdown body places its Blocks in rows of up to four columns with `:::trackr-row 6:12,13 6:14:::` lines), typed + ad-hoc Properties, Local & Global Collection queries, and `events_log`.
-- **`server/`** — Thin multi-worker HTTP server (`std/net/http/evented`) exposing `/api/v1` so any client (desktop, browser, mobile, CLI) can connect to a local or self-hosted vault.
+- **`desktop/`** — `trackr-desktop`, the primary self-contained native desktop app (GTK 3 + WebKitGTK 4.1 on Linux, Cocoa + WKWebView on macOS, Win32 + WebView2 on Windows) with the vault server and built UI compiled right into the binary, supporting native `Ctrl/⌘` tab & file shortcuts (`⌘N`, `⌘T`, `⌘W`, `⌘⇧T`, `⌘1–9`, `Ctrl+Tab`, `⌘D`, `⌘M`, `⌘O`, `⌘P`).
+- **`mobile/`** — Native Expo mobile app syncing with local/LAN/Tailscale or relay vaults.
+- **`web/`** — SolidJS 2.0 UI bundle embedded into `trackr-desktop` (and optionally served by `trackr serve` for self-hosted remote browser access and public read-only share links, with `Alt+…` fallbacks for browser-reserved keys).
+- **`server/`** — Thin multi-worker HTTP server (`std/net/http/evented`) exposing `/api/v1` for desktop, mobile, sync, CLI, and MCP clients.
 - **`cli/` + `main.dyn`** — Single native `trackr` binary talking directly to `core/` or launching `server/`.
-- **`web/`** — Swappable SolidJS 2.0 client connecting to any running `trackr` server.
-- **`desktop/`** — `trackr-desktop`, a single self-contained native app (GTK 3 + WebKitGTK 4.1 on Linux, Cocoa + WKWebView on macOS, Win32 + WebView2 on Windows) with the vault server and built web UI compiled right into the binary.
 
 ## Install with mise
 

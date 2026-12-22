@@ -80,7 +80,7 @@ export function SplitPaneShell<C extends TabPickerCandidate>(props: SplitPaneShe
             <button
               type="button"
               class="icon-btn"
-              title="Close split pane (Alt+S / Alt+W)"
+              title="Close split pane (⌘W)"
               onClick={() => props.onCloseSplit()}
             >
               ×

@@ -25,6 +25,9 @@ import { isPageTile, PAGE_TILE } from "../pageTile";
 import { bodyForView, newRowView } from "./rowViews";
 import type { PageView } from "../pageView";
 import { isNetworkLikeError, queueOfflineCreate } from "./offlineEdits";
+import { markFreshNamedPage, registerOptimisticCreate } from "./optimisticNodes";
+
+export type OpenTargetMode = "current" | "newTab" | "split";
 
 export interface CreationDeps {
   workspace: Accessor<Workspace | null>;
@@ -42,6 +45,9 @@ export interface CreationDeps {
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
   currentPage: Accessor<TrackrNode | null>;
   openNode: (n: TrackrNode) => void;
+  openNodeInNewTab?: (n: TrackrNode) => void;
+  openNodeInSplit?: (n: TrackrNode) => void;
+  reconcileOptimisticNodeId?: (oldId: number, newId: number) => void;
   setCreateModal: Setter<CreateModalState | null>;
   addBlockHostId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -60,10 +66,21 @@ export function createCreationActions(deps: CreationDeps) {
   const {
     workspace, setModalError, client,
     addBlock, setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
-    pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
+    pageTemplates, patchActiveTab, currentPage, openNode, openNodeInNewTab, openNodeInSplit,
+    reconcileOptimisticNodeId, setCreateModal, addBlockHostId,
     nodesById, setAddBlockKind,
     takeOptimisticId, markLocalMutation, createFromTemplate, promoteCollectionBlock,
   } = deps;
+
+  function openCreatedNode(node: TrackrNode, mode: OpenTargetMode = "current") {
+    if (mode === "newTab" && openNodeInNewTab) {
+      openNodeInNewTab(node);
+    } else if (mode === "split" && openNodeInSplit) {
+      openNodeInSplit(node);
+    } else {
+      openNode(node);
+    }
+  }
 
   /**
    * n: a new text page under parent (top level when null), from the default page
@@ -76,26 +93,55 @@ export function createCreationActions(deps: CreationDeps) {
     const defTpl = defaultTemplate();
     const title = uniqueTitle(defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`, nodes());
     if (defTpl) return createFromTemplate(defTpl, { parent, title, open: false });
-    try {
-      const page = await client().createNode(ws.id, { title, parent_id: parent?.id ?? null, body_md: "" });
-      setNodes((prev) => [...prev, page]);
-      showToast(`Created "${title}"`);
-      return page;
-    } catch (e) {
-      if (isNetworkLikeError(e)) {
-        const tempId = takeOptimisticId();
-        const localPage = queueOfflineCreate(client().baseUrl, ws.id, tempId, {
-          title,
-          parent_id: parent?.id ?? null,
-          body_md: "",
-        });
-        setNodes((prev) => [...prev, localPage]);
-        showToast(`Created "${title}" offline — will sync when reconnected`);
-        return localPage;
-      }
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
+    const tempId = takeOptimisticId();
+    const optimistic: TrackrNode = {
+      id: tempId,
+      workspace_id: ws.id,
+      parent_id: parent?.id ?? null,
+      kind: "page",
+      title,
+      body_md: "",
+      view_mode: "",
+      updated_at: new Date().toISOString(),
+      models: [],
+      props: {},
+    };
+    setNodes((prev) => [...prev, optimistic]);
+    markLocalMutation();
+    showToast(`Created "${title}"`);
+    const createPromise = client()
+      .createNode(ws.id, { title, parent_id: parent?.id ?? null, body_md: "" })
+      .then((created) => {
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === tempId
+              ? {
+                  ...created,
+                  title: n.title !== optimistic.title ? n.title : created.title,
+                  body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
+                }
+              : n,
+          ),
+        );
+        reconcileOptimisticNodeId?.(tempId, created.id);
+        return created.id;
+      })
+      .catch((e) => {
+        if (isNetworkLikeError(e)) {
+          queueOfflineCreate(client().baseUrl, ws.id, tempId, {
+            title,
+            parent_id: parent?.id ?? null,
+            body_md: "",
+          });
+          showToast(`Created "${title}" offline — will sync when reconnected`);
+          return null;
+        }
+        setNodes((prev) => prev.filter((n) => n.id !== tempId));
+        setGlobalError(e instanceof Error ? e.message : String(e));
+        return null;
+      });
+    registerOptimisticCreate(tempId, createPromise);
+    return optimistic;
   }
 
   /** The vault's default page template, if it has one. */
@@ -155,46 +201,144 @@ export function createCreationActions(deps: CreationDeps) {
 
   // A new page (or canvas) under host, opened at once; the sidebar lists it
   // under its parent.
-  async function instantCreateDoc(title?: string, host: TrackrNode | null = currentPage()) {
+  async function instantCreateDoc(
+    title?: string,
+    host: TrackrNode | null = currentPage(),
+    openMode: OpenTargetMode = "current",
+  ) {
     const ws = workspace();
     if (!ws) return;
     const defTpl = defaultTemplate();
-    const docTitle = title?.trim() || (defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`);
-    try {
-      const docNode = defTpl
-        ? await createFromTemplate(defTpl, { parent: host, title: docTitle, open: false })
-        : await client().createNode(ws.id, { title: docTitle, parent_id: host?.id ?? null, body_md: "" });
-      if (!docNode) return;
-      if (!defTpl) {
-        setNodes((prev) => [...prev, docNode]);
-        showToast(`Created "${docTitle}"`);
+    const customTitle = title?.trim() || "";
+    const docTitle = customTitle || (defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`);
+    if (defTpl) {
+      try {
+        const docNode = await createFromTemplate(defTpl, { parent: host, title: docTitle, open: false });
+        if (!docNode) return;
+        if (customTitle) markFreshNamedPage(docNode.id);
+        openCreatedNode(docNode, openMode);
+      } catch (e) {
+        setGlobalError(e instanceof Error ? e.message : String(e));
       }
-      patchActiveTab({ containerId: docNode.id, containerTab: "page", expandedBlockId: null });
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
+      return;
     }
+    const tempId = takeOptimisticId();
+    const optimistic: TrackrNode = {
+      id: tempId,
+      workspace_id: ws.id,
+      parent_id: host?.id ?? null,
+      kind: "page",
+      title: docTitle,
+      body_md: "",
+      view_mode: "",
+      updated_at: new Date().toISOString(),
+      models: [],
+      props: {},
+    };
+    if (customTitle) markFreshNamedPage(tempId);
+    setNodes((prev) => [...prev, optimistic]);
+    markLocalMutation();
+    showToast(`Created "${docTitle}"`);
+    if (openMode === "current") {
+      patchActiveTab({ containerId: tempId, containerTab: "page", expandedBlockId: null });
+    } else {
+      openCreatedNode(optimistic, openMode);
+    }
+    const createPromise = client()
+      .createNode(ws.id, { title: docTitle, parent_id: host?.id ?? null, body_md: "" })
+      .then((created) => {
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === tempId
+              ? {
+                  ...created,
+                  title: n.title !== optimistic.title ? n.title : created.title,
+                  body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
+                }
+              : n,
+          ),
+        );
+        reconcileOptimisticNodeId?.(tempId, created.id);
+        return created.id;
+      })
+      .catch((e) => {
+        if (isNetworkLikeError(e)) {
+          queueOfflineCreate(client().baseUrl, ws.id, tempId, {
+            title: docTitle,
+            parent_id: host?.id ?? null,
+            body_md: "",
+          });
+          showToast(`Created "${docTitle}" offline — will sync when reconnected`);
+          return null;
+        }
+        setNodes((prev) => prev.filter((n) => n.id !== tempId));
+        setGlobalError(e instanceof Error ? e.message : String(e));
+        return null;
+      });
+    registerOptimisticCreate(tempId, createPromise);
+    await createPromise;
   }
 
-  async function instantCreateCanvasDiagram(title?: string, host: TrackrNode | null = currentPage()) {
+  async function instantCreateCanvasDiagram(
+    title?: string,
+    host: TrackrNode | null = currentPage(),
+    openMode: OpenTargetMode = "current",
+  ) {
     const ws = workspace();
     if (!ws) return;
     const diagramTitle = title?.trim() || `Untitled Diagram`;
-    try {
-      const docNode = await client().createNode(ws.id, {
+    const emptyBody = emptyCanvasJson();
+    const tempId = takeOptimisticId();
+    const optimistic: TrackrNode = {
+      id: tempId,
+      workspace_id: ws.id,
+      parent_id: host?.id ?? null,
+      kind: "page",
+      title: diagramTitle,
+      body_md: emptyBody,
+      view_mode: "canvas",
+      updated_at: new Date().toISOString(),
+      models: [],
+      props: { icon: "❖" },
+    };
+    setNodes((prev) => [...prev, optimistic]);
+    markLocalMutation();
+    showToast(`Created diagram "${diagramTitle}"`);
+    if (openMode === "current") {
+      patchActiveTab({ containerId: tempId, containerTab: "page", expandedBlockId: null });
+    } else {
+      openCreatedNode(optimistic, openMode);
+    }
+    const createPromise = client()
+      .createNode(ws.id, {
         title: diagramTitle,
         parent_id: host?.id ?? null,
-        body_md: emptyCanvasJson(),
+        body_md: emptyBody,
         view_mode: "canvas",
-        props: {
-          icon: "❖",
-        },
+        props: { icon: "❖" },
+      })
+      .then((created) => {
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === tempId
+              ? {
+                  ...created,
+                  title: n.title !== optimistic.title ? n.title : created.title,
+                  body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
+                }
+              : n,
+          ),
+        );
+        reconcileOptimisticNodeId?.(tempId, created.id);
+        return created.id;
+      })
+      .catch((e) => {
+        setNodes((prev) => prev.filter((n) => n.id !== tempId));
+        setGlobalError(e instanceof Error ? e.message : String(e));
+        return null;
       });
-      setNodes((prev) => [...prev, docNode]);
-      patchActiveTab({ containerId: docNode.id, containerTab: "page", expandedBlockId: null });
-      showToast(`Created diagram "${diagramTitle}"`);
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+    registerOptimisticCreate(tempId, createPromise);
+    await createPromise;
   }
 
   async function instantCreateItem(title?: string, host: TrackrNode | null = currentPage()) {

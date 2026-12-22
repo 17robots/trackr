@@ -1,4 +1,4 @@
-import type { PageBlock, FormField, TrackrNode } from "./api";
+import { isTemplateNode, isTrashedNode, type PageBlock, type FormField, type TrackrNode } from "./api";
 import { addDays, isoDate } from "./dates";
 import { loadVaultItem, saveVaultItem } from "./workspacePrefs";
 
@@ -398,5 +398,19 @@ export function parseQuickCaptureInput(
   };
 }
 
+
+/** Fuzzy-matches visible pages by title and ranks best hits first. */
+export function rankSidebarFilterHits(nodes: TrackrNode[], rawQuery: string, limit = 50): TrackrNode[] {
+  const q = rawQuery.trim();
+  if (!q) return [];
+  const scored: { node: TrackrNode; score: number }[] = [];
+  for (const n of nodes) {
+    if (isTemplateNode(n) || isTrashedNode(n)) continue;
+    const hit = fuzzyMatch(q, n.title || "Untitled");
+    if (hit) scored.push({ node: n, score: hit.score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.node.title.localeCompare(b.node.title));
+  return scored.slice(0, limit).map((s) => s.node);
+}
 
 export { buildNodeHash, parseNodeIdFromHash } from "./workspacePrefs";

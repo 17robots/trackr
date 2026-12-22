@@ -46,6 +46,8 @@ import {
 import type { BodyChangeHow } from "./app/modalState";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import { findConflictsForNode } from "./conflicts";
+import { consumeFreshNamedPage, isSameLogicalNode } from "./app/optimisticNodes";
+import { loadPageViewState, savePageViewState } from "./app/viewStateMemory";
 const ConflictDiffModal = lazy(() => import("./modals/ConflictDiffModal"), {
   export: "ConflictDiffModal",
 });
@@ -57,6 +59,8 @@ export type OpenDisplayMode = "center" | "side" | "full";
 
 export interface NodePageViewProps {
   node: TrackrNode;
+  /** Tab ID hosting this page view, used to persist per-tab scroll & cursor state. */
+  tabId?: string;
   allNodes: TrackrNode[];
   structuralNodes?: TrackrNode[];
   availableModels?: Model[];
@@ -290,7 +294,59 @@ export function NodePageView(props: NodePageViewProps) {
     flushTitle(owner);
   }
 
+  function readEditorCursorHead(): number | undefined {
+    const host = pageRootEl?.querySelector(".obsidian-cm-host");
+    if (!(host instanceof HTMLElement)) return undefined;
+    const detail: { cursorHead: number | null } = { cursorHead: null };
+    host.dispatchEvent(new CustomEvent("trackr:editor-get-state", { detail }));
+    return detail.cursorHead ?? undefined;
+  }
+
+  function restoreEditorCursorHead(cursorHead: number) {
+    const host = pageRootEl?.querySelector(".obsidian-cm-host");
+    if (!(host instanceof HTMLElement)) return;
+    host.dispatchEvent(new CustomEvent("trackr:editor-restore-state", { detail: { cursorHead } }));
+  }
+
+  let activeViewScope: { tabId: string; nodeId: number } | null = null;
+  function captureCurrentViewState() {
+    if (!activeViewScope) return;
+    const scroller = pageScroller();
+    if (!scroller) return;
+    savePageViewState(activeViewScope.tabId, activeViewScope.nodeId, {
+      scrollTop: scroller.scrollTop,
+      cursorHead: readEditorCursorHead(),
+    });
+  }
+
+  createEffect(
+    () => ({ tabId: props.tabId ?? "default", nodeId: props.node.id }),
+    ({ tabId, nodeId }) => {
+      if (
+        activeViewScope &&
+        activeViewScope.tabId === tabId &&
+        isSameLogicalNode(activeViewScope.nodeId, nodeId)
+      ) {
+        activeViewScope = { tabId, nodeId };
+        return;
+      }
+      if (activeViewScope) captureCurrentViewState();
+      activeViewScope = { tabId, nodeId };
+      const saved = loadPageViewState(tabId, nodeId);
+      requestAnimationFrame(() => {
+        const scroller = pageScroller();
+        if (!scroller) return;
+        if (props.scrollToHeading || outlineJumpHeading()) return;
+        scroller.scrollTop = saved ? saved.scrollTop : 0;
+        if (saved?.cursorHead !== undefined) {
+          restoreEditorCursorHead(saved.cursorHead);
+        }
+      });
+    },
+  );
+
   onCleanup(() => {
+    captureCurrentViewState();
     flushTitle(titlePage.last());
   });
 
@@ -799,14 +855,34 @@ export function NodePageView(props: NodePageViewProps) {
     return (props.docBlocks ?? []).find((b) => b.id === id) ?? null;
   });
 
-  // Auto-focus and select the title when switching onto a freshly created untitled empty note.
+  // Auto-focus and select the title on freshly created untitled notes, OR auto-focus
+  // the body editor immediately on freshly created named notes (e.g. from Quick Open / [[Wikilink]] / Daily Note).
+  let lastAutoFocusedNodeId: number | null = null;
   createEffect(
     () => props.node.id,
-    () => {
+    (nodeId) => {
+      if (isSameLogicalNode(lastAutoFocusedNodeId, nodeId)) {
+        lastAutoFocusedNodeId = nodeId;
+        return;
+      }
+      lastAutoFocusedNodeId = nodeId;
       if (
         props.paneActive === false ||
         isCanvasPageNode(props.node) ||
-        isCollectionPage(props.node) ||
+        isCollectionPage(props.node)
+      ) {
+        return;
+      }
+      if (consumeFreshNamedPage(nodeId)) {
+        const hasInitialText = props.node.body_md.trim().length > 0;
+        queueMicrotask(() => {
+          if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
+          if (noteMode() === "preview") return;
+          enterTextSegment(hasInitialText ? "end" : "start", hasInitialText ? "a" : "i", 40);
+        });
+        return;
+      }
+      if (
         !(props.node.title.startsWith("Untitled") || props.node.title === "New Template") ||
         props.node.body_md.trim().length > 0
       ) {
@@ -1020,7 +1096,7 @@ export function NodePageView(props: NodePageViewProps) {
         <button
           type="button"
           class="ghost-tool toolbar-truncate-btn edit-only"
-          title="Move or assign to a Collection (Alt+M)"
+          title="Move or assign to a Collection (⌘M)"
           onClick={() => {
             flushDrafts();
             props.onMoveToCollection?.(props.node);

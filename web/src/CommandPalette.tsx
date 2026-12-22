@@ -160,8 +160,8 @@ export function CommandPaletteModal(props: {
   onNewReport: () => void;
   onRunAutomation: (a: Automation) => void;
   onOpenIntakeForm: (a: Automation) => void;
-  onInstantNewDoc: (title?: string) => void;
-  onInstantNewCanvas?: (title?: string) => void;
+  onInstantNewDoc: (title?: string, openMode?: "current" | "newTab" | "split") => void;
+  onInstantNewCanvas?: (title?: string, openMode?: "current" | "newTab" | "split") => void;
   onInstantNewItem: (title?: string) => void;
   /** New child page of the page on screen (N), or a top-level page. */
   onNewChildPage: () => void;
@@ -681,7 +681,10 @@ export function CommandPaletteModal(props: {
           group: "Create",
           icon: "¶",
           label: `New Page "${rawQ}"`,
-          run: () => props.onInstantNewDoc(rawQ),
+          shortcut: "⌘N",
+          run: () => props.onInstantNewDoc(rawQ, "current"),
+          runNewTab: () => props.onInstantNewDoc(rawQ, "newTab"),
+          runSplit: () => props.onInstantNewDoc(rawQ, "split"),
         },
         ...(props.onInstantNewCanvas
           ? [
@@ -690,7 +693,9 @@ export function CommandPaletteModal(props: {
                 group: "Create",
                 icon: "❖",
                 label: `New Canvas "${rawQ}"`,
-                run: () => props.onInstantNewCanvas?.(rawQ),
+                run: () => props.onInstantNewCanvas?.(rawQ, "current"),
+                runNewTab: () => props.onInstantNewCanvas?.(rawQ, "newTab"),
+                runSplit: () => props.onInstantNewCanvas?.(rawQ, "split"),
               },
             ]
           : []),
@@ -1762,6 +1767,19 @@ export function CommandPaletteModal(props: {
         return;
       }
     }
+    if (
+      mode() === "open" &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      (e.key.toLowerCase() === "n" || e.code === "KeyN")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rawQ = query().trim();
+      props.onClose();
+      props.onInstantNewDoc(rawQ || undefined, e.shiftKey ? "newTab" : "current");
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (list.length > 0) {
@@ -2091,7 +2109,8 @@ export function CommandPaletteModal(props: {
             <span>↵ Open</span>
             <span>⌘↵ New tab</span>
             <span>⇧↵ Split</span>
-            <span>Alt+1–5 Filter</span>
+            <span>⌘N Create</span>
+            <span>Alt+1–4 Filter</span>
             <span class="cmd-footer-right">Tab Commands</span>
           </Show>
         </div>

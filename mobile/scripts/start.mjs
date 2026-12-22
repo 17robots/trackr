@@ -21,13 +21,19 @@ function detectHostIp() {
     // tailscale not available; fall back to LAN IPv4
   }
   const nets = os.networkInterfaces();
-  for (const entries of Object.values(nets)) {
+  const virtualRe = /^(lo|docker|br-|veth|virbr|cni|flannel|kube|wg|tun|tap|tailscale|utun)/i;
+  const candidates = [];
+  for (const [name, entries] of Object.entries(nets)) {
+    if (virtualRe.test(name)) continue;
     for (const info of entries ?? []) {
       if (info.family === "IPv4" && !info.internal) {
-        return info.address;
+        candidates.push(info.address);
       }
     }
   }
+  const lan = candidates.find((ip) => ip.startsWith("192.168.") || ip.startsWith("10."));
+  if (lan) return lan;
+  if (candidates[0]) return candidates[0];
   return "";
 }
 

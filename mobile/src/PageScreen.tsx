@@ -374,6 +374,8 @@ export interface PageScreenProps {
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
   onSaveStatusChange?: (status: SaveStatus) => void;
+  autoEdit?: boolean;
+  onAutoEditConsumed?: () => void;
 }
 
 const PageScreenInner = function PageScreen({
@@ -423,6 +425,8 @@ const PageScreenInner = function PageScreen({
   onNotify,
   onEditingChange,
   onSaveStatusChange,
+  autoEdit = false,
+  onAutoEditConsumed,
 }: PageScreenProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -501,6 +505,7 @@ const PageScreenInner = function PageScreen({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
   const draftVersionRef = useRef(0);
+  const inFlightFlushRef = useRef<{ nodeId: number; ver: number } | null>(null);
   const latestDraftRef = useRef<{
     nodeId: number;
     title: string;
@@ -530,13 +535,18 @@ const PageScreenInner = function PageScreen({
     const snapTitle = latestDraftRef.current.title;
     const snapBody = latestDraftRef.current.body;
     const snapBodyOmitted = latestDraftRef.current.bodyOmitted;
-    if (dirtyRef.current && latestDraftRef.current.nodeId === curId) {
+    if (
+      dirtyRef.current &&
+      latestDraftRef.current.nodeId === curId &&
+      !(inFlightFlushRef.current?.nodeId === curId && inFlightFlushRef.current?.ver === flushVer)
+    ) {
       patch.title = snapTitle;
       if (!snapBodyOmitted) {
         patch.body_md = snapBody;
       }
       hasChanges = true;
       flushingDraft = true;
+      inFlightFlushRef.current = { nodeId: curId, ver: flushVer };
     }
     const trimmedDesc = descDraftRef.current.trim();
     const prevSavedDesc = savedDescRef.current;
@@ -561,6 +571,13 @@ const PageScreenInner = function PageScreen({
           }
           if (
             flushingDraft &&
+            inFlightFlushRef.current?.nodeId === curId &&
+            inFlightFlushRef.current?.ver === flushVer
+          ) {
+            inFlightFlushRef.current = null;
+          }
+          if (
+            flushingDraft &&
             lastNodeIdRef.current === curId &&
             draftVersionRef.current === flushVer
           ) {
@@ -568,6 +585,13 @@ const PageScreenInner = function PageScreen({
           }
         })
         .catch(() => {
+          if (
+            flushingDraft &&
+            inFlightFlushRef.current?.nodeId === curId &&
+            inFlightFlushRef.current?.ver === flushVer
+          ) {
+            inFlightFlushRef.current = null;
+          }
           if (flushingDesc && lastNodeIdRef.current === curId && savedDescRef.current === trimmedDesc) {
             savedDescRef.current = prevSavedDesc;
           }
@@ -643,6 +667,7 @@ const PageScreenInner = function PageScreen({
       setFindOpen(false);
       setFindQuery("");
       setSlashMenuOpen(false);
+      scrollViewRef.current?.scrollTo({ y: 0, animated: false });
       return;
     }
     if (!dirtyRef.current) {
@@ -686,8 +711,9 @@ const PageScreenInner = function PageScreen({
         deferredActionTimerRef.current = null;
       }
       flushPendingDraftsSync();
+      onEditingChange?.(false);
     };
-  }, [flushPendingDraftsSync]);
+  }, [flushPendingDraftsSync, onEditingChange]);
 
   // Live Presence heartbeat (every 15s while viewing this page)
   useEffect(() => {
@@ -1012,6 +1038,7 @@ const PageScreenInner = function PageScreen({
         saveTimerRef.current = null;
       }
       const ver = expectedVersion ?? draftVersionRef.current;
+      inFlightFlushRef.current = { nodeId: targetNodeId, ver };
       const omitBody =
         targetNodeId === node.id
           ? Boolean(node.body_omitted)
@@ -1034,6 +1061,13 @@ const PageScreenInner = function PageScreen({
         onSaveStatusChange?.("saved");
       } catch {
         onSaveStatusChange?.("error");
+      } finally {
+        if (
+          inFlightFlushRef.current?.nodeId === targetNodeId &&
+          inFlightFlushRef.current?.ver === ver
+        ) {
+          inFlightFlushRef.current = null;
+        }
       }
     },
     [node.id, node.body_omitted, server.id, server.activeVault, onSavePatch, onSaveStatusChange],
@@ -1118,6 +1152,16 @@ const PageScreenInner = function PageScreen({
     onEditingChange?.(true);
     setTimeout(() => bodyInputRef.current?.focus(), 60);
   };
+
+  // Auto-enter edit mode on freshly created pages (Daily Note, Wikilink, Search/Palette Create)
+  useEffect(() => {
+    if (!autoEdit || isCollectionPage(node) || pageLocked || bodyUnavailable) return;
+    onAutoEditConsumed?.();
+    setEditing(true);
+    onEditingChange?.(true);
+    const timer = setTimeout(() => bodyInputRef.current?.focus(), 80);
+    return () => clearTimeout(timer);
+  }, [autoEdit, node.id, pageLocked, bodyUnavailable, onAutoEditConsumed, onEditingChange]);
 
   const exitEditMode = async () => {
     void Haptics.selectionAsync();
@@ -2465,9 +2509,17 @@ const PageScreenInner = function PageScreen({
                   placeholder="Untitled"
                   placeholderTextColor={theme.textDim}
                   multiline
+                  blurOnSubmit
+                  returnKeyType="next"
+                  onSubmitEditing={() => {
+                    if (!isCollectionPage(node) && !pageLocked && !bodyUnavailable) {
+                      enterEditMode();
+                    }
+                  }}
                   onChangeText={(t) => {
-                    setTitleDraft(t);
-                    scheduleAutosave(t, bodyDraft);
+                    const clean = t.replace(/[\r\n]+/g, " ");
+                    setTitleDraft(clean);
+                    scheduleAutosave(clean, bodyDraft);
                   }}
                   onBlur={() => {
                     if (dirtyRef.current) {

@@ -157,7 +157,7 @@ fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerAp
 }
 
 fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.trash", limit: 16 * 1024 * 1024) {
+  region req_reg(label: "server.trash", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -172,7 +172,7 @@ fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) 
 
 // DELETE on a page: to Trash, as the app's delete.
 fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.delete_node", limit: 16 * 1024 * 1024) {
+  region req_reg(label: "server.delete_node", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -203,7 +203,7 @@ fn handle_delete_node(res: *http.Response, req: *const http.Request, app: *Serve
 
 // Several pages at once: to Trash as one step.
 fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.batch_delete_nodes", limit: 16 * 1024 * 1024) {
+  region req_reg(label: "server.batch_delete_nodes", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -338,7 +338,7 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
 }
 
 fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.restore_trash", limit: 16 * 1024 * 1024) {
+  region req_reg(label: "server.restore_trash", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return

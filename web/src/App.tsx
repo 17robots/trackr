@@ -28,6 +28,7 @@ import { createNodeEditActions } from "./app/nodeEdits";
 import { createReportActions } from "./app/reportActions";
 import { createVaultConnectionActions } from "./app/vaultConnection";
 import { createNavigationActions } from "./app/navigation";
+import { invalidateAttachmentCache, reconcileViewStateNodeId } from "./app/viewStateMemory";
 import { createPlaygroundPage } from "./app/playground";
 import { createPageProps } from "./app/pageProps";
 import { createPageBodyActions } from "./app/pageBodies";
@@ -287,7 +288,7 @@ export function App() {
     setSplitRatio, splitResizing, activePane, setActivePane, newTabPickerOpen,
     setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab, currentPageId,
     containerTab, expandedBlockId, primaryTabs, focusedTab, patchTabById,
-    patchActiveTab, patchFocusedPaneTab, setCurrentPageId, setContainerTab, setExpandedBlockId,
+    patchActiveTab, patchFocusedPaneTab, replaceContainerId, setCurrentPageId, setContainerTab, setExpandedBlockId,
     activateTab, openInNewTab, openBlankTab, openTargetInSplit,
     closeSplitPane, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
     reorderPrimaryTab, duplicateTab, closeOtherTabs, closeTabsToRight, stepOpenTab,
@@ -1130,7 +1131,8 @@ export function App() {
 
   const {
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, openNodeInSplit,
-    navJumpBack, navJumpForward, canGoBack, openNodeInNewTab, openDocTileAsPage,
+    navJumpBack, navJumpForward, canGoBack, canGoForward, replaceNavHistoryId,
+    openNodeInNewTab, openDocTileAsPage,
     openNodeFromCollection, handleChangePeekMode, openNode, openWikilink,
   } = createNavigationActions({
     patchFocusedPaneTab, openInNewTab, openTargetInSplit,
@@ -1139,7 +1141,30 @@ export function App() {
     commitBlock, peekState, peekNode, setPaletteOpen,
     activeTab, setPendingHeadingTarget, currentPage, showToast,
     setGlobalError, setPeekReturnFocusEl,
+    takeOptimisticId,
+    markLocalMutation,
+    reconcileOptimisticNodeId: (oldId, newId) => reconcileOptimisticNodeId(oldId, newId),
   });
+
+  function reconcileOptimisticNodeId(oldId: number, newId: number) {
+    if (oldId === newId) return;
+    replaceContainerId(oldId, newId);
+    replaceNavHistoryId(oldId, newId);
+    reconcileViewStateNodeId(oldId, newId);
+    recordRecent(newId);
+    setPeekState((cur) => (cur && cur.nodeId === oldId ? { ...cur, nodeId: newId } : cur));
+    setPendingHeadingTarget((cur) =>
+      cur && cur.nodeId === oldId ? { ...cur, nodeId: newId } : cur,
+    );
+  }
+
+  createEffect(
+    () => `${activeUrl()}|${workspace()?.id ?? 0}`,
+    () => {
+      invalidateAttachmentCache();
+    },
+    { defer: true },
+  );
 
   const {
     updateNodeClearProps, handlePromoteCollectionToModel, handleCreatePresetModel, handlePromoteChecklistLine,
@@ -1183,7 +1208,8 @@ export function App() {
   } = createCreationActions({
     workspace, setModalError, client, addBlock,
     setAllBlocks, allBlocks, showToast, setNodes, nodes, setGlobalError, defaultPageTemplateId,
-    pageTemplates, patchActiveTab, currentPage, openNode, setCreateModal, addBlockHostId,
+    pageTemplates, patchActiveTab, currentPage, openNode, openNodeInNewTab, openNodeInSplit,
+    reconcileOptimisticNodeId, setCreateModal, addBlockHostId,
     nodesById, setAddBlockKind,
     takeOptimisticId, markLocalMutation, createFromTemplate,
     promoteCollectionBlock: (b) => handlePromoteCollectionBlock(b),
@@ -1449,8 +1475,17 @@ export function App() {
       }
     };
 
+    const onMouseNav = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      if (hasOpenModal()) return;
+      e.preventDefault();
+      if (e.button === 3) navJumpBack();
+      else navJumpForward();
+    };
+
     window.addEventListener("storage", onStorageSync);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("mouseup", onMouseNav);
     window.addEventListener("pointerdown", onDocPointerDown);
     const bootConnect = async () => {
       let startUrl = activeUrl();
@@ -1698,6 +1733,7 @@ export function App() {
       stopNativeBridge();
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("mouseup", onMouseNav);
       window.removeEventListener("pointerdown", onDocPointerDown);
     };
   });
@@ -2137,6 +2173,7 @@ export function App() {
           onRetryConnect={() => void reconnectNow(true)}
           canReopenClosedTab={canReopenClosedTab()}
           canGoBack={canGoBack() || breadcrumbs().length > 0}
+          canGoForward={canGoForward()}
           onGoBack={() => {
             if (canGoBack()) {
               navJumpBack();
@@ -2146,6 +2183,7 @@ export function App() {
               if (parent) openNode(parent);
             }
           }}
+          onGoForward={navJumpForward}
           tabDisplayInfo={tabDisplayInfo}
           getNewTabCandidates={(q) => buildPickerCandidates(q, false)}
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}

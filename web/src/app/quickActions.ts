@@ -23,6 +23,7 @@ import type { ImportedEntry } from "../reports";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { NodesUpdate } from "./workspaceHelpers";
 import type { AddBlock } from "./blockAdd";
+import { markFreshNamedPage } from "./optimisticNodes";
 
 export interface QuickActionDeps {
   workspace: Accessor<Workspace | null>;
@@ -185,6 +186,7 @@ export function createQuickActions(deps: QuickActionDeps) {
         models: [],
         props: { date: dayIso },
       });
+      markFreshNamedPage(created.id);
       setNodes((prev) => [...prev, created]);
       // Its tile goes at the end of the daily page's text (core add_block).
       await addBlock(dailyPage, PAGE_TILE, { title: dayIso, node_id: String(created.id) }, {});

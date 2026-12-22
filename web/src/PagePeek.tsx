@@ -515,7 +515,7 @@ export function PagePeek(props: PagePeekProps) {
           <button
             type="button"
             class="ghost-tool toolbar-truncate-btn"
-            title="Move or assign to a collection (Alt+M)"
+            title="Move or assign to a collection (⌘M)"
             onClick={() => {
               flushTitle();
               props.onMoveToCollection?.(node());

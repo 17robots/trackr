@@ -6,6 +6,7 @@ import {
   type ContainerTab,
   type WorkspaceTab,
 } from "../workspacePrefs";
+import { clearPageViewStateForTab } from "./viewStateMemory";
 
 interface UseTabManagerDeps {
   getFallbackPageId: () => number;
@@ -73,6 +74,24 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const ft = focusedTab();
     if (!ft) return;
     patchTabById(ft.id, patch);
+  }
+
+  function replaceContainerId(oldId: number, newId: number) {
+    if (oldId === newId) return;
+    setTabs((prev) =>
+      prev.some((t) => t.containerId === oldId || t.graphFocusNodeId === oldId)
+        ? prev.map((t) => ({
+            ...t,
+            containerId: t.containerId === oldId ? newId : t.containerId,
+            graphFocusNodeId: t.graphFocusNodeId === oldId ? newId : t.graphFocusNodeId,
+          }))
+        : prev,
+    );
+    setClosedTabs((prev) =>
+      prev.some((t) => t.containerId === oldId)
+        ? prev.map((t) => (t.containerId === oldId ? { ...t, containerId: newId } : t))
+        : prev,
+    );
   }
 
   function setCurrentPageId(cid: number | null) {
@@ -167,6 +186,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const sid = splitTabId();
     const closingSplit = sid ? tabs().find((t) => t.id === sid) : undefined;
     pushClosedTab(closingSplit);
+    if (sid) clearPageViewStateForTab(sid);
     setSplitTabId(null);
     setSplitPickerOpen(false);
     setActivePane("primary");
@@ -185,6 +205,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const idx = prim.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     pushClosedTab(prim[idx]);
+    clearPageViewStateForTab(tabId);
     deps.onClearOverlays?.();
     if (prim.length <= 1) {
       const fallbackCid = prim[0]?.containerId ?? deps.getFallbackPageId();
@@ -550,6 +571,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     patchTabById,
     patchActiveTab,
     patchFocusedPaneTab,
+    replaceContainerId,
     setCurrentPageId,
     setContainerTab,
     setExpandedBlockId,

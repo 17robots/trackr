@@ -248,8 +248,8 @@ export interface AppModalsCtx {
   setContainerTab: (next: ContainerTab) => void;
   triggerAutomationById: (id: number, itemId?: number) => void;
   openIntakeForm: (a: Automation) => void;
-  instantCreateDoc: (title?: string, host?: TrackrNode | null) => Promise<void>;
-  instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null) => Promise<void>;
+  instantCreateDoc: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
+  instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
   openPlayground: () => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
@@ -1039,8 +1039,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenAutomations={() => setContainerTab("automations")}
           onRunAutomation={(a) => triggerAutomationById(a.id)}
           onOpenIntakeForm={openIntakeForm}
-          onInstantNewDoc={(title) => void instantCreateDoc(title)}
-          onInstantNewCanvas={(title) => void instantCreateCanvasDiagram(title)}
+          onInstantNewDoc={(title, openMode) => void instantCreateDoc(title, undefined, openMode)}
+          onInstantNewCanvas={(title, openMode) => void instantCreateCanvasDiagram(title, undefined, openMode)}
           onInstantNewItem={(title) => void instantCreateItem(title)}
           onNewChildPage={newChildPageOnScreen}
           onNewPage={() => {
