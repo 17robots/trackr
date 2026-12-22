@@ -32,7 +32,7 @@ const OAuthStateCookie: str = "trackr_oauth_state"
 const MaxOidcDiscoveryCache: usize = 16
 const OidcDiscoveryTtlSec: i64 = 600
 
-struct OidcDiscoveryEntry {
+nocopy struct OidcDiscoveryEntry {
   used: bool,
   expires_at: i64,
   issuer_buf: [512]u8,
@@ -62,7 +62,7 @@ struct PendingOAuthState {
   expires_at: i64,
 }
 
-struct StoredOAuthState {
+nocopy struct StoredOAuthState {
   used: bool,
   state_buf: [128]u8,
   state_len: usize,
@@ -92,7 +92,7 @@ fn copy_fixed(dst: []u8, src: str) usize {
   return n
 }
 
-struct OAuthStateStore {
+nocopy struct OAuthStateStore {
   mem: region,
   states: []StoredOAuthState,
   cursor: usize,
@@ -412,8 +412,7 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
       st_state := #cast(str, oauth_store.states[i].state_buf[..oauth_store.states[i].state_len])
       st_provider := #cast(str, oauth_store.states[i].provider_buf[..oauth_store.states[i].provider_len])
       if core.constant_time_equal(st_state, state) && st_provider == provider {
-        matched = oauth_store.states[i]
-        oauth_store.states[i].used = false
+        matched = #take(&oauth_store.states[i])
         found = true
         break
       }

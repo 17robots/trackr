@@ -47,7 +47,7 @@ use sq "vendor/sqlite"
 const SessionCookie: str = "trackr_session"
 
 // Set by serve_vaults; nil on a single-vault server.
-struct AccountsHolder {
+nocopy struct AccountsHolder {
   acc: *core.Accounts,
   mem: region,
 }

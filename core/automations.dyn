@@ -905,7 +905,7 @@ struct StepLog {
   items: []i64,
 }
 
-struct Runner {
+nocopy struct Runner {
   eng: *Engine,
   gate: *sq.Gate,
   req: RunRequest,

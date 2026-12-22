@@ -24,7 +24,7 @@ pub const ApiKeyPrefix: str = "tka_"
 pub const MinPasswordLength: usize = 8
 const MaxPasswordLength: usize = 256
 
-pub struct Accounts {
+pub nocopy struct Accounts {
   db: orm.Db,
 }
 

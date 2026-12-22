@@ -58,7 +58,7 @@ fn sanitize_filename(raw: str) str in region {
 // Export path segments: one file/folder name per node, unique among its
 // siblings (case-insensitively, so case-folding filesystems agree), with
 // the names the export itself uses left free.
-struct ExportNames {
+nocopy struct ExportNames {
   index_of: map[i64]usize,
   segments: []str,
 }

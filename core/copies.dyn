@@ -17,7 +17,7 @@ const SyncErrorBytes: usize = 300
 const AccessBytes: usize = 16
 
 // What a copy's sync worker last did, kept per vault under its app lock.
-pub struct SyncState {
+pub nocopy struct SyncState {
   last_ok: i64,
   last_try: i64,
   error_buf: [300]u8,

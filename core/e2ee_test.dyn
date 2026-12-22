@@ -16,14 +16,17 @@ pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
       testing.expect(false, "derive_vault_keys failed")
       return
     }
+    defer wipe_vault_keys(&keys)
     same := derive_vault_keys_with_iters("correct horse battery staple", salt, 1000) catch {
       testing.expect(false, "derive_vault_keys repeat failed")
       return
     }
+    defer wipe_vault_keys(&same)
     wrong := derive_vault_keys_with_iters("wrong passphrase", salt, 1000) catch {
       testing.expect(false, "derive_vault_keys wrong failed")
       return
     }
+    defer wipe_vault_keys(&wrong)
 
     testing.expect(verify_key_check(&same, keys.key_check_hex), "same passphrase matches key check")
     testing.expect(!verify_key_check(&wrong, keys.key_check_hex), "wrong passphrase fails key check")
@@ -33,6 +36,7 @@ pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
       testing.expect(false, "vault_keys_from_master_hex failed")
       return
     }
+    defer wipe_vault_keys(&rehydrated)
     testing.expect(verify_key_check(&rehydrated, keys.key_check_hex), "rehydrated master key matches check")
 
     // Delta envelope round-trip + ciphertext confidentiality + randomized nonces.
@@ -105,6 +109,7 @@ pub fn test_e2ee_key_derivation_and_envelope_roundtrip() {
       testing.expect(false, "derive vector keys failed")
       return
     }
+    defer wipe_vault_keys(&vk)
     testing.expect(vk.key_check_hex == "2e07e0c9b5840cd7b01b5ac8529e33b3", "key_check matches WebCrypto")
     vbid := blind_blob_id(&vk, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
     testing.expect(vbid == "d7abb5d66aaf897177b94bfc02926e40ec65cfba3afd879440a74fd842dcb158", "blind_blob_id matches WebCrypto")
