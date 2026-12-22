@@ -1,11 +1,14 @@
 import * as Clipboard from "expo-clipboard";
 import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import * as Sharing from "expo-sharing";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -49,6 +52,7 @@ import {
   encodeFlatDcf,
   encodePagePolicy,
   formatRelativeDate,
+  isBackingList,
   isCollectionBlock,
   isTemplateNode,
   isTrashedNode,
@@ -120,6 +124,8 @@ export interface PageSettingsModalProps {
   ) => Promise<void>;
   onRefreshVault: () => Promise<void>;
   onNotify?: (msg: string) => void;
+  isViewer?: boolean;
+  isVaultOwner?: boolean;
 }
 
 function parseBulkText(
@@ -223,24 +229,74 @@ export function PageSettingsModal({
   onBulkImport,
   onRefreshVault,
   onNotify,
+  isViewer = false,
+  isVaultOwner,
 }: PageSettingsModalProps) {
   const { theme } = useTheme();
+  const effectiveIsVaultOwner = useMemo(() => {
+    if (typeof isVaultOwner === "boolean") return isVaultOwner;
+    if (server.mode === "single") return true;
+    const v = server.vaults.find((x) => x.name === server.activeVault);
+    return !v?.role || v.role === "owner" || v.role === "admin";
+  }, [isVaultOwner, server.mode, server.vaults, server.activeVault]);
+  const canManageOwnerSettings = effectiveIsVaultOwner && !isViewer;
+
   const [section, setSection] = useState<PageSettingsTab>(initialTab);
-  const [titleDraft, setTitleDraft] = useState("");
+  const [titleDraft, setTitleDraft] = useState(page?.title || "");
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [moveSheetOpen, setMoveSheetOpen] = useState(false);
 
-  // Studio modals (Model, Automation, Report)
-  const [modelModalOpen, setModelModalOpen] = useState(false);
+  // Studio sub-views (Model, Automation, Report) rendered inline inside PageSettingsModal's single Modal
+  const [activeSubModal, setActiveSubModal] = useState<null | "model" | "automation" | "report">(null);
   const [editingModel, setEditingModel] = useState<Model | null>(null);
-  const [autoEditorOpen, setAutoEditorOpen] = useState(false);
   const [editingAutoBlock, setEditingAutoBlock] = useState<PageBlock | null>(null);
-  const [reportStudioOpen, setReportStudioOpen] = useState(false);
   const [editingReportBlock, setEditingReportBlock] = useState<PageBlock | null>(null);
+  const studioBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const registerStudioBackHandler = useCallback((handler: (() => boolean) | null) => {
+    studioBackHandlerRef.current = handler;
+  }, []);
+
+  useEffect(() => {
+    if (!visible) {
+      studioBackHandlerRef.current = null;
+      setActiveSubModal(null);
+      setMoveSheetOpen(false);
+      setReportRunPrompt(null);
+    }
+  }, [visible]);
+
+  const openSubModal = (kind: "model" | "automation" | "report") => {
+    studioBackHandlerRef.current = null;
+    setActiveSubModal(kind);
+  };
+
+  const closeSubModal = () => {
+    studioBackHandlerRef.current = null;
+    setActiveSubModal(null);
+  };
+
+  const handleRequestClose = () => {
+    if (moveSheetOpen) {
+      setMoveSheetOpen(false);
+      return;
+    }
+    if (reportRunPrompt !== null) {
+      setReportRunPrompt(null);
+      return;
+    }
+    if (activeSubModal !== null) {
+      if (studioBackHandlerRef.current?.()) {
+        return;
+      }
+      closeSubModal();
+      return;
+    }
+    onClose();
+  };
 
   // Import tab
   const [bulkText, setBulkText] = useState("");
-  const [bulkTargetCol, setBulkTargetCol] = useState("");
+  const [bulkTargetColId, setBulkTargetColId] = useState("__root__");
   const [bulkTargetModel, setBulkTargetModel] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkStatus, setBulkStatus] = useState("");
@@ -292,6 +348,10 @@ export function PageSettingsModal({
     if (visible) {
       setSection(initialTab);
       if (page) setTitleDraft(page.title || "");
+      setBulkTargetColId("__root__");
+      setBulkStatus("");
+      setAutoSubTab("list");
+      setConnFormOpen(false);
     }
   }, [visible, initialTab, page?.id]);
 
@@ -300,20 +360,47 @@ export function PageSettingsModal({
     () => (page ? resolvePagePolicy(page.parent_id, allNodes) : { policy: null, sourceNode: null, isDirect: false }),
     [page, allNodes],
   );
+  const directPolicyRef = useRef(directPolicy);
+  directPolicyRef.current = directPolicy;
+  const parentPolicyRef = useRef(parentResolved.policy);
+  parentPolicyRef.current = parentResolved.policy;
+  const permInitKeyRef = useRef<string>("");
 
   useEffect(() => {
-    if (!page) return;
-    if (directPolicy) {
+    if (!visible || !page) {
+      if (!visible) permInitKeyRef.current = "";
+      return;
+    }
+    const nextKey = String(page.id);
+    if (permInitKeyRef.current === nextKey) return;
+    permInitKeyRef.current = nextKey;
+
+    const curDirect = directPolicyRef.current;
+    if (curDirect) {
       setCustomPermMode(true);
-      setPermDraft(directPolicy);
-      setPermUsersText(directPolicy.automation.users.join(", "));
+      setPermDraft(curDirect);
+      setPermUsersText(curDirect.automation.users.join(", "));
     } else {
-      const base = parentResolved.policy ?? defaultPagePolicy();
+      const base = parentPolicyRef.current ?? defaultPagePolicy();
       setCustomPermMode(false);
       setPermDraft(base);
       setPermUsersText(base.automation.users.join(", "));
     }
-  }, [page?.id, directPolicy, parentResolved.policy]);
+  }, [visible, page?.id]);
+
+  const { nodesById, modelItemCounts } = useMemo(() => {
+    const byId = new Map<number, TrackrNode>();
+    const counts = new Map<string, number>();
+    if (!visible) return { nodesById: byId, modelItemCounts: counts };
+    for (const n of allNodes) {
+      byId.set(n.id, n);
+      if (isTrashedNode(n) || isTemplateNode(n)) continue;
+      for (const mName of n.models) {
+        counts.set(mName, (counts.get(mName) ?? 0) + 1);
+      }
+    }
+    return { nodesById: byId, modelItemCounts: counts };
+  }, [visible, allNodes]);
 
   const pageBlocks = useMemo(
     () => (page ? allBlocks.filter((b) => b.container_id === page.id) : []),
@@ -376,7 +463,13 @@ export function PageSettingsModal({
       }
     }
     return allNodes
-      .filter((n) => !descendants.has(n.id) && !isTrashedNode(n) && !isTemplateNode(n))
+      .filter(
+        (n) =>
+          !descendants.has(n.id) &&
+          !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          !isBackingList(n),
+      )
       .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
   }, [allNodes, page]);
 
@@ -429,6 +522,7 @@ export function PageSettingsModal({
   }, [visible, section]);
 
   const handleSaveSecret = async () => {
+    if (!canManageOwnerSettings) return;
     const clean = secretName.trim();
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clean)) {
       Alert.alert("Invalid secret name", "Use letters, digits, _ - and . only.");
@@ -458,8 +552,17 @@ export function PageSettingsModal({
     let out: File | null = null;
     try {
       const bytes = await trackrApi.downloadAuthenticatedBlob(server, file.url);
-      out = await writeTempExportFile("run", file.filename || "report.pdf", bytes);
-      await Share.share({ url: out.uri, title: file.filename });
+      const filename = file.filename || "report.pdf";
+      out = await writeTempExportFile("run", filename, bytes);
+      const mimeType = file.mime || "application/octet-stream";
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(out.uri, {
+          mimeType,
+          dialogTitle: filename,
+        });
+      } else {
+        await Share.share({ url: out.uri, title: filename });
+      }
     } catch (err) {
       Alert.alert("Download failed", err instanceof Error ? err.message : "Could not download file.");
     } finally {
@@ -501,6 +604,7 @@ export function PageSettingsModal({
   };
 
   const handleSaveConnection = async () => {
+    if (!canManageOwnerSettings) return;
     const clean = connName.trim();
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(clean)) {
       Alert.alert("Invalid name", "Use letters, digits, _ - and . only.");
@@ -589,6 +693,7 @@ export function PageSettingsModal({
   ];
 
   const handleRename = async () => {
+    if (isViewer) return;
     const clean = titleDraft.trim();
     if (!clean) return;
     setSavingGeneral(true);
@@ -596,18 +701,24 @@ export function PageSettingsModal({
       await onSavePatch(page.id, { title: clean });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onNotify?.("Saved page name");
+    } catch (err) {
+      Alert.alert("Rename failed", err instanceof Error ? err.message : "Could not save page name.");
     } finally {
       setSavingGeneral(false);
     }
   };
 
   const handleToggleAutomation = async (block: PageBlock, auto: Automation) => {
-    if (!auto.rawJson) return;
-    const nextJson = { ...auto.rawJson, enabled: !auto.enabled };
-    const cfg = parseFlatDcf(block.config_dcf);
-    cfg.automation_json = JSON.stringify(nextJson);
-    await onUpdateBlock({ ...block, config_dcf: encodeFlatDcf(cfg) });
-    void Haptics.selectionAsync();
+    if (isViewer || !auto.rawJson) return;
+    try {
+      const nextJson = { ...auto.rawJson, enabled: !auto.enabled };
+      const cfg = parseFlatDcf(block.config_dcf);
+      cfg.automation_json = JSON.stringify(nextJson);
+      await onUpdateBlock({ ...block, config_dcf: encodeFlatDcf(cfg) });
+      void Haptics.selectionAsync();
+    } catch (err) {
+      Alert.alert("Update failed", err instanceof Error ? err.message : "Could not toggle automation.");
+    }
   };
 
   const handleSaveModelPayload = async (payload: {
@@ -618,11 +729,11 @@ export function PageSettingsModal({
     try {
       await trackrApi.upsertModel(server, workspaceId, payload);
       await onRefreshVault();
-      setModelModalOpen(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onNotify?.(`Saved model "${payload.name}"`);
     } catch (err) {
       Alert.alert("Could not save model", err instanceof Error ? err.message : "Error");
+      throw err;
     }
   };
 
@@ -654,9 +765,13 @@ export function PageSettingsModal({
         return;
       }
       setBulkBusy(true);
+      const selectedCol =
+        bulkTargetColId === "__root__"
+          ? undefined
+          : localCollections.find((c) => String(c.id) === bulkTargetColId);
       await onBulkImport(entries, {
         parentId: page.id,
-        targetCollectionTag: bulkTargetCol || undefined,
+        targetCollectionTag: selectedCol?.tag || undefined,
         targetModel: bulkTargetModel || undefined,
       });
       setBulkText("");
@@ -670,6 +785,7 @@ export function PageSettingsModal({
   };
 
   const handleSavePolicy = async () => {
+    if (!canManageOwnerSettings) return;
     setSavingPerms(true);
     try {
       const encoded = customPermMode
@@ -694,9 +810,13 @@ export function PageSettingsModal({
   };
 
   const handleResetToInherit = async () => {
+    if (!canManageOwnerSettings) return;
     setSavingPerms(true);
     try {
+      const inherited = parentResolved.policy ?? defaultPagePolicy();
       setCustomPermMode(false);
+      setPermDraft(inherited);
+      setPermUsersText(inherited.automation.users.join(", "));
       await onSavePatch(page.id, { props: { _perm_policy: null } });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onNotify?.(`Reset "${page.title}" to inherit permissions`);
@@ -711,7 +831,13 @@ export function PageSettingsModal({
   const filteredRuns = runs.filter((r) => pageAutoIds.has(r.automation_id));
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      onRequestClose={handleRequestClose}
+    >
+      <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
         {/* Header */}
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
@@ -780,6 +906,10 @@ export function PageSettingsModal({
         </View>
 
         {/* Body */}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={{ flex: 1 }}
+        >
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={styles.bodyScroll}
@@ -800,16 +930,19 @@ export function PageSettingsModal({
                     ]}
                     value={titleDraft}
                     onChangeText={setTitleDraft}
+                    editable={!isViewer}
                     placeholder="Untitled"
                     placeholderTextColor={theme.textDim}
                   />
-                  <Pressable
-                    disabled={savingGeneral}
-                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                    onPress={() => void handleRename()}
-                  >
-                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>Save</Text>
-                  </Pressable>
+                  {!isViewer && (
+                    <Pressable
+                      disabled={savingGeneral}
+                      style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                      onPress={() => void handleRename()}
+                    >
+                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>Save</Text>
+                    </Pressable>
+                  )}
                 </View>
 
                 <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 6 }]}>
@@ -827,17 +960,28 @@ export function PageSettingsModal({
                     return (
                       <Pressable
                         key={id}
+                        disabled={isViewer}
                         style={[
                           styles.viewModePill,
                           {
                             backgroundColor: active ? theme.accentBg : theme.bgInput,
                             borderColor: active ? theme.accent : theme.border,
+                            opacity: isViewer && !active ? 0.55 : 1,
                           },
                         ]}
                         onPress={() => {
-                          if (active) return;
+                          if (active || isViewer) return;
                           void Haptics.selectionAsync();
-                          void onChangePageView(page, id);
+                          void (async () => {
+                            try {
+                              await onChangePageView(page, id);
+                            } catch (err) {
+                              Alert.alert(
+                                "View change failed",
+                                err instanceof Error ? err.message : "Could not change page view.",
+                              );
+                            }
+                          })();
                         }}
                       >
                         <Icon size={14} color={active ? theme.accent : theme.textSoft} />
@@ -863,9 +1007,20 @@ export function PageSettingsModal({
                   </View>
                   <Switch
                     value={isFullWidth}
+                    disabled={isViewer}
                     onValueChange={(next) => {
+                      if (isViewer) return;
                       void Haptics.selectionAsync();
-                      void onSavePatch(page.id, { props: { full_width: next } });
+                      void (async () => {
+                        try {
+                          await onSavePatch(page.id, { props: { full_width: next } });
+                        } catch (err) {
+                          Alert.alert(
+                            "Save failed",
+                            err instanceof Error ? err.message : "Could not update page width.",
+                          );
+                        }
+                      })();
                     }}
                     trackColor={{ false: theme.borderStrong, true: theme.accent }}
                   />
@@ -873,8 +1028,18 @@ export function PageSettingsModal({
 
                 <View style={[styles.actionsFoot, { borderTopColor: theme.rowSep }]}>
                   <Pressable
-                    style={[styles.outlineBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                    onPress={() => setMoveSheetOpen(true)}
+                    disabled={isViewer}
+                    style={[
+                      styles.outlineBtn,
+                      {
+                        borderColor: theme.border,
+                        backgroundColor: theme.bgElevated,
+                        opacity: isViewer ? 0.6 : 1,
+                      },
+                    ]}
+                    onPress={() => {
+                      if (!isViewer) setMoveSheetOpen(true);
+                    }}
                   >
                     <IconMove size={14} color={theme.textSoft} />
                     <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
@@ -882,25 +1047,27 @@ export function PageSettingsModal({
                     </Text>
                   </Pressable>
 
-                  <Pressable
-                    style={[styles.dangerBtn, { borderColor: theme.err }]}
-                    onPress={() => {
-                      Alert.alert("Move to Trash", `Move "${page.title || "Untitled"}" to Trash?`, [
-                        { text: "Cancel", style: "cancel" },
-                        {
-                          text: "Delete page",
-                          style: "destructive",
-                          onPress: () => {
-                            onClose();
-                            onTrashNode(page);
+                  {!isViewer && (
+                    <Pressable
+                      style={[styles.dangerBtn, { borderColor: theme.err }]}
+                      onPress={() => {
+                        Alert.alert("Move to Trash", `Move "${page.title || "Untitled"}" to Trash?`, [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Delete page",
+                            style: "destructive",
+                            onPress: () => {
+                              onClose();
+                              onTrashNode(page);
+                            },
                           },
-                        },
-                      ]);
-                    }}
-                  >
-                    <IconTrash size={14} color={theme.err} />
-                    <Text style={[styles.dangerBtnTxt, { color: theme.err }]}>Delete page</Text>
-                  </Pressable>
+                        ]);
+                      }}
+                    >
+                      <IconTrash size={14} color={theme.err} />
+                      <Text style={[styles.dangerBtnTxt, { color: theme.err }]}>Delete page</Text>
+                    </Pressable>
+                  )}
                 </View>
               </View>
 
@@ -911,15 +1078,28 @@ export function PageSettingsModal({
                   Save this page, its text, its view, and its {pageBlocks.length}{" "}
                   {pageBlocks.length === 1 ? "block" : "blocks"} as a reusable template.
                 </Text>
-                <Pressable
-                  style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
-                  onPress={() => void onSaveAsTemplate(page)}
-                >
-                  <IconPlus size={14} color={theme.accentText} />
-                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                    Save as template
-                  </Text>
-                </Pressable>
+                {!isViewer && (
+                  <Pressable
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
+                    onPress={() => {
+                      void (async () => {
+                        try {
+                          await onSaveAsTemplate(page);
+                        } catch (err) {
+                          Alert.alert(
+                            "Template failed",
+                            err instanceof Error ? err.message : "Could not save template.",
+                          );
+                        }
+                      })();
+                    }}
+                  >
+                    <IconPlus size={14} color={theme.accentText} />
+                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                      Save as template
+                    </Text>
+                  </Pressable>
+                )}
 
                 {templates.length > 0 && (
                   <View style={{ marginTop: 6 }}>
@@ -939,13 +1119,15 @@ export function PageSettingsModal({
                             {tpl.title || "Untitled template"}
                           </Text>
                         </Pressable>
-                        <Pressable
-                          hitSlop={8}
-                          onPress={() => onTrashNode(tpl)}
-                          style={{ padding: 4 }}
-                        >
-                          <IconTrash size={14} color={theme.err} />
-                        </Pressable>
+                        {!isViewer && (
+                          <Pressable
+                            hitSlop={8}
+                            onPress={() => onTrashNode(tpl)}
+                            style={{ padding: 4 }}
+                          >
+                            <IconTrash size={14} color={theme.err} />
+                          </Pressable>
+                        )}
                       </View>
                     ))}
                   </View>
@@ -961,16 +1143,18 @@ export function PageSettingsModal({
                 <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
                   DCF schemas scoped to {page.title || "this page"} or shared workspace-wide.
                 </Text>
-                <Pressable
-                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                  onPress={() => {
-                    setEditingModel(null);
-                    setModelModalOpen(true);
-                  }}
-                >
-                  <IconPlus size={14} color={theme.accentText} />
-                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>New Model</Text>
-                </Pressable>
+                {!isViewer && (
+                  <Pressable
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => {
+                      setEditingModel(null);
+                      openSubModal("model");
+                    }}
+                  >
+                    <IconPlus size={14} color={theme.accentText} />
+                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>New Model</Text>
+                  </Pressable>
+                )}
               </View>
 
               {models.length === 0 ? (
@@ -987,8 +1171,8 @@ export function PageSettingsModal({
                       ? "Global"
                       : m.scope_node_id === page.id
                         ? "Scoped here"
-                        : allNodes.find((n) => n.id === m.scope_node_id)?.title ?? `Page #${m.scope_node_id}`;
-                  const totalCount = allNodes.filter((n) => n.models.includes(m.name)).length;
+                        : nodesById.get(m.scope_node_id)?.title ?? `Page #${m.scope_node_id}`;
+                  const totalCount = modelItemCounts.get(m.name) ?? 0;
                   return (
                     <View
                       key={m.id}
@@ -1016,23 +1200,25 @@ export function PageSettingsModal({
                           ))}
                         </View>
                       )}
-                      <View style={[styles.rowGap, { justifyContent: "flex-end", marginTop: 4 }]}>
-                        <Pressable
-                          style={[styles.outlineBtn, { borderColor: theme.border }]}
-                          onPress={() => {
-                            setEditingModel(m);
-                            setModelModalOpen(true);
-                          }}
-                        >
-                          <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit Schema</Text>
-                        </Pressable>
-                        <Pressable
-                          style={[styles.outlineBtn, { borderColor: theme.err }]}
-                          onPress={() => handleDeleteModel(m)}
-                        >
-                          <Text style={[styles.outlineBtnTxt, { color: theme.err }]}>Delete</Text>
-                        </Pressable>
-                      </View>
+                      {!isViewer && (
+                        <View style={[styles.rowGap, { justifyContent: "flex-end", marginTop: 4 }]}>
+                          <Pressable
+                            style={[styles.outlineBtn, { borderColor: theme.border }]}
+                            onPress={() => {
+                              setEditingModel(m);
+                              openSubModal("model");
+                            }}
+                          >
+                            <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit Schema</Text>
+                          </Pressable>
+                          <Pressable
+                            style={[styles.outlineBtn, { borderColor: theme.err }]}
+                            onPress={() => handleDeleteModel(m)}
+                          >
+                            <Text style={[styles.outlineBtnTxt, { color: theme.err }]}>Delete</Text>
+                          </Pressable>
+                        </View>
+                      )}
                     </View>
                   );
                 })
@@ -1054,36 +1240,42 @@ export function PageSettingsModal({
                     <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target collection</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
                       <Pressable
+                        disabled={isViewer}
                         style={[
                           styles.choicePill,
                           {
-                            backgroundColor: !bulkTargetCol ? theme.accentBg : theme.bgInput,
-                            borderColor: !bulkTargetCol ? theme.accent : theme.border,
+                            backgroundColor: bulkTargetColId === "__root__" ? theme.accentBg : theme.bgInput,
+                            borderColor: bulkTargetColId === "__root__" ? theme.accent : theme.border,
                           },
                         ]}
-                        onPress={() => setBulkTargetCol("")}
+                        onPress={() => setBulkTargetColId("__root__")}
                       >
-                        <Text style={{ fontSize: 12, color: !bulkTargetCol ? theme.accent : theme.textSoft }}>
+                        <Text style={{ fontSize: 12, color: bulkTargetColId === "__root__" ? theme.accent : theme.textSoft }}>
                           Page root
                         </Text>
                       </Pressable>
-                      {localCollections.map((c) => (
-                        <Pressable
-                          key={c.id}
-                          style={[
-                            styles.choicePill,
-                            {
-                              backgroundColor: bulkTargetCol === c.tag ? theme.accentBg : theme.bgInput,
-                              borderColor: bulkTargetCol === c.tag ? theme.accent : theme.border,
-                            },
-                          ]}
-                          onPress={() => setBulkTargetCol(c.tag)}
-                        >
-                          <Text style={{ fontSize: 12, color: bulkTargetCol === c.tag ? theme.accent : theme.textSoft }}>
-                            {c.title}
-                          </Text>
-                        </Pressable>
-                      ))}
+                      {localCollections.map((c) => {
+                        const key = String(c.id);
+                        const selected = bulkTargetColId === key;
+                        return (
+                          <Pressable
+                            key={c.id}
+                            disabled={isViewer}
+                            style={[
+                              styles.choicePill,
+                              {
+                                backgroundColor: selected ? theme.accentBg : theme.bgInput,
+                                borderColor: selected ? theme.accent : theme.border,
+                              },
+                            ]}
+                            onPress={() => setBulkTargetColId(key)}
+                          >
+                            <Text style={{ fontSize: 12, color: selected ? theme.accent : theme.textSoft }}>
+                              {c.title}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
                     </ScrollView>
                   </>
                 )}
@@ -1093,6 +1285,7 @@ export function PageSettingsModal({
                     <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Attach model (optional)</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowGap}>
                       <Pressable
+                        disabled={isViewer}
                         style={[
                           styles.choicePill,
                           {
@@ -1109,6 +1302,7 @@ export function PageSettingsModal({
                       {models.map((m) => (
                         <Pressable
                           key={m.id}
+                          disabled={isViewer}
                           style={[
                             styles.choicePill,
                             {
@@ -1127,49 +1321,57 @@ export function PageSettingsModal({
                   </>
                 )}
 
-                <TextInput
-                  style={[
-                    styles.textArea,
-                    { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                  ]}
-                  multiline
-                  numberOfLines={6}
-                  textAlignVertical="top"
-                  value={bulkText}
-                  onChangeText={setBulkText}
-                  placeholder={"title,Status,Priority\nShip v1,In Progress,High"}
-                  placeholderTextColor={theme.textDim}
-                />
-
-                {bulkStatus ? (
-                  <Text style={[styles.hintTxt, { color: theme.accent }]}>{bulkStatus}</Text>
-                ) : null}
-
-                <Pressable
-                  disabled={bulkBusy || !bulkText.trim()}
-                  style={[
-                    styles.primaryBtn,
-                    {
-                      backgroundColor: bulkText.trim() ? theme.accent : theme.bgElevated,
-                      alignSelf: "flex-start",
-                    },
-                  ]}
-                  onPress={() => void handleRunImport()}
-                >
-                  {bulkBusy ? (
-                    <ActivityIndicator size="small" color={theme.accentText} />
-                  ) : (
-                    <IconUpload size={14} color={bulkText.trim() ? theme.accentText : theme.textMuted} />
-                  )}
-                  <Text
-                    style={[
-                      styles.primaryBtnTxt,
-                      { color: bulkText.trim() ? theme.accentText : theme.textMuted },
-                    ]}
-                  >
-                    Import into page
+                {isViewer ? (
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    View-only access: importing pages is disabled.
                   </Text>
-                </Pressable>
+                ) : (
+                  <>
+                    <TextInput
+                      style={[
+                        styles.textArea,
+                        { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                      ]}
+                      multiline
+                      numberOfLines={6}
+                      textAlignVertical="top"
+                      value={bulkText}
+                      onChangeText={setBulkText}
+                      placeholder={"title,Status,Priority\nShip v1,In Progress,High"}
+                      placeholderTextColor={theme.textDim}
+                    />
+
+                    {bulkStatus ? (
+                      <Text style={[styles.hintTxt, { color: theme.accent }]}>{bulkStatus}</Text>
+                    ) : null}
+
+                    <Pressable
+                      disabled={bulkBusy || !bulkText.trim()}
+                      style={[
+                        styles.primaryBtn,
+                        {
+                          backgroundColor: bulkText.trim() ? theme.accent : theme.bgElevated,
+                          alignSelf: "flex-start",
+                        },
+                      ]}
+                      onPress={() => void handleRunImport()}
+                    >
+                      {bulkBusy ? (
+                        <ActivityIndicator size="small" color={theme.accentText} />
+                      ) : (
+                        <IconUpload size={14} color={bulkText.trim() ? theme.accentText : theme.textMuted} />
+                      )}
+                      <Text
+                        style={[
+                          styles.primaryBtnTxt,
+                          { color: bulkText.trim() ? theme.accentText : theme.textMuted },
+                        ]}
+                      >
+                        Import into page
+                      </Text>
+                    </Pressable>
+                  </>
+                )}
               </View>
             </View>
           )}
@@ -1255,33 +1457,36 @@ export function PageSettingsModal({
                         <Text style={[styles.hintTxt, { color: theme.textDim }]}>
                           {recipe.hint}
                         </Text>
-                        <View style={styles.rowGap}>
-                          <Pressable
-                            disabled={busy || installingRecipeId !== null}
-                            style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                            onPress={() => void handleInstallRecipe(recipe)}
-                          >
-                            {busy ? (
-                              <ActivityIndicator size={12} color={theme.accentText} />
-                            ) : (
-                              <IconPlus size={13} color={theme.accentText} />
-                            )}
-                            <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                              {count > 1 ? `Add ${count} automations` : "Add recipe"}
-                            </Text>
-                          </Pressable>
-                          {recipe.requiresConnection === "outlook" &&
-                          !connections.some((c) => c.provider === "outlook") ? (
+                        {!isViewer && (
+                          <View style={styles.rowGap}>
                             <Pressable
-                              style={[styles.outlineBtn, { borderColor: theme.accentBorder }]}
-                              onPress={() => setAutoSubTab("connections")}
+                              disabled={busy || installingRecipeId !== null}
+                              style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                              onPress={() => void handleInstallRecipe(recipe)}
                             >
-                              <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
-                                Set up Outlook →
+                              {busy ? (
+                                <ActivityIndicator size={12} color={theme.accentText} />
+                              ) : (
+                                <IconPlus size={13} color={theme.accentText} />
+                              )}
+                              <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                                {count > 1 ? `Add ${count} automations` : "Add recipe"}
                               </Text>
                             </Pressable>
-                          ) : null}
-                        </View>
+                            {canManageOwnerSettings &&
+                            recipe.requiresConnection === "outlook" &&
+                            !connections.some((c) => c.provider === "outlook") ? (
+                              <Pressable
+                                style={[styles.outlineBtn, { borderColor: theme.accentBorder }]}
+                                onPress={() => setAutoSubTab("connections")}
+                              >
+                                <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                                  Set up Outlook →
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        )}
                       </View>
                     );
                   })}
@@ -1291,48 +1496,54 @@ export function PageSettingsModal({
                   <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
                     Encrypted workspace secrets referenced in automations as {"{{secret.NAME}}"}.
                   </Text>
-                  <View
-                    style={[
-                      styles.card,
-                      { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 8 },
-                    ]}
-                  >
-                    <Text style={[styles.cardTitle, { color: theme.text }]}>Add or update secret</Text>
-                    <TextInput
+                  {canManageOwnerSettings ? (
+                    <View
                       style={[
-                        styles.input,
-                        { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        styles.card,
+                        { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 8 },
                       ]}
-                      value={secretName}
-                      onChangeText={setSecretName}
-                      placeholder="Secret name (e.g. slack_url)"
-                      placeholderTextColor={theme.textDim}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                    <TextInput
-                      style={[
-                        styles.input,
-                        { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                      ]}
-                      value={secretVal}
-                      onChangeText={setSecretVal}
-                      placeholder="Secret value"
-                      placeholderTextColor={theme.textDim}
-                      secureTextEntry
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                    <Pressable
-                      disabled={savingSecret}
-                      style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
-                      onPress={() => void handleSaveSecret()}
                     >
-                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                        {savingSecret ? "Saving…" : "Save secret"}
-                      </Text>
-                    </Pressable>
-                  </View>
+                      <Text style={[styles.cardTitle, { color: theme.text }]}>Add or update secret</Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        ]}
+                        value={secretName}
+                        onChangeText={setSecretName}
+                        placeholder="Secret name (e.g. slack_url)"
+                        placeholderTextColor={theme.textDim}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <TextInput
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        ]}
+                        value={secretVal}
+                        onChangeText={setSecretVal}
+                        placeholder="Secret value"
+                        placeholderTextColor={theme.textDim}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <Pressable
+                        disabled={savingSecret}
+                        style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
+                        onPress={() => void handleSaveSecret()}
+                      >
+                        <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                          {savingSecret ? "Saving…" : "Save secret"}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                      Only vault owners can add or remove workspace secrets.
+                    </Text>
+                  )}
 
                   {loadingSecrets ? (
                     <ActivityIndicator size="small" color={theme.accent} />
@@ -1371,24 +1582,35 @@ export function PageSettingsModal({
                             >
                               <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>Copy ref</Text>
                             </Pressable>
-                            <Pressable
-                              style={[styles.outlineBtn, { borderColor: theme.border }]}
-                              onPress={() => {
-                                Alert.alert("Delete secret", `Remove secret "${sec.name}"?`, [
-                                  { text: "Cancel", style: "cancel" },
-                                  {
-                                    text: "Delete",
-                                    style: "destructive",
-                                    onPress: async () => {
-                                      await trackrApi.deleteSecret(server, workspaceId, sec.name);
-                                      await loadSecrets();
+                            {canManageOwnerSettings && (
+                              <Pressable
+                                style={[styles.outlineBtn, { borderColor: theme.border }]}
+                                onPress={() => {
+                                  Alert.alert("Delete secret", `Remove secret "${sec.name}"?`, [
+                                    { text: "Cancel", style: "cancel" },
+                                    {
+                                      text: "Delete",
+                                      style: "destructive",
+                                      onPress: () => {
+                                        void (async () => {
+                                          try {
+                                            await trackrApi.deleteSecret(server, workspaceId, sec.name);
+                                            await loadSecrets();
+                                          } catch (err) {
+                                            Alert.alert(
+                                              "Delete failed",
+                                              err instanceof Error ? err.message : "Could not delete secret.",
+                                            );
+                                          }
+                                        })();
+                                      },
                                     },
-                                  },
-                                ]);
-                              }}
-                            >
-                              <IconTrash size={12} color={theme.err} />
-                            </Pressable>
+                                  ]);
+                                }}
+                              >
+                                <IconTrash size={12} color={theme.err} />
+                              </Pressable>
+                            )}
                           </View>
                         </View>
                       </View>
@@ -1401,21 +1623,29 @@ export function PageSettingsModal({
                     <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
                       Home-server OAuth2 &amp; Bearer connections auto-refresh tokens for Outlook, Google, GitHub, and custom APIs.
                     </Text>
-                    <Pressable
-                      style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                      onPress={() => {
-                        if (!connFormOpen) applyConnPreset("outlook");
-                        setConnFormOpen(!connFormOpen);
-                      }}
-                    >
-                      <IconPlus size={14} color={theme.accentText} />
-                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                        {connFormOpen ? "Close" : "Add"}
-                      </Text>
-                    </Pressable>
+                    {canManageOwnerSettings && (
+                      <Pressable
+                        style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                        onPress={() => {
+                          if (!connFormOpen) applyConnPreset("outlook");
+                          setConnFormOpen(!connFormOpen);
+                        }}
+                      >
+                        <IconPlus size={14} color={theme.accentText} />
+                        <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                          {connFormOpen ? "Close" : "Add"}
+                        </Text>
+                      </Pressable>
+                    )}
                   </View>
 
-                  {connFormOpen ? (
+                  {!canManageOwnerSettings && (
+                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                      Only vault owners can configure or reconnect workspace connections.
+                    </Text>
+                  )}
+
+                  {canManageOwnerSettings && connFormOpen ? (
                     <View
                       style={[
                         styles.card,
@@ -1672,95 +1902,106 @@ export function PageSettingsModal({
                             {c.last_error}
                           </Text>
                         ) : null}
-                        <View style={styles.rowGap}>
-                          {c.auth_kind === "oauth2" ? (
-                            <Pressable
-                              style={[
-                                styles.outlineBtn,
-                                { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
-                              ]}
-                              onPress={async () => {
-                                try {
-                                  const res = await trackrApi.startConnectionOAuth(
-                                    server,
-                                    workspaceId,
-                                    c.name,
-                                  );
-                                  await openSafeExternalUrl(res.authorize_url);
-                                } catch (err) {
-                                  Alert.alert(
-                                    "Sign-in failed",
-                                    err instanceof Error ? err.message : "Could not start OAuth.",
-                                  );
-                                }
-                              }}
-                            >
-                              <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
-                                {c.has_token ? "Reconnect" : "Sign in"}
-                              </Text>
-                            </Pressable>
-                          ) : null}
-                          <Pressable
-                            style={[styles.outlineBtn, { borderColor: theme.border }]}
-                            onPress={() => {
-                              setConnName(c.name);
-                              setConnProvider(c.provider as ConnectionProvider);
-                              setConnAuthKind(c.auth_kind as ConnectionAuthKind);
-                              setConnClientId(c.client_id || "");
-                              setConnClientSecret("");
-                              setConnAuthorizeUrl(c.authorize_url || "");
-                              setConnTokenUrl(c.token_url || "");
-                              setConnScopes(c.scopes || "");
-                              setConnAccessToken("");
-                              setConnFormOpen(true);
-                            }}
-                          >
-                            <IconEdit size={12} color={theme.textSoft} />
-                            <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
-                          </Pressable>
-                          {c.has_refresh_token ? (
+                        {canManageOwnerSettings && (
+                          <View style={styles.rowGap}>
+                            {c.auth_kind === "oauth2" ? (
+                              <Pressable
+                                style={[
+                                  styles.outlineBtn,
+                                  { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                                ]}
+                                onPress={async () => {
+                                  try {
+                                    const res = await trackrApi.startConnectionOAuth(
+                                      server,
+                                      workspaceId,
+                                      c.name,
+                                    );
+                                    await openSafeExternalUrl(res.authorize_url);
+                                  } catch (err) {
+                                    Alert.alert(
+                                      "Sign-in failed",
+                                      err instanceof Error ? err.message : "Could not start OAuth.",
+                                    );
+                                  }
+                                }}
+                              >
+                                <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                                  {c.has_token ? "Reconnect" : "Sign in"}
+                                </Text>
+                              </Pressable>
+                            ) : null}
                             <Pressable
                               style={[styles.outlineBtn, { borderColor: theme.border }]}
-                              onPress={async () => {
-                                try {
-                                  await trackrApi.refreshConnection(server, workspaceId, c.name);
-                                  await loadConnections();
-                                  onNotify?.(`Refreshed "${c.name}"`);
-                                } catch (e) {
-                                  Alert.alert(
-                                    "Refresh failed",
-                                    e instanceof Error ? e.message : "Could not refresh token.",
-                                  );
-                                }
+                              onPress={() => {
+                                setConnName(c.name);
+                                setConnProvider(c.provider as ConnectionProvider);
+                                setConnAuthKind(c.auth_kind as ConnectionAuthKind);
+                                setConnClientId(c.client_id || "");
+                                setConnClientSecret("");
+                                setConnAuthorizeUrl(c.authorize_url || "");
+                                setConnTokenUrl(c.token_url || "");
+                                setConnScopes(c.scopes || "");
+                                setConnAccessToken("");
+                                setConnFormOpen(true);
                               }}
                             >
-                              <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
-                                Refresh
+                              <IconEdit size={12} color={theme.textSoft} />
+                              <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
+                            </Pressable>
+                            {c.has_refresh_token ? (
+                              <Pressable
+                                style={[styles.outlineBtn, { borderColor: theme.border }]}
+                                onPress={async () => {
+                                  try {
+                                    await trackrApi.refreshConnection(server, workspaceId, c.name);
+                                    await loadConnections();
+                                    onNotify?.(`Refreshed "${c.name}"`);
+                                  } catch (e) {
+                                    Alert.alert(
+                                      "Refresh failed",
+                                      e instanceof Error ? e.message : "Could not refresh token.",
+                                    );
+                                  }
+                                }}
+                              >
+                                <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                                  Refresh
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                            <Pressable
+                              style={[styles.outlineBtn, { borderColor: theme.border }]}
+                              onPress={() => {
+                                Alert.alert("Delete connection", `Remove "${c.name}"?`, [
+                                  { text: "Cancel", style: "cancel" },
+                                  {
+                                    text: "Delete",
+                                    style: "destructive",
+                                    onPress: () => {
+                                      void (async () => {
+                                        try {
+                                          await trackrApi.deleteConnection(server, workspaceId, c.name);
+                                          await loadConnections();
+                                        } catch (err) {
+                                          Alert.alert(
+                                            "Delete failed",
+                                            err instanceof Error ? err.message : "Could not delete connection.",
+                                          );
+                                        }
+                                      })();
+                                    },
+                                  },
+                                ]);
+                              }}
+                            >
+                              <IconTrash size={12} color={theme.err} />
+                              <Text style={[styles.outlineBtnTxt, { color: theme.err }]}>
+                                Delete
                               </Text>
                             </Pressable>
-                          ) : null}
-                          <Pressable
-                            style={[styles.outlineBtn, { borderColor: theme.border }]}
-                            onPress={() => {
-                              Alert.alert("Delete connection", `Remove "${c.name}"?`, [
-                                { text: "Cancel", style: "cancel" },
-                                {
-                                  text: "Delete",
-                                  style: "destructive",
-                                  onPress: async () => {
-                                    await trackrApi.deleteConnection(server, workspaceId, c.name);
-                                    await loadConnections();
-                                  },
-                                },
-                              ]);
-                            }}
-                          >
-                            <IconTrash size={12} color={theme.err} />
-                            <Text style={[styles.outlineBtnTxt, { color: theme.err }]}>
-                              Delete
-                            </Text>
-                          </Pressable>
-                        </View>
+                          </View>
+                        )}
                       </View>
                     ))
                   )}
@@ -1771,18 +2012,20 @@ export function PageSettingsModal({
                 <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
                   Automations scoped to {page.title || "this page"}.
                 </Text>
-                <Pressable
-                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                  onPress={() => {
-                    setEditingAutoBlock(null);
-                    setAutoEditorOpen(true);
-                  }}
-                >
-                  <IconPlus size={14} color={theme.accentText} />
-                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                    New Automation
-                  </Text>
-                </Pressable>
+                {!isViewer && (
+                  <Pressable
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => {
+                      setEditingAutoBlock(null);
+                      openSubModal("automation");
+                    }}
+                  >
+                    <IconPlus size={14} color={theme.accentText} />
+                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                      New Automation
+                    </Text>
+                  </Pressable>
+                )}
               </View>
 
               {pageAutomations.length === 0 ? (
@@ -1811,56 +2054,59 @@ export function PageSettingsModal({
                         </View>
                         <Switch
                           value={auto.enabled}
+                          disabled={isViewer}
                           onValueChange={() => void handleToggleAutomation(block, auto)}
                           trackColor={{ false: theme.borderStrong, true: theme.accent }}
                         />
                       </View>
-                      <View style={styles.rowGap}>
-                        <Pressable
-                          disabled={!auto.enabled || isRunning}
-                          style={[
-                            styles.outlineBtn,
-                            {
-                              borderColor: auto.enabled ? theme.accentBorder : theme.border,
-                              backgroundColor: auto.enabled ? theme.accentBg : theme.bgInput,
-                            },
-                          ]}
-                          onPress={() => {
-                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            if (automationHasReportStep(auto)) {
-                              setReportRunFilename("");
-                              setReportRunPrompt(auto);
-                            } else {
-                              onRunAutomation(auto.id);
-                            }
-                          }}
-                        >
-                          {isRunning ? (
-                            <ActivityIndicator size={12} color={theme.accent} />
-                          ) : (
-                            <IconPlay size={12} color={auto.enabled ? theme.accent : theme.textDim} filled />
-                          )}
-                          <Text
+                      {!isViewer && (
+                        <View style={styles.rowGap}>
+                          <Pressable
+                            disabled={!auto.enabled || isRunning}
                             style={[
-                              styles.outlineBtnTxt,
-                              { color: auto.enabled ? theme.accent : theme.textDim },
+                              styles.outlineBtn,
+                              {
+                                borderColor: auto.enabled ? theme.accentBorder : theme.border,
+                                backgroundColor: auto.enabled ? theme.accentBg : theme.bgInput,
+                              },
                             ]}
+                            onPress={() => {
+                              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                              if (automationHasReportStep(auto)) {
+                                setReportRunFilename("");
+                                setReportRunPrompt(auto);
+                              } else {
+                                onRunAutomation(auto.id);
+                              }
+                            }}
                           >
-                            Run now
-                          </Text>
-                        </Pressable>
+                            {isRunning ? (
+                              <ActivityIndicator size={12} color={theme.accent} />
+                            ) : (
+                              <IconPlay size={12} color={auto.enabled ? theme.accent : theme.textDim} filled />
+                            )}
+                            <Text
+                              style={[
+                                styles.outlineBtnTxt,
+                                { color: auto.enabled ? theme.accent : theme.textDim },
+                              ]}
+                            >
+                              Run now
+                            </Text>
+                          </Pressable>
 
-                        <Pressable
-                          style={[styles.outlineBtn, { borderColor: theme.border }]}
-                          onPress={() => {
-                            setEditingAutoBlock(block);
-                            setAutoEditorOpen(true);
-                          }}
-                        >
-                          <IconEdit size={12} color={theme.textSoft} />
-                          <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
-                        </Pressable>
-                      </View>
+                          <Pressable
+                            style={[styles.outlineBtn, { borderColor: theme.border }]}
+                            onPress={() => {
+                              setEditingAutoBlock(block);
+                              openSubModal("automation");
+                            }}
+                          >
+                            <IconEdit size={12} color={theme.textSoft} />
+                            <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
+                          </Pressable>
+                        </View>
+                      )}
                     </View>
                   );
                 })
@@ -1954,24 +2200,28 @@ export function PageSettingsModal({
                 <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
                   Build, preview, and export live reports from {page.title || "this page"}.
                 </Text>
-                <Pressable
-                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                  onPress={() => {
-                    setEditingReportBlock(null);
-                    setReportStudioOpen(true);
-                  }}
-                >
-                  <IconPlus size={14} color={theme.accentText} />
-                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                    New Report
-                  </Text>
-                </Pressable>
+                {!isViewer && (
+                  <Pressable
+                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => {
+                      setEditingReportBlock(null);
+                      openSubModal("report");
+                    }}
+                  >
+                    <IconPlus size={14} color={theme.accentText} />
+                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                      New Report
+                    </Text>
+                  </Pressable>
+                )}
               </View>
 
               {pageReports.length === 0 ? (
                 <View style={[styles.emptyCard, { borderColor: theme.border }]}>
                   <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
-                    No reports configured on this page yet. Tap New Report to open Report Studio.
+                    {isViewer
+                      ? "No reports configured on this page yet."
+                      : "No reports configured on this page yet. Tap New Report to open Report Studio."}
                   </Text>
                 </View>
               ) : (
@@ -1988,23 +2238,25 @@ export function PageSettingsModal({
                         </Text>
                       </View>
                     </View>
-                    <View style={styles.rowGap}>
-                      <Pressable
-                        style={[
-                          styles.outlineBtn,
-                          { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
-                        ]}
-                        onPress={() => {
-                          setEditingReportBlock(block);
-                          setReportStudioOpen(true);
-                        }}
-                      >
-                        <IconEdit size={12} color={theme.accent} />
-                        <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
-                          Open in Studio & Run
-                        </Text>
-                      </Pressable>
-                    </View>
+                    {!isViewer && (
+                      <View style={styles.rowGap}>
+                        <Pressable
+                          style={[
+                            styles.outlineBtn,
+                            { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                          ]}
+                          onPress={() => {
+                            setEditingReportBlock(block);
+                            openSubModal("report");
+                          }}
+                        >
+                          <IconEdit size={12} color={theme.accent} />
+                          <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                            Open in Studio & Run
+                          </Text>
+                        </Pressable>
+                      </View>
+                    )}
                   </View>
                 ))
               )}
@@ -2047,38 +2299,44 @@ export function PageSettingsModal({
                     : "Flip a toggle below to set custom security rules for this page and its subpages."}
                 </Text>
 
-                <View style={styles.rowGap}>
-                  {customPermMode ? (
+                {canManageOwnerSettings ? (
+                  <View style={styles.rowGap}>
+                    {customPermMode ? (
+                      <Pressable
+                        disabled={savingPerms}
+                        style={[styles.outlineBtn, { borderColor: theme.border }]}
+                        onPress={() => void handleResetToInherit()}
+                      >
+                        <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                          Reset to inherit
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        style={[styles.outlineBtn, { borderColor: theme.border }]}
+                        onPress={() => setCustomPermMode(true)}
+                      >
+                        <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                          Customize here
+                        </Text>
+                      </Pressable>
+                    )}
+
                     <Pressable
                       disabled={savingPerms}
-                      style={[styles.outlineBtn, { borderColor: theme.border }]}
-                      onPress={() => void handleResetToInherit()}
+                      style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                      onPress={() => void handleSavePolicy()}
                     >
-                      <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
-                        Reset to inherit
+                      <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                        {savingPerms ? "Saving..." : "Save policy"}
                       </Text>
                     </Pressable>
-                  ) : (
-                    <Pressable
-                      style={[styles.outlineBtn, { borderColor: theme.border }]}
-                      onPress={() => setCustomPermMode(true)}
-                    >
-                      <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
-                        Customize here
-                      </Text>
-                    </Pressable>
-                  )}
-
-                  <Pressable
-                    disabled={savingPerms}
-                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
-                    onPress={() => void handleSavePolicy()}
-                  >
-                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                      {savingPerms ? "Saving..." : "Save policy"}
-                    </Text>
-                  </Pressable>
-                </View>
+                  </View>
+                ) : (
+                  <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                    Only vault owners can change permission policies.
+                  </Text>
+                )}
               </View>
 
               {/* Row & Collection Security */}
@@ -2092,7 +2350,9 @@ export function PageSettingsModal({
                   </View>
                   <Switch
                     value={permDraft.row.enabled}
+                    disabled={!canManageOwnerSettings}
                     onValueChange={(v) => {
+                      if (!canManageOwnerSettings) return;
                       setCustomPermMode(true);
                       setPermDraft((p) => ({ ...p, row: { ...p.row, enabled: v } }));
                     }}
@@ -2110,6 +2370,7 @@ export function PageSettingsModal({
                         {(["editors", "owners", "automations"] as const).map((lvl) => (
                           <Pressable
                             key={lvl}
+                            disabled={!canManageOwnerSettings}
                             style={[
                               styles.choicePill,
                               {
@@ -2120,6 +2381,7 @@ export function PageSettingsModal({
                               },
                             ]}
                             onPress={() => {
+                              if (!canManageOwnerSettings) return;
                               setCustomPermMode(true);
                               setPermDraft((p) => ({ ...p, row: { ...p.row, create: lvl } }));
                             }}
@@ -2145,6 +2407,7 @@ export function PageSettingsModal({
                         {(["editors", "owners", "automations"] as const).map((lvl) => (
                           <Pressable
                             key={lvl}
+                            disabled={!canManageOwnerSettings}
                             style={[
                               styles.choicePill,
                               {
@@ -2155,6 +2418,7 @@ export function PageSettingsModal({
                               },
                             ]}
                             onPress={() => {
+                              if (!canManageOwnerSettings) return;
                               setCustomPermMode(true);
                               setPermDraft((p) => ({ ...p, row: { ...p.row, edit: lvl } }));
                             }}
@@ -2181,8 +2445,10 @@ export function PageSettingsModal({
                           styles.input,
                           { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                         ]}
+                        editable={canManageOwnerSettings}
                         value={permDraft.row.ownerField}
                         onChangeText={(t) => {
+                          if (!canManageOwnerSettings) return;
                           setCustomPermMode(true);
                           setPermDraft((p) => ({ ...p, row: { ...p.row, ownerField: t } }));
                         }}
@@ -2200,8 +2466,10 @@ export function PageSettingsModal({
                           styles.input,
                           { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                         ]}
+                        editable={canManageOwnerSettings}
                         value={permDraft.row.lockField}
                         onChangeText={(t) => {
+                          if (!canManageOwnerSettings) return;
                           setCustomPermMode(true);
                           setPermDraft((p) => ({ ...p, row: { ...p.row, lockField: t } }));
                         }}
@@ -2221,8 +2489,10 @@ export function PageSettingsModal({
                               styles.input,
                               { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                             ]}
+                            editable={canManageOwnerSettings}
                             value={permDraft.row.lockValues}
                             onChangeText={(t) => {
+                              if (!canManageOwnerSettings) return;
                               setCustomPermMode(true);
                               setPermDraft((p) => ({ ...p, row: { ...p.row, lockValues: t } }));
                             }}
@@ -2244,6 +2514,7 @@ export function PageSettingsModal({
                             ).map((opt) => (
                               <Pressable
                                 key={opt.id}
+                                disabled={!canManageOwnerSettings}
                                 style={[
                                   styles.choicePill,
                                   {
@@ -2258,6 +2529,7 @@ export function PageSettingsModal({
                                   },
                                 ]}
                                 onPress={() => {
+                                  if (!canManageOwnerSettings) return;
                                   setCustomPermMode(true);
                                   setPermDraft((p) => ({
                                     ...p,
@@ -2299,7 +2571,9 @@ export function PageSettingsModal({
                   </View>
                   <Switch
                     value={permDraft.automation.enabled}
+                    disabled={!canManageOwnerSettings}
                     onValueChange={(v) => {
+                      if (!canManageOwnerSettings) return;
                       setCustomPermMode(true);
                       setPermDraft((p) => ({
                         ...p,
@@ -2327,6 +2601,7 @@ export function PageSettingsModal({
                         ).map((opt) => (
                           <Pressable
                             key={opt.id}
+                            disabled={!canManageOwnerSettings}
                             style={[
                               styles.choicePill,
                               {
@@ -2341,6 +2616,7 @@ export function PageSettingsModal({
                               },
                             ]}
                             onPress={() => {
+                              if (!canManageOwnerSettings) return;
                               setCustomPermMode(true);
                               setPermDraft((p) => ({
                                 ...p,
@@ -2374,8 +2650,10 @@ export function PageSettingsModal({
                             styles.input,
                             { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                           ]}
+                          editable={canManageOwnerSettings}
                           value={permUsersText}
                           onChangeText={(t) => {
+                            if (!canManageOwnerSettings) return;
                             setCustomPermMode(true);
                             setPermUsersText(t);
                           }}
@@ -2390,13 +2668,16 @@ export function PageSettingsModal({
             </View>
           )}
         </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
 
-        {/* Move Parent Bottom Sheet */}
-        <BottomSheet
+      {/* Move Parent Bottom Sheet (inline inside PageSettings Modal) */}
+      <BottomSheet
           visible={moveSheetOpen}
           onClose={() => setMoveSheetOpen(false)}
           title="Move to parent"
           maxHeightFraction={0.75}
+          inline
         >
           <ScrollView contentContainerStyle={styles.sheetList}>
             <Pressable
@@ -2406,9 +2687,17 @@ export function PageSettingsModal({
               ]}
               onPress={() => {
                 setMoveSheetOpen(false);
-                void onSavePatch(page.id, { parent_id: null }).then(() =>
-                  onNotify?.("Moved to Workspace root"),
-                );
+                void (async () => {
+                  try {
+                    await onSavePatch(page.id, { parent_id: null });
+                    onNotify?.("Moved to Workspace root");
+                  } catch (err) {
+                    Alert.alert(
+                      "Move failed",
+                      err instanceof Error ? err.message : "Could not move page.",
+                    );
+                  }
+                })();
               }}
             >
               <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Workspace root (top-level)</Text>
@@ -2422,9 +2711,17 @@ export function PageSettingsModal({
                   style={[styles.sheetRow, active && { backgroundColor: theme.accentBg }]}
                   onPress={() => {
                     setMoveSheetOpen(false);
-                    void onSavePatch(page.id, { parent_id: cand.id }).then(() =>
-                      onNotify?.(`Moved under "${cand.title}"`),
-                    );
+                    void (async () => {
+                      try {
+                        await onSavePatch(page.id, { parent_id: cand.id });
+                        onNotify?.(`Moved under "${cand.title}"`);
+                      } catch (err) {
+                        Alert.alert(
+                          "Move failed",
+                          err instanceof Error ? err.message : "Could not move page.",
+                        );
+                      }
+                    })();
                   }}
                 >
                   <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
@@ -2437,79 +2734,12 @@ export function PageSettingsModal({
           </ScrollView>
         </BottomSheet>
 
-        {/* Full Visual + Raw DCF Model Editor Modal */}
-        <ModelEditorModal
-          visible={modelModalOpen}
-          initial={editingModel}
-          initialForm={editingModel ? formsByModelId[String(editingModel.id)] ?? null : null}
-          scopeNode={page}
-          initialScopeNodeId={editingModel ? editingModel.scope_node_id ?? null : page.id}
-          existingModels={models}
-          allNodes={allNodes}
-          onClose={() => setModelModalOpen(false)}
-          onSave={handleSaveModelPayload}
-          onDelete={(m) => {
-            setModelModalOpen(false);
-            handleDeleteModel(m);
-          }}
-        />
-
-        {/* Full v2 Automation Editor Modal */}
-        <AutomationEditorModal
-          visible={autoEditorOpen}
-          server={server}
-          workspaceId={workspaceId}
-          existingBlock={editingAutoBlock}
-          hostPage={page}
-          allNodes={allNodes}
-          allBlocks={allBlocks}
-          models={models}
-          onClose={() => setAutoEditorOpen(false)}
-          onSave={async (configDcf, existingBlock) => {
-            if (existingBlock) {
-              await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
-            } else {
-              await onCreateBlock(page.id, "automation", configDcf);
-            }
-            setAutoEditorOpen(false);
-            onNotify?.("Saved automation");
-          }}
-          onDelete={(blk) => {
-            setAutoEditorOpen(false);
-            onTrashBlock(blk);
-          }}
-        />
-
-        {/* Full v2 Report Studio Modal (Create, Edit, Live Preview & Export) */}
-        <ReportStudioModal
-          visible={reportStudioOpen}
-          existingBlock={editingReportBlock}
-          page={page}
-          allNodes={allNodes}
-          allBlocks={allBlocks}
-          server={server}
-          workspaceId={workspaceId}
-          onClose={() => setReportStudioOpen(false)}
-          onSave={async (configDcf, existingBlock) => {
-            if (existingBlock) {
-              await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
-            } else {
-              await onCreateBlock(page.id, "report", configDcf);
-            }
-            setReportStudioOpen(false);
-            onNotify?.("Saved report");
-          }}
-          onDelete={(blk) => {
-            setReportStudioOpen(false);
-            onTrashBlock(blk);
-          }}
-        />
-
-        {/* Optional Custom Report Filename Prompt when running report automations */}
+        {/* Optional Custom Report Filename Prompt when running report automations (inline) */}
         <BottomSheet
           visible={reportRunPrompt !== null}
           onClose={() => setReportRunPrompt(null)}
           title={reportRunPrompt ? `Run "${reportRunPrompt.name}"` : "Run automation"}
+          inline
         >
           <View style={styles.sheetForm}>
             <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
@@ -2540,7 +2770,8 @@ export function PageSettingsModal({
                   const fn = reportRunFilename.trim();
                   setReportRunPrompt(null);
                   if (auto) {
-                    onRunAutomation(auto.id, fn ? { filename: fn } : undefined);
+                    const opts = fn ? { filename: fn } : undefined;
+                    onRunAutomation(auto.id, opts);
                   }
                 }}
               >
@@ -2550,7 +2781,82 @@ export function PageSettingsModal({
             </View>
           </View>
         </BottomSheet>
-      </SafeAreaView>
+
+      {/* Inline Studio Sub-Views inside PageSettings Modal (single native Modal on iOS) */}
+      {activeSubModal === "model" && (
+        <ModelEditorModal
+          visible
+          inline
+          initial={editingModel}
+          initialForm={editingModel ? formsByModelId[String(editingModel.id)] ?? null : null}
+          scopeNode={page}
+          initialScopeNodeId={editingModel ? editingModel.scope_node_id ?? null : page.id}
+          existingModels={models}
+          allNodes={allNodes}
+          onRegisterBackHandler={registerStudioBackHandler}
+          onClose={closeSubModal}
+          onSave={handleSaveModelPayload}
+          onDelete={async (m) => {
+            await trackrApi.deleteModelById(server, workspaceId, m.id);
+            await onRefreshVault();
+            onNotify?.(`Deleted model "${m.name}"`);
+          }}
+        />
+      )}
+
+      {activeSubModal === "automation" && (
+        <AutomationEditorModal
+          visible
+          inline
+          server={server}
+          workspaceId={workspaceId}
+          existingBlock={editingAutoBlock}
+          hostPage={page}
+          allNodes={allNodes}
+          allBlocks={allBlocks}
+          models={models}
+          onRegisterBackHandler={registerStudioBackHandler}
+          onClose={closeSubModal}
+          onSave={async (configDcf, existingBlock) => {
+            if (existingBlock) {
+              await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
+            } else {
+              await onCreateBlock(page.id, "automation", configDcf);
+            }
+            onNotify?.("Saved automation");
+          }}
+          onDelete={(blk) => {
+            onTrashBlock(blk);
+          }}
+        />
+      )}
+
+      {activeSubModal === "report" && (
+        <ReportStudioModal
+          visible
+          inline
+          existingBlock={editingReportBlock}
+          page={page}
+          allNodes={allNodes}
+          allBlocks={allBlocks}
+          server={server}
+          workspaceId={workspaceId}
+          onRegisterBackHandler={registerStudioBackHandler}
+          onClose={closeSubModal}
+          onSave={async (configDcf, existingBlock) => {
+            if (existingBlock) {
+              await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
+            } else {
+              await onCreateBlock(page.id, "report", configDcf);
+            }
+            onNotify?.("Saved report");
+          }}
+          onDelete={(blk) => {
+            onTrashBlock(blk);
+          }}
+        />
+      )}
+      </View>
     </Modal>
   );
 }

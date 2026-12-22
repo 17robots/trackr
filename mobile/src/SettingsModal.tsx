@@ -51,6 +51,7 @@ export interface SettingsModalProps {
   onCacheCleared: () => void;
   pendingOfflineCount?: number;
   onPendingEditsCleared?: () => void;
+  isViewer?: boolean;
 }
 
 const UI_SCALES: { id: MobileUiScale; label: string }[] = [
@@ -81,6 +82,7 @@ export function SettingsModal({
   onCacheCleared,
   pendingOfflineCount = 0,
   onPendingEditsCleared,
+  isViewer = false,
 }: SettingsModalProps) {
   const { theme, themeId, setThemeId, uiScale, setUiScale } = useTheme();
   const [pinging, setPinging] = useState(false);
@@ -91,6 +93,11 @@ export function SettingsModal({
   const [renameWsDraft, setRenameWsDraft] = useState("");
   const [wsBusy, setWsBusy] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"appearance" | "workspaces" | "servers" | "storage">("appearance");
+
+  const closeThen = (fn: () => void) => {
+    onClose();
+    fn();
+  };
 
   // MOB-BUG-11: Refresh offline cache count whenever modal becomes visible
   useEffect(() => {
@@ -401,7 +408,7 @@ export function SettingsModal({
                           </View>
                           {active ? <IconCheck size={14} color={theme.accent} /> : null}
                         </Pressable>
-                        {onRenameWorkspace && (
+                        {!isViewer && onRenameWorkspace && (
                           <Pressable
                             hitSlop={6}
                             onPress={() => {
@@ -412,7 +419,7 @@ export function SettingsModal({
                             <IconEdit size={13} color={theme.textSoft} />
                           </Pressable>
                         )}
-                        {onDeleteWorkspace && workspaces.length > 1 && (
+                        {!isViewer && onDeleteWorkspace && workspaces.length > 1 && (
                           <Pressable
                             hitSlop={6}
                             onPress={() => {
@@ -424,7 +431,21 @@ export function SettingsModal({
                                   {
                                     text: "Delete",
                                     style: "destructive",
-                                    onPress: () => void onDeleteWorkspace(ws),
+                                    onPress: () => {
+                                      void (async () => {
+                                        setWsBusy(true);
+                                        try {
+                                          await onDeleteWorkspace(ws);
+                                        } catch (err) {
+                                          Alert.alert(
+                                            "Delete Workspace Failed",
+                                            err instanceof Error ? err.message : String(err),
+                                          );
+                                        } finally {
+                                          setWsBusy(false);
+                                        }
+                                      })();
+                                    },
                                   },
                                 ],
                               );
@@ -439,7 +460,7 @@ export function SettingsModal({
                 );
               })}
 
-              {onCreateWorkspace && (
+              {!isViewer && onCreateWorkspace && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
                   <TextInput
                     style={[
@@ -608,10 +629,7 @@ export function SettingsModal({
           <View style={styles.sectionHead}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>SERVERS</Text>
             <Pressable
-              onPress={() => {
-                onClose();
-                onAddServer();
-              }}
+              onPress={() => closeThen(onAddServer)}
               style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
             >
               <IconPlus size={13} color={theme.accent} />
@@ -672,8 +690,7 @@ export function SettingsModal({
                 ]}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  onClose();
-                  onOpenServerAdmin();
+                  closeThen(onOpenServerAdmin);
                 }}
               >
                 <IconShield size={15} color={theme.accent} />

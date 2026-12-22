@@ -1,5 +1,6 @@
 import { Linking } from "react-native";
 import { File } from "expo-file-system";
+import { normalizeServerUrl } from "./hosts";
 import type {
   Attachment,
   AutomationRun,
@@ -236,7 +237,7 @@ export const trackrApi = {
 
   oidcStartUrl(baseUrl: string, providerId: string): string {
     const clean = baseUrl.replace(/\/+$/, "");
-    return `${clean}/api/v1/auth/oidc/${encodeURIComponent(providerId)}/start`;
+    return `${clean}/api/v1/auth/oauth/${encodeURIComponent(providerId)}/start`;
   },
 
   /** Account login on a multi-vault server (`POST /api/v1/auth/login`). */
@@ -289,14 +290,46 @@ export const trackrApi = {
     });
   },
 
+  /** End the current account session on the server (`POST /api/v1/auth/logout`, best-effort). */
+  async logout(server: SavedServer): Promise<{ ok?: boolean }> {
+    const rootOrigin = normalizeServerUrl(server.activeUrl) || server.activeUrl.replace(/\/+$/, "");
+    if (!rootOrigin) return {};
+    try {
+      return await jsonRequest<{ ok?: boolean }>(`${rootOrigin}/api/v1/auth/logout`, {
+        method: "POST",
+        token: server.token,
+        timeoutMs: 5000,
+      });
+    } catch {
+      return {};
+    }
+  },
+
+  /** Fetch the signed-in user's account plan and recovery/billing email (`GET /api/v1/plans`). */
+  getAccountPlan(server: SavedServer): Promise<{
+    account_plan?: {
+      user_id?: number;
+      plan?: string;
+      billing_email?: string;
+      updated_at?: string;
+    };
+    email_enabled?: boolean;
+  }> {
+    const rootOrigin = normalizeServerUrl(server.activeUrl) || server.activeUrl.replace(/\/+$/, "");
+    return jsonRequest(`${rootOrigin}/api/v1/plans`, {
+      token: server.token,
+      timeoutMs: 10000,
+    });
+  },
+
   /** Change the signed-in user's password (`POST /api/v1/auth/password`). */
   changePassword(
     server: SavedServer,
     current: string,
     password: string,
-  ): Promise<{ ok?: boolean }> {
+  ): Promise<{ ok?: boolean; signed_out?: boolean }> {
     const clean = server.activeUrl.replace(/\/+$/, "");
-    return jsonRequest<{ ok?: boolean }>(`${clean}/api/v1/auth/password`, {
+    return jsonRequest<{ ok?: boolean; signed_out?: boolean }>(`${clean}/api/v1/auth/password`, {
       method: "POST",
       token: server.token,
       body: { current, password },
@@ -342,11 +375,13 @@ export const trackrApi = {
     );
   },
 
-  /** List synced devices for the current vault (`GET /api/v1/sync/devices`). */
-  listSyncDevices(server: SavedServer): Promise<{ devices: SyncDeviceInfo[] }> {
-    return jsonRequest<{ devices: SyncDeviceInfo[] }>(`${vaultApiBase(server)}/api/v1/sync/devices`, {
-      token: server.token,
-    });
+  /** List synced devices for the current vault (`GET /api/v1/sync/status`). */
+  async listSyncDevices(server: SavedServer): Promise<{ devices: SyncDeviceInfo[] }> {
+    const res = await jsonRequest<{ devices?: SyncDeviceInfo[] }>(
+      `${vaultApiBase(server)}/api/v1/sync/status`,
+      { token: server.token },
+    );
+    return { devices: Array.isArray(res.devices) ? res.devices : [] };
   },
 
   /** Revoke a synced device (`DELETE /api/v1/sync/devices/:device`). */
@@ -834,7 +869,8 @@ export const trackrApi = {
 
   /** Callback URL users register in their OAuth app (Microsoft/Google/GitHub/Slack/etc.). */
   connectionOAuthCallbackUrl(server: SavedServer): string {
-    return `${vaultApiBase(server)}/api/v1/connections/oauth/callback`;
+    const rootOrigin = normalizeServerUrl(server.activeUrl) || server.activeUrl.replace(/\/+$/, "");
+    return `${rootOrigin}/api/v1/connections/oauth/callback`;
   },
 
   upsertModel(

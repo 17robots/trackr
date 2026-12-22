@@ -25,6 +25,7 @@ import Svg, {
 import { openSafeExternalUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
+  IconAlertCircle,
   IconCanvas,
   IconCheck,
   IconEdit,
@@ -40,7 +41,13 @@ import {
 } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
 import { useTheme } from "./theme";
-import { isTrashedNode, type SavedServer, type TrackrNode } from "./types";
+import {
+  isBackingList,
+  isTemplateNode,
+  isTrashedNode,
+  type SavedServer,
+  type TrackrNode,
+} from "./types";
 
 // ---------------------------------------------------------------------------
 // JSON Canvas 1.0 data model & desktop-compatible body split/join helpers
@@ -84,6 +91,8 @@ export interface CanvasEdge {
 export interface CanvasDocument {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  /** Present when the raw canvas JSON diagram failed to parse; editing is paused to prevent data loss. */
+  parseError?: string;
 }
 
 export interface CanvasColorPreset {
@@ -270,12 +279,22 @@ export function generateCanvasId(): string {
 
 export function parseCanvasDocument(raw: string): CanvasDocument {
   if (!raw || !raw.trim()) return { nodes: [], edges: [] };
+  const { diagram } = splitCanvasBody(raw);
+  if (!diagram || !diagram.trim()) return { nodes: [], edges: [] };
   try {
-    const parsed = JSON.parse(splitCanvasBody(raw).diagram) as {
-      nodes?: unknown[];
-      edges?: unknown[];
+    const parsed = JSON.parse(diagram) as {
+      nodes?: unknown;
+      edges?: unknown;
     };
-    if (!parsed || typeof parsed !== "object") return { nodes: [], edges: [] };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { nodes: [], edges: [], parseError: "Canvas diagram JSON must be an object." };
+    }
+    if (parsed.nodes !== undefined && !Array.isArray(parsed.nodes)) {
+      return { nodes: [], edges: [], parseError: "Canvas diagram 'nodes' field is not an array." };
+    }
+    if (parsed.edges !== undefined && !Array.isArray(parsed.edges)) {
+      return { nodes: [], edges: [], parseError: "Canvas diagram 'edges' field is not an array." };
+    }
 
     const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
     const nodes: CanvasNode[] = [];
@@ -369,8 +388,12 @@ export function parseCanvasDocument(raw: string): CanvasDocument {
     }
 
     return { nodes, edges };
-  } catch {
-    return { nodes: [], edges: [] };
+  } catch (err) {
+    return {
+      nodes: [],
+      edges: [],
+      parseError: err instanceof Error ? err.message : "Invalid canvas JSON.",
+    };
   }
 }
 
@@ -385,6 +408,9 @@ export function serializeCanvasDocument(doc: CanvasDocument): string {
     } else if (n.type === "file") {
       out.file = n.file ?? "";
       if (n.subpath) out.subpath = n.subpath;
+      if (typeof n.nodeId === "number" && Number.isFinite(n.nodeId)) {
+        out.nodeId = n.nodeId;
+      }
     } else if (n.type === "link") {
       out.url = n.url ?? "";
     } else if (n.type === "group") {
@@ -537,6 +563,7 @@ interface DraggableCardProps {
   onDragMove: (id: string, x: number, y: number) => void;
   onDragEnd: (id: string, x: number, y: number) => void;
   onDragCancel: (id: string) => void;
+  onGestureActiveChange?: (active: boolean) => void;
 }
 
 const DraggableCard = React.memo(function DraggableCard({
@@ -554,6 +581,7 @@ const DraggableCard = React.memo(function DraggableCard({
   onDragMove,
   onDragEnd,
   onDragCancel,
+  onGestureActiveChange,
 }: DraggableCardProps) {
   const { theme } = useTheme();
   const dragOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
@@ -569,8 +597,20 @@ const DraggableCard = React.memo(function DraggableCard({
   connectActiveRef.current = connectActive;
   const hasEdgesRef = useRef(hasConnectedEdges);
   hasEdgesRef.current = hasConnectedEdges;
-  const callbacksRef = useRef({ onSelect, onDragMove, onDragEnd, onDragCancel });
-  callbacksRef.current = { onSelect, onDragMove, onDragEnd, onDragCancel };
+  const callbacksRef = useRef({
+    onSelect,
+    onDragMove,
+    onDragEnd,
+    onDragCancel,
+    onGestureActiveChange,
+  });
+  callbacksRef.current = {
+    onSelect,
+    onDragMove,
+    onDragEnd,
+    onDragCancel,
+    onGestureActiveChange,
+  };
 
   const panResponder = useRef(
     PanResponder.create({
@@ -584,6 +624,7 @@ const DraggableCard = React.memo(function DraggableCard({
         dragOriginRef.current = { ...nodePosRef.current };
         movedRef.current = false;
         dragOffset.setValue({ x: 0, y: 0 });
+        callbacksRef.current.onGestureActiveChange?.(true);
       },
       onPanResponderMove: (_evt, g) => {
         if (readOnlyRef.current || connectActiveRef.current) return;
@@ -599,6 +640,7 @@ const DraggableCard = React.memo(function DraggableCard({
         }
       },
       onPanResponderRelease: (_evt, g) => {
+        callbacksRef.current.onGestureActiveChange?.(false);
         dragOffset.setValue({ x: 0, y: 0 });
         if (movedRef.current) {
           const z = Math.max(0.2, zoomRef.current);
@@ -610,6 +652,7 @@ const DraggableCard = React.memo(function DraggableCard({
         }
       },
       onPanResponderTerminate: () => {
+        callbacksRef.current.onGestureActiveChange?.(false);
         dragOffset.setValue({ x: 0, y: 0 });
         if (movedRef.current) {
           movedRef.current = false;
@@ -833,6 +876,8 @@ const DraggableCard = React.memo(function DraggableCard({
 // ---------------------------------------------------------------------------
 
 export interface CanvasEditorProps {
+  /** Optional current page ID so camera auto-fits when switching between canvas pages. */
+  nodeId?: number;
   body: string;
   allNodes: TrackrNode[];
   server: SavedServer;
@@ -840,9 +885,12 @@ export interface CanvasEditorProps {
   onOpenWikilink: (target: string) => void;
   onSaveBody: (nextBodyMd: string) => void;
   readOnly?: boolean;
+  /** Optional callback fired on canvas pan/drag gesture start/end so an outer ScrollView can pause scrolling. */
+  onGestureActiveChange?: (active: boolean) => void;
 }
 
 export function CanvasEditor({
+  nodeId,
   body,
   allNodes,
   server,
@@ -850,6 +898,7 @@ export function CanvasEditor({
   onOpenWikilink,
   onSaveBody,
   readOnly = false,
+  onGestureActiveChange,
 }: CanvasEditorProps) {
   const { theme } = useTheme();
 
@@ -861,6 +910,15 @@ export function CanvasEditor({
   const proseRef = useRef<string>(prose);
   proseRef.current = prose;
   const lastEmittedRef = useRef<string>(body);
+  const prevNodeIdRef = useRef<number | undefined>(nodeId);
+  const onGestureActiveChangeRef = useRef(onGestureActiveChange);
+  onGestureActiveChangeRef.current = onGestureActiveChange;
+  const gestureActiveRef = useRef(false);
+  const setGestureActive = useCallback((active: boolean) => {
+    if (gestureActiveRef.current === active) return;
+    gestureActiveRef.current = active;
+    onGestureActiveChangeRef.current?.(active);
+  }, []);
   const [dragPreview, setDragPreview] = useState<{ id: string; x: number; y: number } | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const pendingDragRef = useRef<{ id: string; x: number; y: number } | null>(null);
@@ -871,28 +929,20 @@ export function CanvasEditor({
         cancelAnimationFrame(dragRafRef.current);
         dragRafRef.current = null;
       }
+      if (gestureActiveRef.current) {
+        gestureActiveRef.current = false;
+        onGestureActiveChangeRef.current?.(false);
+      }
     };
   }, []);
 
-  // Sync external body prop changes (e.g. when switching pages or restoring history)
-  useEffect(() => {
-    if (body === lastEmittedRef.current) return;
-    lastEmittedRef.current = body;
-    const split = splitCanvasBody(body);
-    const parsed = parseCanvasDocument(body);
-    proseRef.current = split.prose;
-    docRef.current = parsed;
-    setProse(split.prose);
-    setDoc(parsed);
-    setDragPreview(null);
-    setSelectedNodeId(null);
-    setConnectFromId(null);
-    setConnectMode(false);
-  }, [body]);
-
   // Viewport pan & zoom state
   const [stageSize, setStageSize] = useState({ width: 340, height: 440 });
+  const stageSizeRef = useRef(stageSize);
+  stageSizeRef.current = stageSize;
   const [zoom, setZoom] = useState(0.85);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const [pan, setPan] = useState({ x: 30, y: 30 });
   const didInitialFitRef = useRef(false);
 
@@ -912,9 +962,12 @@ export function CanvasEditor({
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [edgeLabelDraft, setEdgeLabelDraft] = useState("");
 
+  const hasParseError = Boolean(doc.parseError);
+  const effectiveReadOnly = readOnly || hasParseError;
+
   // Lookup helpers for linked pages
   const activePages = useMemo(
-    () => allNodes.filter((n) => !isTrashedNode(n)),
+    () => allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n)),
     [allNodes],
   );
 
@@ -946,41 +999,45 @@ export function CanvasEditor({
     [pagesById, pagesByLowerTitle],
   );
 
-  // Persist helper
+  // Persist helper — blocked whenever read-only or raw canvas JSON failed to parse so we never wipe corrupted diagrams
   const emitSave = useCallback(
     (nextDoc: CanvasDocument, nextProse: string) => {
+      if (readOnly || docRef.current.parseError || nextDoc.parseError) return;
       const json = serializeCanvasDocument(nextDoc);
       const nextBody = joinCanvasBody(nextProse, json);
       lastEmittedRef.current = nextBody;
       onSaveBody(nextBody);
     },
-    [onSaveBody],
+    [onSaveBody, readOnly],
   );
 
   // Keep emitSave outside React state updater functions so side effects never run during render/commit
   const commitDoc = useCallback(
     (updater: (prev: CanvasDocument) => CanvasDocument) => {
+      if (readOnly || docRef.current.parseError) return;
       const next = updater(docRef.current);
       docRef.current = next;
       setDoc(next);
       emitSave(next, proseRef.current);
     },
-    [emitSave],
+    [emitSave, readOnly],
   );
 
   const handleProseChange = useCallback(
     (nextProse: string) => {
+      if (readOnly || docRef.current.parseError) return;
       proseRef.current = nextProse;
       setProse(nextProse);
       emitSave(docRef.current, nextProse);
     },
-    [emitSave],
+    [emitSave, readOnly],
   );
 
   // Fit viewport to all cards
   const fitToView = useCallback(
-    (nodesToFit: CanvasNode[] = doc.nodes, size = stageSize) => {
+    (nodesToFit: CanvasNode[] = docRef.current.nodes, size = stageSizeRef.current) => {
       if (nodesToFit.length === 0) {
+        zoomRef.current = 0.9;
         setZoom(0.9);
         setPan({ x: 24, y: 24 });
         return;
@@ -1000,25 +1057,83 @@ export function CanvasEditor({
       const bh = Math.max(100, maxY - minY);
       const availW = Math.max(160, size.width - pad * 2);
       const availH = Math.max(160, size.height - pad * 2);
-      const nextZoom = Math.max(0.28, Math.min(1.25, Math.min(availW / bw, availH / bh)));
+      const nextZoom = Number(
+        Math.max(0.28, Math.min(1.25, Math.min(availW / bw, availH / bh))).toFixed(2),
+      );
       const cx = minX + bw / 2;
       const cy = minY + bh / 2;
-      setZoom(Number(nextZoom.toFixed(2)));
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
       setPan({
         x: Math.round(size.width / 2 - cx * nextZoom),
         y: Math.round(size.height / 2 - cy * nextZoom),
       });
     },
-    [doc.nodes, stageSize],
+    [],
   );
+
+  // Sync external body prop or nodeId changes (e.g. switching canvas pages, lazy body load, restoring history)
+  useEffect(() => {
+    const switchedNode = nodeId !== prevNodeIdRef.current;
+    if (switchedNode) {
+      prevNodeIdRef.current = nodeId;
+      didInitialFitRef.current = false;
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingDragRef.current = null;
+      setGestureActive(false);
+      setShowNotes(false);
+      setEditNodeId(null);
+      setEditFieldText("");
+      setPagePickerOpen(false);
+      setPageSearch("");
+      setAddLinkOpen(false);
+      setNewLinkUrl("https://");
+      setEdgesSheetOpen(false);
+      setEditingEdgeId(null);
+      setEdgeLabelDraft("");
+    }
+    if (!switchedNode && body === lastEmittedRef.current) return;
+    lastEmittedRef.current = body;
+    const split = splitCanvasBody(body);
+    const parsed = parseCanvasDocument(body);
+    proseRef.current = split.prose;
+    docRef.current = parsed;
+    setProse(split.prose);
+    setDoc(parsed);
+    setDragPreview(null);
+    setSelectedNodeId(null);
+    setConnectFromId(null);
+    setConnectMode(false);
+    if (!switchedNode) {
+      setEditNodeId((cur) => (cur && parsed.nodes.some((n) => n.id === cur) ? cur : null));
+      setEditingEdgeId((cur) => (cur && parsed.edges.some((e) => e.id === cur) ? cur : null));
+    }
+    didInitialFitRef.current = false;
+    if (
+      parsed.nodes.length > 0 &&
+      stageSizeRef.current.width > 0 &&
+      stageSizeRef.current.height > 0
+    ) {
+      didInitialFitRef.current = true;
+      fitToView(parsed.nodes, stageSizeRef.current);
+    } else if (parsed.nodes.length === 0) {
+      zoomRef.current = 0.9;
+      setZoom(0.9);
+      setPan({ x: 24, y: 24 });
+    }
+  }, [body, nodeId, fitToView, setGestureActive]);
 
   const onStageLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
     if (width > 0 && height > 0) {
       setStageSize({ width, height });
-      if (!didInitialFitRef.current && doc.nodes.length > 0) {
+      stageSizeRef.current = { width, height };
+      if (!didInitialFitRef.current && docRef.current.nodes.length > 0) {
         didInitialFitRef.current = true;
-        fitToView(doc.nodes, { width, height });
+        fitToView(docRef.current.nodes, { width, height });
       }
     }
   };
@@ -1037,6 +1152,7 @@ export function CanvasEditor({
       onPanResponderGrant: () => {
         panOriginRef.current = { ...panRef.current };
         bgMovedRef.current = false;
+        setGestureActive(true);
       },
       onPanResponderMove: (_evt, g) => {
         if (Math.hypot(g.dx, g.dy) >= 4) {
@@ -1048,13 +1164,15 @@ export function CanvasEditor({
         }
       },
       onPanResponderRelease: () => {
+        setGestureActive(false);
         if (!bgMovedRef.current) {
           setSelectedNodeId(null);
-          if (connectMode) {
-            setConnectMode(false);
-            setConnectFromId(null);
-          }
+          setConnectMode(false);
+          setConnectFromId(null);
         }
+      },
+      onPanResponderTerminate: () => {
+        setGestureActive(false);
       },
     }),
   ).current;
@@ -1070,6 +1188,7 @@ export function CanvasEditor({
 
   // Add cards
   const addTextCard = () => {
+    if (effectiveReadOnly) return;
     const center = viewportCenterWorld();
     const w = 230;
     const h = 120;
@@ -1090,6 +1209,7 @@ export function CanvasEditor({
   };
 
   const addGroupCard = () => {
+    if (effectiveReadOnly) return;
     const center = viewportCenterWorld();
     const w = 360;
     const h = 240;
@@ -1110,6 +1230,7 @@ export function CanvasEditor({
   };
 
   const addFileCard = (page: TrackrNode) => {
+    if (effectiveReadOnly) return;
     const center = viewportCenterWorld();
     const w = 230;
     const h = 130;
@@ -1130,6 +1251,7 @@ export function CanvasEditor({
   };
 
   const addLinkCard = () => {
+    if (effectiveReadOnly) return;
     const clean = newLinkUrl.trim();
     if (!clean) return;
     const center = viewportCenterWorld();
@@ -1236,7 +1358,7 @@ export function CanvasEditor({
   );
 
   const openEditSelected = () => {
-    if (!selectedNode) return;
+    if (effectiveReadOnly || !selectedNode) return;
     setEditNodeId(selectedNode.id);
     if (selectedNode.type === "text") setEditFieldText(selectedNode.text ?? "");
     else if (selectedNode.type === "group") setEditFieldText(selectedNode.label ?? "");
@@ -1245,7 +1367,7 @@ export function CanvasEditor({
   };
 
   const saveEditNode = () => {
-    if (!editingNode) return;
+    if (effectiveReadOnly || !editingNode) return;
     commitDoc((prev) => ({
       ...prev,
       nodes: prev.nodes.map((n) => {
@@ -1314,24 +1436,38 @@ export function CanvasEditor({
   };
 
   const adjustZoom = (delta: number) => {
-    setZoom((prev) => {
-      const next = Number(Math.max(0.25, Math.min(2.0, prev + delta)).toFixed(2));
-      const ratio = next / prev;
-      setPan((p) => ({
-        x: Math.round(stageSize.width / 2 - (stageSize.width / 2 - p.x) * ratio),
-        y: Math.round(stageSize.height / 2 - (stageSize.height / 2 - p.y) * ratio),
-      }));
-      return next;
+    const prev = zoomRef.current;
+    const next = Number(Math.max(0.25, Math.min(2.0, prev + delta)).toFixed(2));
+    if (next === prev) return;
+    const ratio = next / prev;
+    const size = stageSizeRef.current;
+    zoomRef.current = next;
+    setZoom(next);
+    setPan((p) => {
+      const nextPan = {
+        x: Math.round(size.width / 2 - (size.width / 2 - p.x) * ratio),
+        y: Math.round(size.height / 2 - (size.height / 2 - p.y) * ratio),
+      };
+      panRef.current = nextPan;
+      return nextPan;
     });
   };
 
   const resetZoom100 = () => {
-    const ratio = 1 / zoom;
+    const prev = zoomRef.current;
+    if (prev === 1) return;
+    const ratio = 1 / prev;
+    const size = stageSizeRef.current;
+    zoomRef.current = 1;
     setZoom(1);
-    setPan((p) => ({
-      x: Math.round(stageSize.width / 2 - (stageSize.width / 2 - p.x) * ratio),
-      y: Math.round(stageSize.height / 2 - (stageSize.height / 2 - p.y) * ratio),
-    }));
+    setPan((p) => {
+      const nextPan = {
+        x: Math.round(size.width / 2 - (size.width / 2 - p.x) * ratio),
+        y: Math.round(size.height / 2 - (size.height / 2 - p.y) * ratio),
+      };
+      panRef.current = nextPan;
+      return nextPan;
+    });
   };
 
   // Ordered nodes: groups first (background), then regular cards
@@ -1409,7 +1545,7 @@ export function CanvasEditor({
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        {!readOnly && (
+        {!effectiveReadOnly && (
           <>
             <Pressable
               onPress={addTextCard}
@@ -1499,6 +1635,26 @@ export function CanvasEditor({
         </Pressable>
       </ScrollView>
 
+      {/* Parse error warning banner — editing is blocked to prevent overwriting corrupted JSON */}
+      {hasParseError ? (
+        <View
+          style={[
+            styles.parseErrorBanner,
+            { backgroundColor: theme.warnBg, borderColor: theme.warn },
+          ]}
+        >
+          <IconAlertCircle size={16} color={theme.warn} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={[styles.parseErrorTitle, { color: theme.warn }]}>
+              Canvas JSON could not be parsed
+            </Text>
+            <Text style={[styles.parseErrorSub, { color: theme.textSoft }]}>
+              Editing is paused to avoid overwriting your raw diagram. ({doc.parseError})
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {/* Optional accompanying Markdown notes editor/preview */}
       {showNotes ? (
         <View style={[styles.notesBox, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
@@ -1508,7 +1664,7 @@ export function CanvasEditor({
               <IconX size={15} color={theme.textMuted} />
             </Pressable>
           </View>
-          {readOnly ? (
+          {effectiveReadOnly ? (
             prose.trim() ? (
               <MarkdownView text={prose} server={server} onOpenWikilink={onOpenWikilink} />
             ) : (
@@ -1685,23 +1841,38 @@ export function CanvasEditor({
             isConnectSource={connectFromId === node.id}
             connectActive={connectMode}
             linkedPage={resolveLinkedPage(node)}
-            readOnly={readOnly}
+            readOnly={effectiveReadOnly}
             hasConnectedEdges={connectedNodeIds.has(node.id)}
             onSelect={handleSelectCard}
             onDragMove={handleDragMove}
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
+            onGestureActiveChange={setGestureActive}
           />
         ))}
 
         {/* Empty state overlay */}
         {doc.nodes.length === 0 ? (
           <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.emptyOverlay]}>
-            <IconCanvas size={24} color={theme.textDim} />
-            <Text style={[styles.emptyTitle, { color: theme.textSoft }]}>Empty Canvas</Text>
-            <Text style={[styles.emptySub, { color: theme.textMuted }]}>
-              Tap + Text, + Page, + Link, or + Group above to build your diagram.
-            </Text>
+            {hasParseError ? (
+              <>
+                <IconAlertCircle size={24} color={theme.warn} />
+                <Text style={[styles.emptyTitle, { color: theme.warn }]}>
+                  Unable to render canvas
+                </Text>
+                <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+                  Raw diagram data is preserved untouched. Fix the JSON in text view or on desktop.
+                </Text>
+              </>
+            ) : (
+              <>
+                <IconCanvas size={24} color={theme.textDim} />
+                <Text style={[styles.emptyTitle, { color: theme.textSoft }]}>Empty Canvas</Text>
+                <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+                  Tap + Text, + Page, + Link, or + Group above to build your diagram.
+                </Text>
+              </>
+            )}
           </View>
         ) : null}
 
@@ -1769,7 +1940,7 @@ export function CanvasEditor({
                   <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>Open URL</Text>
                 </Pressable>
               ) : null}
-              {!readOnly ? (
+              {!effectiveReadOnly ? (
                 <>
                   <Pressable
                     onPress={openEditSelected}
@@ -1799,7 +1970,7 @@ export function CanvasEditor({
             </View>
           </View>
 
-          {!readOnly ? (
+          {!effectiveReadOnly ? (
             <View style={styles.inspectorControlsRow}>
               {/* Color Presets 1-6 + Clear */}
               <View style={styles.colorRow}>
@@ -1931,7 +2102,7 @@ export function CanvasEditor({
               style={[styles.searchInput, { color: theme.text }]}
             />
           </View>
-          <ScrollView style={{ flex: 1, marginTop: 10 }}>
+          <ScrollView style={{ flex: 1, marginTop: 10 }} keyboardShouldPersistTaps="handled">
             {filteredPages.map((page) => (
               <Pressable
                 key={page.id}
@@ -1992,7 +2163,7 @@ export function CanvasEditor({
         title={`Connections (${doc.edges.length})`}
         maxHeightFraction={0.78}
       >
-        <ScrollView contentContainerStyle={styles.sheetBody}>
+        <ScrollView contentContainerStyle={styles.sheetBody} keyboardShouldPersistTaps="handled">
           {doc.edges.length === 0 ? (
             <Text style={{ color: theme.textMuted, textAlign: "center", paddingVertical: 20 }}>
               No connections yet. Tap Connect, then tap two cards to draw an arrow.
@@ -2014,7 +2185,7 @@ export function CanvasEditor({
                     <Text style={[styles.edgeRouteText, { color: theme.text }]} numberOfLines={1}>
                       {nodeSummaryLabel(edge.fromNode)} {"->"} {nodeSummaryLabel(edge.toNode)}
                     </Text>
-                    {!readOnly ? (
+                    {!effectiveReadOnly ? (
                       <View style={{ flexDirection: "row", gap: 6 }}>
                         <Pressable
                           onPress={() => {
@@ -2044,7 +2215,7 @@ export function CanvasEditor({
                     </Text>
                   ) : null}
 
-                  {isEditing && !readOnly ? (
+                  {isEditing && !effectiveReadOnly ? (
                     <View style={{ gap: 10, marginTop: 8 }}>
                       <View style={{ flexDirection: "row", gap: 8 }}>
                         <TextInput
@@ -2193,6 +2364,23 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: "600",
     flex: 1,
+  },
+  parseErrorBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  parseErrorTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  parseErrorSub: {
+    fontSize: 12,
+    lineHeight: 17,
   },
   stage: {
     height: 450,

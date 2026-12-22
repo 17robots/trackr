@@ -19,9 +19,28 @@ const SECURE_STORE_OPTS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
 
-function tokenKeyFor(serverId: string): string {
-  const safe = serverId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function legacyTokenKeyFor(serverId: string): string {
+  const safe = (serverId || "").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
   return `${TOKEN_KEY_PREFIX}${safe}`;
+}
+
+/**
+ * Collision-free SecureStore key for a serverId, even when long Tailscale/MagicDNS
+ * hostnames (>= 55 chars) share a common prefix.
+ */
+export function tokenKeyFor(serverId: string): string {
+  const raw = serverId || "";
+  const safe = raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 48) || "default";
+  return `${TOKEN_KEY_PREFIX}${safe}_${fnv1aHex(raw)}`;
 }
 
 function metaDir(): Directory {
@@ -115,8 +134,23 @@ export async function loadSavedServers(): Promise<{
       const servers: SavedServer[] = await Promise.all(
         metaList.map(async (m) => {
           let token = "";
+          const key = tokenKeyFor(m.id);
           try {
-            token = (await SecureStore.getItemAsync(tokenKeyFor(m.id))) ?? "";
+            token = (await SecureStore.getItemAsync(key)) ?? "";
+            if (!token) {
+              const legacyKey = legacyTokenKeyFor(m.id);
+              if (legacyKey !== key) {
+                const legacyToken = (await SecureStore.getItemAsync(legacyKey)) ?? "";
+                if (legacyToken) {
+                  token = legacyToken;
+                  // Transparently migrate token to collision-free hashed key without deleting
+                  // legacy key yet (another pre-upgrade colliding account may still read it).
+                  await SecureStore.setItemAsync(key, legacyToken, SECURE_STORE_OPTS).catch(
+                    () => {},
+                  );
+                }
+              }
+            }
           } catch {
             token = "";
           }
@@ -162,19 +196,40 @@ export async function saveSavedServers(
       activeId: null,
     });
     const nextIds = new Set(servers.map((s) => s.id));
+    const remainingLegacyKeys = new Set(servers.map((s) => legacyTokenKeyFor(s.id)));
     for (const old of prev.servers ?? []) {
       if (!nextIds.has(old.id)) {
-        await SecureStore.deleteItemAsync(tokenKeyFor(old.id)).catch(() => {});
+        const oldKey = tokenKeyFor(old.id);
+        await SecureStore.deleteItemAsync(oldKey).catch(() => {});
+        const oldLegacyKey = legacyTokenKeyFor(old.id);
+        if (oldLegacyKey !== oldKey && !remainingLegacyKeys.has(oldLegacyKey)) {
+          await SecureStore.deleteItemAsync(oldLegacyKey).catch(() => {});
+        }
       }
     }
 
     // Write per-server tokens to SecureStore (each well under the 2048-byte limit)
+    const legacyCleanupBlocklist = new Set<string>();
     for (const srv of servers) {
       const key = tokenKeyFor(srv.id);
+      const legacyKey = legacyTokenKeyFor(srv.id);
       if (srv.token && srv.token.trim()) {
-        await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS).catch(() => {});
+        try {
+          await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS);
+        } catch {
+          // Keep legacy key intact if writing the hashed key failed
+          legacyCleanupBlocklist.add(legacyKey);
+        }
       } else {
         await SecureStore.deleteItemAsync(key).catch(() => {});
+      }
+    }
+    // Clean up migrated legacy keys once all active servers sharing them are stored under hashed keys
+    for (const srv of servers) {
+      const key = tokenKeyFor(srv.id);
+      const legacyKey = legacyTokenKeyFor(srv.id);
+      if (legacyKey !== key && !legacyCleanupBlocklist.has(legacyKey)) {
+        await SecureStore.deleteItemAsync(legacyKey).catch(() => {});
       }
     }
 
@@ -188,7 +243,12 @@ export async function saveSavedServers(
 }
 
 export async function deleteServerToken(serverId: string): Promise<void> {
-  await SecureStore.deleteItemAsync(tokenKeyFor(serverId)).catch(() => {});
+  const key = tokenKeyFor(serverId);
+  await SecureStore.deleteItemAsync(key).catch(() => {});
+  const legacyKey = legacyTokenKeyFor(serverId);
+  if (legacyKey !== key) {
+    await SecureStore.deleteItemAsync(legacyKey).catch(() => {});
+  }
 }
 
 function legacySingleColonKey(scopeKey: string): string | null {
@@ -343,6 +403,45 @@ export async function clearServerMetaRecords(serverId: string): Promise<void> {
   });
 }
 
+export async function migrateServerMetaRecords(
+  oldServerId: string,
+  newServerId: string,
+): Promise<number> {
+  if (!oldServerId || !newServerId || oldServerId === newServerId) return 0;
+  return withMetaLock(async () => {
+    let migrated = 0;
+    try {
+      const prefix = `${oldServerId}::`;
+      const legacyPrefix = `${oldServerId}:`;
+      for (const fileName of [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE]) {
+        const map = await readJsonFile<Record<string, unknown>>(fileName, {});
+        let changed = false;
+        for (const k of Object.keys(map)) {
+          let nextKey: string | null = null;
+          if (k === oldServerId) {
+            nextKey = newServerId;
+          } else if (k.startsWith(prefix)) {
+            nextKey = `${newServerId}::${k.slice(prefix.length)}`;
+          } else if (k.startsWith(legacyPrefix)) {
+            nextKey = `${newServerId}::${k.slice(legacyPrefix.length)}`;
+          }
+          if (!nextKey) continue;
+          if (!(nextKey in map)) {
+            map[nextKey] = map[k];
+          }
+          delete map[k];
+          migrated += 1;
+          changed = true;
+        }
+        if (changed) writeJsonFileSync(fileName, map);
+      }
+    } catch {
+      // ignore
+    }
+    return migrated;
+  });
+}
+
 export function isLocalOrPrivateHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
   return (
@@ -369,6 +468,11 @@ export function normalizeServerUrl(raw: string): string {
   let u = raw.trim().replace(/\/+$/, "");
   if (!u) return "";
   if (!/^https?:\/\//i.test(u)) {
+    // Reject explicit non-http/https URI schemes (e.g. javascript:, file:, ftp:, data:)
+    // while still allowing host:port (e.g. localhost:7331 or 192.168.1.10:7331/v/work).
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u) && !/^[^/:]+:\d+(\/|$)/.test(u)) {
+      return "";
+    }
     const hostPart = u.split("/")[0].replace(/:\d+$/, "");
     const isLocalOrIp = isLocalOrPrivateHost(hostPart);
     u = isLocalOrIp ? `http://${u}` : `https://${u}`;
@@ -377,9 +481,10 @@ export function normalizeServerUrl(raw: string): string {
   try {
     const parsed = new URL(u);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (!parsed.hostname || parsed.origin === "null") return "";
     return parsed.origin;
   } catch {
-    return u.replace(/\/v\/[^/]+.*$/, "");
+    return "";
   }
 }
 
@@ -492,6 +597,38 @@ async function fetchMetaProbe(
       headers,
       signal: controller.signal,
     });
+    if (res.status === 401) {
+      // Exposed single-vault servers return 401 {"error":"log in with an access token","login":true}
+      // on unauthenticated /api/v1/meta probes; treat recognized Trackr 401s as reachable.
+      try {
+        const body = (await res.json()) as { error?: string; login?: boolean | string };
+        if (
+          body &&
+          typeof body === "object" &&
+          (body.login === true ||
+            body.login === "account" ||
+            body.login === "setup" ||
+            (typeof body.error === "string" && /access token|sign in|log in/i.test(body.error)))
+        ) {
+          const isVaults = body.login === "account" || body.login === "setup";
+          return {
+            url: cleanUrl,
+            latencyMs: Date.now() - start,
+            meta: {
+              name: "trackr",
+              mode: isVaults ? "vaults" : "single",
+              auth: isVaults ? "account" : "token",
+              authRequired: true,
+              accounts: body.login === "account" ? true : undefined,
+              setup_needed: body.login === "setup" ? true : undefined,
+            },
+          };
+        }
+      } catch {
+        // Non-Trackr 401 (e.g. reverse-proxy HTML page)
+      }
+      return null;
+    }
     if (!res.ok) return null;
     const meta = (await res.json()) as ServerMeta;
     if (!meta || typeof meta !== "object") return null;
@@ -504,16 +641,17 @@ async function fetchMetaProbe(
 }
 
 /**
- * Unauthenticated reachability probe on `/api/v1/meta?_live=1`.
- * Never transmits a Bearer token during host discovery.
+ * Reachability probe on `/api/v1/meta?_live=1`.
+ * Defaults to unauthenticated discovery (never transmits a Bearer token unless explicitly passed).
  */
 export async function probeServerUrl(
   url: string,
   timeoutMs = 6000,
+  token?: string,
 ): Promise<{ url: string; latencyMs: number; meta: ServerMeta } | null> {
   const clean = normalizeServerUrl(url);
   if (!clean) return null;
-  return fetchMetaProbe(clean, undefined, timeoutMs);
+  return fetchMetaProbe(clean, token?.trim() || undefined, timeoutMs);
 }
 
 export interface PickServerUrlOptions {

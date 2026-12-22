@@ -17,6 +17,7 @@ export interface MobileNavBarProps {
   onOpenDaily: () => void;
   onOpenVault: () => void;
   onRetrySync?: () => void;
+  isViewer?: boolean;
 }
 
 export function MobileNavBar({
@@ -31,6 +32,7 @@ export function MobileNavBar({
   onOpenDaily,
   onOpenVault,
   onRetrySync,
+  isViewer = false,
 }: MobileNavBarProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -153,22 +155,24 @@ export function MobileNavBar({
         </Pressable>
 
         {/* 3. Capture (center accent pill) */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Quick Capture"
-          style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-          onPress={() => {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            onOpenCapture();
-          }}
-        >
-          <View style={[styles.capturePill, { backgroundColor: theme.accent }]}>
-            <IconPlus size={16} color={theme.accentText} strokeWidth={2.4} />
-          </View>
-          <Text style={[styles.label, { color: theme.text }]} numberOfLines={1}>
-            Capture
-          </Text>
-        </Pressable>
+        {!isViewer && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Quick Capture"
+            style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+            onPress={() => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              onOpenCapture();
+            }}
+          >
+            <View style={[styles.capturePill, { backgroundColor: theme.accent }]}>
+              <IconPlus size={16} color={theme.accentText} strokeWidth={2.4} />
+            </View>
+            <Text style={[styles.label, { color: theme.text }]} numberOfLines={1}>
+              Capture
+            </Text>
+          </Pressable>
+        )}
 
         {/* 4. Daily */}
         <Pressable

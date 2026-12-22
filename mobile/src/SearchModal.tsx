@@ -23,6 +23,7 @@ import {
 import { useTheme } from "./theme";
 import {
   formatRelativeDate,
+  isBackingList,
   isCollectionPage,
   isInternalPropKey,
   isTemplateNode,
@@ -44,6 +45,35 @@ export interface SearchModalProps {
 }
 
 type FilterTab = "all" | "pages" | "collections";
+
+export interface ParsedSearchQuery {
+  modelFilters: string[];
+  tagFilters: string[];
+  freeText: string;
+  remoteQuery: string;
+}
+
+export function parseSearchQuery(rawInput: string): ParsedSearchQuery {
+  const raw = rawInput.trim();
+  if (!raw) return { modelFilters: [], tagFilters: [], freeText: "", remoteQuery: "" };
+  const modelFilters: string[] = [];
+  const tagFilters: string[] = [];
+  const textParts: string[] = [];
+  for (const tok of raw.split(/\s+/)) {
+    if (tok.toLowerCase().startsWith("model:") && tok.length > 6) {
+      modelFilters.push(tok.slice(6).toLowerCase());
+    } else if (tok.startsWith("#") && tok.length > 1) {
+      tagFilters.push(tok.slice(1).toLowerCase());
+    } else {
+      textParts.push(tok);
+    }
+  }
+  const freeText = textParts.join(" ").toLowerCase();
+  // Strip client-side operators (e.g. model:Task) before querying server FTS5 search;
+  // when only #tag operators are provided, send the tag term(s) so body_omitted pages still match.
+  const remoteQuery = textParts.join(" ").trim() || tagFilters.join(" ").trim();
+  return { modelFilters, tagFilters, freeText, remoteQuery };
+}
 
 function extractSnippet(body: string, q: string): string {
   const clean = (body || "")
@@ -79,17 +109,27 @@ export function SearchModal({
   useEffect(() => {
     if (!visible) {
       setQuery("");
+      setTab("all");
       setRemoteResults([]);
       return;
     }
+    setTab("all");
     if (initialQuery) {
       setQuery(initialQuery);
     }
   }, [visible, initialQuery]);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!visible || !server || workspaceId <= 0 || trimmed.length < 2) {
+    setTab("all");
+    setRemoteResults([]);
+  }, [server?.id, server?.activeVault, workspaceId]);
+
+  // Parse search operators: model:<name>, #tag, and free text terms
+  const parsedSearch = useMemo(() => parseSearchQuery(query), [query]);
+
+  useEffect(() => {
+    const serverQ = parsedSearch.remoteQuery;
+    if (!visible || !server || workspaceId <= 0 || serverQ.length < 2) {
       setRemoteResults([]);
       setSearching(false);
       return;
@@ -98,7 +138,7 @@ export function SearchModal({
     let cancelled = false;
     const timer = setTimeout(() => {
       void trackrApi
-        .searchNodes(server, workspaceId, trimmed, 35)
+        .searchNodes(server, workspaceId, serverQ, 35)
         .then((res) => {
           if (!cancelled) setRemoteResults(res.nodes ?? []);
         })
@@ -113,38 +153,19 @@ export function SearchModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [visible, server, workspaceId, query]);
+  }, [visible, server, workspaceId, parsedSearch.remoteQuery]);
 
   const nodesById = useMemo(
     () => (visible ? new Map(nodes.map((n) => [n.id, n])) : new Map<number, TrackrNode>()),
     [visible, nodes],
   );
 
-  // Parse search operators: model:<name>, #tag, and free text terms
-  const parsedSearch = useMemo(() => {
-    const raw = query.trim();
-    if (!raw) return { modelFilters: [] as string[], tagFilters: [] as string[], freeText: "" };
-    const modelFilters: string[] = [];
-    const tagFilters: string[] = [];
-    const textParts: string[] = [];
-    for (const tok of raw.split(/\s+/)) {
-      if (tok.toLowerCase().startsWith("model:") && tok.length > 6) {
-        modelFilters.push(tok.slice(6).toLowerCase());
-      } else if (tok.startsWith("#") && tok.length > 1) {
-        tagFilters.push(tok.slice(1).toLowerCase());
-      } else {
-        textParts.push(tok);
-      }
-    }
-    return { modelFilters, tagFilters, freeText: textParts.join(" ").toLowerCase() };
-  }, [query]);
-
   const combinedResults = useMemo(() => {
     // MOB-PERF-01: Skip search indexing when closed
     if (!visible) return [];
     const rawQ = query.trim().toLowerCase();
     const { modelFilters, tagFilters, freeText } = parsedSearch;
-    const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+    const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n));
 
     const matchTab = (n: TrackrNode) => {
       if (tab === "collections") return isCollectionPage(n);
@@ -205,7 +226,7 @@ export function SearchModal({
     }
 
     for (const r of remoteResults) {
-      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r)) continue;
+      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
       if (!matchTab(r) || !matchOperators(r)) continue;
       seen.add(r.id);
       out.push(r);
@@ -358,7 +379,10 @@ export function SearchModal({
           }
           renderItem={({ item }) => {
             const parent = item.parent_id ? nodesById.get(item.parent_id) : null;
-            const snippet = query.trim() ? extractSnippet(item.body_md, query.trim()) : "";
+            const snippetTerm =
+              parsedSearch.freeText ||
+              (parsedSearch.tagFilters[0] ? `#${parsedSearch.tagFilters[0]}` : "");
+            const snippet = snippetTerm ? extractSnippet(item.body_md, snippetTerm) : "";
             return (
               <View style={[styles.resultRow, { borderBottomColor: theme.rowSep }]}>
                 <Pressable

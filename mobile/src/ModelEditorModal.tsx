@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -56,6 +56,10 @@ export interface ModelEditorModalProps {
   onClose: () => void;
   onSave: (payload: ModelEditorSavePayload) => Promise<void> | void;
   onDelete?: (model: Model) => Promise<void> | void;
+  /** Render inline inside an existing Modal (avoids iOS stacked-Modal freezes). */
+  inline?: boolean;
+  /** Optional hook to register an Android back handler when rendered inline. */
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 export type ModelFieldType =
@@ -67,7 +71,7 @@ export type ModelFieldType =
   | "size"
   | "dcf";
 
-interface BuilderField {
+export interface BuilderField {
   id: string;
   name: string;
   type: ModelFieldType;
@@ -83,6 +87,16 @@ interface BuilderField {
   rollupProp?: string;
   /** Preserves raw @colors(...) annotation if present in existing DCF. */
   colorsAnnotation?: string;
+  /** Preserves raw @source(...) annotation if present in existing DCF. */
+  sourceAnnotation?: string;
+  /** Preserves original DCF primitive type (e.g. i64, u8, i32, f32) or raw type expression. */
+  rawDcfType?: string;
+  /** Preserves DCF field constraints (e.g. "min 0 max 100", 'pattern "^[A-Z]+$"'). */
+  constraints?: string;
+  /** Preserves custom rating scale N in @rating(N). */
+  ratingMax?: number;
+  /** True when parsed from a plain `[string]` tag list without `@multiselect(...)`. */
+  plainTags?: boolean;
 }
 
 const FIELD_TYPES: { type: ModelFieldType; label: string; dcfHint: string }[] = [
@@ -276,13 +290,22 @@ function splitUnionChoices(rawType: string): string[] {
   return parts;
 }
 
+const DCF_INT_TYPES = new Set(["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]);
+const DCF_FLOAT_TYPES = new Set(["f32", "f64"]);
+const DCF_NUMERIC_TYPES = new Set([...DCF_INT_TYPES, ...DCF_FLOAT_TYPES]);
+const MANAGED_DCF_FORMATS = new Set(["date", "rfc3339", "url", "email"]);
+
+function isComputedModelFieldType(type: ModelFieldType): boolean {
+  return type === "formula" || type === "rollup";
+}
+
 function formatDcfDefault(
   type: ModelFieldType,
   val: string,
   validChoices?: string[],
 ): string {
   const v = val.trim();
-  if (!v) return "";
+  if (!v || isComputedModelFieldType(type)) return "";
   if (type === "checkbox") return v.toLowerCase() === "true" || v === "1" ? "true" : "";
   if (type === "number" || type === "currency" || type === "progress") {
     return /^-?\d+(\.\d+)?$/.test(v) ? v : "";
@@ -297,8 +320,11 @@ function formatDcfDefault(
     if (v.toLowerCase() === "today") return "";
     return /^\d{4}-\d{2}-\d{2}$/.test(v) ? quoteDcfString(v) : "";
   }
-  if (type === "url" || type === "email") {
+  if (type === "datetime" || type === "url" || type === "email") {
     return quoteDcfString(v);
+  }
+  if (type === "duration" || type === "size") {
+    return v;
   }
   if (type === "multiselect") {
     const items = parseCsvStrings(v).filter(
@@ -316,6 +342,307 @@ function formatDcfDefault(
   return /^[A-Za-z0-9_.-]+$/.test(v) ? v : quoteDcfString(v);
 }
 
+/** Scans a single DCF literal token from the start of `s`, returning the literal and the remainder. */
+function scanDcfLiteralPrefix(s: string): { literal: string; rest: string } {
+  const trimmed = s.trim();
+  if (!trimmed) return { literal: "", rest: "" };
+  if (trimmed[0] === '"') {
+    let i = 1;
+    while (i < trimmed.length) {
+      if (trimmed[i] === "\\" && i + 1 < trimmed.length) {
+        i += 2;
+        continue;
+      }
+      if (trimmed[i] === '"') {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    return { literal: trimmed.slice(0, i), rest: trimmed.slice(i).trim() };
+  }
+  if (trimmed[0] === "[") {
+    let depth = 0;
+    let inQuotes = false;
+    let i = 0;
+    for (; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (inQuotes) {
+        if (ch === "\\" && i + 1 < trimmed.length) {
+          i++;
+          continue;
+        }
+        if (ch === '"') inQuotes = false;
+        continue;
+      }
+      if (ch === '"') inQuotes = true;
+      else if (ch === "[") depth++;
+      else if (ch === "]") {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    }
+    return { literal: trimmed.slice(0, i), rest: trimmed.slice(i).trim() };
+  }
+  const sp = trimmed.search(/\s/);
+  if (sp < 0) return { literal: trimmed, rest: "" };
+  return { literal: trimmed.slice(0, sp), rest: trimmed.slice(sp).trim() };
+}
+
+/** Returns true if `s` has a top-level `|` outside quotes and brackets. */
+function hasTopLevelPipe(s: string): boolean {
+  let inQuotes = false;
+  let bracketDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuotes) {
+      if (ch === "\\" && i + 1 < s.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') inQuotes = true;
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (bracketDepth === 0 && ch === "|") return true;
+  }
+  return false;
+}
+
+/** Extracts `format <fmt>` outside quoted strings from a DCF constraint clause. */
+function extractFormatFromConstraints(raw: string): { format: string; constraints: string } {
+  if (!raw.trim()) return { format: "", constraints: "" };
+  // Tokenize preserving quoted strings so `pattern "...format..."` is untouched.
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < raw.length) {
+    while (i < raw.length && /\s/.test(raw[i])) i++;
+    if (i >= raw.length) break;
+    if (raw[i] === '"') {
+      const start = i;
+      i++;
+      while (i < raw.length) {
+        if (raw[i] === "\\" && i + 1 < raw.length) {
+          i += 2;
+          continue;
+        }
+        if (raw[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      tokens.push(raw.slice(start, i));
+    } else {
+      const start = i;
+      while (i < raw.length && !/\s/.test(raw[i])) i++;
+      tokens.push(raw.slice(start, i));
+    }
+  }
+  let format = "";
+  const kept: string[] = [];
+  for (let ti = 0; ti < tokens.length; ti++) {
+    if (
+      tokens[ti] === "format" &&
+      ti + 1 < tokens.length &&
+      /^[A-Za-z0-9_-]+$/.test(tokens[ti + 1])
+    ) {
+      const candidate = tokens[ti + 1].toLowerCase();
+      if (!format && MANAGED_DCF_FORMATS.has(candidate)) {
+        format = candidate;
+        ti++;
+        continue;
+      }
+    }
+    kept.push(tokens[ti]);
+  }
+  return { format, constraints: kept.join(" ").trim() };
+}
+
+/** Splits the RHS of a DCF field declaration (`type [= default] [constraints...]`). */
+function splitDcfFieldRest(rest: string): {
+  rawType: string;
+  rawDefault: string;
+  format: string;
+  constraints: string;
+} {
+  let beforeEq = rest.trim();
+  let rawDefault = "";
+  let afterDefConstraints = "";
+
+  // Find top-level `=` outside quotes and brackets.
+  let inQuotes = false;
+  let bracketDepth = 0;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (inQuotes) {
+      if (ch === "\\" && i + 1 < rest.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') inQuotes = true;
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (bracketDepth === 0 && ch === "=") {
+      beforeEq = rest.slice(0, i).trim();
+      const scanned = scanDcfLiteralPrefix(rest.slice(i + 1));
+      rawDefault = scanned.literal;
+      afterDefConstraints = scanned.rest;
+      break;
+    }
+  }
+
+  let rawType = beforeEq;
+  let beforeDefConstraints = "";
+  if (!hasTopLevelPipe(beforeEq)) {
+    const scannedType = scanDcfLiteralPrefix(beforeEq);
+    rawType = scannedType.literal;
+    beforeDefConstraints = scannedType.rest;
+  }
+
+  const combinedConstraints = [beforeDefConstraints, afterDefConstraints]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  const { format, constraints } = extractFormatFromConstraints(combinedConstraints);
+  return { rawType, rawDefault, format, constraints };
+}
+
+/** Extracts a balanced `@tag(...)` span (respecting nested parens and quoted strings). */
+function extractBalancedTag(doc: string, tag: string): { expr: string; without: string } | null {
+  const marker = `${tag}(`;
+  const start = doc.indexOf(marker);
+  if (start < 0) return null;
+  let depth = 1;
+  let inQuote: string | null = null;
+  let idx = start + marker.length;
+  for (; idx < doc.length; idx++) {
+    const c = doc[idx];
+    if (inQuote) {
+      if (c === "\\" && idx + 1 < doc.length) {
+        idx++;
+        continue;
+      }
+      if (c === inQuote) inQuote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inQuote = c;
+    } else if (c === "(") {
+      depth++;
+    } else if (c === ")") {
+      depth--;
+      if (depth === 0) break;
+    }
+  }
+  if (depth !== 0) return null;
+  return {
+    expr: doc.slice(start + marker.length, idx).trim(),
+    without: doc.slice(0, start) + doc.slice(idx + 1),
+  };
+}
+
+interface ParsedFieldAnnotations {
+  formulaExpr: string | null;
+  rollupSpec: { relation: string; agg: NonNullable<BuilderField["rollupAgg"]>; prop: string } | null;
+  relationTarget: string | null;
+  multiselectChoices: string[] | null;
+  currencySymbol: string | null;
+  colorsAnnotation?: string;
+  sourceAnnotation?: string;
+  defaultAnnotation: string | null;
+  hasRating: boolean;
+  ratingMax?: number;
+  hasProgress: boolean;
+  cleanedDoc: string;
+}
+
+const VALID_ROLLUP_AGGS = new Set<NonNullable<BuilderField["rollupAgg"]>>([
+  "count",
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "percent_done",
+]);
+
+function parseFieldAnnotations(fullDoc: string): ParsedFieldAnnotations {
+  const formulaParsed = extractBalancedTag(fullDoc, "@formula");
+  const afterFormula = formulaParsed ? formulaParsed.without : fullDoc;
+  const rollupParsed = extractBalancedTag(afterFormula, "@rollup");
+  const docWithoutBalanced = rollupParsed ? rollupParsed.without : afterFormula;
+
+  let rollupSpec: ParsedFieldAnnotations["rollupSpec"] = null;
+  if (rollupParsed) {
+    let relation = "";
+    let agg: NonNullable<BuilderField["rollupAgg"]> = "count";
+    let prop = "";
+    for (const part of rollupParsed.expr.split(",")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const k = part.slice(0, eq).trim().toLowerCase();
+      const v = part.slice(eq + 1).trim();
+      if (k === "relation") relation = v;
+      else if (k === "agg" && VALID_ROLLUP_AGGS.has(v as NonNullable<BuilderField["rollupAgg"]>)) {
+        agg = v as NonNullable<BuilderField["rollupAgg"]>;
+      } else if (k === "prop") prop = v;
+    }
+    rollupSpec = { relation, agg, prop };
+  }
+
+  const relMatch = docWithoutBalanced.match(/@relation\(([^)]*)\)/);
+  const multiMatch = docWithoutBalanced.match(/@multiselect\(([^)]*)\)/);
+  const curMatch = docWithoutBalanced.match(/@currency\(([^)]*)\)/);
+  const colorsMatch = docWithoutBalanced.match(/@colors\([^)]*\)/);
+  const sourceMatch = docWithoutBalanced.match(/@source\([^)]*\)/);
+  const defAnnotMatch = docWithoutBalanced.match(/@default\(([^)]*)\)/);
+  const ratingMatch = docWithoutBalanced.match(/@rating(?:\(([^)]*)\))?(?=\s|$)/);
+  const hasProgress = /@progress(?=\s|$)/.test(docWithoutBalanced);
+
+  let ratingMax: number | undefined;
+  if (ratingMatch && ratingMatch[1] !== undefined) {
+    const parsedMax = Number(ratingMatch[1].trim());
+    if (Number.isFinite(parsedMax) && parsedMax >= 1) {
+      ratingMax = Math.round(parsedMax);
+    }
+  }
+
+  const cleanedDoc = docWithoutBalanced
+    .replace(/@relation\([^)]*\)/g, "")
+    .replace(/@multiselect\([^)]*\)/g, "")
+    .replace(/@currency\([^)]*\)/g, "")
+    .replace(/@colors\([^)]*\)/g, "")
+    .replace(/@source\([^)]*\)/g, "")
+    .replace(/@default\([^)]*\)/g, "")
+    .replace(/@rating(?:\([^)]*\))?/g, "")
+    .replace(/@progress(?=\s|$)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return {
+    formulaExpr: formulaParsed ? formulaParsed.expr : null,
+    rollupSpec,
+    relationTarget: relMatch ? relMatch[1].trim() || "any" : null,
+    multiselectChoices: multiMatch ? parseCsvStrings(multiMatch[1]) : null,
+    currencySymbol: curMatch ? curMatch[1].trim() || "$" : null,
+    colorsAnnotation: colorsMatch ? colorsMatch[0] : undefined,
+    sourceAnnotation: sourceMatch ? sourceMatch[0] : undefined,
+    defaultAnnotation: defAnnotMatch ? defAnnotMatch[1].trim() : null,
+    hasRating: Boolean(ratingMatch),
+    ratingMax,
+    hasProgress,
+    cleanedDoc,
+  };
+}
+
 export function buildModelDcfSchema(extendModel: string, fields: BuilderField[]): string {
   const lines: string[] = [];
   if (extendModel.trim()) {
@@ -325,37 +652,42 @@ export function buildModelDcfSchema(extendModel: string, fields: BuilderField[])
     const cleanName = f.name.trim().replace(/[^A-Za-z0-9_]/g, "_");
     if (!cleanName) continue;
 
+    const isComputed = isComputedModelFieldType(f.type);
     const opts =
       f.type === "select" || f.type === "multiselect"
         ? parseCsvStrings(f.choicesCsv)
         : [];
 
     const annotations: string[] = [];
-    if (f.type === "formula" && f.formulaExpr?.trim()) {
-      annotations.push(`@formula(${f.formulaExpr.trim()})`);
+    if (f.type === "formula") {
+      annotations.push(`@formula(${(f.formulaExpr || "").trim() || "title"})`);
     }
     if (f.type === "rollup") {
-      const rParts = [`relation=${(f.rollupRelation || "").trim()}`, `agg=${f.rollupAgg || "count"}`];
-      if (f.rollupProp?.trim()) rParts.push(`prop=${f.rollupProp.trim()}`);
+      const agg = f.rollupAgg || "count";
+      const rParts = [`relation=${(f.rollupRelation || "").trim() || "project"}`, `agg=${agg}`];
+      if (agg !== "count" && f.rollupProp?.trim()) rParts.push(`prop=${f.rollupProp.trim()}`);
       annotations.push(`@rollup(${rParts.join(", ")})`);
     }
     if (f.type === "relation") {
       annotations.push(`@relation(${f.relationTarget.trim() || "any"})`);
     }
-    if (f.type === "multiselect") {
+    if (f.type === "multiselect" && opts.length > 0) {
       annotations.push(`@multiselect(${opts.join(",")})`);
     }
     if (f.type === "currency") {
       annotations.push(`@currency(${(f.currencySymbol || "$").trim() || "$"})`);
     }
     if (f.type === "rating") {
-      annotations.push("@rating");
+      annotations.push(f.ratingMax ? `@rating(${f.ratingMax})` : "@rating");
     }
     if (f.type === "progress") {
       annotations.push("@progress");
     }
     if ((f.type === "select" || f.type === "multiselect") && f.colorsAnnotation) {
       annotations.push(f.colorsAnnotation);
+    }
+    if ((f.type === "select" || f.type === "multiselect") && f.sourceAnnotation) {
+      annotations.push(f.sourceAnnotation);
     }
     if (f.type === "date" && f.defaultValue.trim().toLowerCase() === "today") {
       annotations.push("@default(today)");
@@ -381,7 +713,7 @@ export function buildModelDcfSchema(extendModel: string, fields: BuilderField[])
         baseType = "[string]";
         break;
       case "relation":
-        baseType = "i64";
+        baseType = f.rawDcfType && DCF_INT_TYPES.has(f.rawDcfType) ? f.rawDcfType : "i64";
         break;
       case "date":
         baseType = "string";
@@ -398,7 +730,7 @@ export function buildModelDcfSchema(extendModel: string, fields: BuilderField[])
         baseType = "size";
         break;
       case "dcf":
-        baseType = "dcf";
+        baseType = f.rawDcfType?.trim() || "dcf";
         break;
       case "formula":
       case "rollup":
@@ -413,26 +745,40 @@ export function buildModelDcfSchema(extendModel: string, fields: BuilderField[])
         formatSuffix = " format email";
         break;
       case "number":
+        baseType = f.rawDcfType && DCF_NUMERIC_TYPES.has(f.rawDcfType) ? f.rawDcfType : "f64";
+        break;
       case "currency":
       case "progress":
-        baseType = "f64";
+        baseType = f.rawDcfType && DCF_NUMERIC_TYPES.has(f.rawDcfType) ? f.rawDcfType : "f64";
         break;
       case "rating":
-        baseType = "i64";
+        baseType = f.rawDcfType && DCF_NUMERIC_TYPES.has(f.rawDcfType) ? f.rawDcfType : "i64";
         break;
       case "checkbox":
         baseType = "bool";
         break;
       default:
-        baseType = "string";
+        baseType = f.rawDcfType?.trim() || "string";
     }
 
-    const def = formatDcfDefault(f.type, f.defaultValue, opts);
-    const optMark = !f.required && !def ? "?" : "";
+    const def = isComputed ? "" : formatDcfDefault(f.type, f.defaultValue, opts);
+    const optMark = isComputed || (!f.required && !def) ? "?" : "";
     const defPart = def ? ` = ${def}` : "";
-    lines.push(`${cleanName}${optMark}: ${baseType}${defPart}${formatSuffix}`);
+    const constraintPart = !isComputed && f.constraints?.trim() ? ` ${f.constraints.trim()}` : "";
+    lines.push(`${cleanName}${optMark}: ${baseType}${defPart}${formatSuffix}${constraintPart}`);
   }
   return lines.join("\n");
+}
+
+function isRawTypeUnion(rawType: string): boolean {
+  // Detect DCF type unions like `string min 1 | i64` vs select enums like `todo | in_progress | done`.
+  const branches = splitUnionChoices(rawType);
+  if (branches.length < 2) return false;
+  return branches.some((b) =>
+    /^(?:string|bool|duration|size|dcf|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|\[.+\])(?:\s+(?:min|max|format|pattern)\b|$)/.test(
+      b.trim(),
+    ),
+  );
 }
 
 export function parseModelDcfSchema(dcf: string): {
@@ -462,7 +808,7 @@ export function parseModelDcfSchema(dcf: string): {
       continue;
     }
 
-    // Parse field line: name[?]: type [= default] [format fmt]
+    // Parse field line: name[?]: type [= default] [format fmt] [constraints...]
     const fm = line.match(/^([A-Za-z_][A-Za-z0-9_]*)(\?)?\s*:\s*(.+)$/);
     if (!fm) {
       pendingDocLines = [];
@@ -470,59 +816,12 @@ export function parseModelDcfSchema(dcf: string): {
     }
     const name = fm[1];
     const isOptionalMark = Boolean(fm[2]);
-    let rest = fm[3].trim();
-
-    let format = "";
-    const fmtMatch = rest.match(/\s+format\s+([A-Za-z0-9_-]+)\s*$/);
-    if (fmtMatch) {
-      format = fmtMatch[1].toLowerCase();
-      rest = rest.slice(0, fmtMatch.index).trim();
-    }
-
-    // Split `= default` outside quotes/brackets
-    let rawType = rest;
-    let rawDefault = "";
-    {
-      let inQuotes = false;
-      let bracketDepth = 0;
-      for (let i = 0; i < rest.length; i++) {
-        const ch = rest[i];
-        if (ch === '"' && rest[i - 1] !== "\\") inQuotes = !inQuotes;
-        else if (!inQuotes && ch === "[") bracketDepth++;
-        else if (!inQuotes && ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
-        else if (!inQuotes && bracketDepth === 0 && ch === "=") {
-          rawType = rest.slice(0, i).trim();
-          rawDefault = rest.slice(i + 1).trim();
-          break;
-        }
-      }
-    }
+    const { rawType, rawDefault, format, constraints } = splitDcfFieldRest(fm[3].trim());
 
     const fullDoc = pendingDocLines.join(" ").trim();
     pendingDocLines = [];
 
-    const formulaMatch = fullDoc.match(/@formula\((.+)\)/);
-    const rollupMatch = fullDoc.match(/@rollup\(([^)]*)\)/);
-    const relMatch = fullDoc.match(/@relation\(([^)]*)\)/);
-    const multiMatch = fullDoc.match(/@multiselect\(([^)]*)\)/);
-    const curMatch = fullDoc.match(/@currency\(([^)]*)\)/);
-    const colorsMatch = fullDoc.match(/@colors\([^)]*\)/);
-    const defAnnotMatch = fullDoc.match(/@default\(([^)]*)\)/);
-    const hasRating = /@rating\b/.test(fullDoc);
-    const hasProgress = /@progress\b/.test(fullDoc);
-
-    const cleanedDoc = fullDoc
-      .replace(/@formula\(.+\)/g, "")
-      .replace(/@rollup\([^)]*\)/g, "")
-      .replace(/@relation\([^)]*\)/g, "")
-      .replace(/@multiselect\([^)]*\)/g, "")
-      .replace(/@currency\([^)]*\)/g, "")
-      .replace(/@colors\([^)]*\)/g, "")
-      .replace(/@default\([^)]*\)/g, "")
-      .replace(/@rating\b/g, "")
-      .replace(/@progress\b/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
+    const ann = parseFieldAnnotations(fullDoc);
 
     let type: ModelFieldType = "text";
     let choicesCsv = "";
@@ -532,32 +831,35 @@ export function parseModelDcfSchema(dcf: string): {
     let rollupRelation = "";
     let rollupAgg: BuilderField["rollupAgg"] = "count";
     let rollupProp = "";
+    let rawDcfType: string | undefined;
+    let plainTags: boolean | undefined;
 
-    if (formulaMatch) {
+    if (ann.formulaExpr !== null) {
       type = "formula";
-      formulaExpr = formulaMatch[1].trim();
-    } else if (rollupMatch) {
+      formulaExpr = ann.formulaExpr;
+    } else if (ann.rollupSpec !== null) {
       type = "rollup";
-      for (const part of rollupMatch[1].split(",")) {
-        const eq = part.indexOf("=");
-        if (eq <= 0) continue;
-        const k = part.slice(0, eq).trim().toLowerCase();
-        const v = part.slice(eq + 1).trim();
-        if (k === "relation") rollupRelation = v;
-        else if (k === "agg") rollupAgg = v as BuilderField["rollupAgg"];
-        else if (k === "prop") rollupProp = v;
-      }
-    } else if (relMatch) {
+      rollupRelation = ann.rollupSpec.relation;
+      rollupAgg = ann.rollupSpec.agg;
+      rollupProp = ann.rollupSpec.prop;
+    } else if (ann.relationTarget !== null) {
       type = "relation";
-      relationTarget = relMatch[1].trim() || "any";
-    } else if (multiMatch) {
+      relationTarget = ann.relationTarget;
+      if (DCF_INT_TYPES.has(rawType)) rawDcfType = rawType;
+    } else if (ann.multiselectChoices !== null) {
       type = "multiselect";
-      choicesCsv = parseCsvStrings(multiMatch[1]).join(", ");
-    } else if (rawType.includes("|")) {
-      type = "select";
-      choicesCsv = splitUnionChoices(rawType).join(", ");
+      choicesCsv = ann.multiselectChoices.join(", ");
+    } else if (hasTopLevelPipe(rawType)) {
+      if (isRawTypeUnion(rawType)) {
+        type = "dcf";
+        rawDcfType = rawType;
+      } else {
+        type = "select";
+        choicesCsv = splitUnionChoices(rawType).join(", ");
+      }
     } else if (rawType === "[string]") {
       type = "multiselect";
+      plainTags = true;
     } else if (rawType === "bool") {
       type = "checkbox";
     } else if (rawType === "duration") {
@@ -574,31 +876,38 @@ export function parseModelDcfSchema(dcf: string): {
       type = "url";
     } else if (format === "email") {
       type = "email";
-    } else if (curMatch) {
+    } else if (ann.currencySymbol !== null) {
       type = "currency";
-      currencySymbol = curMatch[1].trim() || "$";
-    } else if (hasRating) {
+      currencySymbol = ann.currencySymbol;
+      if (DCF_NUMERIC_TYPES.has(rawType)) rawDcfType = rawType;
+    } else if (ann.hasRating) {
       type = "rating";
-    } else if (hasProgress) {
+      if (DCF_NUMERIC_TYPES.has(rawType)) rawDcfType = rawType;
+    } else if (ann.hasProgress) {
       type = "progress";
-    } else if (rawType === "f64" || rawType === "f32" || rawType === "i64" || rawType === "i32") {
+      if (DCF_NUMERIC_TYPES.has(rawType)) rawDcfType = rawType;
+    } else if (DCF_NUMERIC_TYPES.has(rawType)) {
       type = "number";
+      rawDcfType = rawType;
+    } else if (rawType === "string") {
+      type = "text";
     } else {
       type = "text";
+      if (rawType) rawDcfType = rawType;
     }
 
     let defaultValue = "";
-    if (rawDefault) {
+    if (rawDefault && !isComputedModelFieldType(type)) {
       if (type === "multiselect") {
         defaultValue = splitDcfListLiteral(rawDefault).join(", ");
       } else {
         defaultValue = unquoteDcfString(rawDefault);
       }
-    } else if (type === "date" && defAnnotMatch) {
-      defaultValue = defAnnotMatch[1].trim();
+    } else if (type === "date" && ann.defaultAnnotation) {
+      defaultValue = ann.defaultAnnotation;
     }
 
-      fields.push({
+    fields.push({
       id: nextFieldId(),
       name,
       type,
@@ -610,40 +919,118 @@ export function parseModelDcfSchema(dcf: string): {
       rollupAgg: type === "rollup" ? rollupAgg : undefined,
       rollupProp: rollupProp || undefined,
       defaultValue,
-      required: !isOptionalMark && !rawDefault,
-      doc: cleanedDoc,
-      colorsAnnotation: colorsMatch ? colorsMatch[0] : undefined,
+      required: isComputedModelFieldType(type) ? false : !isOptionalMark && !rawDefault,
+      doc: ann.cleanedDoc,
+      colorsAnnotation: ann.colorsAnnotation,
+      sourceAnnotation: ann.sourceAnnotation,
+      rawDcfType,
+      constraints: constraints || undefined,
+      ratingMax: ann.ratingMax,
+      plainTags,
     });
   }
 
   return { extendBase, fields };
 }
 
-function formFieldsToBuilder(form: ModelForm): BuilderField[] {
+export function formFieldsToBuilder(form: ModelForm): BuilderField[] {
   return form.fields.map((f) => {
-    let type: ModelFieldType = "text";
-    if (f.relation_model || f.widget === "relation") type = "relation";
-    else if (f.widget === "select") type = "select";
-    else if (f.widget === "tags") type = "multiselect";
-    else if (f.widget === "checkbox") type = "checkbox";
-    else if (f.widget === "date" || f.widget === "datetime") type = "date";
-    else if (f.widget === "url") type = "url";
-    else if (f.widget === "email") type = "email";
-    else if (f.widget === "number") type = "number";
+    const ann = parseFieldAnnotations(f.doc || "");
+    const fmt = (f.format || "").toLowerCase();
+    const rawDcf = (f.dcf_type || "").trim();
+    const normalizedNumType =
+      DCF_NUMERIC_TYPES.has(rawDcf)
+        ? rawDcf
+        : rawDcf === "int"
+          ? "i64"
+          : rawDcf === "float"
+            ? "f64"
+            : undefined;
 
+    let type: ModelFieldType = "text";
+    let choicesCsv = (f.choices ?? []).join(", ");
+    let relationTarget = f.relation_model || ann.relationTarget || "any";
+    let currencySymbol = ann.currencySymbol || "$";
+    let rawDcfType: string | undefined;
+    let plainTags: boolean | undefined;
+
+    if (ann.formulaExpr !== null) {
+      type = "formula";
+    } else if (ann.rollupSpec !== null) {
+      type = "rollup";
+    } else if (f.relation_model || ann.relationTarget !== null || f.widget === "relation") {
+      type = "relation";
+      if (normalizedNumType && DCF_INT_TYPES.has(normalizedNumType)) rawDcfType = normalizedNumType;
+    } else if (ann.multiselectChoices !== null) {
+      type = "multiselect";
+      choicesCsv = ann.multiselectChoices.join(", ");
+    } else if (f.widget === "select") {
+      type = "select";
+    } else if (f.widget === "tags") {
+      type = "multiselect";
+      plainTags = true;
+    } else if (f.widget === "checkbox") {
+      type = "checkbox";
+    } else if (f.widget === "datetime" || fmt === "rfc3339") {
+      type = "datetime";
+    } else if (f.widget === "date" || fmt === "date") {
+      type = "date";
+    } else if (f.widget === "duration") {
+      type = "duration";
+    } else if (f.widget === "size") {
+      type = "size";
+    } else if (f.widget === "dcf") {
+      type = "dcf";
+    } else if (f.widget === "url" || fmt === "url") {
+      type = "url";
+    } else if (f.widget === "email" || fmt === "email") {
+      type = "email";
+    } else if (ann.currencySymbol !== null || fmt === "currency") {
+      type = "currency";
+      if (normalizedNumType) rawDcfType = normalizedNumType;
+    } else if (ann.hasRating || fmt === "rating") {
+      type = "rating";
+      if (normalizedNumType) rawDcfType = normalizedNumType;
+    } else if (ann.hasProgress || fmt === "progress") {
+      type = "progress";
+      if (normalizedNumType) rawDcfType = normalizedNumType;
+    } else if (f.widget === "number") {
+      type = "number";
+      rawDcfType = normalizedNumType;
+    }
+
+    const constraintParts: string[] = [];
+    if (f.min && f.min.trim()) constraintParts.push(`min ${f.min.trim()}`);
+    if (f.max && f.max.trim()) constraintParts.push(`max ${f.max.trim()}`);
+
+    let defaultValue = f.default || "";
+    if (!defaultValue && type === "date" && ann.defaultAnnotation) {
+      defaultValue = ann.defaultAnnotation;
+    } else if (type === "multiselect" && defaultValue) {
+      defaultValue = splitDcfListLiteral(defaultValue).join(", ");
+    }
+
+    const isComp = isComputedModelFieldType(type);
     return {
       id: nextFieldId(),
       name: f.name,
       type,
-      choicesCsv: (f.choices ?? []).join(", "),
-      relationTarget: f.relation_model || "any",
-      currencySymbol: "$",
-      defaultValue: f.default || "",
-      required: Boolean(f.required),
-      doc: (f.doc || "")
-        .replace(/@[a-z]+\([^)]*\)/gi, "")
-        .replace(/\s+/g, " ")
-        .trim(),
+      choicesCsv,
+      relationTarget,
+      currencySymbol,
+      formulaExpr: ann.formulaExpr ?? undefined,
+      rollupRelation: ann.rollupSpec?.relation || undefined,
+      rollupAgg: type === "rollup" ? (ann.rollupSpec?.agg ?? "count") : undefined,
+      rollupProp: ann.rollupSpec?.prop || undefined,
+      defaultValue: isComp ? "" : defaultValue,
+      required: isComp ? false : Boolean(f.required),
+      doc: ann.cleanedDoc,
+      colorsAnnotation: ann.colorsAnnotation,
+      sourceAnnotation: ann.sourceAnnotation,
+      rawDcfType,
+      constraints: constraintParts.length > 0 ? constraintParts.join(" ") : undefined,
+      ratingMax: ann.ratingMax,
+      plainTags,
     };
   });
 }
@@ -680,6 +1067,8 @@ export function ModelEditorModal({
   onClose,
   onSave,
   onDelete,
+  inline = false,
+  onRegisterBackHandler,
 }: ModelEditorModalProps) {
   const { theme } = useTheme();
   const [tab, setTab] = useState<"visual" | "dcf">("visual");
@@ -695,9 +1084,41 @@ export function ModelEditorModal({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initKeyRef = useRef<string>("");
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+  const initialFormRef = useRef(initialForm);
+  initialFormRef.current = initialForm;
+  const scopeNodeRef = useRef(scopeNode);
+  scopeNodeRef.current = scopeNode;
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
-    if (!visible) return;
+    if (!inline || !visible || !onRegisterBackHandler) return;
+    onRegisterBackHandler(() => false);
+    return () => onRegisterBackHandler(null);
+  }, [inline, visible, onRegisterBackHandler]);
+
+  useEffect(() => {
+    if (!visible) {
+      initKeyRef.current = "";
+      return;
+    }
+    const nextKey = initial?.id !== undefined ? `edit:${initial.id}` : `new:${initialName ?? ""}:${initialScopeNodeId ?? ""}`;
+    if (initKeyRef.current === nextKey) return;
+    initKeyRef.current = nextKey;
+
+    const curInitial = initialRef.current;
+    const curForm = initialFormRef.current;
+    const curScopeNode = scopeNodeRef.current;
+
     setTab("visual");
     setError("");
     setSaving(false);
@@ -705,24 +1126,24 @@ export function ModelEditorModal({
     setQuickName("");
     setQuickType("text");
     setQuickTypePinned(false);
-    setName(initial?.name ?? initialName ?? "");
+    setName(curInitial?.name ?? initialName ?? "");
     setScopeNodeId(
-      initial
-        ? (initial.scope_node_id ?? null)
-        : (initialScopeNodeId ?? scopeNode?.id ?? null),
+      curInitial
+        ? (curInitial.scope_node_id ?? null)
+        : (initialScopeNodeId ?? curScopeNode?.id ?? null),
     );
-    if (initial?.schema_dcf) {
-      const parsed = parseModelDcfSchema(initial.schema_dcf);
-      if (parsed.fields.length > 0 || !initialForm || initialForm.fields.length === 0) {
+    if (curInitial?.schema_dcf) {
+      const parsed = parseModelDcfSchema(curInitial.schema_dcf);
+      if (parsed.fields.length > 0 || !curForm || curForm.fields.length === 0) {
         setExtendBase(parsed.extendBase);
         setFields(parsed.fields);
       } else {
         setExtendBase(parsed.extendBase);
-        setFields(formFieldsToBuilder(initialForm));
+        setFields(formFieldsToBuilder(curForm));
       }
-      setRawDcf(initial.schema_dcf);
-    } else if (initialForm && initialForm.fields.length > 0) {
-      const flds = formFieldsToBuilder(initialForm);
+      setRawDcf(curInitial.schema_dcf);
+    } else if (curForm && curForm.fields.length > 0) {
+      const flds = formFieldsToBuilder(curForm);
       setExtendBase("");
       setFields(flds);
       setRawDcf(buildModelDcfSchema("", flds));
@@ -731,7 +1152,7 @@ export function ModelEditorModal({
       setFields([]);
       setRawDcf("");
     }
-  }, [visible, initial, initialName, initialForm, scopeNode, initialScopeNodeId]);
+  }, [visible, initial?.id, initialName, initialScopeNodeId]);
 
   const otherModels = useMemo(
     () => existingModels.filter((m) => m.name !== name.trim()),
@@ -902,11 +1323,16 @@ export function ModelEditorModal({
     const text = tab === "visual" ? buildModelDcfSchema(extendBase, fields) : rawDcf;
     await Clipboard.setStringAsync(text);
     setCopiedNotice(true);
-    setTimeout(() => setCopiedNotice(false), 1600);
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopiedNotice(false);
+    }, 1600);
   };
 
-  return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+  if (inline && !visible) return null;
+
+  const content = (
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
@@ -1225,14 +1651,15 @@ export function ModelEditorModal({
                                 <Text style={[styles.fieldNameTxt, { color: theme.text }]} numberOfLines={1}>
                                   {field.name || "(unnamed)"}
                                 </Text>
-                                {field.required ? (
+                                {field.required && !isComputedModelFieldType(field.type) ? (
                                   <View style={[styles.reqBadge, { backgroundColor: theme.warnBg, borderColor: theme.warn }]}>
                                     <Text style={[styles.reqBadgeTxt, { color: theme.warn }]}>Required</Text>
                                   </View>
                                 ) : null}
                               </View>
                               <Text style={[styles.hintTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                                {typeMeta.label} ({typeMeta.dcfHint})
+                                {typeMeta.label} ({field.rawDcfType || typeMeta.dcfHint})
+                                {field.constraints ? ` · ${field.constraints}` : ""}
                                 {field.defaultValue ? ` · default ${field.defaultValue}` : ""}
                                 {field.type === "relation" ? ` · -> ${field.relationTarget || "any"}` : ""}
                               </Text>
@@ -1298,7 +1725,18 @@ export function ModelEditorModal({
                                         borderColor: active ? theme.accent : theme.border,
                                       },
                                     ]}
-                                    onPress={() => updateField(field.id, { type: ft.type })}
+                                    onPress={() => {
+                                      if (ft.type === field.type) return;
+                                      const isComp = isComputedModelFieldType(ft.type);
+                                      updateField(field.id, {
+                                        type: ft.type,
+                                        rawDcfType: undefined,
+                                        constraints: undefined,
+                                        ratingMax: undefined,
+                                        plainTags: undefined,
+                                        ...(isComp ? { required: false, defaultValue: "" } : {}),
+                                      });
+                                    }}
                                   >
                                     <Text style={[styles.typeChipTxt, { color: active ? theme.accent : theme.textSoft }]}>
                                       {ft.label}
@@ -1515,6 +1953,8 @@ export function ModelEditorModal({
                             ) : null}
 
                             {/* Default Value */}
+                            {!isComputedModelFieldType(field.type) ? (
+                              <>
                             <Text style={[styles.label, { color: theme.textMuted, marginTop: 10 }]}>
                               DEFAULT VALUE
                             </Text>
@@ -1607,6 +2047,12 @@ export function ModelEditorModal({
                                 trackColor={{ false: theme.borderStrong, true: theme.accent }}
                               />
                             </View>
+                              </>
+                            ) : (
+                              <Text style={[styles.hintTxt, { color: theme.textMuted, marginTop: 10 }]}>
+                                Computed fields are always optional in DCF schemas.
+                              </Text>
+                            )}
 
                             {/* Doc / Help Text */}
                             <Text style={[styles.label, { color: theme.textMuted, marginTop: 10 }]}>
@@ -1667,6 +2113,24 @@ export function ModelEditorModal({
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
+  );
+
+  if (inline) {
+    return (
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: theme.bg, zIndex: 50, elevation: 16 },
+        ]}
+      >
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+      {content}
     </Modal>
   );
 }

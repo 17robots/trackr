@@ -2,7 +2,7 @@
   "expo": {
     "name": "Trackr",
     "slug": "trackr-mobile",
-    "version": "0.1.0",
+    "version": "0.25.1",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#191919",
@@ -50,7 +50,16 @@
         }
       ],
       "expo-secure-store",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-sharing",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ]
   }
 }

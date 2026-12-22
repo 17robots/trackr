@@ -31,6 +31,7 @@ import Svg, {
 } from "react-native-svg";
 import { authenticatedImageSource, trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { stripAllEmbedMarkers } from "./docBlocks";
 import {
   IconCheck,
   IconChevronRight,
@@ -49,11 +50,14 @@ import {
   IconUpload,
   IconX,
 } from "./Icons";
+import { slugifyHeading } from "./MarkdownView";
 import { useTheme } from "./theme";
 import {
+  isBackingList,
   isCollectionPage,
   isCollectionRow,
   isInternalPropKey,
+  isTemplateNode,
   isTrashedNode,
   type CollectionFieldSpec,
   type SavedServer,
@@ -157,9 +161,19 @@ export function PageCoverIconSheet({
   );
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const wasVisibleRef = useRef(false);
+  const prevNodeIdRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      wasVisibleRef.current = false;
+      return;
+    }
+    const justOpened = !wasVisibleRef.current;
+    const switchedNode = prevNodeIdRef.current !== node.id;
+    wasVisibleRef.current = true;
+    prevNodeIdRef.current = node.id;
+    if (!justOpened && !switchedNode) return;
     const ic = typeof node.props?.icon === "string" ? node.props.icon : "";
     const cv = typeof node.props?.cover === "string" ? node.props.cover : "";
     setIconDraft(ic);
@@ -167,16 +181,18 @@ export function PageCoverIconSheet({
     setCustomUrl(cv && !cv.startsWith("gradient:") ? cv : "");
   }, [visible, node.id, node.props?.icon, node.props?.cover]);
 
+  const effectiveCoverDraft = customUrl.trim() || coverDraft.trim();
+
   const activeGradient = useMemo(
-    () => COVER_GRADIENTS.find((g) => g.id === coverDraft.trim()) ?? null,
-    [coverDraft],
+    () => COVER_GRADIENTS.find((g) => g.id === effectiveCoverDraft) ?? null,
+    [effectiveCoverDraft],
   );
 
   const resolvedCoverSource = useMemo(() => {
-    const c = coverDraft.trim();
+    const c = effectiveCoverDraft;
     if (!c || c.startsWith("gradient:")) return null;
     return authenticatedImageSource(server, c);
-  }, [coverDraft, server]);
+  }, [effectiveCoverDraft, server]);
 
   const handleUploadCover = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -218,10 +234,15 @@ export function PageCoverIconSheet({
     setSaving(true);
     try {
       const nextIcon = iconDraft.trim() || null;
-      const nextCover = coverDraft.trim() || null;
+      const nextCover = (customUrl.trim() || coverDraft.trim()) || null;
       await onSave({ icon: nextIcon, cover: nextCover });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onClose();
+    } catch (err) {
+      Alert.alert(
+        "Save failed",
+        err instanceof Error ? err.message : "Could not update cover & icon.",
+      );
     } finally {
       setSaving(false);
     }
@@ -360,7 +381,7 @@ export function PageCoverIconSheet({
         <View style={styles.sectionBlock}>
           <View style={styles.sectionHead}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>COVER BANNER</Text>
-            {coverDraft.trim() ? (
+            {effectiveCoverDraft ? (
               <Pressable
                 onPress={() => {
                   setCoverDraft("");
@@ -427,7 +448,12 @@ export function PageCoverIconSheet({
           <View style={{ flexDirection: "row", gap: 8 }}>
             <TextInput
               value={customUrl}
-              onChangeText={setCustomUrl}
+              onChangeText={(txt) => {
+                setCustomUrl(txt);
+                if (!txt.trim() && !coverDraft.startsWith("gradient:")) {
+                  setCoverDraft("");
+                }
+              }}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="Custom image URL (https://...)"
@@ -671,7 +697,8 @@ export interface PageHistoryModalProps {
   nodeId: number;
   currentTitle: string;
   currentBody: string;
-  onRestore: (title: string, body_md: string) => void;
+  readOnly?: boolean;
+  onRestore?: (title: string, body_md: string) => void;
 }
 
 export function PageHistoryModal({
@@ -682,10 +709,12 @@ export function PageHistoryModal({
   nodeId,
   currentTitle,
   currentBody,
+  readOnly = false,
   onRestore,
 }: PageHistoryModalProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
+  const canRestore = !readOnly && Boolean(onRestore);
   const [snapshots, setSnapshots] = useState<LocalPageSnapshot[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -749,7 +778,7 @@ export function PageHistoryModal({
   };
 
   const handleRestore = () => {
-    if (!selectedSnap) return;
+    if (!canRestore || !selectedSnap || !onRestore) return;
     Alert.alert(
       "Restore this version?",
       "Your current page text will be saved as a safety snapshot before restoring.",
@@ -981,15 +1010,21 @@ export function PageHistoryModal({
                   <Text style={{ fontSize: 12, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
                     Saved {new Date(selectedSnap.ts).toLocaleString()}
                   </Text>
-                  <Pressable
-                    onPress={handleRestore}
-                    style={[styles.restoreBtn, { backgroundColor: theme.accent }]}
-                  >
-                    <IconRestore size={14} color={theme.accentText} />
-                    <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
-                      Restore version
+                  {canRestore ? (
+                    <Pressable
+                      onPress={handleRestore}
+                      style={[styles.restoreBtn, { backgroundColor: theme.accent }]}
+                    >
+                      <IconRestore size={14} color={theme.accentText} />
+                      <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
+                        Restore version
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textMuted }}>
+                      Read-only
                     </Text>
-                  </Pressable>
+                  )}
                 </View>
               </View>
             ) : null}
@@ -1007,6 +1042,7 @@ export function PageHistoryModal({
 export interface OutlineHeading {
   level: number;
   text: string;
+  slug: string;
   line: number;
   index: number;
 }
@@ -1044,9 +1080,11 @@ export function PageOutlineSheet({
       if (inFence) continue;
       const m = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(trimmed);
       if (m) {
+        const headingText = m[2].trim();
         out.push({
           level: m[1].length,
-          text: m[2].trim(),
+          text: headingText,
+          slug: slugifyHeading(headingText),
           line: i,
           index: headingIdx++,
         });
@@ -1199,7 +1237,7 @@ export function PageBacklinksSheet({
     const linkedIds = new Set<number>();
 
     for (const other of allNodes) {
-      if (other.id === node.id || isTrashedNode(other)) continue;
+      if (other.id === node.id || isTrashedNode(other) || isTemplateNode(other) || isBackingList(other)) continue;
 
       // 1. Check [[wikilinks]] and ![[transclusions]] in body_md
       const links = extractWikilinkTargets(other.body_md || "");
@@ -1383,6 +1421,8 @@ export interface PageExportSheetProps {
   visible: boolean;
   onClose: () => void;
   node: TrackrNode;
+  titleOverride?: string;
+  bodyOverride?: string;
   allNodes?: TrackrNode[];
   collectionRows?: TrackrNode[];
   collectionFields?: CollectionFieldSpec[];
@@ -1405,6 +1445,8 @@ export function PageExportSheet({
   visible,
   onClose,
   node,
+  titleOverride,
+  bodyOverride,
   allNodes,
   collectionRows,
   collectionFields,
@@ -1412,6 +1454,17 @@ export function PageExportSheet({
   const { theme } = useTheme();
   const [format, setFormat] = useState<ExportFormat>("markdown");
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const effectiveTitle = titleOverride !== undefined ? titleOverride : node.title;
+  const effectiveBody = bodyOverride !== undefined ? bodyOverride : node.body_md || "";
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
   const rows = useMemo<TrackrNode[]>(() => {
     if (collectionRows && collectionRows.length > 0) return collectionRows;
@@ -1438,14 +1491,15 @@ export function PageExportSheet({
 
   const exportedText = useMemo(() => {
     const userProps = Object.entries(node.props || {}).filter(([k]) => !isInternalPropKey(k));
+    const cleanBody = stripAllEmbedMarkers(effectiveBody).trim();
 
     if (format === "markdown") {
-      const parts: string[] = [`# ${node.title || "Untitled"}`];
+      const parts: string[] = [`# ${effectiveTitle || "Untitled"}`];
       if (userProps.length > 0) {
         parts.push(userProps.map(([k, v]) => `- **${k}**: ${String(v)}`).join("\n"));
       }
-      if ((node.body_md || "").trim()) {
-        parts.push(node.body_md.trim());
+      if (cleanBody) {
+        parts.push(cleanBody);
       }
       if (rows.length > 0) {
         const cols = ["Title", ...fieldNames];
@@ -1470,12 +1524,12 @@ export function PageExportSheet({
     if (format === "json") {
       const payload: Record<string, unknown> = {
         id: node.id,
-        title: node.title,
+        title: effectiveTitle,
         view_mode: node.view_mode,
         updated_at: node.updated_at,
         models: node.models,
         props: Object.fromEntries(userProps),
-        body_md: node.body_md,
+        body_md: effectiveBody,
       };
       if (rows.length > 0) {
         payload.rows = rows.map((r) => ({
@@ -1512,25 +1566,29 @@ export function PageExportSheet({
 
     const kvLines = [
       "property,value",
-      `title,${csvEscape(node.title)}`,
+      `title,${csvEscape(effectiveTitle)}`,
       `updated_at,${csvEscape(node.updated_at)}`,
       ...userProps.map(([k, v]) => `${csvEscape(k)},${csvEscape(v)}`),
-      `body_md,${csvEscape(node.body_md)}`,
+      `body_md,${csvEscape(cleanBody)}`,
     ];
     return kvLines.join("\n");
-  }, [fieldNames, format, node, rows]);
+  }, [effectiveBody, effectiveTitle, fieldNames, format, node, rows]);
 
   const handleCopy = async () => {
     await Clipboard.setStringAsync(exportedText);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopied(false);
+    }, 1600);
   };
 
   const handleShare = async () => {
     try {
       await Share.share({
-        title: `${node.title || "Trackr Page"}.${format === "markdown" ? "md" : format}`,
+        title: `${effectiveTitle || "Trackr Page"}.${format === "markdown" ? "md" : format}`,
         message: exportedText,
       });
     } catch {
@@ -1800,7 +1858,10 @@ export function KnowledgeGraphModal({
   }, [visible, currentNodeId]);
 
   const activeNodes = useMemo(
-    () => (visible ? allNodes.filter((n) => !isTrashedNode(n)) : []),
+    () =>
+      visible
+        ? allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n))
+        : [],
     [visible, allNodes],
   );
 
@@ -1838,16 +1899,10 @@ export function KnowledgeGraphModal({
     return out;
   }, [visible, activeNodes]);
 
-  // Filter nodes by local 1-hop neighborhood and search cap (max 120 nodes for smooth mobile SVG)
-  const { visibleNodes, visibleEdges, matchedIds } = useMemo(() => {
-    if (!visible) return { visibleNodes: [], visibleEdges: [], matchedIds: new Set<number>() };
-    const q = search.trim().toLowerCase();
-    const matched = new Set<number>();
-    if (q) {
-      for (const n of activeNodes) {
-        if (n.title.toLowerCase().includes(q)) matched.add(n.id);
-      }
-    }
+  // Filter nodes by local 1-hop neighborhood and cap at 120 nodes (independent of search so
+  // typing in the filter box never re-runs the O(N^2) force layout).
+  const { visibleNodes, visibleEdges } = useMemo(() => {
+    if (!visible) return { visibleNodes: [], visibleEdges: [] };
 
     let pool = activeNodes;
     if (localOnly && currentNodeId) {
@@ -1867,8 +1922,8 @@ export function KnowledgeGraphModal({
       }
       pool = [...pool]
         .sort((a, b) => {
-          const aBoost = (a.id === currentNodeId ? 1000 : 0) + (matched.has(a.id) ? 500 : 0);
-          const bBoost = (b.id === currentNodeId ? 1000 : 0) + (matched.has(b.id) ? 500 : 0);
+          const aBoost = a.id === currentNodeId ? 1000 : 0;
+          const bBoost = b.id === currentNodeId ? 1000 : 0;
           return bBoost + (deg.get(b.id) ?? 0) - (aBoost + (deg.get(a.id) ?? 0));
         })
         .slice(0, 120);
@@ -1876,8 +1931,18 @@ export function KnowledgeGraphModal({
 
     const poolIds = new Set(pool.map((n) => n.id));
     const edges = allEdges.filter((e) => poolIds.has(e.from) && poolIds.has(e.to));
-    return { visibleNodes: pool, visibleEdges: edges, matchedIds: matched };
-  }, [visible, activeNodes, allEdges, currentNodeId, localOnly, search]);
+    return { visibleNodes: pool, visibleEdges: edges };
+  }, [visible, activeNodes, allEdges, currentNodeId, localOnly]);
+
+  const matchedIds = useMemo(() => {
+    const matched = new Set<number>();
+    const q = search.trim().toLowerCase();
+    if (!visible || !q) return matched;
+    for (const n of visibleNodes) {
+      if ((n.title || "").toLowerCase().includes(q)) matched.add(n.id);
+    }
+    return matched;
+  }, [visible, visibleNodes, search]);
 
   const layoutMap = useMemo(
     () => (visible ? buildGraphLayout(visibleNodes, visibleEdges, currentNodeId) : new Map()),
@@ -1922,10 +1987,10 @@ export function KnowledgeGraphModal({
         const wx = (locationX - s.width / 2 - p.x) / z;
         const wy = (locationY - s.height / 2 - p.y) / z;
         let closestId: number | null = null;
-        let closestDist = 30 / z;
+        let closestDist = Infinity;
         layoutRef.current.forEach((gp, id) => {
           const d = Math.hypot(gp.x - wx, gp.y - wy);
-          if (d <= Math.max(gp.r + 12 / z, closestDist)) {
+          if (d <= gp.r + 12 / z && d < closestDist) {
             closestDist = d;
             closestId = id;
           }
@@ -2041,7 +2106,7 @@ export function KnowledgeGraphModal({
           {...panResponder.panHandlers}
           style={{ flex: 1, position: "relative", overflow: "hidden" }}
         >
-          <Svg width={stageSize.width} height={stageSize.height}>
+          <Svg width={stageSize.width} height={stageSize.height} pointerEvents="none">
             <G transform={`translate(${cx}, ${cy}) scale(${zoom})`}>
               {/* Edges */}
               {visibleEdges.map((edge, idx) => {

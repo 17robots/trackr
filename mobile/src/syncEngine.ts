@@ -57,14 +57,15 @@ export interface FlushQueueResult {
   conflicts: number;
   remaining: number;
   failed: boolean;
+  authExpired?: boolean;
 }
 
 function queueDir(): Directory {
-  return new Directory(Paths.cache, QUEUE_DIR_NAME);
+  return new Directory(Paths.document, QUEUE_DIR_NAME);
 }
 
-function legacyQueueDir(): Directory {
-  return new Directory(Paths.document, QUEUE_DIR_NAME);
+function legacyCacheQueueDir(): Directory {
+  return new Directory(Paths.cache, QUEUE_DIR_NAME);
 }
 
 function queueFile(): File {
@@ -162,29 +163,46 @@ async function readQueueUnlocked(): Promise<QueuedMutation[]> {
   }
   try {
     const file = queueFile();
+    let items: QueuedMutation[] = [];
+    let hasDocFile = false;
     if (file.exists) {
       const raw = await file.text();
-      const items = parseRawQueue(raw);
-      queueMemoryCache = items;
-      return items.map((m) => ({ ...m, payload: { ...m.payload } }));
+      items = parseRawQueue(raw);
+      hasDocFile = true;
     }
-    // Migrate legacy Paths.document queue once and remove legacy directory
-    const legacyDir = legacyQueueDir();
+    // Migrate any existing queue file from Paths.cache into Paths.document so OS cache eviction
+    // never drops unsynced offline edits.
+    const legacyDir = legacyCacheQueueDir();
     const legacyFile = new File(legacyDir, QUEUE_FILE_NAME);
     if (legacyFile.exists) {
-      const raw = await legacyFile.text();
-      const items = parseRawQueue(raw);
-      writeQueueSync(items);
+      try {
+        const legacyRaw = await legacyFile.text();
+        const legacyItems = parseRawQueue(legacyRaw);
+        if (legacyItems.length > 0) {
+          const existingIds = new Set(items.map((m) => m.id));
+          for (const item of legacyItems) {
+            if (!existingIds.has(item.id)) {
+              items.push(item);
+              existingIds.add(item.id);
+            }
+          }
+          items.sort((a, b) => a.ts - b.ts);
+          writeQueueSync(items);
+        } else if (!hasDocFile) {
+          writeQueueSync([]);
+        }
+      } catch {
+        // ignore unreadable legacy file
+      }
       try {
         legacyFile.delete();
         legacyDir.delete();
       } catch {
         // ignore cleanup error
       }
-      return items.map((m) => ({ ...m, payload: { ...m.payload } }));
     }
-    queueMemoryCache = [];
-    return [];
+    queueMemoryCache = items;
+    return items.map((m) => ({ ...m, payload: { ...m.payload } }));
   } catch {
     queueMemoryCache = [];
     return [];
@@ -312,14 +330,41 @@ export async function removeMutation(id: string, expectedRev?: number, newBaseUp
   });
 }
 
-export async function markMutationConflict(id: string, expectedRev?: number): Promise<void> {
-  await withQueueLock(async () => {
+export async function markMutationConflict(id: string, expectedRev?: number): Promise<boolean> {
+  return withQueueLock(async () => {
     const queue = await readQueueUnlocked();
     const idx = queue.findIndex((m) => m.id === id);
-    if (idx < 0) return;
-    if (expectedRev !== undefined && queue[idx].rev !== expectedRev) return;
+    if (idx < 0) return false;
+    if (expectedRev !== undefined && queue[idx].rev !== expectedRev) return false;
     queue[idx] = { ...queue[idx], status: "conflict" };
     writeQueueSync(queue);
+    return true;
+  });
+}
+
+async function findLiveMutation(id: string): Promise<QueuedMutation | null> {
+  return withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    return queue.find((m) => m.id === id) ?? null;
+  });
+}
+
+export async function migrateMutationQueueServerId(
+  oldServerId: string,
+  newServerId: string,
+): Promise<number> {
+  if (!oldServerId || !newServerId || oldServerId === newServerId) return 0;
+  return withQueueLock(async () => {
+    const queue = await readQueueUnlocked();
+    let migrated = 0;
+    for (let i = 0; i < queue.length; i++) {
+      if (queue[i].serverId === oldServerId) {
+        queue[i] = { ...queue[i], serverId: newServerId };
+        migrated += 1;
+      }
+    }
+    if (migrated > 0) writeQueueSync(queue);
+    return migrated;
   });
 }
 
@@ -359,7 +404,7 @@ export async function clearMutationQueue(filter?: {
     if (!filter) {
       writeQueueSync([]);
       try {
-        const legacy = legacyQueueDir();
+        const legacy = legacyCacheQueueDir();
         if (legacy.exists) legacy.delete();
       } catch {
         // ignore
@@ -435,6 +480,7 @@ export async function flushMutationQueue(
   onConflict?: (conflict: SyncConflict, mutation: QueuedMutation) => void,
   onBlockSynced?: (block: PageBlock) => void,
   onMutationDropped?: (mutation: QueuedMutation, error: TrackrHttpError) => void,
+  onAuthExpired?: () => void,
 ): Promise<FlushQueueResult> {
   const all = await loadMutationQueue();
   const targetVault = normalizeVault(server.activeVault);
@@ -455,14 +501,27 @@ export async function flushMutationQueue(
         normalizeVault(m.vault) === targetVault &&
         m.wsId === wsId,
     ).length;
-    return { synced: 0, conflicts: 0, remaining: remainingCount, failed: false };
+    return { synced: 0, conflicts: 0, remaining: remainingCount, failed: false, authExpired: false };
   }
 
   let synced = 0;
   let conflicts = 0;
   let failed = false;
+  let authExpired = false;
 
-  for (const mut of matching) {
+  for (const snapMut of matching) {
+    // Re-verify live queue membership before sending each HTTP request so discarded
+    // or superseded mutations (e.g. "Discard Unsynced Edits" or sign-out mid-flush) are skipped.
+    const mut = await findLiveMutation(snapMut.id);
+    if (
+      !mut ||
+      mut.status === "conflict" ||
+      mut.serverId !== server.id ||
+      normalizeVault(mut.vault) !== targetVault ||
+      mut.wsId !== wsId
+    ) {
+      continue;
+    }
     const snapshotRev = mut.rev;
     try {
       if (mut.type === "updateNode") {
@@ -488,11 +547,19 @@ export async function flushMutationQueue(
             remoteNode = await trackrApi.getNode(server, wsId, nodeId);
           } catch (err) {
             if (err instanceof TrackrHttpError && err.status === 404) {
+              const liveBeforeDrop = await findLiveMutation(mut.id);
+              if (!liveBeforeDrop || liveBeforeDrop.rev !== snapshotRev) continue;
               await removeMutation(mut.id, snapshotRev);
               onMutationDropped?.(mut, err);
               continue;
             }
             throw err;
+          }
+
+          // Re-check queue entry after getNode round-trip in case it was discarded or coalesced
+          const stillLive = await findLiveMutation(mut.id);
+          if (!stillLive || stillLive.status === "conflict" || stillLive.rev !== snapshotRev) {
+            continue;
           }
 
           if (
@@ -502,7 +569,6 @@ export async function flushMutationQueue(
           ) {
             const conflictFields = detectNodePatchConflicts(remoteNode, patch);
             if (conflictFields.length > 0) {
-              conflicts += 1;
               const hasBodyPatch = typeof patch.body_md === "string";
               const remoteBody = remoteNode.body_md ?? "";
               const localBody = hasBodyPatch ? patch.body_md! : remoteBody;
@@ -518,17 +584,24 @@ export async function flushMutationQueue(
                 remoteNode,
               };
               // Mark as conflict (do NOT delete until the user resolves it!)
-              await markMutationConflict(mut.id, snapshotRev);
-              onConflict?.(conflict, mut);
+              const marked = await markMutationConflict(mut.id, snapshotRev);
+              if (marked) {
+                conflicts += 1;
+                onConflict?.(conflict, mut);
+              }
               continue;
             }
           }
         }
 
         const updated = await trackrApi.updateNode(server, wsId, nodeId, patch);
-        await removeMutation(mut.id, snapshotRev, updated.updated_at);
+        const afterRemove = await removeMutation(mut.id, snapshotRev, updated.updated_at);
+        const wasCoalesced = afterRemove.some((m) => m.id === mut.id);
         synced += 1;
-        onNodeSynced?.(updated);
+        // Only emit onNodeSynced when this flushed revision is still the latest (not superseded by a newer coalesced edit)
+        if (!wasCoalesced) {
+          onNodeSynced?.(updated);
+        }
       } else if (mut.type === "createPage") {
         const input = mut.payload as unknown as NewPageInput;
         const made = await trackrApi.createPage(server, wsId, input);
@@ -563,20 +636,42 @@ export async function flushMutationQueue(
           wsId,
           blockInput,
         );
-        await removeMutation(mut.id, snapshotRev);
+        const afterRemove = await removeMutation(mut.id, snapshotRev);
+        const wasCoalesced = afterRemove.some((m) => m.id === mut.id);
         synced += 1;
-        onBlockSynced?.(res);
-        if (res.page) {
-          onNodeSynced?.(res.page);
+        if (!wasCoalesced) {
+          onBlockSynced?.(res);
+          if (res.page) {
+            onNodeSynced?.(res.page);
+          }
         }
       } else {
         await removeMutation(mut.id, snapshotRev);
       }
     } catch (err) {
       if (err instanceof TrackrHttpError && !isNetworkOrTransientError(err)) {
-        if (err.status === 401 || err.status === 403) {
+        if (err.status === 401) {
           failed = true;
+          authExpired = true;
+          onAuthExpired?.();
           break;
+        }
+        const liveOnErr = await findLiveMutation(mut.id);
+        if (!liveOnErr || liveOnErr.rev !== snapshotRev) {
+          continue;
+        }
+        if (err.status === 403) {
+          const reason =
+            err.message && err.message.trim() && err.message.trim() !== "HTTP 403"
+              ? err.message
+              : "Permission denied (view-only or locked)";
+          const dropErr =
+            reason === err.message
+              ? err
+              : new TrackrHttpError(reason, err.status, err.login, err.viewOnly);
+          await removeMutation(mut.id, snapshotRev);
+          onMutationDropped?.(mut, dropErr);
+          continue;
         }
         await removeMutation(mut.id, snapshotRev);
         onMutationDropped?.(mut, err);
@@ -595,7 +690,7 @@ export async function flushMutationQueue(
       m.wsId === wsId,
   ).length;
 
-  return { synced, conflicts, remaining, failed };
+  return { synced, conflicts, remaining, failed, authExpired };
 }
 
 async function fetchJsonWithTimeout<T>(
@@ -668,6 +763,7 @@ export interface UseLiveDeltaSyncOptions {
   onConflict?: (conflict: SyncConflict, mutation: QueuedMutation) => void;
   onMutationDropped?: (mutation: QueuedMutation, error: TrackrHttpError) => void;
   onOnlineChange?: (online: boolean) => void;
+  onAuthExpired?: () => void;
 }
 
 export interface UseLiveDeltaSyncState {
@@ -710,6 +806,9 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const noopStreakRef = useRef(0);
   const errorStreakRef = useRef(0);
   const inFlightRef = useRef(false);
+  const pendingSyncNowRef = useRef(false);
+  const runTickRef = useRef<(() => Promise<boolean>) | null>(null);
+  const authExpiredNotifiedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const wasEditingRef = useRef(isEditing);
@@ -727,12 +826,20 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   // Always reset scopeEpoch and seqRef (even when initialSeq === 0) on server/vault/ws change (MOB-BUG-04)
   useEffect(() => {
     scopeEpochRef.current += 1;
+    pendingSyncNowRef.current = false;
     const safeSeq = Number.isFinite(initialSeq) && initialSeq >= 0 ? initialSeq : 0;
     seqRef.current = safeSeq;
     setLastSeq(safeSeq);
     noopStreakRef.current = 0;
     errorStreakRef.current = 0;
+    authExpiredNotifiedRef.current = false;
   }, [server?.id, server?.activeVault, wsId]);
+
+  // Reset auth-expired guard whenever token changes (e.g. after re-login)
+  useEffect(() => {
+    authExpiredNotifiedRef.current = false;
+    errorStreakRef.current = 0;
+  }, [server?.token]);
 
   // Also adopt updated initialSeq within the same scope when bootstrap completes
   useEffect(() => {
@@ -748,6 +855,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (mountedRef.current) setPendingCount(0);
       return 0;
     }
+    const epoch = scopeEpochRef.current;
     const queue = await loadMutationQueue();
     const targetVault = normalizeVault(server.activeVault);
     const count = queue.filter(
@@ -756,7 +864,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
         normalizeVault(m.vault) === targetVault &&
         m.wsId === wsId,
     ).length;
-    if (mountedRef.current) setPendingCount(count);
+    if (mountedRef.current && epoch === scopeEpochRef.current) setPendingCount(count);
     return count;
   }, [server?.id, server?.activeVault, wsId]);
 
@@ -782,12 +890,16 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
 
       errorStreakRef.current = 0;
+      authExpiredNotifiedRef.current = false;
       updateOnline(true);
       setLastSyncedAt(Date.now());
 
-      if (typeof delta.seq === "number" && delta.seq > seqRef.current) {
-        seqRef.current = delta.seq;
-        setLastSeq(delta.seq);
+      // Adopt server seq even if it decreased (e.g. vault switch or server restore/reset)
+      if (typeof delta.seq === "number" && Number.isFinite(delta.seq) && delta.seq >= 0) {
+        if (delta.seq !== seqRef.current) {
+          seqRef.current = delta.seq;
+          setLastSeq(delta.seq);
+        }
       }
 
       if (delta.mode === "delta") {
@@ -832,9 +944,19 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
               callbacksRef.current.onMutationDropped?.(mut, err);
             }
           },
+          () => {
+            if (tickEpoch === scopeEpochRef.current && !authExpiredNotifiedRef.current) {
+              authExpiredNotifiedRef.current = true;
+              callbacksRef.current.onAuthExpired?.();
+            }
+          },
         );
-        if (mountedRef.current && tickEpoch === scopeEpochRef.current) {
-          setPendingCount(res.remaining);
+        if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
+        setPendingCount(res.remaining);
+        if (res.authExpired) {
+          errorStreakRef.current = Math.max(errorStreakRef.current + 1, 4);
+          updateOnline(false);
+          return false;
         }
         if (res.synced > 0) {
           noopStreakRef.current = 0;
@@ -845,19 +967,40 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     } catch (err) {
       if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return false;
       errorStreakRef.current += 1;
-      if (isNetworkOrTransientError(err)) {
+      if (err instanceof TrackrHttpError && (err.status === 401 || err.status === 403)) {
+        updateOnline(false);
+        if (err.status === 401) {
+          errorStreakRef.current = Math.max(errorStreakRef.current, 4);
+          if (!authExpiredNotifiedRef.current) {
+            authExpiredNotifiedRef.current = true;
+            callbacksRef.current.onAuthExpired?.();
+          }
+        }
+      } else if (isNetworkOrTransientError(err)) {
         updateOnline(false);
       }
       return false;
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) setIsSyncing(false);
+      if (pendingSyncNowRef.current && mountedRef.current) {
+        pendingSyncNowRef.current = false;
+        // Always invoke the latest runTick closure via ref so a stale scope's
+        // finally block can never re-run with an old server/vault/wsId.
+        void runTickRef.current?.();
+      }
     }
   }, [server, wsId, refreshPendingCount, updateOnline]);
 
+  runTickRef.current = runTick;
+
   const syncNow = useCallback(async () => {
     noopStreakRef.current = 0;
-    await runTick();
+    if (inFlightRef.current) {
+      pendingSyncNowRef.current = true;
+      return;
+    }
+    await runTickRef.current?.();
   }, [runTick]);
 
   // Lifecycle cleanup

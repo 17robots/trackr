@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -110,6 +110,17 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function resolveResetLinkUrl(rawUrl: string, origin: string): string {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const cleanOrigin = (origin || "").trim().replace(/\/+$/, "");
+  if (!cleanOrigin) return trimmed;
+  if (trimmed.startsWith("/")) return `${cleanOrigin}${trimmed}`;
+  if (trimmed.startsWith("?")) return `${cleanOrigin}/${trimmed}`;
+  return trimmed;
+}
+
 async function adminRequest<T>(
   baseUrl: string,
   token: string | undefined,
@@ -186,6 +197,7 @@ export function ServerAdminModal({
   const [currentPassword, setCurrentPassword] = useState("");
   const [nextPassword, setNextPassword] = useState("");
   const [accountEmail, setAccountEmail] = useState("");
+  const [emailLoaded, setEmailLoaded] = useState(false);
   const [syncDevices, setSyncDevices] = useState<SyncDeviceInfo[]>([]);
   const [resetUserId, setResetUserId] = useState<number | null>(null);
   const [resetUserPassword, setResetUserPassword] = useState("");
@@ -218,25 +230,41 @@ export function ServerAdminModal({
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [backupsError, setBackupsError] = useState("");
 
-  const origin = useMemo(
-    () => (server?.activeUrl || "").replace(/\/+$/, ""),
-    [server?.activeUrl],
-  );
+  const serverRef = useRef(server);
+  serverRef.current = server;
+  const onVaultsChangedRef = useRef(onVaultsChanged);
+  onVaultsChangedRef.current = onVaultsChanged;
+  const onSwitchVaultRef = useRef(onSwitchVault);
+  onSwitchVaultRef.current = onSwitchVault;
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const serverId = server?.id ?? "";
+  const serverUrl = server?.activeUrl ?? "";
+  const serverVault = server?.activeVault ?? "";
+  const serverMode = server?.mode ?? "single";
+  const serverToken = server?.token ?? "";
+
+  const origin = useMemo(() => serverUrl.replace(/\/+$/, ""), [serverUrl]);
 
   const serverCall = useCallback(
     <T,>(method: string, path: string, body?: unknown) => {
-      if (!server) return Promise.reject(new Error("No active server"));
-      return adminRequest<T>(origin, server.token, method, path, body);
+      const cur = serverRef.current;
+      if (!cur) return Promise.reject(new Error("No active server"));
+      return adminRequest<T>(origin, cur.token, method, path, body);
     },
-    [server, origin],
+    [origin, serverToken],
   );
 
   const vaultCall = useCallback(
     <T,>(method: string, path: string, body?: unknown) => {
-      if (!server) return Promise.reject(new Error("No active server"));
-      return adminRequest<T>(vaultApiBase(server), server.token, method, path, body);
+      const cur = serverRef.current;
+      if (!cur) return Promise.reject(new Error("No active server"));
+      return adminRequest<T>(vaultApiBase(cur), cur.token, method, path, body);
     },
-    [server],
+    [serverUrl, serverVault, serverMode, serverToken],
   );
 
   const copyText = useCallback(async (text: string, label: string) => {
@@ -249,7 +277,7 @@ export function ServerAdminModal({
   }, []);
 
   const loadBackups = useCallback(async () => {
-    if (!server) return;
+    if (!serverRef.current) return;
     setBackupsError("");
     try {
       const res = await vaultCall<{ directory?: string; backups?: BackupInfo[] }>(
@@ -265,10 +293,10 @@ export function ServerAdminModal({
         setBackupsError(err instanceof Error ? err.message : "Failed to load backups");
       }
     }
-  }, [server, vaultCall]);
+  }, [vaultCall]);
 
   const loadVaultMembers = useCallback(
-    async (vaultName: string) => {
+    async (vaultName: string, opts?: { silentForbidden?: boolean }) => {
       try {
         const res = await serverCall<{ members?: VaultMember[] }>(
           "GET",
@@ -279,6 +307,9 @@ export function ServerAdminModal({
           [vaultName]: Array.isArray(res.members) ? res.members : [],
         }));
       } catch (err) {
+        if (opts?.silentForbidden && err instanceof TrackrHttpError && err.status === 403) {
+          return;
+        }
         setError(err instanceof Error ? err.message : "Failed to load vault members");
       }
     },
@@ -305,7 +336,8 @@ export function ServerAdminModal({
   }, [serverCall]);
 
   const loadAll = useCallback(async () => {
-    if (!server) return;
+    const curServer = serverRef.current;
+    if (!curServer) return;
     setLoading(true);
     setError("");
     setNotice("");
@@ -316,13 +348,13 @@ export function ServerAdminModal({
       setServerMeta(meta);
 
       const isSingleVaultServer =
-        server.mode === "single" ||
+        curServer.mode === "single" ||
         (meta !== null && meta.mode !== "vaults" && !meta.accounts);
 
       // 2. Always load backups & synced devices
       void loadBackups();
       void trackrApi
-        .listSyncDevices(server)
+        .listSyncDevices(curServer)
         .then((res) => setSyncDevices(Array.isArray(res.devices) ? res.devices : []))
         .catch(() => setSyncDevices([]));
 
@@ -333,6 +365,7 @@ export function ServerAdminModal({
         setSessions([]);
         setApiKeys([]);
         setVaults([]);
+        setEmailLoaded(false);
         setTab((prev) => (prev === "backups" || prev === "info" ? prev : "info"));
         return;
       }
@@ -340,6 +373,7 @@ export function ServerAdminModal({
       // 3. Probe /api/v1/auth/me (gracefully handle 404/401/403)
       let currentUser: ServerUser | null = null;
       let hasAccounts = false;
+      let meBillingEmail: string | undefined;
       try {
         const meRes = await serverCall<{
           user?: ServerUser;
@@ -347,8 +381,8 @@ export function ServerAdminModal({
         }>("GET", "/api/v1/auth/me");
         currentUser = meRes.user ?? null;
         hasAccounts = Boolean(currentUser);
-        if (meRes.account_plan?.billing_email) {
-          setAccountEmail(meRes.account_plan.billing_email);
+        if (typeof meRes.account_plan?.billing_email === "string") {
+          meBillingEmail = meRes.account_plan.billing_email;
         }
       } catch (err) {
         if (err instanceof TrackrHttpError && (err.status === 404 || err.status === 401 || err.status === 403)) {
@@ -361,18 +395,26 @@ export function ServerAdminModal({
       setMe(currentUser);
       setAccountsSupported(hasAccounts);
 
-      // 4. Load sessions & API keys when authenticated
+      // 4. Load sessions, API keys, and recovery/billing email (/api/v1/plans) when authenticated
       if (hasAccounts && currentUser) {
-        const [sessRes, keysRes] = await Promise.all([
+        const [sessRes, keysRes, planRes] = await Promise.all([
           serverCall<{ sessions?: ServerSession[] }>("GET", "/api/v1/auth/sessions").catch(() => ({
             sessions: [],
           })),
           serverCall<{ keys?: ServerApiKey[] }>("GET", "/api/v1/auth/keys").catch(() => ({
             keys: [],
           })),
+          trackrApi.getAccountPlan(curServer).catch(() => null),
         ]);
         setSessions(Array.isArray(sessRes.sessions) ? sessRes.sessions : []);
         setApiKeys(Array.isArray(keysRes.keys) ? keysRes.keys : []);
+        if (planRes && planRes.account_plan && typeof planRes.account_plan.billing_email === "string") {
+          setAccountEmail(planRes.account_plan.billing_email);
+          setEmailLoaded(true);
+        } else if (meBillingEmail !== undefined) {
+          setAccountEmail(meBillingEmail);
+          setEmailLoaded(true);
+        }
       } else {
         setSessions([]);
         setApiKeys([]);
@@ -384,10 +426,36 @@ export function ServerAdminModal({
         const list = Array.isArray(vRes.vaults) ? vRes.vaults : [];
         setVaults(list);
         setVaultsSupported(true);
-        onVaultsChanged?.(list);
-        if (server.activeVault && list.some((v) => v.name === server.activeVault)) {
-          setExpandedVault((prev) => prev ?? server.activeVault);
-          void loadVaultMembers(server.activeVault);
+
+        // Only notify parent when vaults actually changed to avoid unnecessary SecureStore writes
+        const prevVaults = curServer.vaults ?? [];
+        const vaultsChanged =
+          prevVaults.length !== list.length ||
+          list.some((v, idx) => {
+            const p = prevVaults[idx];
+            return (
+              !p ||
+              p.name !== v.name ||
+              p.title !== v.title ||
+              p.path !== v.path ||
+              p.role !== v.role
+            );
+          });
+        if (vaultsChanged) {
+          onVaultsChangedRef.current?.(list);
+        }
+
+        const activeVaultInfo = curServer.activeVault
+          ? list.find((v) => v.name === curServer.activeVault)
+          : undefined;
+        if (activeVaultInfo) {
+          const canManageMembers = Boolean(
+            currentUser?.is_admin || activeVaultInfo.role === "owner",
+          );
+          if (canManageMembers) {
+            setExpandedVault((prev) => prev ?? activeVaultInfo.name);
+            void loadVaultMembers(activeVaultInfo.name, { silentForbidden: true });
+          }
         }
       } catch (err) {
         if (err instanceof TrackrHttpError && (err.status === 404 || err.status === 401 || err.status === 403)) {
@@ -417,15 +485,22 @@ export function ServerAdminModal({
     } finally {
       setLoading(false);
     }
-  }, [server, serverCall, loadBackups, loadVaultMembers, loadAdminData, onVaultsChanged]);
+  }, [serverId, serverCall, loadBackups, loadVaultMembers, loadAdminData]);
+
+  // Clear one-time created API key only when the modal closes (never during background refreshes)
+  useEffect(() => {
+    if (!visible) {
+      setCreatedKey(null);
+      setEmailLoaded(false);
+    }
+  }, [visible]);
 
   useEffect(() => {
-    if (visible && server) {
+    if (visible && serverId) {
       if (initialTab) setTab(initialTab);
-      setCreatedKey(null);
       void loadAll();
     }
-  }, [visible, server?.id, server?.activeVault, initialTab, loadAll]);
+  }, [visible, serverId, serverVault, initialTab, loadAll]);
 
   const runAction = useCallback(async (tag: string, fn: () => Promise<void>) => {
     setBusyAction(tag);
@@ -448,17 +523,39 @@ export function ServerAdminModal({
       return;
     }
     void runAction("change_pw", async () => {
-      await trackrApi.changePassword(server, currentPassword, nextPassword);
+      const res = await trackrApi.changePassword(server, currentPassword, nextPassword);
       setCurrentPassword("");
       setNextPassword("");
+      if (res.signed_out) {
+        Alert.alert(
+          "Password Updated",
+          "Your password was changed and active sessions were signed out. Please sign in again with your new password.",
+          [
+            {
+              text: "OK",
+              onPress: () => {
+                onSignedOutRef.current?.();
+                onCloseRef.current();
+              },
+            },
+          ],
+          { cancelable: false },
+        );
+        return;
+      }
       setNotice("Password updated.");
     });
   };
 
   const handleUpdateEmail = () => {
     if (!server) return;
+    if (!emailLoaded && !accountEmail.trim()) {
+      setError("Recovery email has not loaded yet. Enter an email address or refresh first.");
+      return;
+    }
     void runAction("update_email", async () => {
       await trackrApi.updateEmail(server, accountEmail);
+      setEmailLoaded(true);
       setNotice("Account recovery email updated.");
     });
   };
@@ -499,7 +596,7 @@ export function ServerAdminModal({
     if (!server) return;
     void runAction(`reset_link_${u.id}`, async () => {
       const res = await trackrApi.adminCreateResetLink(server, u.id);
-      const val = res.reset_url || res.token || "";
+      const val = res.reset_url ? resolveResetLinkUrl(res.reset_url, origin) : res.token || "";
       if (val) {
         await copyText(val, `reset link for ${u.username}`);
       } else {
@@ -602,7 +699,7 @@ export function ServerAdminModal({
       const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
       const list = vRes.vaults ?? [];
       setVaults(list);
-      onVaultsChanged?.(list);
+      onVaultsChangedRef.current?.(list);
       setNotice(`Created vault "${name}".`);
     });
   };
@@ -617,7 +714,7 @@ export function ServerAdminModal({
       const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
       const list = vRes.vaults ?? [];
       setVaults(list);
-      onVaultsChanged?.(list);
+      onVaultsChangedRef.current?.(list);
       setNotice(`Renamed vault to "${title}".`);
     });
   };
@@ -638,7 +735,13 @@ export function ServerAdminModal({
               const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
               const list = vRes.vaults ?? [];
               setVaults(list);
-              onVaultsChanged?.(list);
+              onVaultsChangedRef.current?.(list);
+              if (serverRef.current && v.name === serverRef.current.activeVault) {
+                const fallbackVault = list.find((item) => item.name !== v.name);
+                if (fallbackVault) {
+                  onSwitchVaultRef.current?.(fallbackVault);
+                }
+              }
               setNotice(`Archived vault "${v.title || v.name}".`);
             });
           },
@@ -652,7 +755,9 @@ export function ServerAdminModal({
       setExpandedVault(null);
     } else {
       setExpandedVault(vaultName);
-      void loadVaultMembers(vaultName);
+      const v = vaults.find((item) => item.name === vaultName);
+      const canManage = Boolean(me?.is_admin || v?.role === "owner");
+      void loadVaultMembers(vaultName, { silentForbidden: !canManage });
     }
   };
 
@@ -797,6 +902,15 @@ export function ServerAdminModal({
     if (!q) return users;
     return users.filter((u) => u.username.toLowerCase().includes(q));
   }, [users, userSearch]);
+
+  const canCreateVaults = !accountsSupported || Boolean(me?.is_admin || me?.can_create_vaults);
+  const activeVaultInfo = useMemo(
+    () => (server?.activeVault ? vaults.find((v) => v.name === server.activeVault) : undefined),
+    [vaults, server?.activeVault],
+  );
+  const canManageActiveVault =
+    !accountsSupported ||
+    Boolean(me?.is_admin || !activeVaultInfo?.role || activeVaultInfo.role === "owner");
 
   if (!visible || !server) return null;
 
@@ -1047,8 +1161,14 @@ export function ServerAdminModal({
                   />
                   <Pressable
                     onPress={handleUpdateEmail}
-                    disabled={busyAction === "update_email"}
-                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                    disabled={busyAction === "update_email" || (!emailLoaded && !accountEmail.trim())}
+                    style={[
+                      styles.primaryBtn,
+                      {
+                        backgroundColor: theme.accent,
+                        opacity: !emailLoaded && !accountEmail.trim() ? 0.5 : 1,
+                      },
+                    ]}
                   >
                     {busyAction === "update_email" ? (
                       <ActivityIndicator size="small" color={theme.accentText} />
@@ -1134,7 +1254,7 @@ export function ServerAdminModal({
                           {d.revoked ? " · Revoked" : ""}
                         </Text>
                       </View>
-                      {!d.revoked && (
+                      {!d.revoked && canManageActiveVault && (
                         <Pressable
                           onPress={() => handleRevokeSyncDevice(d)}
                           disabled={busyAction === `dev_${d.device}`}
@@ -1277,13 +1397,18 @@ export function ServerAdminModal({
                           <Text style={[styles.secretTitle, { color: theme.ok }]}>
                             New key: {createdKey.name}
                           </Text>
-                          <Pressable
-                            onPress={() => void copyText(createdKey.key, "API key")}
-                            style={[styles.smallOutlineBtn, { borderColor: theme.ok }]}
-                          >
-                            <IconCopy size={13} color={theme.ok} />
-                            <Text style={[styles.smallBtnText, { color: theme.ok }]}>Copy</Text>
-                          </Pressable>
+                          <View style={styles.rowGap}>
+                            <Pressable
+                              onPress={() => void copyText(createdKey.key, "API key")}
+                              style={[styles.smallOutlineBtn, { borderColor: theme.ok }]}
+                            >
+                              <IconCopy size={13} color={theme.ok} />
+                              <Text style={[styles.smallBtnText, { color: theme.ok }]}>Copy</Text>
+                            </Pressable>
+                            <Pressable onPress={() => setCreatedKey(null)} hitSlop={8}>
+                              <IconX size={14} color={theme.ok} />
+                            </Pressable>
+                          </View>
                         </View>
                         <Text
                           selectable
@@ -1333,48 +1458,50 @@ export function ServerAdminModal({
           {tab === "vaults" ? (
             <View style={styles.sectionStack}>
               {/* Create new vault */}
-              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
-                <View style={styles.cardTitleRow}>
-                  <IconPlus size={15} color={theme.accent} />
-                  <Text style={[styles.cardTitle, { color: theme.text }]}>Create Vault</Text>
+              {canCreateVaults ? (
+                <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                  <View style={styles.cardTitleRow}>
+                    <IconPlus size={15} color={theme.accent} />
+                    <Text style={[styles.cardTitle, { color: theme.text }]}>Create Vault</Text>
+                  </View>
+                  <View style={styles.inlineForm}>
+                    <TextInput
+                      value={newVaultName}
+                      onChangeText={setNewVaultName}
+                      placeholder="Vault name..."
+                      placeholderTextColor={theme.textDim}
+                      style={[
+                        styles.input,
+                        styles.flex1,
+                        {
+                          backgroundColor: theme.bgInput,
+                          borderColor: theme.border,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handleCreateVault}
+                      disabled={!newVaultName.trim() || busyAction === "create_vault"}
+                      style={[
+                        styles.primaryBtn,
+                        {
+                          backgroundColor: theme.accent,
+                          opacity: !newVaultName.trim() ? 0.5 : 1,
+                        },
+                      ]}
+                    >
+                      {busyAction === "create_vault" ? (
+                        <ActivityIndicator size="small" color={theme.accentText} />
+                      ) : (
+                        <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>
+                          Create
+                        </Text>
+                      )}
+                    </Pressable>
+                  </View>
                 </View>
-                <View style={styles.inlineForm}>
-                  <TextInput
-                    value={newVaultName}
-                    onChangeText={setNewVaultName}
-                    placeholder="Vault name..."
-                    placeholderTextColor={theme.textDim}
-                    style={[
-                      styles.input,
-                      styles.flex1,
-                      {
-                        backgroundColor: theme.bgInput,
-                        borderColor: theme.border,
-                        color: theme.text,
-                      },
-                    ]}
-                  />
-                  <Pressable
-                    onPress={handleCreateVault}
-                    disabled={!newVaultName.trim() || busyAction === "create_vault"}
-                    style={[
-                      styles.primaryBtn,
-                      {
-                        backgroundColor: theme.accent,
-                        opacity: !newVaultName.trim() ? 0.5 : 1,
-                      },
-                    ]}
-                  >
-                    {busyAction === "create_vault" ? (
-                      <ActivityIndicator size="small" color={theme.accentText} />
-                    ) : (
-                      <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>
-                        Create
-                      </Text>
-                    )}
-                  </Pressable>
-                </View>
-              </View>
+              ) : null}
 
               {/* Vaults list */}
               {vaults.length === 0 ? (
@@ -1386,8 +1513,9 @@ export function ServerAdminModal({
               ) : (
                 vaults.map((v) => {
                   const isCurrent = server.activeVault === v.name;
-                  const isExpanded = expandedVault === v.name;
-                  const isRenaming = renamingVault === v.name;
+                  const canManageVault = Boolean(me?.is_admin || v.role === "owner");
+                  const isExpanded = canManageVault && expandedVault === v.name;
+                  const isRenaming = canManageVault && renamingVault === v.name;
                   const vMembers = membersByVault[v.name] ?? [];
                   const draft = memberDrafts[v.name] ?? { username: "", role: "editor" };
 
@@ -1439,14 +1567,19 @@ export function ServerAdminModal({
                       ) : (
                         <View style={styles.rowBetween}>
                           <Pressable
-                            onPress={() => handleToggleExpandVault(v.name)}
+                            disabled={!canManageVault}
+                            onPress={() => {
+                              if (canManageVault) handleToggleExpandVault(v.name);
+                            }}
                             style={[styles.rowGap, styles.flex1]}
                           >
-                            {isExpanded ? (
-                              <IconChevronDown size={15} color={theme.textSoft} />
-                            ) : (
-                              <IconChevronRight size={15} color={theme.textSoft} />
-                            )}
+                            {canManageVault ? (
+                              isExpanded ? (
+                                <IconChevronDown size={15} color={theme.textSoft} />
+                              ) : (
+                                <IconChevronRight size={15} color={theme.textSoft} />
+                              )
+                            ) : null}
                             <IconLayers size={16} color={isCurrent ? theme.accent : theme.textSoft} />
                             <View style={styles.flex1}>
                               <View style={styles.rowGap}>
@@ -1484,23 +1617,27 @@ export function ServerAdminModal({
                                 <IconExternalLink size={14} color={theme.accent} />
                               </Pressable>
                             ) : null}
-                            <Pressable
-                              onPress={() => {
-                                setRenamingVault(v.name);
-                                setRenameTitle(v.title || v.name);
-                              }}
-                              hitSlop={6}
-                              style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
-                            >
-                              <IconEdit size={14} color={theme.textSoft} />
-                            </Pressable>
-                            <Pressable
-                              onPress={() => handleDeleteVault(v)}
-                              hitSlop={6}
-                              style={[styles.iconBtnSmall, { backgroundColor: theme.errBg }]}
-                            >
-                              <IconTrash size={14} color={theme.err} />
-                            </Pressable>
+                            {canManageVault ? (
+                              <>
+                                <Pressable
+                                  onPress={() => {
+                                    setRenamingVault(v.name);
+                                    setRenameTitle(v.title || v.name);
+                                  }}
+                                  hitSlop={6}
+                                  style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+                                >
+                                  <IconEdit size={14} color={theme.textSoft} />
+                                </Pressable>
+                                <Pressable
+                                  onPress={() => handleDeleteVault(v)}
+                                  hitSlop={6}
+                                  style={[styles.iconBtnSmall, { backgroundColor: theme.errBg }]}
+                                >
+                                  <IconTrash size={14} color={theme.err} />
+                                </Pressable>
+                              </>
+                            ) : null}
                           </View>
                         </View>
                       )}
@@ -2109,22 +2246,28 @@ export function ServerAdminModal({
                   </Text>
                 ) : null}
 
-                <Pressable
-                  onPress={handleCreateBackup}
-                  disabled={busyAction === "create_backup"}
-                  style={[styles.primaryBtnFull, { backgroundColor: theme.accent }]}
-                >
-                  {busyAction === "create_backup" ? (
-                    <ActivityIndicator size="small" color={theme.accentText} />
-                  ) : (
-                    <>
-                      <IconDownload size={15} color={theme.accentText} />
-                      <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>
-                        Create backup now
-                      </Text>
-                    </>
-                  )}
-                </Pressable>
+                {canManageActiveVault ? (
+                  <Pressable
+                    onPress={handleCreateBackup}
+                    disabled={busyAction === "create_backup"}
+                    style={[styles.primaryBtnFull, { backgroundColor: theme.accent }]}
+                  >
+                    {busyAction === "create_backup" ? (
+                      <ActivityIndicator size="small" color={theme.accentText} />
+                    ) : (
+                      <>
+                        <IconDownload size={15} color={theme.accentText} />
+                        <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>
+                          Create backup now
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+                ) : (
+                  <Text style={[styles.bodyMuted, { color: theme.textMuted }]}>
+                    Only vault owners and server administrators can create backups.
+                  </Text>
+                )}
               </View>
 
               {backupsError ? (

@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -49,6 +49,7 @@ import {
 import { useTheme } from "./theme";
 import {
   encodeFlatDcf,
+  isBackingList,
   isCollectionBlock,
   isPageTile,
   isTemplateNode,
@@ -274,7 +275,7 @@ function InlinePagePicker({
     const selSet = new Set(selectedIds);
     return allNodes
       .filter((n) => {
-        if (isTrashedNode(n) || isTemplateNode(n)) return false;
+        if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
         if (excludeNodeId !== undefined && n.id === excludeNodeId) return false;
         if (q) {
           return (
@@ -443,6 +444,9 @@ export function AddBlockSheet({
     () => resolveAutomationsList(automations, allBlocks),
     [automations, allBlocks],
   );
+  const resolvedAutomationsRef = useRef(resolvedAutomations);
+  resolvedAutomationsRef.current = resolvedAutomations;
+  const wasVisibleRef = useRef(false);
 
   const collectionSources = useMemo(
     () => extractCollectionSources(allBlocks, allNodes),
@@ -450,7 +454,9 @@ export function AddBlockSheet({
   );
 
   useEffect(() => {
-    if (!visible) return;
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!justOpened) return;
     setKind(initialKind);
     setSaving(false);
     setColTitle("");
@@ -460,7 +466,8 @@ export function AddBlockSheet({
     setBtnLabel("");
     setBtnAction("create");
     setBtnModel("");
-    setBtnAutoId(resolvedAutomations[0] ? String(resolvedAutomations[0].id) : "");
+    const firstAuto = resolvedAutomationsRef.current[0];
+    setBtnAutoId(firstAuto ? String(firstAuto.id) : "");
     setBtnTargetPageId([]);
     setBtnStyle("default");
     setTileTargetId([]);
@@ -480,7 +487,7 @@ export function AddBlockSheet({
     setQueryModel("");
     setQuerySort("updated_desc");
     setCanvasTitle("");
-  }, [visible, initialKind, resolvedAutomations]);
+  }, [visible, initialKind]);
 
   const activeKindMeta = BLOCK_KIND_TABS.find((k) => k.kind === kind) ?? BLOCK_KIND_TABS[0];
 
@@ -546,7 +553,7 @@ export function AddBlockSheet({
         style: btnStyle === "primary" ? "primary" : "",
         model: btnAction === "create" ? btnModel : "",
         automation_id: btnAction === "automation" ? btnAutoId : "",
-        node_id: btnAction === "open" && btnTargetPageId[0] ? String(btnTargetPageId[0]) : "",
+        target_node_id: btnAction === "open" && btnTargetPageId[0] ? String(btnTargetPageId[0]) : "",
       };
     } else if (kind === "page") {
       const targetId = tileTargetId[0];
@@ -1362,6 +1369,7 @@ export interface BlockSettingsModalProps {
   models: Model[];
   automations?: Automation[];
   reports?: ReportSummary[];
+  isVaultOwner?: boolean;
   onClose: () => void;
   onSaveBlock: (updatedBlock: PageBlock) => Promise<void> | void;
   onDeleteBlock: (block: PageBlock) => Promise<void> | void;
@@ -1375,6 +1383,7 @@ export function BlockSettingsModal({
   models,
   automations,
   reports,
+  isVaultOwner = false,
   onClose,
   onSaveBlock,
   onDeleteBlock,
@@ -1442,6 +1451,14 @@ export function BlockSettingsModal({
     () => resolveReportsList(reports, allBlocks),
     [reports, allBlocks],
   );
+  const resolvedAutomationsRef = useRef(resolvedAutomations);
+  resolvedAutomationsRef.current = resolvedAutomations;
+  const resolvedReportsRef = useRef(resolvedReports);
+  resolvedReportsRef.current = resolvedReports;
+  const blockRef = useRef(block);
+  blockRef.current = block;
+  const initKeyRef = useRef<string>("");
+
   const collectionSources = useMemo(
     () => extractCollectionSources(allBlocks, allNodes),
     [allBlocks, allNodes],
@@ -1455,14 +1472,26 @@ export function BlockSettingsModal({
   );
 
   useEffect(() => {
-    if (!visible || !block) return;
-    const cfg = parseFlatDcf(block.config_dcf);
+    if (!visible || !blockRef.current) {
+      if (!visible) initKeyRef.current = "";
+      return;
+    }
+    const curBlock = blockRef.current;
+    const nextKey = String(curBlock.id);
+    if (initKeyRef.current === nextKey) return;
+    initKeyRef.current = nextKey;
+
+    const cfg = parseFlatDcf(curBlock.config_dcf);
     setSaving(false);
     setTitle(cfg.title || cfg.label || "");
 
     // Collection init
-    const initContainers = parseCsvIds(cfg.source_containers);
-    const isCustom = initContainers.length > 0 || cfg.scope === "none" || Boolean(cfg.source_collections);
+    const initContainers = parseCsvIds(cfg.source_containers || cfg.source_ids);
+    const initSourceCollections = parseCsvIds(cfg.source_collections);
+    const isCustom =
+      initContainers.length > 0 ||
+      initSourceCollections.length > 0 ||
+      cfg.scope === "none";
     const normScope: CollectionScopeChoice = isCustom
       ? "custom"
       : cfg.scope === "subtree" || cfg.scope === "global"
@@ -1501,9 +1530,11 @@ export function BlockSettingsModal({
     setBtnAction(
       act === "automation" || act === "open" || act === "daily" || act === "report" ? act : "create",
     );
-    setBtnAutoId(cfg.automation_id || (resolvedAutomations[0] ? String(resolvedAutomations[0].id) : ""));
-    setBtnReportId(cfg.report_id || (resolvedReports[0] ? String(resolvedReports[0].id) : ""));
-    const btnTarget = Number(cfg.node_id || 0);
+    const curAutos = resolvedAutomationsRef.current;
+    const curReports = resolvedReportsRef.current;
+    setBtnAutoId(cfg.automation_id || (curAutos[0] ? String(curAutos[0].id) : ""));
+    setBtnReportId(cfg.report_id || (curReports[0] ? String(curReports[0].id) : ""));
+    const btnTarget = Number(cfg.target_node_id || cfg.node_id || 0);
     setBtnTargetPageId(Number.isFinite(btnTarget) && btnTarget > 0 ? [btnTarget] : []);
     setBtnStyle(cfg.style === "primary" ? "primary" : "default");
 
@@ -1538,7 +1569,7 @@ export function BlockSettingsModal({
     const srt = (cfg.sort || "updated_desc").trim();
     setWidgetSort(srt === "title_asc" || srt === "title_desc" ? srt : "updated_desc");
     setWidgetLimit(cfg.limit || "8");
-  }, [visible, block, resolvedAutomations, resolvedReports]);
+  }, [visible, block?.id]);
 
   const manualRowAutomations = useMemo(() => {
     const pickedSet = new Set(rowActions);
@@ -1570,8 +1601,13 @@ export function BlockSettingsModal({
       const useCustom = scope === "custom";
       cfg.title = title.trim() || "Collection";
       cfg.scope = useCustom ? "none" : scope;
-      cfg.source_containers = sourceContainers.join(",");
-      cfg.include_subtrees = includeSubtrees && sourceContainers.length > 0 ? "true" : "";
+      cfg.source_containers = useCustom ? sourceContainers.join(",") : "";
+      cfg.source_ids = "";
+      cfg.include_subtrees = useCustom && includeSubtrees && sourceContainers.length > 0 ? "true" : "";
+      if (!useCustom) {
+        cfg.source_collections = "";
+        cfg.include_own = "";
+      }
       cfg.model = selectedModels[0] ?? "";
       cfg.models = selectedModels.join(",");
       cfg.collection_tag = collectionTag.trim();
@@ -1579,22 +1615,24 @@ export function BlockSettingsModal({
       cfg.open_in = openIn;
       cfg.row_actions = rowActions.join(",");
 
-      if (permMode === "inherit") {
-        cfg.perm_mode = "";
-        cfg.perm_create = "";
-        cfg.perm_edit = "";
-        cfg.owner_field = "";
-        cfg.lock_field = "";
-        cfg.lock_values = "";
-        cfg.lock_scope = "";
-      } else {
-        cfg.perm_mode = "custom";
-        cfg.perm_create = permCreate === "editors" ? "" : permCreate;
-        cfg.perm_edit = permEdit === "editors" ? "" : permEdit;
-        cfg.owner_field = ownerField.trim();
-        cfg.lock_field = lockField.trim();
-        cfg.lock_values = lockField.trim() ? lockValues.trim() : "";
-        cfg.lock_scope = lockField.trim() && lockScope === "all" ? "all" : "";
+      if (isVaultOwner) {
+        if (permMode === "inherit") {
+          cfg.perm_mode = "";
+          cfg.perm_create = "";
+          cfg.perm_edit = "";
+          cfg.owner_field = "";
+          cfg.lock_field = "";
+          cfg.lock_values = "";
+          cfg.lock_scope = "";
+        } else {
+          cfg.perm_mode = "custom";
+          cfg.perm_create = permCreate === "editors" ? "" : permCreate;
+          cfg.perm_edit = permEdit === "editors" ? "" : permEdit;
+          cfg.owner_field = ownerField.trim();
+          cfg.lock_field = lockField.trim();
+          cfg.lock_values = lockField.trim() ? lockValues.trim() : "";
+          cfg.lock_scope = lockField.trim() && lockScope === "all" ? "all" : "";
+        }
       }
     } else if (kind === "button") {
       cfg.label = title.trim() || "Action";
@@ -1603,7 +1641,8 @@ export function BlockSettingsModal({
       cfg.model = btnAction === "create" ? selectedModels[0] ?? "" : "";
       cfg.automation_id = btnAction === "automation" ? btnAutoId : "";
       cfg.report_id = btnAction === "report" ? btnReportId : "";
-      cfg.node_id = btnAction === "open" && btnTargetPageId[0] ? String(btnTargetPageId[0]) : "";
+      cfg.target_node_id = btnAction === "open" && btnTargetPageId[0] ? String(btnTargetPageId[0]) : "";
+      cfg.node_id = "";
     } else if (kind === "page") {
       cfg.title = title.trim() || "Page";
       if (tileNodeId[0]) cfg.node_id = String(tileNodeId[0]);
@@ -1986,7 +2025,21 @@ export function BlockSettingsModal({
 
                 {permsOpen && (
                   <View style={{ gap: 10, marginTop: 10 }}>
-                    <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                    {!isVaultOwner && (
+                      <Text style={[styles.helperText, { color: theme.textMuted }]}>
+                        Only vault owners can change collection permissions.
+                      </Text>
+                    )}
+                    <View
+                      style={[
+                        styles.segRow,
+                        {
+                          backgroundColor: theme.bgInput,
+                          borderColor: theme.border,
+                          opacity: isVaultOwner ? 1 : 0.6,
+                        },
+                      ]}
+                    >
                       {(
                         [
                           { value: "inherit", label: "Inherit Page Policy" },
@@ -1997,11 +2050,13 @@ export function BlockSettingsModal({
                         return (
                           <Pressable
                             key={pm.value}
+                            disabled={!isVaultOwner}
                             style={[
                               styles.segBtn,
                               active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
                             ]}
                             onPress={() => {
+                              if (!isVaultOwner) return;
                               void Haptics.selectionAsync();
                               setPermMode(pm.value);
                             }}
@@ -2018,17 +2073,30 @@ export function BlockSettingsModal({
                       <>
                         <View style={styles.fieldGroup}>
                           <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Who Can Create Items</Text>
-                          <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                          <View
+                            style={[
+                              styles.segRow,
+                              {
+                                backgroundColor: theme.bgInput,
+                                borderColor: theme.border,
+                                opacity: isVaultOwner ? 1 : 0.6,
+                              },
+                            ]}
+                          >
                             {PERM_LEVEL_OPTIONS.map((opt) => {
                               const active = permCreate === opt.value;
                               return (
                                 <Pressable
                                   key={opt.value}
+                                  disabled={!isVaultOwner}
                                   style={[
                                     styles.segBtn,
                                     active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
                                   ]}
-                                  onPress={() => setPermCreate(opt.value)}
+                                  onPress={() => {
+                                    if (!isVaultOwner) return;
+                                    setPermCreate(opt.value);
+                                  }}
                                 >
                                   <Text style={[styles.segBtnTextSmall, { color: active ? theme.accent : theme.textSoft }]}>
                                     {opt.label}
@@ -2041,17 +2109,30 @@ export function BlockSettingsModal({
 
                         <View style={styles.fieldGroup}>
                           <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Who Can Edit & Delete</Text>
-                          <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                          <View
+                            style={[
+                              styles.segRow,
+                              {
+                                backgroundColor: theme.bgInput,
+                                borderColor: theme.border,
+                                opacity: isVaultOwner ? 1 : 0.6,
+                              },
+                            ]}
+                          >
                             {PERM_LEVEL_OPTIONS.map((opt) => {
                               const active = permEdit === opt.value;
                               return (
                                 <Pressable
                                   key={opt.value}
+                                  disabled={!isVaultOwner}
                                   style={[
                                     styles.segBtn,
                                     active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
                                   ]}
-                                  onPress={() => setPermEdit(opt.value)}
+                                  onPress={() => {
+                                    if (!isVaultOwner) return;
+                                    setPermEdit(opt.value);
+                                  }}
                                 >
                                   <Text style={[styles.segBtnTextSmall, { color: active ? theme.accent : theme.textSoft }]}>
                                     {opt.label}
@@ -2065,7 +2146,16 @@ export function BlockSettingsModal({
                         <View style={styles.fieldGroup}>
                           <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Row Owner Field</Text>
                           <TextInput
-                            style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
+                            style={[
+                              styles.textInput,
+                              {
+                                backgroundColor: theme.bgInput,
+                                borderColor: theme.borderStrong,
+                                color: theme.text,
+                                opacity: isVaultOwner ? 1 : 0.6,
+                              },
+                            ]}
+                            editable={isVaultOwner}
                             value={ownerField}
                             onChangeText={setOwnerField}
                             placeholder="e.g. Owner, Assignee, Employee"
@@ -2077,7 +2167,16 @@ export function BlockSettingsModal({
                           <View style={{ flex: 1 }}>
                             <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Lock Field</Text>
                             <TextInput
-                              style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
+                              style={[
+                                styles.textInput,
+                                {
+                                  backgroundColor: theme.bgInput,
+                                  borderColor: theme.borderStrong,
+                                  color: theme.text,
+                                  opacity: isVaultOwner ? 1 : 0.6,
+                                },
+                              ]}
+                              editable={isVaultOwner}
                               value={lockField}
                               onChangeText={setLockField}
                               placeholder="e.g. status"
@@ -2087,8 +2186,16 @@ export function BlockSettingsModal({
                           <View style={{ flex: 1 }}>
                             <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Lock Values</Text>
                             <TextInput
-                              style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
-                              editable={lockField.trim().length > 0}
+                              style={[
+                                styles.textInput,
+                                {
+                                  backgroundColor: theme.bgInput,
+                                  borderColor: theme.borderStrong,
+                                  color: theme.text,
+                                  opacity: isVaultOwner ? 1 : 0.6,
+                                },
+                              ]}
+                              editable={isVaultOwner && lockField.trim().length > 0}
                               value={lockValues}
                               onChangeText={setLockValues}
                               placeholder="Approved, Closed"
@@ -2100,7 +2207,16 @@ export function BlockSettingsModal({
                         {lockField.trim().length > 0 && (
                           <View style={styles.fieldGroup}>
                             <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Lock Scope</Text>
-                            <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                            <View
+                              style={[
+                                styles.segRow,
+                                {
+                                  backgroundColor: theme.bgInput,
+                                  borderColor: theme.border,
+                                  opacity: isVaultOwner ? 1 : 0.6,
+                                },
+                              ]}
+                            >
                               {(
                                 [
                                   { value: "non_owners", label: "Non-Owners" },
@@ -2111,11 +2227,15 @@ export function BlockSettingsModal({
                                 return (
                                   <Pressable
                                     key={ls.value}
+                                    disabled={!isVaultOwner}
                                     style={[
                                       styles.segBtn,
                                       active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
                                     ]}
-                                    onPress={() => setLockScope(ls.value)}
+                                    onPress={() => {
+                                      if (!isVaultOwner) return;
+                                      setLockScope(ls.value);
+                                    }}
                                   >
                                     <Text style={[styles.segBtnText, { color: active ? theme.accent : theme.textSoft }]}>
                                       {ls.label}

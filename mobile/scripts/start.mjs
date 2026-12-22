@@ -32,7 +32,8 @@ function detectHostIp() {
 }
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const expoBin = path.join(root, "node_modules", ".bin", "expo");
+const isWin = process.platform === "win32";
+const expoBin = path.join(root, "node_modules", ".bin", isWin ? "expo.cmd" : "expo");
 const hostIp = detectHostIp();
 const env = { ...process.env };
 if (hostIp) {
@@ -44,6 +45,7 @@ const child = spawn(expoBin, ["start", ...process.argv.slice(2)], {
   cwd: root,
   env,
   stdio: "inherit",
+  shell: isWin,
 });
 
 child.on("exit", (code, signal) => {

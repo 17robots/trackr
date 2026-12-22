@@ -2,10 +2,12 @@ import * as Clipboard from "expo-clipboard";
 import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
+import * as Sharing from "expo-sharing";
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -19,6 +21,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   authenticatedImageSource,
   openSafeExternalUrl,
@@ -37,12 +40,19 @@ import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import { canvasHasCards, CanvasEditor } from "./CanvasEditor";
 import {
   CollectionPropertyEditorForm,
+  extractWikilinkTarget,
+  parseModelFieldDocAnnotations,
   pillColorsForOption,
   propertyTypeMeta,
   removeFieldFromSavedViews,
   renameFieldInSavedViews,
+  stripWikilinkBrackets,
 } from "./CollectionPropertiesSheet";
-import { CollectionView } from "./CollectionView";
+import {
+  CollectionView,
+  resolveDynamicSourceChoicesMobile,
+  type NewRowTemplateData,
+} from "./CollectionView";
 import { RichPropertyWidget } from "./CollectionViewConfigSheet";
 import {
   addTextCell,
@@ -55,6 +65,7 @@ import {
   isTextItem,
   removeTextCell,
   setTextCell,
+  stripAllEmbedMarkers,
   type BlockRow,
   type RowText,
 } from "./docBlocks";
@@ -92,7 +103,7 @@ import {
   IconTrash,
   IconX,
 } from "./Icons";
-import { MarkdownView, toggleTaskCheckboxInMarkdown } from "./MarkdownView";
+import { MarkdownView, slugifyHeading, toggleTaskCheckboxInMarkdown } from "./MarkdownView";
 import {
   COVER_GRADIENTS,
   CoverGradientSvg,
@@ -109,6 +120,7 @@ import {
   canUserEditRow,
   encodeFlatDcf,
   formatRelativeDate,
+  isBackingList,
   isCanvasPage,
   isCollectionBlock,
   isCollectionPage,
@@ -174,6 +186,140 @@ const SLASH_COMMANDS: { id: string; label: string; desc: string; kind: "snippet"
 
 const CLIENT_PRESENCE_ID = `mob_${Math.random().toString(36).slice(2, 10)}`;
 
+const FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
+const TASK_ANY_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+/;
+const TASK_BULLET_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s+/;
+
+function updateFenceState(
+  line: string,
+  fence: { char: string; len: number } | null,
+): { nextFence: { char: string; len: number } | null; isFenceLine: boolean } {
+  if (!fence) {
+    const m = FENCE_OPEN_RE.exec(line);
+    if (m) {
+      const marker = m[2];
+      const ch = marker[0];
+      const info = m[3] || "";
+      // CommonMark: backtick fence info string cannot contain backticks (excludes inline ```code```)
+      if (ch === "`" && info.includes("`")) {
+        return { nextFence: null, isFenceLine: false };
+      }
+      return { nextFence: { char: ch, len: marker.length }, isFenceLine: true };
+    }
+    return { nextFence: null, isFenceLine: false };
+  }
+  const trimmed = line.trim();
+  if (
+    trimmed.length >= fence.len &&
+    trimmed[0] === fence.char &&
+    new RegExp(`^\\${fence.char}{${fence.len},}$`).test(trimmed)
+  ) {
+    return { nextFence: null, isFenceLine: true };
+  }
+  return { nextFence: fence, isFenceLine: false };
+}
+
+function indentWidth(line: string): number {
+  let w = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === " ") w += 1;
+    else if (ch === "\t") w += 4;
+    else break;
+  }
+  return w;
+}
+
+export function countMarkdownChecklist(md: string): { total: number; done: number } {
+  const lines = (md || "").split("\n");
+  let total = 0;
+  let done = 0;
+  let fence: { char: string; len: number } | null = null;
+  for (const l of lines) {
+    const f = updateFenceState(l, fence);
+    fence = f.nextFence;
+    if (f.isFenceLine || fence) continue;
+    const m = TASK_ANY_RE.exec(l);
+    if (m) {
+      total++;
+      if (m[2] === "x" || m[2] === "X") done++;
+    }
+  }
+  return { total, done };
+}
+
+export function sortMarkdownChecklist(md: string): string {
+  const lines = (md || "").split("\n");
+  const out: string[] = [];
+  let i = 0;
+  let fence: { char: string; len: number } | null = null;
+  while (i < lines.length) {
+    const f = updateFenceState(lines[i], fence);
+    fence = f.nextFence;
+    if (f.isFenceLine || fence) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+    const startMatch = TASK_BULLET_RE.exec(lines[i]);
+    if (startMatch) {
+      const baseIndent = indentWidth(lines[i]);
+      const items: Array<{ checked: boolean; lines: string[] }> = [];
+      while (i < lines.length) {
+        const m = TASK_BULLET_RE.exec(lines[i]);
+        if (!m || indentWidth(lines[i]) !== baseIndent) break;
+        const checked = m[2] === "x" || m[2] === "X";
+        const entryLines = [lines[i]];
+        i++;
+        // Keep contiguous indented subtasks / continuation lines attached to their parent task
+        while (i < lines.length && lines[i].trim() !== "" && indentWidth(lines[i]) > baseIndent) {
+          entryLines.push(lines[i]);
+          i++;
+        }
+        items.push({ checked, lines: entryLines });
+      }
+      const unchecked = items.filter((it) => !it.checked);
+      const checked = items.filter((it) => it.checked);
+      for (const it of [...unchecked, ...checked]) {
+        out.push(...it.lines);
+      }
+    } else {
+      out.push(lines[i]);
+      i++;
+    }
+  }
+  return out.join("\n");
+}
+
+export function clearCompletedMarkdownTasks(md: string): string {
+  const lines = (md || "").split("\n");
+  const out: string[] = [];
+  let i = 0;
+  let fence: { char: string; len: number } | null = null;
+  while (i < lines.length) {
+    const f = updateFenceState(lines[i], fence);
+    fence = f.nextFence;
+    if (f.isFenceLine || fence) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+    const m = TASK_ANY_RE.exec(lines[i]);
+    if (m && (m[2] === "x" || m[2] === "X")) {
+      const baseIndent = indentWidth(lines[i]);
+      i++;
+      // Drop indented subtasks/continuations belonging to the cleared completed task
+      while (i < lines.length && lines[i].trim() !== "" && indentWidth(lines[i]) > baseIndent) {
+        i++;
+      }
+      continue;
+    }
+    out.push(lines[i]);
+    i++;
+  }
+  return out.join("\n");
+}
+
 export interface PageScreenProps {
   server: SavedServer;
   workspaceId: number;
@@ -186,6 +332,8 @@ export interface PageScreenProps {
   loadingBody: boolean;
   refreshing: boolean;
   isFavorite: boolean;
+  isViewer?: boolean;
+  registerFlushRef?: React.MutableRefObject<(() => void) | null>;
   runningAutomationKey?: string | null;
   onRefresh: () => void;
   onSelectNode: (node: TrackrNode) => void;
@@ -201,6 +349,7 @@ export interface PageScreenProps {
   onAddCollectionItem: (
     block?: PageBlock | null,
     initialProps?: Record<string, PropValue>,
+    templateData?: NewRowTemplateData,
   ) => void;
   onLoadCollectionRows: (blockId: number) => void;
   onEnsureNodeBody: (nodeId: number) => void;
@@ -212,7 +361,7 @@ export interface PageScreenProps {
   onBulkTrashRows?: (rowIds: number[]) => Promise<void>;
   onSaveSchemaAsModel?: (name: string, schemaDcf: string, scopeNodeId?: number | null) => Promise<void>;
   onPromoteBlock?: (block: PageBlock) => Promise<void>;
-  onCreateCanvasChild?: (parent: TrackrNode) => Promise<void>;
+  onCreateCanvasChild?: (parent: TrackrNode, title?: string) => Promise<void>;
   onOpenTag?: (tag: string) => void;
   onUpdateBlock: (block: PageBlock) => Promise<void> | void;
   onCreateBlock: (containerId: number, kind: string, configDcf: string, embedInBody?: boolean) => Promise<void>;
@@ -239,6 +388,8 @@ const PageScreenInner = function PageScreen({
   loadingBody,
   refreshing,
   isFavorite,
+  isViewer = false,
+  registerFlushRef,
   runningAutomationKey,
   onRefresh,
   onSelectNode,
@@ -274,8 +425,10 @@ const PageScreenInner = function PageScreen({
   onSaveStatusChange,
 }: PageScreenProps) {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const isWideLayout = winWidth >= 680;
+  const [canvasGestureActive, setCanvasGestureActive] = useState(false);
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(node.title);
   const [bodyDraft, setBodyDraft] = useState(node.body_md);
@@ -300,6 +453,24 @@ const PageScreenInner = function PageScreen({
   const redoStackRef = useRef<string[]>([]);
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const headingYMapRef = useRef<Record<string, number>>({});
+  const bodyContainerYRef = useRef<number>(0);
+  const segmentYMapRef = useRef<Record<number, number>>({});
+  const deferredActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const descDraftRef = useRef<string>(
+    typeof node.props?.description === "string" ? node.props.description : "",
+  );
+  const savedDescRef = useRef<string>(
+    typeof node.props?.description === "string" ? node.props.description : "",
+  );
+
+  const closeActionsThen = useCallback((fn: () => void) => {
+    setActionsOpen(false);
+    if (deferredActionTimerRef.current) clearTimeout(deferredActionTimerRef.current);
+    deferredActionTimerRef.current = setTimeout(() => {
+      deferredActionTimerRef.current = null;
+      fn();
+    }, 260);
+  }, []);
 
   // Inline properties panel state
   const [propsExpanded, setPropsExpanded] = useState(true);
@@ -330,70 +501,193 @@ const PageScreenInner = function PageScreen({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
   const draftVersionRef = useRef(0);
-  const latestDraftRef = useRef<{ nodeId: number; title: string; body: string }>({
+  const latestDraftRef = useRef<{
+    nodeId: number;
+    title: string;
+    body: string;
+    bodyOmitted: boolean;
+  }>({
     nodeId: node.id,
     title: node.title,
     body: node.body_md,
+    bodyOmitted: Boolean(node.body_omitted),
   });
   const lastNodeIdRef = useRef<number>(node.id);
   const bodyInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const onSavePatchRef = useRef(onSavePatch);
   onSavePatchRef.current = onSavePatch;
 
+  const flushPendingDraftsSync = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const curId = lastNodeIdRef.current;
+    const patch: { title?: string; body_md?: string; props?: Record<string, PropValue | null> } = {};
+    let hasChanges = false;
+    let flushingDraft = false;
+    const flushVer = draftVersionRef.current;
+    const snapTitle = latestDraftRef.current.title;
+    const snapBody = latestDraftRef.current.body;
+    const snapBodyOmitted = latestDraftRef.current.bodyOmitted;
+    if (dirtyRef.current && latestDraftRef.current.nodeId === curId) {
+      patch.title = snapTitle;
+      if (!snapBodyOmitted) {
+        patch.body_md = snapBody;
+      }
+      hasChanges = true;
+      flushingDraft = true;
+    }
+    const trimmedDesc = descDraftRef.current.trim();
+    const prevSavedDesc = savedDescRef.current;
+    let flushingDesc = false;
+    if (trimmedDesc !== prevSavedDesc) {
+      patch.props = { description: trimmedDesc || null };
+      savedDescRef.current = trimmedDesc;
+      hasChanges = true;
+      flushingDesc = true;
+    }
+    if (hasChanges) {
+      void onSavePatchRef.current(curId, patch)
+        .then(() => {
+          if (flushingDraft && !snapBodyOmitted) {
+            void saveLocalPageSnapshot(
+              server.id,
+              server.activeVault,
+              curId,
+              snapTitle,
+              snapBody,
+            );
+          }
+          if (
+            flushingDraft &&
+            lastNodeIdRef.current === curId &&
+            draftVersionRef.current === flushVer
+          ) {
+            dirtyRef.current = false;
+          }
+        })
+        .catch(() => {
+          if (flushingDesc && lastNodeIdRef.current === curId && savedDescRef.current === trimmedDesc) {
+            savedDescRef.current = prevSavedDesc;
+          }
+        });
+    }
+  }, [server.id, server.activeVault]);
+
+  useEffect(() => {
+    if (!registerFlushRef) return;
+    registerFlushRef.current = flushPendingDraftsSync;
+    return () => {
+      if (registerFlushRef.current === flushPendingDraftsSync) {
+        registerFlushRef.current = null;
+      }
+    };
+  }, [registerFlushRef, flushPendingDraftsSync]);
+
+  // Flush unsaved title, body, canvas, and description drafts whenever the app backgrounds
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "background" || nextState === "inactive") {
+        flushPendingDraftsSync();
+      }
+    });
+    return () => sub.remove();
+  }, [flushPendingDraftsSync]);
+
   // MOB-BUG-03: Flush previous page's pending edits on navigation instead of discarding them!
   useEffect(() => {
     if (lastNodeIdRef.current !== node.id) {
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (dirtyRef.current && latestDraftRef.current.nodeId === lastNodeIdRef.current) {
-        const prev = { ...latestDraftRef.current };
-        void onSavePatchRef.current(prev.nodeId, { title: prev.title, body_md: prev.body });
-        void saveLocalPageSnapshot(server.id, server.activeVault, prev.nodeId, prev.title, prev.body);
-      }
+      flushPendingDraftsSync();
       lastNodeIdRef.current = node.id;
       dirtyRef.current = false;
       draftVersionRef.current += 1;
-      latestDraftRef.current = { nodeId: node.id, title: node.title, body: node.body_md };
+      latestDraftRef.current = {
+        nodeId: node.id,
+        title: node.title,
+        body: node.body_md,
+        bodyOmitted: Boolean(node.body_omitted),
+      };
+      const nextDesc = typeof node.props?.description === "string" ? node.props.description : "";
+      descDraftRef.current = nextDesc;
+      savedDescRef.current = nextDesc;
       undoStackRef.current = [];
       redoStackRef.current = [];
       headingYMapRef.current = {};
+      segmentYMapRef.current = {};
+      setCanvasGestureActive(false);
       setUndoDepth(0);
       setRedoDepth(0);
       setEditing(false);
       onEditingChange?.(false);
       setTitleDraft(node.title);
       setBodyDraft(node.body_md);
-      setDescDraft(typeof node.props?.description === "string" ? node.props.description : "");
+      setDescDraft(nextDesc);
       setAddingProp(false);
       setPickerSpec(null);
       setEditingPropSpec(null);
+      setEditingTextCell(null);
+      setEditingBlock(null);
+      setAddBlockOpen(false);
+      setShareSheetOpen(false);
+      setShareUrl(null);
+      setAttachments([]);
+      setPresenceViewers([]);
+      setCoverSheetOpen(false);
+      setHistoryOpen(false);
+      setOutlineOpen(false);
+      setBacklinksOpen(false);
+      setExportOpen(false);
+      setModelPickerOpen(false);
+      setTemplatePickerOpen(false);
       setFindOpen(false);
       setFindQuery("");
       setSlashMenuOpen(false);
       return;
     }
     if (!dirtyRef.current) {
-      latestDraftRef.current = { nodeId: node.id, title: node.title, body: node.body_md };
+      latestDraftRef.current = {
+        nodeId: node.id,
+        title: node.title,
+        body: node.body_md,
+        bodyOmitted: Boolean(node.body_omitted),
+      };
       setTitleDraft(node.title);
       setBodyDraft(node.body_md);
-      setDescDraft(typeof node.props?.description === "string" ? node.props.description : "");
+      const nextDesc = typeof node.props?.description === "string" ? node.props.description : "";
+      if (descDraftRef.current.trim() === savedDescRef.current) {
+        descDraftRef.current = nextDesc;
+        savedDescRef.current = nextDesc;
+        setDescDraft(nextDesc);
+      }
+    } else if (latestDraftRef.current.bodyOmitted && !node.body_omitted) {
+      // Body finished lazy-loading while only title was edited
+      latestDraftRef.current = {
+        ...latestDraftRef.current,
+        body: node.body_md,
+        bodyOmitted: false,
+      };
+      setBodyDraft(node.body_md);
     }
-  }, [node.id, node.title, node.body_md, node.props?.description, server.id, server.activeVault, onEditingChange]);
+  }, [
+    node.id,
+    node.title,
+    node.body_md,
+    node.body_omitted,
+    node.props?.description,
+    flushPendingDraftsSync,
+    onEditingChange,
+  ]);
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
+      if (deferredActionTimerRef.current) {
+        clearTimeout(deferredActionTimerRef.current);
+        deferredActionTimerRef.current = null;
       }
-      if (dirtyRef.current) {
-        const prev = { ...latestDraftRef.current };
-        void onSavePatchRef.current(prev.nodeId, { title: prev.title, body_md: prev.body });
-      }
+      flushPendingDraftsSync();
     };
-  }, []);
+  }, [flushPendingDraftsSync]);
 
   // Live Presence heartbeat (every 15s while viewing this page)
   useEffect(() => {
@@ -477,6 +771,7 @@ const PageScreenInner = function PageScreen({
             n.parent_id === node.id &&
             !isTrashedNode(n) &&
             !isTemplateNode(n) &&
+            !isBackingList(n) &&
             !isCollectionRow(n),
         )
         .sort((a, b) => (a.title || "").localeCompare(b.title || "")),
@@ -490,7 +785,7 @@ const PageScreenInner = function PageScreen({
     const target = node.title.trim();
     return allNodes
       .filter((n) => {
-        if (n.id === node.id || isTrashedNode(n) || isTemplateNode(n)) return false;
+        if (n.id === node.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
         for (const [k, v] of Object.entries(n.props ?? {})) {
           if (k.startsWith("_")) continue;
           if (typeof v === "string" && v.startsWith(target)) return true;
@@ -550,12 +845,71 @@ const PageScreenInner = function PageScreen({
     return canUserEditRow(policy, node, { isVaultOwner, username: server.username || "" });
   }, [node, allNodes, isVaultOwner, server.username]);
 
-  const pageLocked = !pageEditPolicy.allowed;
+  const pageLocked = !pageEditPolicy.allowed || isViewer;
+  const bodyUnavailable = loadingBody || Boolean(node.body_omitted);
 
   // Combine model fields + parent collection schema fields + custom props for inline properties panel
   const propRows: PropRowSpec[] = useMemo(() => {
     const out: PropRowSpec[] = [];
     const seen = new Set<string>();
+
+    const buildModelPropRow = (
+      f: ModelForm["fields"][number],
+      collectionBlock?: PageBlock,
+    ): PropRowSpec => {
+      const ann = parseModelFieldDocAnnotations(f.doc);
+      let widget: PropRowSpec["widget"] =
+        f.widget === "checkbox"
+          ? "checkbox"
+          : f.widget === "select"
+            ? "select"
+            : f.widget === "tags"
+              ? "multiselect"
+              : f.widget === "relation"
+                ? "relation"
+                : f.widget === "url"
+                  ? "url"
+                  : f.widget === "email"
+                    ? "email"
+                    : f.widget === "number"
+                      ? f.format === "currency"
+                        ? "currency"
+                        : f.format === "rating"
+                          ? "rating"
+                          : f.format === "progress"
+                            ? "progress"
+                            : "number"
+                      : f.widget === "date" || f.widget === "datetime"
+                        ? "date"
+                        : "text";
+      if (ann.isMultiSelect) widget = "multiselect";
+      else if (ann.relationTarget !== null) widget = "relation";
+      else if (ann.isRating) widget = "rating";
+      else if (ann.isProgress) widget = "progress";
+      else if (ann.isCurrency) widget = "currency";
+      else if (ann.sourceCollectionId && widget === "text") widget = "select";
+
+      const dynChoices = ann.sourceCollectionId
+        ? resolveDynamicSourceChoicesMobile(ann.sourceCollectionId, allNodes, blocks)
+        : [];
+      const baseChoices =
+        ann.multiSelectChoices.length > 0
+          ? ann.multiSelectChoices
+          : f.choices ?? [];
+      const choices = dynChoices.length > 0 ? dynChoices : baseChoices;
+
+      return {
+        key: f.name,
+        widget,
+        choices,
+        choiceColors: Object.keys(ann.choiceColors).length > 0 ? ann.choiceColors : undefined,
+        relationTarget: ann.relationTarget ?? f.relation_model,
+        currencySymbol: ann.isCurrency ? ann.currencySymbol : undefined,
+        source: "model",
+        collectionBlock,
+        computedField: isComputedField(f) ? f : undefined,
+      };
+    };
 
     // 1. Page's own models (lexically resolved)
     for (const modelName of node.models ?? []) {
@@ -565,37 +919,7 @@ const PageScreenInner = function PageScreen({
       for (const f of form.fields) {
         if (isInternalPropKey(f.name) || seen.has(f.name)) continue;
         seen.add(f.name);
-        out.push({
-          key: f.name,
-          widget:
-            f.widget === "checkbox"
-              ? "checkbox"
-              : f.widget === "select"
-                ? "select"
-                : f.widget === "tags"
-                  ? "multiselect"
-                  : f.widget === "relation"
-                    ? "relation"
-                    : f.widget === "url"
-                      ? "url"
-                      : f.widget === "email"
-                        ? "email"
-                        : f.widget === "number"
-                          ? f.format === "currency"
-                            ? "currency"
-                            : f.format === "rating"
-                              ? "rating"
-                              : f.format === "progress"
-                                ? "progress"
-                                : "number"
-                          : f.widget === "date" || f.widget === "datetime"
-                            ? "date"
-                            : "text",
-          choices: f.choices ?? [],
-          relationTarget: f.relation_model,
-          source: "model",
-          computedField: isComputedField(f) ? f : undefined,
-        });
+        out.push(buildModelPropRow(f));
       }
     }
 
@@ -609,48 +933,20 @@ const PageScreenInner = function PageScreen({
           for (const f of form.fields) {
             if (isInternalPropKey(f.name) || seen.has(f.name)) continue;
             seen.add(f.name);
-            out.push({
-              key: f.name,
-              widget:
-                f.widget === "checkbox"
-                  ? "checkbox"
-                  : f.widget === "select"
-                    ? "select"
-                    : f.widget === "tags"
-                      ? "multiselect"
-                      : f.widget === "relation"
-                        ? "relation"
-                        : f.widget === "url"
-                          ? "url"
-                          : f.widget === "email"
-                            ? "email"
-                            : f.widget === "number"
-                              ? f.format === "currency"
-                                ? "currency"
-                                : f.format === "rating"
-                                  ? "rating"
-                                  : f.format === "progress"
-                                    ? "progress"
-                                    : "number"
-                              : f.widget === "date" || f.widget === "datetime"
-                                ? "date"
-                                : "text",
-              choices: f.choices ?? [],
-              relationTarget: f.relation_model,
-              source: "model",
-              collectionBlock: pb,
-              computedField: isComputedField(f) ? f : undefined,
-            });
+            out.push(buildModelPropRow(f, pb));
           }
         }
       }
       for (const cf of parseCollectionFields(cfg)) {
         if (isInternalPropKey(cf.name) || seen.has(cf.name)) continue;
         seen.add(cf.name);
+        const dynChoices = cf.sourceCollectionId
+          ? resolveDynamicSourceChoicesMobile(cf.sourceCollectionId, allNodes, blocks)
+          : [];
         out.push({
           key: cf.name,
           widget: cf.type,
-          choices: cf.choices ?? [],
+          choices: dynChoices.length > 0 ? dynChoices : cf.choices ?? [],
           choiceColors: cf.choiceColors,
           relationTarget: cf.relationTarget,
           currencySymbol: cf.currencySymbol,
@@ -698,7 +994,16 @@ const PageScreenInner = function PageScreen({
     }
 
     return out;
-  }, [node.models, node.props, models, formsByModelId, parentCollectionBlocks]);
+  }, [
+    node.models,
+    node.props,
+    models,
+    scopedModelsByName,
+    formsByModelId,
+    parentCollectionBlocks,
+    allNodes,
+    blocks,
+  ]);
 
   const flushSave = useCallback(
     async (nextTitle: string, nextBody: string, targetNodeId = node.id, expectedVersion?: number) => {
@@ -707,10 +1012,21 @@ const PageScreenInner = function PageScreen({
         saveTimerRef.current = null;
       }
       const ver = expectedVersion ?? draftVersionRef.current;
+      const omitBody =
+        targetNodeId === node.id
+          ? Boolean(node.body_omitted)
+          : Boolean(
+              latestDraftRef.current.nodeId === targetNodeId && latestDraftRef.current.bodyOmitted,
+            );
+      const patch: { title: string; body_md?: string } = omitBody
+        ? { title: nextTitle }
+        : { title: nextTitle, body_md: nextBody };
       onSaveStatusChange?.("saving");
       try {
-        await onSavePatch(targetNodeId, { title: nextTitle, body_md: nextBody });
-        void saveLocalPageSnapshot(server.id, server.activeVault, targetNodeId, nextTitle, nextBody);
+        await onSavePatch(targetNodeId, patch);
+        if (!omitBody) {
+          void saveLocalPageSnapshot(server.id, server.activeVault, targetNodeId, nextTitle, nextBody);
+        }
         // MOB-BUG-03: Only clear dirtyRef if no newer keystrokes arrived while save was in flight
         if (lastNodeIdRef.current === targetNodeId && draftVersionRef.current === ver) {
           dirtyRef.current = false;
@@ -720,7 +1036,7 @@ const PageScreenInner = function PageScreen({
         onSaveStatusChange?.("error");
       }
     },
-    [node.id, server.id, server.activeVault, onSavePatch, onSaveStatusChange],
+    [node.id, node.body_omitted, server.id, server.activeVault, onSavePatch, onSaveStatusChange],
   );
 
   const scheduleAutosave = useCallback(
@@ -729,17 +1045,23 @@ const PageScreenInner = function PageScreen({
       dirtyRef.current = true;
       draftVersionRef.current += 1;
       const ver = draftVersionRef.current;
-      latestDraftRef.current = { nodeId: targetId, title: nextTitle, body: nextBody };
+      latestDraftRef.current = {
+        nodeId: targetId,
+        title: nextTitle,
+        body: nextBody,
+        bodyOmitted: Boolean(node.body_omitted),
+      };
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
         void flushSave(nextTitle, nextBody, targetId, ver);
       }, 750);
     },
-    [node.id, flushSave],
+    [node.id, node.body_omitted, flushSave],
   );
 
   const applyBodyChange = useCallback(
     (nextBody: string, recordUndo = true) => {
+      if (bodyUnavailable) return;
       if (recordUndo && nextBody !== bodyDraft) {
         const stack = undoStackRef.current;
         if (stack[stack.length - 1] !== bodyDraft) {
@@ -753,7 +1075,7 @@ const PageScreenInner = function PageScreen({
       setBodyDraft(nextBody);
       scheduleAutosave(titleDraft, nextBody);
     },
-    [bodyDraft, titleDraft, scheduleAutosave],
+    [bodyUnavailable, bodyDraft, titleDraft, scheduleAutosave],
   );
 
   const handleUndo = () => {
@@ -778,6 +1100,15 @@ const PageScreenInner = function PageScreen({
 
   const enterEditMode = () => {
     if (isCollectionPage(node)) return;
+    if (bodyUnavailable) {
+      Alert.alert(
+        loadingBody ? "Still Loading" : "Content Unavailable Offline",
+        loadingBody
+          ? "Wait for the page content to finish loading before editing."
+          : "This page's content hasn't been fetched yet. Reconnect and retry before editing.",
+      );
+      return;
+    }
     if (pageLocked) {
       Alert.alert("Page Locked", pageEditPolicy.reason || "You do not have permission to edit this page.");
       return;
@@ -814,15 +1145,22 @@ const PageScreenInner = function PageScreen({
     const curPos = Math.min(selection.start, bodyDraft.length);
     const beforeCursor = bodyDraft.slice(0, curPos);
     const slashMatch = /(?:^|\n)(\/[a-z0-9]*)$/i.exec(beforeCursor);
+    const insertAt = slashMatch ? beforeCursor.length - slashMatch[1].length : curPos;
     const baseBody = slashMatch
-      ? beforeCursor.slice(0, beforeCursor.length - slashMatch[1].length) + bodyDraft.slice(curPos)
+      ? beforeCursor.slice(0, insertAt) + bodyDraft.slice(curPos)
       : bodyDraft;
     if (cmd.kind === "row") {
-      const res = insertTextRow(baseBody, cmd.cols ?? 2, cmd.rows ?? 1);
+      const atLine = baseBody.slice(0, insertAt).split("\n").length - 1;
+      const res = insertTextRow(
+        baseBody,
+        cmd.cols ?? 2,
+        cmd.rows ?? 1,
+        atLine,
+        (id) => pageFlow.blocksById.has(id),
+      );
       applyBodyChange(res.body);
       onNotify?.(`Inserted ${cmd.label} layout`);
     } else if (cmd.snippet) {
-      const insertAt = slashMatch ? beforeCursor.length - slashMatch[1].length : curPos;
       const next = baseBody.slice(0, insertAt) + cmd.snippet + baseBody.slice(insertAt);
       applyBodyChange(next);
     }
@@ -844,7 +1182,7 @@ const PageScreenInner = function PageScreen({
     const seen = new Set<string>();
 
     for (const n of allNodes) {
-      if (isTrashedNode(n) || isTemplateNode(n) || n.id === node.id) continue;
+      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n) || n.id === node.id) continue;
       const title = (n.title || "").trim();
       if (!title) continue;
       const low = title.toLowerCase();
@@ -874,7 +1212,7 @@ const PageScreenInner = function PageScreen({
       }
     };
     for (const n of allNodes) {
-      if (isTrashedNode(n) || isTemplateNode(n)) continue;
+      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
       if (n.body_md) scanText(n.body_md);
       if (n.props) {
         for (const [k, v] of Object.entries(n.props)) {
@@ -892,40 +1230,12 @@ const PageScreenInner = function PageScreen({
     return out.slice(0, 8);
   }, [wikilinkQuery, allNodes, node.id]);
 
-  // Checklist statistics & controls
-  const checklistStats = useMemo(() => {
-    const lines = (bodyDraft || "").split("\n");
-    let total = 0;
-    let done = 0;
-    for (const l of lines) {
-      if (/^\s*[-*+]\s+\[[ xX]\]\s+/.test(l)) {
-        total++;
-        if (/^\s*[-*+]\s+\[[xX]\]\s+/.test(l)) done++;
-      }
-    }
-    return { total, done };
-  }, [bodyDraft]);
+  // Checklist statistics & controls (ignoring fenced code blocks)
+  const checklistStats = useMemo(() => countMarkdownChecklist(bodyDraft), [bodyDraft]);
 
   const handleSortChecklist = () => {
-    const lines = (bodyDraft || "").split("\n");
-    const out: string[] = [];
-    let i = 0;
-    while (i < lines.length) {
-      if (/^\s*[-*+]\s+\[[ xX]\]\s+/.test(lines[i])) {
-        const block: string[] = [];
-        while (i < lines.length && /^\s*[-*+]\s+\[[ xX]\]\s+/.test(lines[i])) {
-          block.push(lines[i]);
-          i++;
-        }
-        const unchecked = block.filter((l) => /^\s*[-*+]\s+\[ \]\s+/.test(l));
-        const checked = block.filter((l) => /^\s*[-*+]\s+\[[xX]\]\s+/.test(l));
-        out.push(...unchecked, ...checked);
-      } else {
-        out.push(lines[i]);
-        i++;
-      }
-    }
-    const next = out.join("\n");
+    if (pageLocked || bodyUnavailable) return;
+    const next = sortMarkdownChecklist(bodyDraft);
     if (next !== bodyDraft) {
       applyBodyChange(next);
       onNotify?.("Sorted unchecked tasks first");
@@ -933,10 +1243,8 @@ const PageScreenInner = function PageScreen({
   };
 
   const handleClearCompletedTasks = () => {
-    const next = (bodyDraft || "")
-      .split("\n")
-      .filter((l) => !/^\s*[-*+]\s+\[[xX]\]\s+/.test(l))
-      .join("\n");
+    if (pageLocked || bodyUnavailable) return;
+    const next = clearCompletedMarkdownTasks(bodyDraft);
     if (next !== bodyDraft) {
       applyBodyChange(next);
       onNotify?.("Cleared completed tasks");
@@ -960,6 +1268,15 @@ const PageScreenInner = function PageScreen({
     setActionsOpen(false);
     if (pageLocked) {
       Alert.alert("Page Locked", pageEditPolicy.reason || "Cannot attach photo to a locked page.");
+      return;
+    }
+    if (bodyUnavailable) {
+      Alert.alert(
+        "Page Not Ready",
+        loadingBody
+          ? "Wait for the page content to finish loading before attaching a photo."
+          : "This page's content hasn't been loaded yet.",
+      );
       return;
     }
     const targetNodeId = node.id;
@@ -1000,7 +1317,12 @@ const PageScreenInner = function PageScreen({
       const nextBody = `${curBody}${mdImg}`;
       draftVersionRef.current += 1;
       const ver = draftVersionRef.current;
-      latestDraftRef.current = { nodeId: targetNodeId, title: curTitle, body: nextBody };
+      latestDraftRef.current = {
+        nodeId: targetNodeId,
+        title: curTitle,
+        body: nextBody,
+        bodyOmitted: false,
+      };
       setBodyDraft(nextBody);
       setAttachments((prev) => [attachment, ...prev]);
       await flushSave(curTitle, nextBody, targetNodeId, ver);
@@ -1014,16 +1336,28 @@ const PageScreenInner = function PageScreen({
   };
 
   const handleToggleTask = (lineIndex: number) => {
+    if (pageLocked || bodyUnavailable || lineIndex < 0) return;
     const next = toggleTaskCheckboxInMarkdown(bodyDraft, lineIndex);
     if (next === bodyDraft) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    draftVersionRef.current += 1;
+    const ver = draftVersionRef.current;
+    latestDraftRef.current = {
+      nodeId: node.id,
+      title: titleDraft,
+      body: next,
+      bodyOmitted: false,
+    };
+    dirtyRef.current = true;
     setBodyDraft(next);
-    onSaveStatusChange?.("saving");
-    void onSavePatch(node.id, { body_md: next })
-      .then(() => onSaveStatusChange?.("saved"))
-      .catch(() => onSaveStatusChange?.("error"));
+    void flushSave(titleDraft, next, node.id, ver);
   };
 
   const handlePropUpdate = (key: string, val: PropValue | null) => {
+    if (pageLocked) return;
     onSaveStatusChange?.("saving");
     void onSavePatch(node.id, { props: { [key]: val } })
       .then(() => onSaveStatusChange?.("saved"))
@@ -1209,7 +1543,7 @@ const PageScreenInner = function PageScreen({
       }
 
       return list.filter((n) => {
-        if (isTrashedNode(n) || isTemplateNode(n)) return false;
+        if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
         if (pinnedTileNodeIds.has(n.id)) return false;
         if (modelFilter.length > 0 && !modelFilter.some((m) => n.models.includes(m))) return false;
         if (tag && scope === "local" && explicitPages.length === 0) {
@@ -1259,6 +1593,7 @@ const PageScreenInner = function PageScreen({
 
   const viewBlockedReason = (target: PageView): string | null => {
     if (currentView === target) return null;
+    if (bodyUnavailable) return "Page content is still loading";
     if (target === "canvas" && bodyDraft.trim()) return "Only an empty page can become a canvas";
     if (currentView === "canvas" && canvasHasCards(bodyDraft)) {
       return "A canvas with cards keeps its view";
@@ -1328,7 +1663,7 @@ const PageScreenInner = function PageScreen({
           running={isRunning}
           compactRow={compactRow}
           onPress={onRunButtonBlock}
-          onEditBlock={(b) => setEditingBlock(b)}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
         />
       );
     }
@@ -1340,7 +1675,7 @@ const PageScreenInner = function PageScreen({
           block={blk}
           allNodes={allNodes}
           onOpenNode={onSelectNode}
-          onEditBlock={(b) => setEditingBlock(b)}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
         />
       );
     }
@@ -1352,7 +1687,7 @@ const PageScreenInner = function PageScreen({
           block={blk}
           allNodes={allNodes}
           onOpenNode={onSelectNode}
-          onEditBlock={(b) => setEditingBlock(b)}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
         />
       );
     }
@@ -1366,7 +1701,13 @@ const PageScreenInner = function PageScreen({
           nodesById={nodesById}
           allBlocks={blocks}
           server={server}
+          workspaceId={workspaceId}
+          availableModels={scopedModels}
+          formsByModel={formsByModelName}
           currentUsername={server.username}
+          isViewer={isViewer}
+          isVaultOwner={isVaultOwner}
+          readOnly={pageLocked}
           runningAutomationKey={runningAutomationKey}
           resolveModelFormForBlock={resolveModelFormForBlock}
           rowsForBlock={rowsForBlock}
@@ -1379,9 +1720,14 @@ const PageScreenInner = function PageScreen({
           onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
           onRunRowAutomation={onRunRowAutomation}
           onRunBulkAutomation={onRunBulkAutomation}
+          onBulkUpdateRowProps={onBulkUpdateRowProps}
+          onBulkMoveRows={onBulkMoveRows}
+          onBulkTrashRows={onBulkTrashRows}
+          onSaveSchemaAsModel={onSaveSchemaAsModel}
+          onPromoteBlock={onPromoteBlock}
           onAddCollectionItem={onAddCollectionItem}
           onUpdateBlock={onUpdateBlock}
-          onEditBlock={(b) => setEditingBlock(b)}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
           onTrashBlock={onTrashBlock}
           onTrashNode={onTrashNode}
         />
@@ -1404,6 +1750,7 @@ const PageScreenInner = function PageScreen({
           workspaceId={workspaceId}
           currentUsername={server.username}
           isVaultOwner={isVaultOwner}
+          isViewer={isViewer}
           compact
           runningAutomationKey={runningAutomationKey}
           onOpenRow={onSelectNode}
@@ -1417,7 +1764,7 @@ const PageScreenInner = function PageScreen({
           onSaveSchemaAsModel={onSaveSchemaAsModel}
           onPromoteBlock={onPromoteBlock}
           onUpdateBlock={onUpdateBlock}
-          onEditBlock={(b) => setEditingBlock(b)}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
           onTrashRow={onTrashNode}
           onAddItem={onAddCollectionItem}
         />
@@ -1498,7 +1845,7 @@ const PageScreenInner = function PageScreen({
                 <Pressable
                   style={[styles.layoutMiniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
                   onPress={() => {
-                    const res = addTextCell(bodyDraft, firstCellId);
+                    const res = addTextCell(bodyDraft, firstCellId, (id) => pageFlow.blocksById.has(id));
                     applyBodyChange(res.body);
                   }}
                 >
@@ -1509,7 +1856,7 @@ const PageScreenInner = function PageScreen({
                 <Pressable
                   style={[styles.layoutMiniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
                   onPress={() => {
-                    const next = equalizeRow(bodyDraft, lead);
+                    const next = equalizeRow(bodyDraft, lead, (id) => pageFlow.blocksById.has(id));
                     applyBodyChange(next);
                   }}
                 >
@@ -1578,6 +1925,10 @@ const PageScreenInner = function PageScreen({
                             text={item.text}
                             server={server}
                             allNodes={allNodes}
+                            sourceLines={item.sourceLines}
+                            onToggleTask={
+                              !pageLocked && !bodyUnavailable ? handleToggleTask : undefined
+                            }
                             onOpenNode={onSelectNode}
                             onOpenWikilink={onOpenWikilink}
                             onOpenTag={onOpenTag}
@@ -1595,7 +1946,7 @@ const PageScreenInner = function PageScreen({
                           </Pressable>
                           <Pressable
                             onPress={() => {
-                              const res = addTextCellBelow(bodyDraft, cid);
+                              const res = addTextCellBelow(bodyDraft, cid, (id) => pageFlow.blocksById.has(id));
                               applyBodyChange(res.body);
                             }}
                           >
@@ -1603,7 +1954,7 @@ const PageScreenInner = function PageScreen({
                           </Pressable>
                           <Pressable
                             onPress={() => {
-                              const next = removeTextCell(bodyDraft, cid);
+                              const next = removeTextCell(bodyDraft, cid, (id) => pageFlow.blocksById.has(id));
                               applyBodyChange(next);
                             }}
                           >
@@ -1649,7 +2000,7 @@ const PageScreenInner = function PageScreen({
           </Text>
         </Pressable>
 
-        {propsExpanded && (
+        {propsExpanded && !pageLocked && (
           <Pressable
             hitSlop={8}
             style={[
@@ -1677,9 +2028,10 @@ const PageScreenInner = function PageScreen({
             const rawVal = node.props?.[spec.key];
             const tMeta = propertyTypeMeta(spec.widget);
             const canInspect =
-              spec.source === "custom" ||
-              (spec.source === "collection" && Boolean(spec.collectionBlock && onUpdateBlock)) ||
-              (rawVal !== undefined && rawVal !== null && rawVal !== "");
+              !pageLocked &&
+              (spec.source === "custom" ||
+                (spec.source === "collection" && Boolean(spec.collectionBlock && onUpdateBlock)) ||
+                (rawVal !== undefined && rawVal !== null && rawVal !== ""));
             return (
               <View key={spec.key} style={styles.propRow}>
                 <Pressable
@@ -1742,8 +2094,10 @@ const PageScreenInner = function PageScreen({
                     })()
                   ) : spec.widget === "checkbox" ? (
                     <Pressable
-                      style={styles.propCheckTap}
+                      disabled={pageLocked}
+                      style={[styles.propCheckTap, pageLocked && { opacity: 0.7 }]}
                       onPress={() => {
+                        if (pageLocked) return;
                         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                         handlePropUpdate(spec.key, !parseCheckboxValue(rawVal));
                       }}
@@ -1759,8 +2113,10 @@ const PageScreenInner = function PageScreen({
                     </Pressable>
                   ) : spec.widget === "select" || spec.widget === "multiselect" ? (
                     <Pressable
+                      disabled={pageLocked}
                       style={styles.propSelectTap}
                       onPress={() => {
+                        if (pageLocked) return;
                         void Haptics.selectionAsync();
                         setCustomChoiceDraft("");
                         setPickerSpec(spec);
@@ -1774,6 +2130,35 @@ const PageScreenInner = function PageScreen({
                             .filter(Boolean)
                             .map((tok) => {
                               const c = pillColorsForOption(tok, theme.mode, spec.choiceColors);
+                              const linkedTarget = extractWikilinkTarget(tok);
+                              const displayTok = stripWikilinkBrackets(tok);
+                              if (linkedTarget) {
+                                return (
+                                  <Pressable
+                                    key={tok}
+                                    style={[
+                                      styles.propPill,
+                                      { backgroundColor: c.bg, borderColor: c.border },
+                                    ]}
+                                    onPress={() => {
+                                      const low = linkedTarget.toLowerCase();
+                                      const match = allNodes.find(
+                                        (n) =>
+                                          !isTrashedNode(n) &&
+                                          !isTemplateNode(n) &&
+                                          !isBackingList(n) &&
+                                          (n.title || "").trim().toLowerCase() === low,
+                                      );
+                                      if (match) onSelectNode(match);
+                                      else onOpenWikilink(linkedTarget);
+                                    }}
+                                  >
+                                    <Text style={[styles.propPillTxt, { color: c.fg }]}>
+                                      ↗ {displayTok}
+                                    </Text>
+                                  </Pressable>
+                                );
+                              }
                               return (
                                 <View
                                   key={tok}
@@ -1782,7 +2167,9 @@ const PageScreenInner = function PageScreen({
                                     { backgroundColor: c.bg, borderColor: c.border },
                                   ]}
                                 >
-                                  <Text style={[styles.propPillTxt, { color: c.fg }]}>{tok}</Text>
+                                  <Text style={[styles.propPillTxt, { color: c.fg }]}>
+                                    {displayTok}
+                                  </Text>
                                 </View>
                               );
                             })}
@@ -1811,6 +2198,7 @@ const PageScreenInner = function PageScreen({
                       value={rawVal}
                       allNodes={allNodes}
                       excludeNodeId={node.id}
+                      readonly={pageLocked}
                       onChange={(nextVal) => handlePropUpdate(spec.key, nextVal)}
                       onOpenNode={onSelectNode}
                     />
@@ -1818,11 +2206,13 @@ const PageScreenInner = function PageScreen({
                     <TextInput
                       key={`${node.id}-${spec.key}-${String(rawVal ?? "")}`}
                       style={[styles.propInlineInput, { color: theme.text }]}
+                      editable={!pageLocked}
                       defaultValue={rawVal !== undefined && rawVal !== null ? String(rawVal) : ""}
                       placeholder="Empty"
                       placeholderTextColor={theme.textDim}
                       keyboardType={spec.widget === "number" ? "numeric" : "default"}
                       onEndEditing={(e) => {
+                        if (pageLocked) return;
                         const next = e.nativeEvent.text.trim();
                         const prev = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
                         if (next !== prev) {
@@ -1842,22 +2232,24 @@ const PageScreenInner = function PageScreen({
             );
           })}
 
-          <Pressable
-            style={styles.addPropTrigger}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
-              setNewPropKey("");
-              setNewPropVal("");
-              setNewPropType("text");
-              setAddingProp(true);
-            }}
-          >
-            <IconPlus size={13} color={theme.textMuted} />
-            <Text style={[styles.addPropTriggerTxt, { color: theme.textMuted }]}>
-              Add property
-            </Text>
-          </Pressable>
+          {!pageLocked && (
+            <Pressable
+              style={styles.addPropTrigger}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
+                setNewPropKey("");
+                setNewPropVal("");
+                setNewPropType("text");
+                setAddingProp(true);
+              }}
+            >
+              <IconPlus size={13} color={theme.textMuted} />
+              <Text style={[styles.addPropTriggerTxt, { color: theme.textMuted }]}>
+                Add property
+              </Text>
+            </Pressable>
+          )}
         </View>
       )}
     </View>
@@ -1872,9 +2264,10 @@ const PageScreenInner = function PageScreen({
       <ScrollView
         ref={scrollViewRef}
         style={{ flex: 1 }}
+        scrollEnabled={!canvasGestureActive}
         contentContainerStyle={[
           styles.pageScroll,
-          editing && { paddingBottom: 24 },
+          editing && { paddingBottom: Math.max(36, insets.bottom + 24) },
         ]}
         keyboardShouldPersistTaps="handled"
         refreshControl={
@@ -1931,11 +2324,12 @@ const PageScreenInner = function PageScreen({
             )}
             {uploading && <ActivityIndicator size="small" color={theme.accent} />}
 
-            {!isFullCollection && !isCanvas && (
+            {!isFullCollection && !isCanvas && !pageLocked && (
               <Pressable
                 style={[
                   styles.ghostTool,
                   editing && { backgroundColor: theme.accentBg },
+                  bodyUnavailable && !editing && { opacity: 0.45 },
                 ]}
                 onPress={() => {
                   if (editing) void exitEditMode();
@@ -1956,7 +2350,7 @@ const PageScreenInner = function PageScreen({
               </Pressable>
             )}
 
-            {!isFullCollection && !isCanvas && (
+            {!isFullCollection && !isCanvas && !pageLocked && (
               <Pressable
                 accessibilityLabel="Add block"
                 hitSlop={8}
@@ -2012,8 +2406,11 @@ const PageScreenInner = function PageScreen({
             <>
               {rawCover && (gradPreset || coverSource) ? (
                 <Pressable
+                  disabled={pageLocked}
                   style={[styles.coverBanner, { borderColor: theme.border }]}
-                  onPress={() => setCoverSheetOpen(true)}
+                  onPress={() => {
+                    if (!pageLocked) setCoverSheetOpen(true);
+                  }}
                 >
                   {gradPreset ? (
                     <CoverGradientSvg preset={gradPreset} height={96} />
@@ -2039,7 +2436,9 @@ const PageScreenInner = function PageScreen({
                   }}
                 >
                   <Text style={{ fontSize: 12, color: theme.warn, fontWeight: "600" }}>
-                    Read-only: {pageEditPolicy.reason}
+                    {pageEditPolicy.reason
+                      ? `Read-only: ${pageEditPolicy.reason}`
+                      : "Read-only (viewer access)"}
                   </Text>
                 </View>
               )}
@@ -2047,11 +2446,14 @@ const PageScreenInner = function PageScreen({
               <View style={styles.titleLineRow}>
                 {rawIcon ? (
                   <Pressable
+                    disabled={pageLocked}
                     style={[
                       styles.pageIconBadge,
                       { backgroundColor: theme.bgElevated, borderColor: theme.border },
                     ]}
-                    onPress={() => setCoverSheetOpen(true)}
+                    onPress={() => {
+                      if (!pageLocked) setCoverSheetOpen(true);
+                    }}
                   >
                     <Text style={[styles.pageIconTxt, { color: theme.text }]}>{rawIcon}</Text>
                   </Pressable>
@@ -2087,11 +2489,15 @@ const PageScreenInner = function PageScreen({
                 editable={!pageLocked}
                 placeholder="Add a description..."
                 placeholderTextColor={theme.textDim}
-                onChangeText={setDescDraft}
+                onChangeText={(t) => {
+                  descDraftRef.current = t;
+                  setDescDraft(t);
+                }}
                 onEndEditing={() => {
-                  const prev = typeof node.props?.description === "string" ? node.props.description : "";
+                  const prev = savedDescRef.current;
                   const next = descDraft.trim();
                   if (next !== prev) {
+                    savedDescRef.current = next;
                     handlePropUpdate("description", next || null);
                   }
                 }}
@@ -2291,6 +2697,7 @@ const PageScreenInner = function PageScreen({
             workspaceId={workspaceId}
             currentUsername={server.username}
             isVaultOwner={isVaultOwner}
+            isViewer={isViewer}
             runningAutomationKey={runningAutomationKey}
             onOpenRow={onSelectNode}
             onOpenRowNewTab={onOpenNodeNewTab}
@@ -2303,16 +2710,45 @@ const PageScreenInner = function PageScreen({
             onSaveSchemaAsModel={onSaveSchemaAsModel}
             onPromoteBlock={onPromoteBlock}
             onUpdateBlock={onUpdateBlock}
-            onEditBlock={primaryCollectionBlock ? (b) => setEditingBlock(b) : undefined}
+            onEditBlock={
+              primaryCollectionBlock && !pageLocked ? (b) => setEditingBlock(b) : undefined
+            }
             onTrashRow={onTrashNode}
             onAddItem={onAddCollectionItem}
           />
+        ) : loadingBody ? (
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="small" color={theme.accent} />
+            <Text style={[styles.loadingTxt, { color: theme.textMuted }]}>Loading page...</Text>
+          </View>
+        ) : node.body_omitted ? (
+          <View style={styles.loadingWrap}>
+            <Text style={[styles.loadingTxt, { color: theme.textMuted, textAlign: "center" }]}>
+              Page content is not cached offline yet.
+            </Text>
+            <Pressable
+              style={[
+                styles.layoutMiniBtn,
+                { borderColor: theme.borderStrong, backgroundColor: theme.bgElevated, marginTop: 6 },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onEnsureNodeBody(node.id);
+              }}
+            >
+              <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.accent }}>
+                Retry loading
+              </Text>
+            </Pressable>
+          </View>
         ) : isCanvas ? (
           <CanvasEditor
+            nodeId={node.id}
             body={bodyDraft}
             allNodes={allNodes}
             server={server}
             readOnly={pageLocked}
+            onGestureActiveChange={setCanvasGestureActive}
             onOpenNode={onSelectNode}
             onOpenWikilink={onOpenWikilink}
             onSaveBody={(nextBody) => {
@@ -2338,13 +2774,13 @@ const PageScreenInner = function PageScreen({
             autoCapitalize="sentences"
             scrollEnabled={false}
           />
-        ) : loadingBody ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="small" color={theme.accent} />
-            <Text style={[styles.loadingTxt, { color: theme.textMuted }]}>Loading page...</Text>
-          </View>
         ) : (
-          <View style={{ gap: 10 }}>
+          <View
+            style={{ gap: 10 }}
+            onLayout={(e) => {
+              bodyContainerYRef.current = e.nativeEvent.layout.y;
+            }}
+          >
             {pageFlow.segments.length > 0 ? (
               pageFlow.segments.map((seg, idx) => {
                 if (seg.kind === "row") {
@@ -2352,24 +2788,33 @@ const PageScreenInner = function PageScreen({
                 }
 
                 return (
-                  <Pressable key={`prose-${idx}`} onPress={enterEditMode}>
+                  <Pressable
+                    key={`prose-${idx}`}
+                    onPress={enterEditMode}
+                    onLayout={(e) => {
+                      segmentYMapRef.current[idx] = e.nativeEvent.layout.y;
+                    }}
+                  >
                     <MarkdownView
                       text={seg.text}
                       server={server}
                       allNodes={allNodes}
+                      sourceLines={seg.sourceLines}
                       onOpenNode={onSelectNode}
                       onOpenWikilink={onOpenWikilink}
                       onOpenTag={onOpenTag}
-                      onHeadingLayout={(slug, y) => {
-                        headingYMapRef.current[slug] = y;
+                      onHeadingLayout={(slug, relY) => {
+                        const absY =
+                          bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0) + relY;
+                        headingYMapRef.current[slug] = absY;
                       }}
                       onJumpToHeading={(slug) => {
                         const y = headingYMapRef.current[slug];
                         if (typeof y === "number") {
-                          scrollViewRef.current?.scrollTo({ y: Math.max(0, y), animated: true });
+                          scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
                         }
                       }}
-                      onToggleTask={(relLine) => handleToggleTask(seg.startLine + relLine)}
+                      onToggleTask={pageLocked ? undefined : (realLine) => handleToggleTask(realLine)}
                     />
                   </Pressable>
                 );
@@ -2422,12 +2867,20 @@ const PageScreenInner = function PageScreen({
                             try {
                               if (server.token && server.token.trim()) {
                                 const bytes = await trackrApi.downloadAuthenticatedBlob(server, att.url);
+                                const filename = att.filename || "attachment";
                                 out = await writeTempExportFile(
                                   "att",
-                                  att.filename || "attachment",
+                                  filename,
                                   bytes,
                                 );
-                                await Share.share({ url: out.uri, title: att.filename });
+                                if (await Sharing.isAvailableAsync()) {
+                                  await Sharing.shareAsync(out.uri, {
+                                    mimeType: att.mime_type || "application/octet-stream",
+                                    dialogTitle: filename,
+                                  });
+                                } else {
+                                  await Share.share({ url: out.uri, title: filename });
+                                }
                               } else {
                                 const src = authenticatedImageSource(server, att.url);
                                 if (src) await openSafeExternalUrl(src.uri);
@@ -2763,7 +3216,9 @@ const PageScreenInner = function PageScreen({
                             { backgroundColor: c.bg, borderColor: c.border },
                           ]}
                         >
-                          <Text style={[styles.propPillTxt, { color: c.fg }]}>{opt}</Text>
+                          <Text style={[styles.propPillTxt, { color: c.fg }]}>
+                            {stripWikilinkBrackets(opt)}
+                          </Text>
                         </View>
                         <View style={{ flex: 1 }} />
                         {active && <IconCheck size={15} color={theme.accent} />}
@@ -3228,7 +3683,7 @@ const PageScreenInner = function PageScreen({
         maxHeightFraction={0.85}
       >
         <ScrollView contentContainerStyle={styles.sheetList}>
-          {!isTemplateNode(node) && (
+          {!isTemplateNode(node) && !pageLocked && (
             <>
               <Text style={[styles.menuSectionLabel, { color: theme.textMuted }]}>View</Text>
               {(
@@ -3278,9 +3733,8 @@ const PageScreenInner = function PageScreen({
           <Pressable
             style={styles.sheetRow}
             onPress={() => {
-              setActionsOpen(false);
               void Haptics.selectionAsync();
-              onOpenPageSettings(node);
+              closeActionsThen(() => onOpenPageSettings(node));
             }}
           >
             <IconSettings size={16} color={theme.accent} />
@@ -3290,9 +3744,9 @@ const PageScreenInner = function PageScreen({
             )}
           </Pressable>
 
-          {!isFullCollection && !isCanvas && (
+          {!isFullCollection && !isCanvas && !pageLocked && (
             <Pressable
-              style={styles.sheetRow}
+              style={[styles.sheetRow, bodyUnavailable && !editing && { opacity: 0.45 }]}
               onPress={() => {
                 setActionsOpen(false);
                 if (editing) void exitEditMode();
@@ -3340,42 +3794,37 @@ const PageScreenInner = function PageScreen({
             </Text>
           </Pressable>
 
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              onAddChildPage(node);
-            }}
-          >
-            <IconFolderPlus size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>New subpage</Text>
-          </Pressable>
-
-          {!isFullCollection && !isCanvas && (
+          {!isViewer && (
             <Pressable
               style={styles.sheetRow}
-              onPress={() => {
-                setActionsOpen(false);
-                setAddBlockOpen(true);
-              }}
+              onPress={() => closeActionsThen(() => onAddChildPage(node))}
+            >
+              <IconFolderPlus size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>New subpage</Text>
+            </Pressable>
+          )}
+
+          {!isFullCollection && !isCanvas && !pageLocked && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => setAddBlockOpen(true))}
             >
               <IconPlus size={16} color={theme.accent} />
               <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add block…</Text>
             </Pressable>
           )}
 
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              setCoverSheetOpen(true);
-            }}
-          >
-            <IconImage size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-              {node.props?.cover ? "Change cover & icon" : "Add cover & icon"}
-            </Text>
-          </Pressable>
+          {!pageLocked && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => setCoverSheetOpen(true))}
+            >
+              <IconImage size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                {node.props?.cover ? "Change cover & icon" : "Add cover & icon"}
+              </Text>
+            </Pressable>
+          )}
 
           <Pressable
             style={styles.sheetRow}
@@ -3391,10 +3840,7 @@ const PageScreenInner = function PageScreen({
           {!isFullCollection && !isCanvas && !pageLocked && (
             <Pressable
               style={styles.sheetRow}
-              onPress={() => {
-                setActionsOpen(false);
-                setTemplatePickerOpen(true);
-              }}
+              onPress={() => closeActionsThen(() => setTemplatePickerOpen(true))}
             >
               <IconFileText size={16} color={theme.accent} />
               <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Insert template…</Text>
@@ -3403,10 +3849,7 @@ const PageScreenInner = function PageScreen({
 
           <Pressable
             style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              setOutlineOpen(true);
-            }}
+            onPress={() => closeActionsThen(() => setOutlineOpen(true))}
           >
             <IconList size={16} color={theme.textSoft} />
             <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page outline</Text>
@@ -3414,10 +3857,7 @@ const PageScreenInner = function PageScreen({
 
           <Pressable
             style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              setBacklinksOpen(true);
-            }}
+            onPress={() => closeActionsThen(() => setBacklinksOpen(true))}
           >
             <IconLink size={16} color={theme.textSoft} />
             <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Backlinks</Text>
@@ -3425,10 +3865,7 @@ const PageScreenInner = function PageScreen({
 
           <Pressable
             style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              setHistoryOpen(true);
-            }}
+            onPress={() => closeActionsThen(() => setHistoryOpen(true))}
           >
             <IconClock size={16} color={theme.textSoft} />
             <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page history</Text>
@@ -3436,33 +3873,37 @@ const PageScreenInner = function PageScreen({
 
           <Pressable
             style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              onOpenGraph();
-            }}
+            onPress={() => closeActionsThen(() => onOpenGraph())}
           >
             <IconGraph size={16} color={theme.textSoft} />
             <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Knowledge graph</Text>
           </Pressable>
 
-          <Pressable style={styles.sheetRow} onPress={() => void handleAttachPhoto()}>
-            <IconImage size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Attach photo</Text>
-          </Pressable>
+          {!pageLocked && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => void handleAttachPhoto())}
+            >
+              <IconImage size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Attach photo</Text>
+            </Pressable>
+          )}
 
           <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
 
-          <Pressable style={styles.sheetRow} onPress={() => void openShareSheet()}>
-            <IconShare size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Share read-only link…</Text>
-          </Pressable>
+          {!isViewer && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => void openShareSheet())}
+            >
+              <IconShare size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Share read-only link…</Text>
+            </Pressable>
+          )}
 
           <Pressable
             style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              setExportOpen(true);
-            }}
+            onPress={() => closeActionsThen(() => setExportOpen(true))}
           >
             <IconDownload size={16} color={theme.textSoft} />
             <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Export (MD / JSON / CSV)…</Text>
@@ -3472,7 +3913,13 @@ const PageScreenInner = function PageScreen({
             style={styles.sheetRow}
             onPress={() => {
               setActionsOpen(false);
-              void Clipboard.setStringAsync(`# ${titleDraft}\n\n${bodyDraft}`);
+              const cleanMd = stripAllEmbedMarkers(bodyDraft || "").trim();
+              const payload = cleanMd
+                ? /^#\s+/.test(cleanMd)
+                  ? cleanMd
+                  : `# ${titleDraft}\n\n${cleanMd}`
+                : `# ${titleDraft}`;
+              void Clipboard.setStringAsync(payload);
               void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               onNotify?.("Copied Markdown to clipboard");
             }}
@@ -3481,7 +3928,7 @@ const PageScreenInner = function PageScreen({
             <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Copy Markdown</Text>
           </Pressable>
 
-          {!isTemplateNode(node) && (
+          {!isTemplateNode(node) && !isViewer && (
             <Pressable
               style={styles.sheetRow}
               onPress={() => {
@@ -3494,25 +3941,30 @@ const PageScreenInner = function PageScreen({
             </Pressable>
           )}
 
-          <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
+          {!isViewer && (
+            <>
+              <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
 
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => {
-              setActionsOpen(false);
-              Alert.alert("Move to Trash", `Move "${node.title || "Untitled"}" to Trash?`, [
-                { text: "Cancel", style: "cancel" },
-                {
-                  text: "Move to Trash",
-                  style: "destructive",
-                  onPress: () => onTrashNode(node),
-                },
-              ]);
-            }}
-          >
-            <IconTrash size={16} color={theme.err} />
-            <Text style={[styles.sheetRowTxt, { color: theme.err }]}>Move to Trash</Text>
-          </Pressable>
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() =>
+                  closeActionsThen(() => {
+                    Alert.alert("Move to Trash", `Move "${node.title || "Untitled"}" to Trash?`, [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Move to Trash",
+                        style: "destructive",
+                        onPress: () => onTrashNode(node),
+                      },
+                    ]);
+                  })
+                }
+              >
+                <IconTrash size={16} color={theme.err} />
+                <Text style={[styles.sheetRowTxt, { color: theme.err }]}>Move to Trash</Text>
+              </Pressable>
+            </>
+          )}
         </ScrollView>
       </BottomSheet>
 
@@ -3601,14 +4053,22 @@ const PageScreenInner = function PageScreen({
         currentPageId={node.id}
         onClose={() => setAddBlockOpen(false)}
         onCreateBlock={async (kind, configDcf) => {
+          if (dirtyRef.current) {
+            await flushSave(
+              latestDraftRef.current.title,
+              latestDraftRef.current.body,
+              node.id,
+              draftVersionRef.current,
+            );
+          }
           await onCreateBlock(node.id, kind, configDcf, true);
           setAddBlockOpen(false);
         }}
         onCreateCanvasDiagram={
           onCreateCanvasChild
-            ? async () => {
+            ? async (title) => {
                 setAddBlockOpen(false);
-                await onCreateCanvasChild(node);
+                await onCreateCanvasChild(node, title);
               }
             : undefined
         }
@@ -3620,6 +4080,7 @@ const PageScreenInner = function PageScreen({
         allNodes={allNodes}
         allBlocks={blocks}
         models={models}
+        isVaultOwner={isVaultOwner}
         automations={blocks
           .filter((b) => b.kind === "automation")
           .map(parseAutomationBlock)
@@ -3661,12 +4122,26 @@ const PageScreenInner = function PageScreen({
         nodeId={node.id}
         currentTitle={titleDraft}
         currentBody={bodyDraft}
-        onRestore={(restoredTitle, restoredBody) => {
-          setTitleDraft(restoredTitle);
-          setBodyDraft(restoredBody);
-          void flushSave(restoredTitle, restoredBody);
-          onNotify?.("Restored page snapshot");
-        }}
+        readOnly={pageLocked || bodyUnavailable}
+        onRestore={
+          pageLocked || bodyUnavailable
+            ? undefined
+            : (restoredTitle, restoredBody) => {
+                draftVersionRef.current += 1;
+                const ver = draftVersionRef.current;
+                latestDraftRef.current = {
+                  nodeId: node.id,
+                  title: restoredTitle,
+                  body: restoredBody,
+                  bodyOmitted: false,
+                };
+                dirtyRef.current = true;
+                setTitleDraft(restoredTitle);
+                setBodyDraft(restoredBody);
+                void flushSave(restoredTitle, restoredBody, node.id, ver);
+                onNotify?.("Restored page snapshot");
+              }
+        }
       />
 
       <PageOutlineSheet
@@ -3674,6 +4149,14 @@ const PageScreenInner = function PageScreen({
         onClose={() => setOutlineOpen(false)}
         title={titleDraft || "Untitled"}
         bodyMd={bodyDraft}
+        onSelectHeading={(h) => {
+          setOutlineOpen(false);
+          const slug = h.slug || slugifyHeading(h.text);
+          const y = headingYMapRef.current[slug];
+          if (typeof y === "number") {
+            scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+          }
+        }}
       />
 
       <PageBacklinksSheet
@@ -3688,9 +4171,26 @@ const PageScreenInner = function PageScreen({
         visible={exportOpen}
         onClose={() => setExportOpen(false)}
         node={node}
+        titleOverride={titleDraft}
+        bodyOverride={bodyDraft}
         allNodes={allNodes}
         collectionRows={
           isFullCollection && primaryCollectionBlock ? rowsForBlock(primaryCollectionBlock) : undefined
+        }
+        collectionFields={
+          isFullCollection && primaryCollectionBlock
+            ? (() => {
+                const cfg = parseFlatDcf(primaryCollectionBlock.config_dcf);
+                const schemaFields = parseCollectionFields(cfg);
+                const form = resolveModelFormForBlock(primaryCollectionBlock);
+                if (!form?.fields?.length) return schemaFields;
+                const seen = new Set(schemaFields.map((f) => f.name));
+                const modelSpecs: CollectionFieldSpec[] = form.fields
+                  .filter((f) => !seen.has(f.name))
+                  .map((f) => ({ name: f.name, type: "text" as CollectionFieldType }));
+                return [...modelSpecs, ...schemaFields];
+              })()
+            : undefined
         }
       />
       {/* Attach / Detach Models Bottom Sheet */}
@@ -3755,19 +4255,30 @@ const PageScreenInner = function PageScreen({
                 onPress={() => {
                   setTemplatePickerOpen(false);
                   void Haptics.selectionAsync();
-                  if (onInsertTemplate) {
-                    void onInsertTemplate(node, tpl.id);
-                  } else {
-                    void trackrApi
-                      .insertTemplate(server, workspaceId, node.id, tpl.id)
-                      .then(() => {
+                  void (async () => {
+                    if (dirtyRef.current) {
+                      await flushSave(
+                        latestDraftRef.current.title,
+                        latestDraftRef.current.body,
+                        node.id,
+                        draftVersionRef.current,
+                      );
+                    }
+                    if (onInsertTemplate) {
+                      await onInsertTemplate(node, tpl.id);
+                    } else {
+                      try {
+                        await trackrApi.insertTemplate(server, workspaceId, node.id, tpl.id);
                         onNotify?.(`Inserted template "${tpl.title}"`);
                         onRefresh();
-                      })
-                      .catch((err) =>
-                        Alert.alert("Template failed", err instanceof Error ? err.message : String(err)),
-                      );
-                  }
+                      } catch (err) {
+                        Alert.alert(
+                          "Template failed",
+                          err instanceof Error ? err.message : String(err),
+                        );
+                      }
+                    }
+                  })();
                 }}
               >
                 <IconLayers size={15} color={theme.accent} />
@@ -3789,7 +4300,12 @@ const PageScreenInner = function PageScreen({
           <Pressable
             onPress={() => {
               if (!editingTextCell) return;
-              const nextBody = setTextCell(bodyDraft, editingTextCell.cellId, editingTextCell.text);
+              const nextBody = setTextCell(
+                bodyDraft,
+                editingTextCell.cellId,
+                editingTextCell.text,
+                (id) => pageFlow.blocksById.has(id),
+              );
               applyBodyChange(nextBody);
               setEditingTextCell(null);
             }}

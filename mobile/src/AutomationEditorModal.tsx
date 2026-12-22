@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -43,6 +43,7 @@ import {
 import { useTheme } from "./theme";
 import {
   encodeFlatDcf,
+  isBackingList,
   isCollectionBlock,
   isInternalPropKey,
   isTemplateNode,
@@ -226,6 +227,10 @@ export interface AutomationEditorModalProps {
   onClose: () => void;
   onSave: (configDcf: string, existingBlock?: PageBlock) => Promise<void> | void;
   onDelete?: (block: PageBlock) => Promise<void> | void;
+  /** Render inline inside an existing Modal (avoids iOS stacked-Modal freezes). */
+  inline?: boolean;
+  /** Optional hook to register an Android back handler when rendered inline. */
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 /* ==================== Internal Editable State ==================== */
@@ -430,7 +435,7 @@ function cleanMatch(m: MatchSpec): MatchSpec {
   return out;
 }
 
-function cleanTrigger(t: AutomationTriggerV2): AutomationTriggerV2 {
+export function cleanTrigger(t: AutomationTriggerV2): AutomationTriggerV2 {
   const out: AutomationTriggerV2 = { kind: t.kind };
   if (t.kind === "items_match" && t.collectionBlock) {
     out.collectionBlock = t.collectionBlock;
@@ -478,6 +483,7 @@ function cleanTrigger(t: AutomationTriggerV2): AutomationTriggerV2 {
       if (t.idField?.trim()) out.idField = t.idField.trim();
       if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
     }
+    if (t.runExisting) out.runExisting = true;
   }
   return out;
 }
@@ -522,6 +528,9 @@ function serializeStep(s: EditStep): AutomationStepV2 {
       if (k.trim() && v.trim()) cleanedParams[k.trim()] = v;
     }
     out.params = cleanedParams;
+  }
+  if (s.kind === "import_url" && out.limit !== undefined) {
+    out.limit = Math.max(1, Math.round(Number(out.limit) || 100));
   }
   for (const key of Object.keys(out) as (keyof AutomationStepV2)[]) {
     if (out[key] === "" || out[key] === undefined) delete out[key];
@@ -617,6 +626,8 @@ export function AutomationEditorModal({
   onClose,
   onSave,
   onDelete,
+  inline = false,
+  onRegisterBackHandler,
 }: AutomationEditorModalProps) {
   const { theme } = useTheme();
   const [tab, setTab] = useState<EditorTab>("trigger");
@@ -629,6 +640,7 @@ export function AutomationEditorModal({
   const [runPerm, setRunPerm] = useState<AutomationRunPerm>("inherit");
   const [runUsersCsv, setRunUsersCsv] = useState("");
   const [expandedStepUid, setExpandedStepUid] = useState<string | null>(null);
+  const [numDrafts, setNumDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -645,10 +657,27 @@ export function AutomationEditorModal({
     selected: string;
     onPick: (val: string) => void;
   } | null>(null);
+  const pickerStateRef = useRef(pickerState);
+  pickerStateRef.current = pickerState;
   const [pickerQuery, setPickerQuery] = useState("");
 
   useEffect(() => {
-    if (!visible) return;
+    if (!inline || !visible || !onRegisterBackHandler) return;
+    onRegisterBackHandler(() => {
+      if (pickerStateRef.current) {
+        setPickerState(null);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [inline, visible, onRegisterBackHandler]);
+
+  useEffect(() => {
+    if (!visible) {
+      setPickerState(null);
+      return;
+    }
     void trackrApi
       .listConnections(server, workspaceId)
       .then((res) => setConnectionNames((res.connections ?? []).map((c) => c.name)))
@@ -685,12 +714,13 @@ export function AutomationEditorModal({
     setSaving(false);
     setPreviewRes(null);
     setPreviewErr("");
+    setNumDrafts({});
   }, [visible, existingBlock]);
 
   const activePages = useMemo(
     () =>
       allNodes
-        .filter((n) => !isTrashedNode(n) && !isTemplateNode(n))
+        .filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n))
         .sort((a, b) => (a.title || "").localeCompare(b.title || "")),
     [allNodes],
   );
@@ -807,27 +837,25 @@ export function AutomationEditorModal({
   }, [pickerState, pickerQuery]);
 
   const updateTrigger = (patch: Partial<AutomationTriggerV2>) => {
-    setTriggerState((prev) => {
-      const next = { ...prev, ...patch };
-      const nextItemScoped =
-        isItemTrigger(next.kind) || (next.kind === "manual" && Boolean(next.pageContext));
-      if (!nextItemScoped) {
-        setSteps((prevSteps) =>
-          prevSteps.map((st) => {
-            const targeted =
-              st.kind === "update_item" || st.kind === "trash_item" || st.kind === "move_item";
-            if (targeted && (st.target ?? "item") === "item") {
-              return { ...st, target: "created" };
-            }
-            if (st.kind === "generate_report" && st.saveTo === "item") {
-              return { ...st, saveTo: "download" };
-            }
-            return st;
-          }),
-        );
-      }
-      return next;
-    });
+    const next = { ...trigger, ...patch };
+    setTriggerState(next);
+    const nextItemScoped =
+      isItemTrigger(next.kind) || (next.kind === "manual" && Boolean(next.pageContext));
+    if (!nextItemScoped) {
+      setSteps((prevSteps) =>
+        prevSteps.map((st) => {
+          const targeted =
+            st.kind === "update_item" || st.kind === "trash_item" || st.kind === "move_item";
+          if (targeted && (st.target ?? "item") === "item") {
+            return { ...st, target: "created" };
+          }
+          if (st.kind === "generate_report" && st.saveTo === "item") {
+            return { ...st, saveTo: "download" };
+          }
+          return st;
+        }),
+      );
+    }
   };
 
   const updateStep = (uidVal: string, patch: Partial<EditStep>) => {
@@ -1042,7 +1070,7 @@ export function AutomationEditorModal({
         const opMeta = FILTER_OPS.find((o) => o.op === row.op) ?? FILTER_OPS[0];
         return (
           <View
-            key={`${idx}_${row.field}_${row.op}`}
+            key={`filter_row_${idx}`}
             style={[styles.subCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}
           >
             <View style={styles.rowBetween}>
@@ -1370,15 +1398,40 @@ export function AutomationEditorModal({
                   { width: 84, backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                 ]}
                 keyboardType="numeric"
-                value={String(st.match?.limit ?? 100)}
-                onChangeText={(v) =>
+                value={numDrafts[`match_limit:${st.uid}`] ?? String(st.match?.limit ?? 100)}
+                onChangeText={(v) => {
+                  const key = `match_limit:${st.uid}`;
+                  setNumDrafts((prev) => ({ ...prev, [key]: v }));
+                  const trimmed = v.trim();
+                  const parsed = Number(trimmed);
                   updateStep(st.uid, {
                     match: {
                       ...(st.match ?? {}),
-                      limit: Math.min(1000, Math.max(1, Number(v) || 100)),
+                      limit:
+                        trimmed === "" || !Number.isFinite(parsed) || parsed < 1
+                          ? undefined
+                          : Math.min(1000, Math.round(parsed)),
                     },
-                  })
-                }
+                  });
+                }}
+                onBlur={() => {
+                  const key = `match_limit:${st.uid}`;
+                  const raw = numDrafts[key];
+                  if (raw === undefined) return;
+                  const parsed = Number(raw.trim());
+                  const clamped =
+                    Number.isFinite(parsed) && parsed >= 1
+                      ? Math.min(1000, Math.round(parsed))
+                      : 100;
+                  updateStep(st.uid, {
+                    match: { ...(st.match ?? {}), limit: clamped },
+                  });
+                  setNumDrafts((prev) => {
+                    const next = { ...prev };
+                    delete next[key];
+                    return next;
+                  });
+                }}
               />
             </View>
 
@@ -1408,8 +1461,9 @@ export function AutomationEditorModal({
   };
 
   /* ---- Render Modal ---- */
-  return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+  if (inline && !visible) return null;
+
+  const content = (
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
@@ -1679,10 +1733,31 @@ export function AutomationEditorModal({
                           { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                         ]}
                         keyboardType="numeric"
-                        value={String(trigger.pollInterval ?? 15)}
-                        onChangeText={(v) =>
-                          updateTrigger({ pollInterval: Math.max(1, Number(v) || 15) })
-                        }
+                        value={numDrafts.pollInterval ?? String(trigger.pollInterval ?? 15)}
+                        onChangeText={(v) => {
+                          setNumDrafts((prev) => ({ ...prev, pollInterval: v }));
+                          const trimmed = v.trim();
+                          const parsed = Number(trimmed);
+                          updateTrigger({
+                            pollInterval:
+                              trimmed === "" || !Number.isFinite(parsed) || parsed < 1
+                                ? undefined
+                                : Math.round(parsed),
+                          });
+                        }}
+                        onBlur={() => {
+                          const raw = numDrafts.pollInterval;
+                          if (raw === undefined) return;
+                          const parsed = Number(raw.trim());
+                          updateTrigger({
+                            pollInterval: Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : 15,
+                          });
+                          setNumDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next.pollInterval;
+                            return next;
+                          });
+                        }}
                         placeholder="15"
                         placeholderTextColor={theme.textDim}
                       />
@@ -1751,6 +1826,22 @@ export function AutomationEditorModal({
                           />
                         </>
                       ) : null}
+
+                      <View style={styles.switchRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.switchLabel, { color: theme.text }]}>
+                            Import existing items on first poll
+                          </Text>
+                          <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                            Processes items already returned on the initial poll instead of only new ones.
+                          </Text>
+                        </View>
+                        <Switch
+                          value={Boolean(trigger.runExisting)}
+                          onValueChange={(v) => updateTrigger({ runExisting: v || undefined })}
+                          trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                        />
+                      </View>
                     </View>
                   ) : null}
 
@@ -1998,8 +2089,31 @@ export function AutomationEditorModal({
                               { width: 80, backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                             ]}
                             keyboardType="numeric"
-                            value={String(trigger.interval ?? 60)}
-                            onChangeText={(v) => updateTrigger({ interval: Number(v) || 5 })}
+                            value={numDrafts.scheduleInterval ?? String(trigger.interval ?? 60)}
+                            onChangeText={(v) => {
+                              setNumDrafts((prev) => ({ ...prev, scheduleInterval: v }));
+                              const trimmed = v.trim();
+                              const parsed = Number(trimmed);
+                              updateTrigger({
+                                interval:
+                                  trimmed === "" || !Number.isFinite(parsed) || parsed < 1
+                                    ? undefined
+                                    : Math.round(parsed),
+                              });
+                            }}
+                            onBlur={() => {
+                              const raw = numDrafts.scheduleInterval;
+                              if (raw === undefined) return;
+                              const parsed = Number(raw.trim());
+                              updateTrigger({
+                                interval: Number.isFinite(parsed) && parsed >= 1 ? Math.max(5, Math.round(parsed)) : 60,
+                              });
+                              setNumDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next.scheduleInterval;
+                                return next;
+                              });
+                            }}
                           />
                           <Text style={[styles.switchLabel, { color: theme.textSoft }]}>
                             minutes (min 5)
@@ -3118,8 +3232,33 @@ export function AutomationEditorModal({
                                         { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                                       ]}
                                       keyboardType="numeric"
-                                      value={String(st.limit ?? 100)}
-                                      onChangeText={(v) => updateStep(st.uid, { limit: Number(v) || 100 })}
+                                      value={numDrafts[`step_limit:${st.uid}`] ?? String(st.limit ?? 100)}
+                                      onChangeText={(v) => {
+                                        const key = `step_limit:${st.uid}`;
+                                        setNumDrafts((prev) => ({ ...prev, [key]: v }));
+                                        const trimmed = v.trim();
+                                        const parsed = Number(trimmed);
+                                        updateStep(st.uid, {
+                                          limit:
+                                            trimmed === "" || !Number.isFinite(parsed) || parsed < 1
+                                              ? undefined
+                                              : Math.round(parsed),
+                                        });
+                                      }}
+                                      onBlur={() => {
+                                        const key = `step_limit:${st.uid}`;
+                                        const raw = numDrafts[key];
+                                        if (raw === undefined) return;
+                                        const parsed = Number(raw.trim());
+                                        updateStep(st.uid, {
+                                          limit: Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : 100,
+                                        });
+                                        setNumDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[key];
+                                          return next;
+                                        });
+                                      }}
                                     />
                                   </View>
                                 </View>
@@ -3522,6 +3661,7 @@ export function AutomationEditorModal({
           onClose={() => setPickerState(null)}
           title={pickerState?.title ?? "Select"}
           heightFraction={0.72}
+          inline
         >
           <View style={styles.pickerBody}>
             {(pickerState?.options.length ?? 0) > 6 ? (
@@ -3584,6 +3724,29 @@ export function AutomationEditorModal({
           </View>
         </BottomSheet>
       </SafeAreaView>
+  );
+
+  if (inline) {
+    return (
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: theme.bg, zIndex: 50, elevation: 16 },
+        ]}
+      >
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      onRequestClose={() => (pickerState ? setPickerState(null) : onClose())}
+    >
+      {content}
     </Modal>
   );
 }

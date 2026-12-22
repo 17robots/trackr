@@ -20,8 +20,10 @@ export interface ServerVault {
 
 export interface PublicAuthProvider {
   id: string;
-  name: string;
+  label?: string;
+  name?: string;
   kind?: string;
+  allow_linking?: boolean;
 }
 
 export interface PresenceViewer {
@@ -58,6 +60,7 @@ export interface ServerMeta {
   vaults?: ServerVault[];
   workspaces?: Workspace[];
   auth?: string;
+  authRequired?: boolean;
 }
 
 export interface SavedServer {
@@ -547,6 +550,7 @@ export interface SavedBaseView {
   lightboxImageField?: string;
   hiddenCols?: string[];
   colOrder?: string[];
+  colWidths?: Record<string, number>;
   pageLimit?: number;
 }
 

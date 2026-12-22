@@ -37,7 +37,9 @@ import { MarkdownView } from "./MarkdownView";
 import { useTheme } from "./theme";
 import {
   automationInputDefaults,
+  canUserEditRow,
   encodeFlatDcf,
+  isBackingList,
   isCollectionBlock,
   isCollectionPage,
   isInternalPropKey,
@@ -47,8 +49,10 @@ import {
   pageTileTargetId,
   parseFlatDcf,
   pillColorsForValue,
+  resolvePagePolicy,
   withTileDisplay,
   type Automation,
+  type Model,
   type ModelForm,
   type PageBlock,
   type PropValue,
@@ -479,7 +483,13 @@ export interface PageTileBlockProps {
   nodesById: Map<number, TrackrNode>;
   allBlocks: PageBlock[];
   server: SavedServer;
+  workspaceId?: number | null;
+  availableModels?: Model[];
+  formsByModel?: Record<string, ModelForm>;
   currentUsername?: string;
+  isViewer?: boolean;
+  isVaultOwner?: boolean;
+  readOnly?: boolean;
   runningAutomationKey?: string | null;
   resolveModelFormForBlock: (blk: PageBlock) => ModelForm | null;
   rowsForBlock: (blk: PageBlock) => TrackrNode[];
@@ -490,6 +500,11 @@ export interface PageTileBlockProps {
   onOpenNodeNewTab: (node: TrackrNode) => void;
   onOpenWikilink: (target: string) => void;
   onUpdateRowProps: (row: TrackrNode, patch: Record<string, PropValue | null>) => void;
+  onBulkUpdateRowProps?: (rowIds: number[], propsPatch: Record<string, PropValue | null>) => void;
+  onBulkMoveRows?: (rowIds: number[], targetParentId: number | null) => void;
+  onBulkTrashRows?: (rowIds: number[]) => void;
+  onSaveSchemaAsModel?: (name: string, dcfSchema: string) => Promise<void> | void;
+  onPromoteBlock?: (block: PageBlock) => void;
   onRunRowAutomation?: (automationId: number, rowNode: TrackrNode) => void;
   onRunBulkAutomation?: (automationId: number, rowIds: number[]) => void;
   onAddCollectionItem: (block?: PageBlock | null, initialProps?: Record<string, PropValue>) => void;
@@ -505,7 +520,13 @@ export function PageTileBlock({
   nodesById,
   allBlocks,
   server,
+  workspaceId,
+  availableModels,
+  formsByModel,
   currentUsername,
+  isViewer,
+  isVaultOwner,
+  readOnly = false,
   runningAutomationKey,
   resolveModelFormForBlock,
   rowsForBlock,
@@ -516,6 +537,11 @@ export function PageTileBlock({
   onOpenNodeNewTab,
   onOpenWikilink,
   onUpdateRowProps,
+  onBulkUpdateRowProps,
+  onBulkMoveRows,
+  onBulkTrashRows,
+  onSaveSchemaAsModel,
+  onPromoteBlock,
   onRunRowAutomation,
   onRunBulkAutomation,
   onAddCollectionItem,
@@ -528,9 +554,34 @@ export function PageTileBlock({
   const cfg = useMemo(() => parseFlatDcf(block.config_dcf), [block.config_dcf]);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const effectiveIsViewer = useMemo(() => {
+    if (typeof isViewer === "boolean") return isViewer;
+    if (!server?.activeVault) return false;
+    const v = server.vaults?.find((x) => x.name === server.activeVault);
+    return v?.role === "viewer";
+  }, [isViewer, server]);
+
+  const effectiveIsVaultOwner = useMemo(() => {
+    if (typeof isVaultOwner === "boolean") return isVaultOwner;
+    if (server.mode === "single") return true;
+    const v = server.vaults?.find((x) => x.name === server.activeVault);
+    return !v?.role || v.role === "owner" || v.role === "admin";
+  }, [isVaultOwner, server]);
+
+  const canEditTile = !readOnly && !effectiveIsViewer;
+
   const targetId = pageTileTargetId(cfg);
   const target = targetId > 0 ? nodesById.get(targetId) ?? null : null;
   const display = pageTileDisplay(cfg);
+
+  const canTrashTarget = useMemo(() => {
+    if (!target || !canEditTile) return false;
+    const { policy } = resolvePagePolicy(target.id, allNodes);
+    return canUserEditRow(policy, target, {
+      isVaultOwner: effectiveIsVaultOwner,
+      username: currentUsername || server.username || "",
+    }).allowed;
+  }, [target, canEditTile, allNodes, effectiveIsVaultOwner, currentUsername, server.username]);
 
   const targetIsCollection = Boolean(target && isCollectionPage(target));
   const linkedDbBlock = useMemo(() => {
@@ -560,7 +611,12 @@ export function PageTileBlock({
     if (!target) return 0;
     let count = 0;
     for (const n of allNodes) {
-      if (n.parent_id === target.id && !isTrashedNode(n) && !isTemplateNode(n)) {
+      if (
+        n.parent_id === target.id &&
+        !isTrashedNode(n) &&
+        !isTemplateNode(n) &&
+        !isBackingList(n)
+      ) {
         count += 1;
       }
     }
@@ -595,7 +651,26 @@ export function PageTileBlock({
         ? `${wordCount} ${wordCount === 1 ? "word" : "words"}`
         : "";
 
+  const menuDeferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (menuDeferTimerRef.current) clearTimeout(menuDeferTimerRef.current);
+    },
+    [],
+  );
+
+  const closeMenuThen = (fn: () => void) => {
+    setMenuOpen(false);
+    if (menuDeferTimerRef.current) clearTimeout(menuDeferTimerRef.current);
+    menuDeferTimerRef.current = setTimeout(() => {
+      menuDeferTimerRef.current = null;
+      fn();
+    }, 260);
+  };
+
   const toggleDisplayMode = (next: "" | "card") => {
+    if (!canEditTile) return;
     void Haptics.selectionAsync();
     const nextCfg = withTileDisplay(block, next);
     void onUpdateBlock({ ...block, config_dcf: encodeFlatDcf(nextCfg) });
@@ -634,7 +709,7 @@ export function PageTileBlock({
           </Pressable>
         )}
 
-        {target && (
+        {target && canEditTile && (
           <Pressable
             style={styles.sheetRow}
             onPress={() => {
@@ -653,12 +728,11 @@ export function PageTileBlock({
           </Pressable>
         )}
 
-        {onEditBlock && (
+        {onEditBlock && canEditTile && (
           <Pressable
             style={styles.sheetRow}
             onPress={() => {
-              setMenuOpen(false);
-              onEditBlock(block);
+              closeMenuThen(() => onEditBlock(block));
             }}
           >
             <IconSettings size={16} color={theme.accent} />
@@ -666,44 +740,50 @@ export function PageTileBlock({
           </Pressable>
         )}
 
-        <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
+        {canEditTile && (
+          <>
+            <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
 
-        <Pressable
-          style={styles.sheetRow}
-          onPress={() => {
-            setMenuOpen(false);
-            Alert.alert("Remove tile", `Remove "${title}" tile from this page?`, [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: "Remove",
-                style: "destructive",
-                onPress: () => onTrashBlock(block),
-              },
-            ]);
-          }}
-        >
-          <IconTrash size={16} color={theme.err} />
-          <Text style={[styles.sheetRowTxt, { color: theme.err }]}>Remove from page</Text>
-        </Pressable>
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                closeMenuThen(() => {
+                  Alert.alert("Remove tile", `Remove "${title}" tile from this page?`, [
+                    { text: "Cancel", style: "cancel" },
+                    {
+                      text: "Remove",
+                      style: "destructive",
+                      onPress: () => onTrashBlock(block),
+                    },
+                  ]);
+                });
+              }}
+            >
+              <IconTrash size={16} color={theme.err} />
+              <Text style={[styles.sheetRowTxt, { color: theme.err }]}>Remove from page</Text>
+            </Pressable>
 
-        {target && (
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => {
-              setMenuOpen(false);
-              Alert.alert("Move to Trash", `Move "${target.title || "Untitled"}" to Trash?`, [
-                { text: "Cancel", style: "cancel" },
-                {
-                  text: "Move to Trash",
-                  style: "destructive",
-                  onPress: () => onTrashNode(target),
-                },
-              ]);
-            }}
-          >
-            <IconTrash size={16} color={theme.err} />
-            <Text style={[styles.sheetRowTxt, { color: theme.err }]}>Move page to Trash</Text>
-          </Pressable>
+            {target && canTrashTarget && (
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  closeMenuThen(() => {
+                    Alert.alert("Move to Trash", `Move "${target.title || "Untitled"}" to Trash?`, [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Move to Trash",
+                        style: "destructive",
+                        onPress: () => onTrashNode(target),
+                      },
+                    ]);
+                  });
+                }}
+              >
+                <IconTrash size={16} color={theme.err} />
+                <Text style={[styles.sheetRowTxt, { color: theme.err }]}>Move page to Trash</Text>
+              </Pressable>
+            )}
+          </>
         )}
       </View>
     </BottomSheet>
@@ -719,9 +799,14 @@ export function PageTileBlock({
           rows={rowsForBlock(linkedDbBlock)}
           allNodes={allNodes}
           allBlocks={allBlocks}
+          availableModels={availableModels}
           modelForm={resolveModelFormForBlock(linkedDbBlock)}
+          formsByModel={formsByModel}
           server={server}
+          workspaceId={workspaceId}
           currentUsername={currentUsername}
+          isVaultOwner={effectiveIsVaultOwner}
+          isViewer={effectiveIsViewer}
           compact={display !== "seamless"}
           runningAutomationKey={runningAutomationKey}
           onHeaderPress={() => onOpenNode(target)}
@@ -740,10 +825,15 @@ export function PageTileBlock({
           onOpenRow={onOpenNode}
           onOpenRowNewTab={onOpenNodeNewTab}
           onUpdateRowProps={onUpdateRowProps}
+          onBulkUpdateRowProps={onBulkUpdateRowProps}
+          onBulkMoveRows={onBulkMoveRows}
+          onBulkTrashRows={onBulkTrashRows}
+          onSaveSchemaAsModel={onSaveSchemaAsModel}
+          onPromoteBlock={onPromoteBlock}
           onRunRowAutomation={onRunRowAutomation}
           onRunBulkAutomation={onRunBulkAutomation}
           onUpdateBlock={onUpdateBlock}
-          onEditBlock={onEditBlock}
+          onEditBlock={canEditTile ? onEditBlock : undefined}
           onTrashRow={onTrashNode}
           onAddItem={onAddCollectionItem}
         />
@@ -793,13 +883,15 @@ export function PageTileBlock({
             </Pressable>
 
             <View style={styles.inlinePageHeadActions}>
-              <Pressable
-                hitSlop={6}
-                style={[styles.tileGhostPill, { borderColor: theme.border }]}
-                onPress={() => toggleDisplayMode("")}
-              >
-                <Text style={[styles.tileGhostPillTxt, { color: theme.textMuted }]}>As link</Text>
-              </Pressable>
+              {canEditTile && (
+                <Pressable
+                  hitSlop={6}
+                  style={[styles.tileGhostPill, { borderColor: theme.border }]}
+                  onPress={() => toggleDisplayMode("")}
+                >
+                  <Text style={[styles.tileGhostPillTxt, { color: theme.textMuted }]}>As link</Text>
+                </Pressable>
+              )}
               <Pressable
                 hitSlop={6}
                 style={styles.tileDotsBtn}
@@ -906,16 +998,18 @@ export function PageTileBlock({
           ) : null}
         </Pressable>
 
-        <Pressable
-          hitSlop={8}
-          style={styles.tileDotsBtn}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setMenuOpen(true);
-          }}
-        >
-          <IconMoreHorizontal size={16} color={theme.textMuted} />
-        </Pressable>
+        {(target || canEditTile) && (
+          <Pressable
+            hitSlop={8}
+            style={styles.tileDotsBtn}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setMenuOpen(true);
+            }}
+          >
+            <IconMoreHorizontal size={16} color={theme.textMuted} />
+          </Pressable>
+        )}
       </View>
       {renderTileMenuSheet()}
     </>

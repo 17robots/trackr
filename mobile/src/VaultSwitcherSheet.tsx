@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -47,7 +47,7 @@ export interface VaultSwitcherSheetProps {
   onOpenActivity?: () => void;
   onOpenVaultHealth?: () => void;
   onRemoveServer: (serverId: string) => void;
-  onRefreshVault: () => void;
+  onRefreshVault: (resolvedUrl?: string) => void;
 }
 
 export function VaultSwitcherSheet({
@@ -74,6 +74,28 @@ export function VaultSwitcherSheet({
   const { theme } = useTheme();
   const [probing, setProbing] = useState(false);
   const [probeMsg, setProbeMsg] = useState("");
+  const deferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (deferTimerRef.current) {
+        clearTimeout(deferTimerRef.current);
+        deferTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Wait for BottomSheet's 180ms close animation to complete before opening another <Modal>
+  // so iOS never drops or freezes overlapping native modal transitions.
+  const closeThenOpen = (openNext?: () => void) => {
+    onClose();
+    if (!openNext) return;
+    if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+    deferTimerRef.current = setTimeout(() => {
+      deferTimerRef.current = null;
+      openNext();
+    }, 260);
+  };
 
   const handleProbe = async () => {
     if (!activeServer) return;
@@ -93,7 +115,7 @@ export function VaultSwitcherSheet({
       } else {
         onServerUrlUpdated(activeServer.id, best.url);
         setProbeMsg(`Connected (${best.latencyMs}ms)`);
-        onRefreshVault();
+        onRefreshVault(best.url);
       }
     } finally {
       setProbing(false);
@@ -116,8 +138,7 @@ export function VaultSwitcherSheet({
           ]}
           onPress={() => {
             void Haptics.selectionAsync();
-            onClose();
-            onOpenSettings();
+            closeThenOpen(onOpenSettings);
           }}
         >
           <IconSettings size={14} color={theme.textSoft} />
@@ -292,8 +313,7 @@ export function VaultSwitcherSheet({
                 style={[styles.itemRow, { backgroundColor: theme.bg, borderColor: theme.border }]}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  onClose();
-                  onOpenGraph();
+                  closeThenOpen(onOpenGraph);
                 }}
               >
                 <IconGraph size={15} color={theme.accent} />
@@ -305,8 +325,7 @@ export function VaultSwitcherSheet({
                 style={[styles.itemRow, { backgroundColor: theme.bg, borderColor: theme.border }]}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  onClose();
-                  onOpenActivity();
+                  closeThenOpen(onOpenActivity);
                 }}
               >
                 <IconClock size={15} color={theme.textSoft} />
@@ -318,8 +337,7 @@ export function VaultSwitcherSheet({
                 style={[styles.itemRow, { backgroundColor: theme.bg, borderColor: theme.border }]}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  onClose();
-                  onOpenVaultHealth();
+                  closeThenOpen(onOpenVaultHealth);
                 }}
               >
                 <IconAlertCircle size={15} color={theme.warn} />
@@ -331,8 +349,7 @@ export function VaultSwitcherSheet({
                 style={[styles.itemRow, { backgroundColor: theme.bg, borderColor: theme.border }]}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  onClose();
-                  onOpenServerAdmin();
+                  closeThenOpen(onOpenServerAdmin);
                 }}
               >
                 <IconShield size={15} color={theme.accent} />
@@ -353,8 +370,7 @@ export function VaultSwitcherSheet({
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
-              onClose();
-              onAddServer();
+              closeThenOpen(onAddServer);
             }}
           >
             <IconPlus size={15} color={theme.accent} />
