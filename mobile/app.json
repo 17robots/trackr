@@ -2,7 +2,7 @@
   "expo": {
     "name": "Trackr",
     "slug": "trackr-mobile",
-    "version": "0.26.0",
+    "version": "0.27.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#191919",
