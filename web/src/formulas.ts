@@ -56,6 +56,8 @@ export interface ExprEnv {
   currencySymbol?: string;
   /** Signed-in username for me() / user(). */
   currentUser?: string;
+  /** Host page for self() / page() / self_id() / page_id(). */
+  hostNode?: { id: number; title: string };
 }
 
 /* ---------------- Tokens ---------------- */
@@ -460,10 +462,10 @@ type ExprNode =
   | { t: "bin"; op: string; l: ExprNode; r: ExprNode };
 
 const FUNCTIONS = new Set([
-  "prop", "field", "today", "me", "user", "days", "days_between", "date_diff", "datediff",
+  "prop", "field", "today", "me", "user", "self", "page", "self_id", "page_id", "days", "days_between", "date_diff", "datediff",
   "hours", "hours_between", "minutes", "weeks", "months", "years",
   "add_days", "date_add", "start_date", "end_date",
-  "days_until", "days_since", "is_today", "is_overdue", "this_week",
+  "days_until", "days_since", "is_today", "is_overdue", "this_week", "this_month", "last_week", "last_month",
   "contains", "includes", "starts_with", "startswith", "ends_with", "endswith", "matches", "regex",
   "in", "has_tag", "has_model", "rollup", "children_rollup", "if", "coalesce", "if_blank",
   "round", "floor", "ceil", "abs", "sqrt", "min", "max", "concat", "upper",
@@ -961,6 +963,8 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv, budget: Eval
   if (fn === "prop" || fn === "field") return env.resolveVar(isBlank(a0) ? "" : String(a0)) ?? null;
   if (fn === "today") return todayIso();
   if (fn === "me" || fn === "user") return env.currentUser ?? "";
+  if (fn === "self" || fn === "page") return env.hostNode?.title ?? "";
+  if (fn === "self_id" || fn === "page_id") return env.hostNode ? String(env.hostNode.id) : "";
   if (fn === "days" || fn === "days_between") {
     return diffInUnit(a0, args.length >= 2 ? args[1] : undefined, "days");
   }
@@ -1020,6 +1024,25 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv, budget: Eval
   if (fn === "this_week") {
     const d = daysUntilVal(a0);
     return d !== null && d >= 0 && d <= 7;
+  }
+  if (fn === "this_month" || fn === "last_week" || fn === "last_month") {
+    const d = daysUntilVal(a0);
+    if (d === null) return false;
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const target = new Date(todayStart.getTime() + d * 86400000);
+    if (fn === "this_month") {
+      return target.getFullYear() === todayStart.getFullYear() && target.getMonth() === todayStart.getMonth();
+    }
+    if (fn === "last_month") {
+      const pm = todayStart.getMonth() === 0 ? 11 : todayStart.getMonth() - 1;
+      const py = todayStart.getMonth() === 0 ? todayStart.getFullYear() - 1 : todayStart.getFullYear();
+      return target.getFullYear() === py && target.getMonth() === pm;
+    }
+    const dowMon = (todayStart.getDay() + 6) % 7;
+    const startOffset = -dowMon - 7;
+    const endOffset = -dowMon - 1;
+    return d >= startOffset && d <= endOffset;
   }
   if (fn === "contains" || fn === "includes") {
     const needle = String(args[1] ?? "").toLowerCase();
@@ -1577,6 +1600,8 @@ interface FilterScriptContext {
   resolveField?: (node: TrackrNode, name: string) => FormulaVal;
   /** Signed-in username for me() / user(). */
   currentUser?: string;
+  /** Host page for self() / page() / self_id() / page_id(). */
+  hostNode?: { id: number; title: string };
 }
 
 type CompiledFilterScript =
@@ -1649,6 +1674,7 @@ export function compileFilterScript(rawScript: string): CompiledFilterScript {
             node,
             allNodes: ctx?.allNodes,
             currentUser: ctx?.currentUser,
+            hostNode: ctx?.hostNode,
             resolveVar: (name) => resolveFilterVar(node, name, ctx),
           }),
         );
@@ -1664,26 +1690,60 @@ function formatFilterFieldRef(field: string): string {
 }
 
 export function filtersToScript(filters: BaseFilter[]): string {
-  const parts: string[] = [];
+  const groups: string[][] = [];
+  let cur: string[] = [];
   for (const f of filters) {
     if (f.disabled) continue;
+    if (cur.length > 0 && f.join === "or") {
+      groups.push(cur);
+      cur = [];
+    }
     const ref = formatFilterFieldRef(f.field);
+    const trimmed = (f.value ?? "").trim();
     const qVal = JSON.stringify(f.value ?? "");
     const numVal = Number(f.value);
-    const isNum = f.value.trim() !== "" && Number.isFinite(numVal);
-    const isTodayLit = f.value.trim().toLowerCase() === "today";
-    const isUserLit = /^\{\{\s*user\s*\}\}$/i.test(f.value.trim());
-    const cmpRhs = isNum ? numVal : isTodayLit ? "today()" : isUserLit ? "me()" : qVal;
-    if (f.op === "is_empty") parts.push(`empty(${ref})`);
-    else if (f.op === "is_not_empty") parts.push(`filled(${ref})`);
-    else if (f.op === "is_today") parts.push(`is_today(${ref})`);
-    else if (f.op === "is_overdue") parts.push(`is_overdue(${ref})`);
-    else if (f.op === "this_week") parts.push(`this_week(${ref})`);
-    else if (f.op === "is") parts.push(`${ref} == ${cmpRhs}`);
-    else if (f.op === "is_not") parts.push(`${ref} != ${cmpRhs}`);
-    else if (f.op === "contains") parts.push(`contains(${ref}, ${qVal})`);
-    else if (f.op === "gt" || f.op === "after") parts.push(`${ref} > ${cmpRhs}`);
-    else if (f.op === "lt" || f.op === "before") parts.push(`${ref} < ${cmpRhs}`);
+    const isNum = trimmed !== "" && Number.isFinite(numVal);
+    const isTodayLit = trimmed.toLowerCase() === "today";
+    const isUserLit = /^\{\{\s*user\s*\}\}$/i.test(trimmed);
+    const isSelfLit = /^\{\{\s*(?:self|page)\s*\}\}$/i.test(trimmed);
+    const isSelfIdLit = /^\{\{\s*(?:self|page)\.id\s*\}\}$/i.test(trimmed);
+    const cmpRhs = isNum
+      ? numVal
+      : isTodayLit
+        ? "today()"
+        : isUserLit
+          ? "me()"
+          : isSelfLit
+            ? "self()"
+            : isSelfIdLit
+              ? "self_id()"
+              : qVal;
+    if (f.op === "is_empty") cur.push(`empty(${ref})`);
+    else if (f.op === "is_not_empty") cur.push(`filled(${ref})`);
+    else if (f.op === "is_today") cur.push(`is_today(${ref})`);
+    else if (f.op === "is_overdue") cur.push(`is_overdue(${ref})`);
+    else if (f.op === "is_today_or_overdue") cur.push(`(is_today(${ref}) || is_overdue(${ref}))`);
+    else if (f.op === "this_week") cur.push(`this_week(${ref})`);
+    else if (f.op === "this_month") cur.push(`this_month(${ref})`);
+    else if (f.op === "last_week") cur.push(`last_week(${ref})`);
+    else if (f.op === "last_month") cur.push(`last_month(${ref})`);
+    else if (f.op === "is") cur.push(`${ref} == ${cmpRhs}`);
+    else if (f.op === "is_not") cur.push(`${ref} != ${cmpRhs}`);
+    else if (f.op === "is_any_of" || f.op === "is_none_of") {
+      const vals = (f.value ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (vals.length > 0) {
+        const op = f.op === "is_any_of" ? "==" : "!=";
+        const joiner = f.op === "is_any_of" ? " || " : " && ";
+        const expr = vals.map((v) => `${ref} ${op} ${JSON.stringify(v)}`).join(joiner);
+        cur.push(vals.length > 1 ? `(${expr})` : expr);
+      }
+    } else if (f.op === "contains") cur.push(`contains(${ref}, ${qVal})`);
+    else if (f.op === "gt" || f.op === "after") cur.push(`${ref} > ${cmpRhs}`);
+    else if (f.op === "lt" || f.op === "before") cur.push(`${ref} < ${cmpRhs}`);
   }
-  return parts.join(" && ");
+  if (cur.length > 0) groups.push(cur);
+  return groups.map((g) => (g.length > 1 && groups.length > 1 ? `(${g.join(" && ")})` : g.join(" && "))).join(" || ");
 }

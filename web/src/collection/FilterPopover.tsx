@@ -11,6 +11,7 @@ export interface FilterPopoverProps {
   allColumns: string[];
   nodes: TrackrNode[];
   poolNodes: TrackrNode[];
+  hostNode?: { id: number; title: string } | null;
   resolveScriptField: (node: TrackrNode, name: string, pool: TrackrNode[]) => FormulaVal;
   onSetFilterTab: (tab: "rules" | "script") => void;
   onPatchActiveView: (patch: Partial<SavedBaseView>) => void;
@@ -23,6 +24,7 @@ export function FilterPopover(props: FilterPopoverProps) {
   );
   const [draftOp, setDraftOp] = createSignal<BaseFilter["op"]>("contains");
   const [draftVal, setDraftVal] = createSignal("");
+  const [draftJoin, setDraftJoin] = createSignal<"and" | "or">("and");
   const isDraftDateField = () => {
     const f = draftField();
     if (/date|due|deadline|updated_at|created_at/i.test(f)) return true;
@@ -57,6 +59,7 @@ export function FilterPopover(props: FilterPopoverProps) {
         compiled.test(n, {
           allNodes: pool,
           currentUser: activeUsername,
+          hostNode: props.hostNode ?? undefined,
           resolveField: (nd, name) => props.resolveScriptField(nd, name, pool),
         })
       ) {
@@ -70,14 +73,24 @@ export function FilterPopover(props: FilterPopoverProps) {
     ev.preventDefault();
     const zeroArg = isZeroArgFilterOp(draftOp());
     if (!zeroArg && !draftVal().trim()) return;
+    const join = props.activeView.filters.length > 0 && draftJoin() === "or" ? "or" : undefined;
     const nextFilter: BaseFilter = {
       id: makeViewId(),
       field: draftField(),
       op: draftOp(),
       value: zeroArg ? "" : draftVal().trim(),
+      ...(join ? { join } : {}),
     };
     props.onPatchActiveView({ filters: [...props.activeView.filters, nextFilter] });
     setDraftVal("");
+  }
+
+  function toggleFilterJoin(id: string) {
+    props.onPatchActiveView({
+      filters: props.activeView.filters.map((f) =>
+        f.id === id ? { ...f, join: f.join === "or" ? "and" : "or" } : f,
+      ),
+    });
   }
 
   function removeFilter(id: string) {
@@ -177,10 +190,20 @@ export function FilterPopover(props: FilterPopoverProps) {
             <Show when={props.activeView.filters.length > 0}>
               <div class="popover-list" style="margin-top: 8px; margin-bottom: 6px">
                 <For each={props.activeView.filters}>
-                  {(f) => (
+                  {(f, idx) => (
                     <div class="popover-filter-row">
+                      <Show when={idx() > 0}>
+                        <button
+                          type="button"
+                          class={f.join === "or" ? "filter-join-btn is-or" : "filter-join-btn"}
+                          title="Toggle AND / OR combinator (AND binds tighter than OR)"
+                          onClick={() => toggleFilterJoin(f.id)}
+                        >
+                          {f.join === "or" ? "OR" : "AND"}
+                        </button>
+                      </Show>
                       <span class="muted">{f.field}</span>
-                      <span class="muted">{f.op.replace("_", " ")}</span>
+                      <span class="muted">{f.op.replace(/_/g, " ")}</span>
                       <strong>{f.value}</strong>
                       <button
                         type="button"
@@ -197,6 +220,18 @@ export function FilterPopover(props: FilterPopoverProps) {
             </Show>
 
             <form class="popover-filter-form" style="margin-top: 8px" onSubmit={addFilter}>
+              <Show when={props.activeView.filters.length > 0}>
+                <select
+                  class="input compact"
+                  style="width: 58px; flex-shrink: 0"
+                  aria-label="Combine with previous filter"
+                  value={draftJoin()}
+                  onChange={(e) => setDraftJoin(e.currentTarget.value as "and" | "or")}
+                >
+                  <option value="and">AND</option>
+                  <option value="or">OR</option>
+                </select>
+              </Show>
               <select
                 class="input compact"
                 value={draftField()}
@@ -211,12 +246,18 @@ export function FilterPopover(props: FilterPopoverProps) {
               >
                 <option value="is">is</option>
                 <option value="is_not">is not</option>
+                <option value="is_any_of">is any of</option>
+                <option value="is_none_of">is none of</option>
                 <option value="contains">contains</option>
                 <option value="gt">&gt;</option>
                 <option value="lt">&lt;</option>
                 <option value="is_today">is today</option>
                 <option value="is_overdue">is overdue</option>
+                <option value="is_today_or_overdue">is today or overdue</option>
                 <option value="this_week">this week</option>
+                <option value="this_month">this month</option>
+                <option value="last_week">last week</option>
+                <option value="last_month">last month</option>
                 <option value="is_empty">is empty</option>
                 <option value="is_not_empty">is not empty</option>
               </select>
@@ -227,24 +268,45 @@ export function FilterPopover(props: FilterPopoverProps) {
                   autofocus
                   value={draftVal()}
                   onInput={(e) => setDraftVal(e.currentTarget.value)}
-                  placeholder={isDraftDateField() ? "YYYY-MM-DD or today" : "value or {{user}}..."}
+                  placeholder={
+                    draftOp() === "is_any_of" || draftOp() === "is_none_of"
+                      ? "a, b, c..."
+                      : isDraftDateField()
+                        ? "YYYY-MM-DD or today"
+                        : "value, {{self}}, {{user}}..."
+                  }
                 />
                 <Show
                   when={isDraftDateField()}
                   fallback={
-                    <button
-                      type="button"
-                      class="btn compact"
-                      style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
-                      title={
-                        currentUser()?.username
-                          ? `Match current user (${currentUser()!.username})`
-                          : "Match the signed-in user's username"
-                      }
-                      onClick={() => setDraftVal("{{user}}")}
-                    >
-                      {"{{user}}"}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
+                        title={
+                          props.hostNode
+                            ? `Match this page (${props.hostNode.title}) — works in templates & relations`
+                            : "Match the host page (great for templates & relations)"
+                        }
+                        onClick={() => setDraftVal("{{self}}")}
+                      >
+                        {"{{self}}"}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
+                        title={
+                          currentUser()?.username
+                            ? `Match current user (${currentUser()!.username})`
+                            : "Match the signed-in user's username"
+                        }
+                        onClick={() => setDraftVal("{{user}}")}
+                      >
+                        {"{{user}}"}
+                      </button>
+                    </>
                   }
                 >
                   <input

@@ -2,7 +2,10 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { PageBlock, PageTemplate, PropValue, TrackrNode } from "../api";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import {
+  applyTemplatePromptsToProps,
+  applyTemplatePromptValues,
   buildTemplatePropPatch,
+  extractTemplatePrompts,
   formatTemplatePropValue,
   planTemplateFieldMerge,
 } from "../editor/templateInsert";
@@ -26,6 +29,7 @@ export interface InsertTemplateModalProps {
     propPatch: Record<string, PropValue>;
     targetNode: TrackrNode;
     fromPeek: boolean;
+    promptValues?: Record<string, string>;
   }) => Promise<void> | void;
 }
 
@@ -41,6 +45,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
   // Default ad-hoc merge: explicit opt-in on model/collection-backed pages,
   // checked by default on plain standalone pages where ad-hoc props are the only props.
   const [mergeAdHoc, setMergeAdHoc] = createSignal(props.schemaFieldNames.size === 0);
+  const [promptAnswers, setPromptAnswers] = createSignal<Record<string, string>>({});
   const [busy, setBusy] = createSignal(false);
 
   useDialogA11y(() => dialogRef, { initialFocus: () => searchInputEl });
@@ -97,10 +102,28 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
     return tpl.builtin?.blocks?.length ?? 0;
   });
 
+  const selectedPrompts = createMemo(() => {
+    const tpl = selectedTemplate();
+    return tpl ? extractTemplatePrompts(tpl) : [];
+  });
+
+  createEffect(
+    () => selectedTemplate()?.id,
+    () => {
+      const next: Record<string, string> = {};
+      for (const p of selectedPrompts()) next[p.key] = p.defaultValue;
+      setPromptAnswers(next);
+    },
+  );
+
   const selectedPreviewText = createMemo(() => {
     const tpl = selectedTemplate();
     if (!tpl) return "";
-    const clean = stripAllEmbedMarkers(tpl.body_md || "").trim();
+    const raw = stripAllEmbedMarkers(tpl.body_md || "").trim();
+    const clean =
+      selectedPrompts().length > 0 || raw.includes("{{")
+        ? applyTemplatePromptValues(raw, promptAnswers(), { title: props.state.targetNode.title })
+        : raw;
     if (clean) return clean.length > 420 ? `${clean.slice(0, 420)}…` : clean;
     if (tpl.builtin?.description) return tpl.builtin.description;
     return "";
@@ -124,15 +147,21 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
     if (!tpl || !plan || busy()) return;
     setBusy(true);
     try {
-      const propPatch = buildTemplatePropPatch(plan, {
+      const rawPatch = buildTemplatePropPatch(plan, {
         mergeMatching: mergeMatching(),
         mergeAdHoc: mergeAdHoc(),
       });
+      const answers = promptAnswers();
+      const hasPrompts = selectedPrompts().length > 0 || (tpl.body_md || "").includes("{{");
+      const propPatch = hasPrompts
+        ? applyTemplatePromptsToProps(rawPatch, answers, { title: props.state.targetNode.title })
+        : rawPatch;
       await props.onConfirm({
         template: tpl,
         propPatch,
         targetNode: props.state.targetNode,
         fromPeek: props.state.fromPeek,
+        promptValues: hasPrompts ? answers : undefined,
       });
       props.onClose();
     } finally {
@@ -236,6 +265,55 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
               const blocks = () => selectedBlockCount();
               return (
                 <>
+                  <Show when={selectedPrompts().length > 0}>
+                    <div class="tpl-prompts-box">
+                      <div class="composer-preview-head" style="margin-bottom: 6px">
+                        <span>Template inputs</span>
+                      </div>
+                      <div class="tpl-prompts-grid">
+                        <For each={selectedPrompts()}>
+                          {(p) => (
+                            <label class="dash-form-field">
+                              <span>{p.label}</span>
+                              <Show
+                                when={p.kind === "choose" && (p.choices?.length ?? 0) > 0}
+                                fallback={
+                                  <input
+                                    type={p.kind === "date" ? "date" : "text"}
+                                    class="input compact"
+                                    value={promptAnswers()[p.key] ?? ""}
+                                    placeholder={p.defaultValue || p.label}
+                                    onInput={(e) =>
+                                      setPromptAnswers((prev) => ({
+                                        ...prev,
+                                        [p.key]: e.currentTarget.value,
+                                      }))
+                                    }
+                                  />
+                                }
+                              >
+                                <select
+                                  class="input compact"
+                                  value={promptAnswers()[p.key] ?? ""}
+                                  onChange={(e) =>
+                                    setPromptAnswers((prev) => ({
+                                      ...prev,
+                                      [p.key]: e.currentTarget.value,
+                                    }))
+                                  }
+                                >
+                                  <For each={p.choices ?? []}>
+                                    {(ch) => <option value={ch}>{ch}</option>}
+                                  </For>
+                                </select>
+                              </Show>
+                            </label>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </Show>
+
                   <Show when={selectedPreviewText() || blocks() > 0}>
                     <div class="composer-preview">
                       <div class="composer-preview-head">

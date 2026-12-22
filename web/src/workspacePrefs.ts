@@ -521,3 +521,53 @@ export function saveDefaultEditorMode(mode: "live" | "source" | "preview"): void
     // ignore storage errors
   }
 }
+
+const SPELLCHECK_STORAGE_KEY = "trackr:editor-spellcheck";
+export const SPELLCHECK_CHANGE_EVENT = "trackr:spellcheck-change";
+
+/** Browser spellcheck in the Markdown editor (enabled by default). */
+export function loadSpellcheckEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(SPELLCHECK_STORAGE_KEY);
+    if (raw === "0" || raw === "false") return false;
+    if (raw === "1" || raw === "true") return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function saveSpellcheckEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(SPELLCHECK_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<boolean>(SPELLCHECK_CHANGE_EVENT, { detail: enabled }));
+  }
+}
+
+const TYPEWRITER_STORAGE_KEY = "trackr:editor-typewriter";
+export const TYPEWRITER_CHANGE_EVENT = "trackr:typewriter-change";
+
+/** Keeps the active writing line vertically centered while typing/navigating. */
+export function loadTypewriterScrollEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(TYPEWRITER_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveTypewriterScrollEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(TYPEWRITER_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<boolean>(TYPEWRITER_CHANGE_EVENT, { detail: enabled }));
+  }
+}

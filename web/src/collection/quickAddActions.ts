@@ -1,6 +1,12 @@
 import type { PropValue } from "../api";
+import { currentUser } from "../app/access";
 import { todayIso } from "../dates";
-import { cleanQuickAddProps, inferQuickAddProps, pastedListItems } from "./collectionHelpers";
+import {
+  cleanQuickAddProps,
+  inferQuickAddProps,
+  parseTabularPaste,
+  pastedListItems,
+} from "./collectionHelpers";
 import type { CollectionState } from "./collectionState";
 import type { FocusActions } from "./focusActions";
 import { UNASSIGNED_GROUP } from "../collectionEngine";
@@ -48,6 +54,8 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
       calendarDate: activeView().type === "calendar" ? calendarFocusedDate() : null,
       defaultDateField: defaultDateField(),
       today: todayIso(),
+      currentUsername: currentUser()?.username ?? "",
+      hostNode: props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null,
     });
   }
 
@@ -179,6 +187,20 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
   async function handleQuickAddPaste(e: ClipboardEvent) {
     if (!props.onQuickCreate) return;
     const raw = e.clipboardData?.getData("text/plain") ?? "";
+    // 1. Tab-separated spreadsheet paste (TSV with optional headers -> title + mapped columns)
+    const tabular = parseTabularPaste(raw, deps.visibleColumns(), deps.allColumns());
+    if (tabular && tabular.length > 0) {
+      e.preventDefault();
+      setQuickAddText("");
+      const baseProps = quickAddExpanded() ? quickAddProps() : inferInitialPropsFromView();
+      for (const row of tabular.slice(0, 50)) {
+        const merged = quickAddPropsForCreate({ ...baseProps, ...row.props });
+        await props.onQuickCreate(row.title, merged);
+      }
+      keepQuickAddFocus();
+      return;
+    }
+    // 2. Multi-line plain/bullet/checklist paste
     if (!raw.includes("\n")) return;
     const lines = pastedListItems(raw);
     if (lines.length < 2) return;

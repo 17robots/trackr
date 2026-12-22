@@ -25,6 +25,7 @@ import {
 import { focusInput } from "./dcfFields";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { IconLock, IconZap } from "../Icons";
+import { NO_VALUE_OPS } from "../filterEval";
 
 export function BlockSettingsModal(props: {
   block: PageBlock;
@@ -56,7 +57,9 @@ export function BlockSettingsModal(props: {
   );
   const [rowView, setRowView] = createSignal<PageView>(collectionRowView(initial) ?? "text");
   const [scope, setScope] = createSignal(
-    isCustomInit ? "custom" : initial.scope || "local",
+    isCustomInit
+      ? "custom"
+      : initial.scope || (props.block.kind === "tasks" ? "subtree" : "local"),
   );
   const [selectedModels, setSelectedModels] = createSignal<string[]>(
     parseCsvStrings(initial.models || initial.model),
@@ -113,10 +116,13 @@ export function BlockSettingsModal(props: {
   const initTarget = pageTileTargetId(initial);
   const [docNodeId, setDocNodeId] = createSignal(initTarget > 0 ? String(initTarget) : "");
 
-  // Dashboard widget fields (metric + query)
+  // Dashboard widget fields (metric + query + tasks)
   const [widgetMetric, setWidgetMetric] = createSignal(initial.metric || "count");
   const [widgetField, setWidgetField] = createSignal(initial.field || "");
   const [widgetColTag, setWidgetColTag] = createSignal(initial.collection_tag || "");
+  const [widgetSrcColId, setWidgetSrcColId] = createSignal(
+    initSrcCols[0] ? String(initSrcCols[0]) : "",
+  );
   const [widgetModel, setWidgetModel] = createSignal(initial.model || "");
   const [widgetFilterField, setWidgetFilterField] = createSignal(initial.filter_field || "");
   const [widgetFilterOp, setWidgetFilterOp] = createSignal(initial.filter_op || "is");
@@ -124,10 +130,39 @@ export function BlockSettingsModal(props: {
   const [widgetPrefix, setWidgetPrefix] = createSignal(initial.prefix || "");
   const [widgetSuffix, setWidgetSuffix] = createSignal(initial.suffix || "");
   const [widgetSubtitle, setWidgetSubtitle] = createSignal(initial.subtitle || "");
+  const [widgetTarget, setWidgetTarget] = createSignal(initial.target || "");
+  const [widgetTrendField, setWidgetTrendField] = createSignal(initial.trend_field || "");
+  const [widgetTrendWindow, setWidgetTrendWindow] = createSignal(initial.trend_window || "7d");
   const [widgetAccent, setWidgetAccent] = createSignal(initial.accent || "accent");
   const [widgetQuery, setWidgetQuery] = createSignal(initial.query || "");
   const [widgetSort, setWidgetSort] = createSignal(initial.sort || "updated_desc");
   const [widgetLimit, setWidgetLimit] = createSignal(initial.limit || "8");
+  const [tasksIncludeSelf, setTasksIncludeSelf] = createSignal(initial.include_self === "true");
+  const [tasksGroupBy, setTasksGroupBy] = createSignal<"page" | "flat">(
+    initial.group_by === "flat" ? "flat" : "page",
+  );
+  const [tasksShowCompleted, setTasksShowCompleted] = createSignal(initial.show_completed === "true");
+  const [tasksQuickAddNodeId, setTasksQuickAddNodeId] = createSignal(initial.quick_add_node_id || "");
+  const [tasksDueFilter, setTasksDueFilter] = createSignal(initial.task_due || "");
+  const [tasksPriorityFilter, setTasksPriorityFilter] = createSignal(initial.task_priority || "");
+  const [tasksTagFilter, setTasksTagFilter] = createSignal(initial.task_tag || "");
+  const [tasksSort, setTasksSort] = createSignal(initial.task_sort || "");
+  // Embedded Form block fields
+  const [formTargetKind, setFormTargetKind] = createSignal<"collection" | "automation">(
+    initial.target_kind === "automation" ? "automation" : "collection",
+  );
+  const [formColBlockId, setFormColBlockId] = createSignal(
+    initial.collection_block_id ||
+      (props.otherCollections[0] ? String(props.otherCollections[0].block.id) : ""),
+  );
+  const [formAutoId, setFormAutoId] = createSignal(
+    initial.automation_id ||
+      (props.automations[0] ? String(props.automations[0].id) : ""),
+  );
+  const [formIncludeFields, setFormIncludeFields] = createSignal(initial.include_fields || "");
+  const [formIncludeBody, setFormIncludeBody] = createSignal(initial.include_body === "true");
+  const [formSubmitLabel, setFormSubmitLabel] = createSignal(initial.submit_label || "");
+  const [formResetAfter, setFormResetAfter] = createSignal(initial.reset_after !== "false");
 
   function toggleModel(name: string) {
     const cur = selectedModels();
@@ -216,26 +251,66 @@ export function BlockSettingsModal(props: {
     if (props.block.kind === "metric") {
       cfg.metric = widgetMetric();
       cfg.field = widgetField().trim();
-      cfg.collection_tag = widgetColTag().trim();
+      cfg.source_collections = widgetSrcColId().trim();
+      cfg.collection_tag = widgetSrcColId().trim() ? "" : widgetColTag().trim();
       cfg.model = widgetModel().trim();
       cfg.filter_field = widgetFilterField().trim();
       cfg.filter_op = widgetFilterField().trim() ? widgetFilterOp() : "";
-      cfg.filter_value = widgetFilterField().trim() ? widgetFilterValue() : "";
+      cfg.filter_value =
+        widgetFilterField().trim() && !NO_VALUE_OPS.has(widgetFilterOp()) ? widgetFilterValue() : "";
       cfg.prefix = widgetPrefix();
       cfg.suffix = widgetSuffix();
       cfg.subtitle = widgetSubtitle().trim();
+      cfg.target = widgetTarget().trim();
+      cfg.trend_field = widgetTrendField().trim();
+      cfg.trend_window = widgetTrendField().trim() ? widgetTrendWindow() : "";
       cfg.accent = widgetAccent();
     }
 
     if (props.block.kind === "query") {
       cfg.query = widgetQuery().trim();
-      cfg.collection_tag = widgetColTag().trim();
+      cfg.source_collections = widgetSrcColId().trim();
+      cfg.collection_tag = widgetSrcColId().trim() ? "" : widgetColTag().trim();
       cfg.model = widgetModel().trim();
       cfg.filter_field = widgetFilterField().trim();
       cfg.filter_op = widgetFilterField().trim() ? widgetFilterOp() : "";
-      cfg.filter_value = widgetFilterField().trim() ? widgetFilterValue() : "";
+      cfg.filter_value =
+        widgetFilterField().trim() && !NO_VALUE_OPS.has(widgetFilterOp()) ? widgetFilterValue() : "";
       cfg.sort = widgetSort();
       cfg.limit = widgetLimit().trim() || "8";
+    }
+
+    if (props.block.kind === "tasks") {
+      const useCustom = scope() === "custom";
+      cfg.scope = scope();
+      cfg.source_collections = useCustom ? sourceCollections().join(",") : "";
+      cfg.source_containers = useCustom ? sourceContainers().join(",") : "";
+      cfg.include_subtrees = useCustom && includeSubtrees() ? "true" : "";
+      cfg.include_self = tasksIncludeSelf() ? "true" : "";
+      cfg.model = widgetModel().trim();
+      cfg.filter_field = widgetFilterField().trim();
+      cfg.filter_op = widgetFilterField().trim() ? widgetFilterOp() : "";
+      cfg.filter_value =
+        widgetFilterField().trim() && !NO_VALUE_OPS.has(widgetFilterOp()) ? widgetFilterValue() : "";
+      cfg.query = widgetQuery().trim();
+      cfg.group_by = tasksGroupBy();
+      cfg.show_completed = tasksShowCompleted() ? "true" : "false";
+      cfg.quick_add_node_id = tasksQuickAddNodeId().trim();
+      cfg.task_due = tasksDueFilter().trim();
+      cfg.task_priority = tasksPriorityFilter().trim();
+      cfg.task_tag = tasksTagFilter().trim();
+      cfg.task_sort = tasksSort().trim();
+    }
+
+    if (props.block.kind === "form") {
+      cfg.target_kind = formTargetKind();
+      cfg.collection_block_id = formTargetKind() === "collection" ? formColBlockId().trim() : "";
+      cfg.automation_id = formTargetKind() === "automation" ? formAutoId().trim() : "";
+      cfg.include_fields = formTargetKind() === "collection" ? formIncludeFields().trim() : "";
+      cfg.include_body = formTargetKind() === "collection" && formIncludeBody() ? "true" : "false";
+      cfg.submit_label = formSubmitLabel().trim();
+      cfg.subtitle = widgetSubtitle().trim();
+      cfg.reset_after = formResetAfter() ? "true" : "false";
     }
 
     return encodeFlatDcf(cfg);
@@ -845,15 +920,28 @@ export function BlockSettingsModal(props: {
               <label><span>Collection Source</span></label>
               <select
                 class="input"
-                value={widgetColTag()}
-                onChange={(e) => setWidgetColTag(e.currentTarget.value)}
+                value={widgetSrcColId() ? `id:${widgetSrcColId()}` : widgetColTag() ? `tag:${widgetColTag()}` : ""}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  if (v.startsWith("id:")) {
+                    setWidgetSrcColId(v.slice(3));
+                    setWidgetColTag("");
+                  } else if (v.startsWith("tag:")) {
+                    setWidgetSrcColId("");
+                    setWidgetColTag(v.slice(4));
+                  } else {
+                    setWidgetSrcColId("");
+                    setWidgetColTag("");
+                  }
+                }}
               >
                 <option value="">All collections</option>
                 <For each={props.otherCollections}>
-                  {(c) => {
-                    const tag = parseFlatDcf(c.block.config_dcf).collection_tag || "";
-                    return tag ? <option value={tag}>{c.title} ({c.containerTitle})</option> : null;
-                  }}
+                  {(c) => (
+                    <option value={`id:${c.block.id}`}>
+                      {c.title} ({c.containerTitle})
+                    </option>
+                  )}
                 </For>
               </select>
             </div>
@@ -893,20 +981,33 @@ export function BlockSettingsModal(props: {
                 >
                   <option value="is">is</option>
                   <option value="is_not">is not</option>
+                  <option value="is_any_of">is any of</option>
+                  <option value="is_none_of">is none of</option>
                   <option value="contains">contains</option>
                   <option value="gt">&gt;</option>
                   <option value="lt">&lt;</option>
-                  <option value="is_overdue">overdue</option>
                   <option value="is_today">today</option>
+                  <option value="is_today_or_overdue">today or overdue</option>
+                  <option value="this_week">this week</option>
+                  <option value="this_month">this month</option>
+                  <option value="last_week">last week</option>
+                  <option value="last_month">last month</option>
+                  <option value="is_overdue">overdue</option>
                   <option value="is_empty">empty</option>
                   <option value="is_not_empty">filled</option>
                 </select>
-                <input
-                  class="input"
-                  value={widgetFilterValue()}
-                  onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
-                  placeholder="value"
-                />
+                <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
+                  <input
+                    class="input"
+                    value={widgetFilterValue()}
+                    onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
+                    placeholder={
+                      widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
+                        ? "a, b, c"
+                        : "value, {{self}}, {{user}}"
+                    }
+                  />
+                </Show>
               </div>
             </div>
           </div>
@@ -935,8 +1036,43 @@ export function BlockSettingsModal(props: {
                 class="input"
                 value={widgetSubtitle()}
                 onInput={(e) => setWidgetSubtitle(e.currentTarget.value)}
-                placeholder="e.g. this sprint"
+                placeholder="e.g. this week"
               />
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Target (optional)</span><span>progress bar</span></label>
+              <input
+                class="input"
+                value={widgetTarget()}
+                onInput={(e) => setWidgetTarget(e.currentTarget.value)}
+                placeholder="e.g. 40, 100, 12"
+              />
+            </div>
+            <div class="field">
+              <label><span>Trend Date Field (optional)</span><span>sparkline</span></label>
+              <div class="row" style="gap: 4px">
+                <input
+                  class="input"
+                  value={widgetTrendField()}
+                  onInput={(e) => setWidgetTrendField(e.currentTarget.value)}
+                  placeholder="e.g. Date, updated_at"
+                />
+                <select
+                  class="input"
+                  style="width: 82px"
+                  value={widgetTrendWindow()}
+                  onChange={(e) => setWidgetTrendWindow(e.currentTarget.value)}
+                  disabled={!widgetTrendField().trim()}
+                >
+                  <option value="7d">7 days</option>
+                  <option value="14d">14 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="12w">12 wks</option>
+                </select>
+              </div>
             </div>
           </div>
         </Show>
@@ -956,15 +1092,28 @@ export function BlockSettingsModal(props: {
               <label><span>Collection Source</span></label>
               <select
                 class="input"
-                value={widgetColTag()}
-                onChange={(e) => setWidgetColTag(e.currentTarget.value)}
+                value={widgetSrcColId() ? `id:${widgetSrcColId()}` : widgetColTag() ? `tag:${widgetColTag()}` : ""}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  if (v.startsWith("id:")) {
+                    setWidgetSrcColId(v.slice(3));
+                    setWidgetColTag("");
+                  } else if (v.startsWith("tag:")) {
+                    setWidgetSrcColId("");
+                    setWidgetColTag(v.slice(4));
+                  } else {
+                    setWidgetSrcColId("");
+                    setWidgetColTag("");
+                  }
+                }}
               >
                 <option value="">Entire workspace</option>
                 <For each={props.otherCollections}>
-                  {(c) => {
-                    const tag = parseFlatDcf(c.block.config_dcf).collection_tag || "";
-                    return tag ? <option value={tag}>{c.title} ({c.containerTitle})</option> : null;
-                  }}
+                  {(c) => (
+                    <option value={`id:${c.block.id}`}>
+                      {c.title} ({c.containerTitle})
+                    </option>
+                  )}
                 </For>
               </select>
             </div>
@@ -1006,6 +1155,418 @@ export function BlockSettingsModal(props: {
                 onInput={(e) => setWidgetLimit(e.currentTarget.value)}
               />
             </div>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Filter Field (optional)</span></label>
+              <input
+                class="input"
+                value={widgetFilterField()}
+                onInput={(e) => setWidgetFilterField(e.currentTarget.value)}
+                placeholder="e.g. Date, Status"
+              />
+            </div>
+            <div class="field">
+              <label><span>Condition</span></label>
+              <div class="row" style="gap: 4px">
+                <select
+                  class="input"
+                  style="width: 112px"
+                  value={widgetFilterOp()}
+                  onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
+                >
+                  <option value="is">is</option>
+                  <option value="is_not">is not</option>
+                  <option value="is_any_of">is any of</option>
+                  <option value="is_none_of">is none of</option>
+                  <option value="contains">contains</option>
+                  <option value="is_today">is today</option>
+                  <option value="is_today_or_overdue">today or overdue</option>
+                  <option value="this_week">this week</option>
+                  <option value="this_month">this month</option>
+                  <option value="last_week">last week</option>
+                  <option value="last_month">last month</option>
+                  <option value="is_overdue">overdue</option>
+                  <option value="before">before</option>
+                  <option value="after">after</option>
+                  <option value="is_empty">empty</option>
+                  <option value="is_not_empty">filled</option>
+                </select>
+                <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
+                  <input
+                    class="input"
+                    value={widgetFilterValue()}
+                    onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
+                    placeholder={
+                      widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
+                        ? "a, b, c"
+                        : "value, {{self}}, {{user}}"
+                    }
+                  />
+                </Show>
+              </div>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={props.block.kind === "tasks"}>
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Task Source Scope</span></label>
+              <select
+                class="input"
+                value={scope()}
+                onChange={(e) => setScope(e.currentTarget.value)}
+              >
+                <option value="subtree">Subtree (nested pages)</option>
+                <option value="self">This page only</option>
+                <option value="global">Global (whole vault)</option>
+                <option value="custom">Custom (collections / pages)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Model Scope</span></label>
+              <select
+                class="input"
+                value={widgetModel()}
+                onChange={(e) => setWidgetModel(e.currentTarget.value)}
+              >
+                <option value="">Any model</option>
+                <For each={props.models}>
+                  {(m) => <option value={m.name}>{m.name}</option>}
+                </For>
+              </select>
+            </div>
+          </div>
+
+          <Show when={scope() === "custom"}>
+            <div class="sources-box">
+              <Show when={props.otherCollections.length > 0}>
+                <div class="field">
+                  <label><span>Pull Tasks from Collections</span><span>includes hidden</span></label>
+                  <div class="source-chip-list">
+                    <For each={props.otherCollections}>
+                      {(col) => (
+                        <button
+                          type="button"
+                          class={
+                            sourceCollections().includes(col.block.id)
+                              ? "source-toggle active"
+                              : "source-toggle"
+                          }
+                          onClick={() => toggleSourceCollection(col.block.id)}
+                        >
+                          <span>{sourceCollections().includes(col.block.id) ? "✓" : "+"}</span>
+                          <span>{col.containerTitle} › {col.title}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+
+              <div class="field">
+                <label><span>Pull Tasks from Specific Pages</span><span>optional</span></label>
+                <div class="source-chip-list">
+                  <For each={props.sourcePages}>
+                    {(c) => (
+                      <button
+                        type="button"
+                        class={sourceContainers().includes(c.id) ? "source-toggle active" : "source-toggle"}
+                        onClick={() => toggleSourceContainer(c.id)}
+                      >
+                        <span>{sourceContainers().includes(c.id) ? "✓" : "+"}</span>
+                        <span>▣ {c.title}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <Show when={sourceContainers().length > 0}>
+                  <label class="popover-check-row" style="padding: 4px 2px">
+                    <input
+                      type="checkbox"
+                      checked={includeSubtrees()}
+                      onChange={(e) => setIncludeSubtrees(e.currentTarget.checked)}
+                    />
+                    <span>Also include nested sub-pages</span>
+                  </label>
+                </Show>
+              </div>
+            </div>
+          </Show>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Source Page Filter (optional)</span></label>
+              <input
+                class="input"
+                value={widgetFilterField()}
+                onInput={(e) => setWidgetFilterField(e.currentTarget.value)}
+                placeholder="e.g. Date, Status"
+              />
+            </div>
+            <div class="field">
+              <label><span>Condition</span></label>
+              <div class="row" style="gap: 4px">
+                <select
+                  class="input"
+                  style="width: 112px"
+                  value={widgetFilterOp()}
+                  onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
+                >
+                  <option value="is_today">is today</option>
+                  <option value="is_today_or_overdue">today or overdue</option>
+                  <option value="this_week">this week</option>
+                  <option value="this_month">this month</option>
+                  <option value="last_week">last week</option>
+                  <option value="last_month">last month</option>
+                  <option value="is_overdue">overdue</option>
+                  <option value="is">is</option>
+                  <option value="is_not">is not</option>
+                  <option value="is_any_of">is any of</option>
+                  <option value="is_none_of">is none of</option>
+                  <option value="contains">contains</option>
+                  <option value="before">before</option>
+                  <option value="after">after</option>
+                  <option value="is_empty">empty</option>
+                  <option value="is_not_empty">filled</option>
+                </select>
+                <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
+                  <input
+                    class="input"
+                    value={widgetFilterValue()}
+                    onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
+                    placeholder={
+                      widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
+                        ? "a, b, c"
+                        : "value, {{self}}, {{user}}"
+                    }
+                  />
+                </Show>
+              </div>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Layout</span></label>
+              <select
+                class="input"
+                value={tasksGroupBy()}
+                onChange={(e) => setTasksGroupBy(e.currentTarget.value as "page" | "flat")}
+              >
+                <option value="page">Grouped by source page</option>
+                <option value="flat">Flat checklist</option>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Quick-Add Default Page</span></label>
+              <select
+                class="input"
+                value={tasksQuickAddNodeId()}
+                onChange={(e) => setTasksQuickAddNodeId(e.currentTarget.value)}
+              >
+                <option value="">This page</option>
+                <For each={props.sourcePages}>
+                  {(p) => <option value={String(p.id)}>{p.title}</option>}
+                </For>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Task Due Filter (@YYYY-MM-DD)</span></label>
+              <select
+                class="input"
+                value={tasksDueFilter()}
+                onChange={(e) => setTasksDueFilter(e.currentTarget.value)}
+              >
+                <option value="">Any due date</option>
+                <option value="today">Due today</option>
+                <option value="today_or_overdue">Today or overdue</option>
+                <option value="overdue">Overdue</option>
+                <option value="this_week">Due this week</option>
+                <option value="has_due">Has due date</option>
+                <option value="no_due">No due date</option>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Task Priority (!high)</span></label>
+              <select
+                class="input"
+                value={tasksPriorityFilter()}
+                onChange={(e) => setTasksPriorityFilter(e.currentTarget.value)}
+              >
+                <option value="">Any priority</option>
+                <option value="urgent">Urgent only</option>
+                <option value="high_plus">High &amp; Urgent</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Task Tag Filter (#tag)</span></label>
+              <input
+                class="input"
+                value={tasksTagFilter()}
+                onInput={(e) => setTasksTagFilter(e.currentTarget.value)}
+                placeholder="e.g. billing, ops"
+              />
+            </div>
+            <div class="field">
+              <label><span>Task Order</span></label>
+              <select
+                class="input"
+                value={tasksSort()}
+                onChange={(e) => setTasksSort(e.currentTarget.value)}
+              >
+                <option value="">Document order</option>
+                <option value="due_asc">Soonest due first</option>
+                <option value="priority_desc">Highest priority first</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label><span>Task Text Filter (optional)</span></label>
+            <input
+              class="input"
+              value={widgetQuery()}
+              onInput={(e) => setWidgetQuery(e.currentTarget.value)}
+              placeholder="e.g. @today !high #billing or keywords"
+            />
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <Show when={scope() !== "self"}>
+              <label class="popover-check-row" style="padding: 2px">
+                <input
+                  type="checkbox"
+                  checked={tasksIncludeSelf()}
+                  onChange={(e) => setTasksIncludeSelf(e.currentTarget.checked)}
+                />
+                <span>Also include tasks from this page</span>
+              </label>
+            </Show>
+            <label class="popover-check-row" style="padding: 2px">
+              <input
+                type="checkbox"
+                checked={tasksShowCompleted()}
+                onChange={(e) => setTasksShowCompleted(e.currentTarget.checked)}
+              />
+              <span>Show completed tasks by default</span>
+            </label>
+          </div>
+        </Show>
+
+        <Show when={props.block.kind === "form"}>
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Form Target</span></label>
+              <select
+                class="input"
+                value={formTargetKind()}
+                onChange={(e) => setFormTargetKind(e.currentTarget.value as "collection" | "automation")}
+              >
+                <option value="collection">Add row to a Collection</option>
+                <option value="automation">Run an Automation</option>
+              </select>
+            </div>
+            <Show
+              when={formTargetKind() === "collection"}
+              fallback={
+                <div class="field">
+                  <label><span>Automation</span></label>
+                  <select
+                    class="input"
+                    value={formAutoId()}
+                    onChange={(e) => setFormAutoId(e.currentTarget.value)}
+                  >
+                    <option value="">Choose an automation…</option>
+                    <For each={props.automations}>
+                      {(a) => <option value={String(a.id)}>{a.name}</option>}
+                    </For>
+                  </select>
+                </div>
+              }
+            >
+              <div class="field">
+                <label><span>Target Collection</span></label>
+                <select
+                  class="input"
+                  value={formColBlockId()}
+                  onChange={(e) => setFormColBlockId(e.currentTarget.value)}
+                >
+                  <option value="">Choose a collection…</option>
+                  <For each={props.otherCollections}>
+                    {(c) => (
+                      <option value={String(c.block.id)}>
+                        {c.containerTitle} › {c.title}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </div>
+            </Show>
+          </div>
+
+          <Show when={formTargetKind() === "collection"}>
+            <div class="field">
+              <label><span>Fields to Show (optional)</span><span>comma-separated; blank = all</span></label>
+              <input
+                class="input"
+                value={formIncludeFields()}
+                onInput={(e) => setFormIncludeFields(e.currentTarget.value)}
+                placeholder="e.g. Date, Category, Amount"
+              />
+            </div>
+          </Show>
+
+          <div class="field-grid">
+            <div class="field">
+              <label><span>Submit Button Label</span></label>
+              <input
+                class="input"
+                value={formSubmitLabel()}
+                onInput={(e) => setFormSubmitLabel(e.currentTarget.value)}
+                placeholder={formTargetKind() === "automation" ? "Run" : "Add"}
+              />
+            </div>
+            <div class="field">
+              <label><span>Subtitle (optional)</span></label>
+              <input
+                class="input"
+                value={widgetSubtitle()}
+                onInput={(e) => setWidgetSubtitle(e.currentTarget.value)}
+                placeholder="e.g. Quick entry"
+              />
+            </div>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <Show when={formTargetKind() === "collection"}>
+              <label class="popover-check-row" style="padding: 2px">
+                <input
+                  type="checkbox"
+                  checked={formIncludeBody()}
+                  onChange={(e) => setFormIncludeBody(e.currentTarget.checked)}
+                />
+                <span>Include Markdown notes field</span>
+              </label>
+            </Show>
+            <label class="popover-check-row" style="padding: 2px">
+              <input
+                type="checkbox"
+                checked={formResetAfter()}
+                onChange={(e) => setFormResetAfter(e.currentTarget.checked)}
+              />
+              <span>Clear inputs after submitting</span>
+            </label>
           </div>
         </Show>
 

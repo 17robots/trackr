@@ -264,6 +264,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onSurfaceCollection={props.onSurfaceCollection}
         onDiscardUnusedBackingList={props.onDiscardUnusedBackingList}
         views={views()}
+        hostNode={props.page}
         activeViewId={activeViewId()}
         onChangeViews={(nextViews, nextActiveId) =>
           updateBlockViews(liveBlock(), nextViews, nextActiveId)

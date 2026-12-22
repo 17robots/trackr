@@ -371,6 +371,8 @@ export function isVisiblePageBlock(block: PageBlock): boolean {
     k === "page" ||
     k === "metric" ||
     k === "query" ||
+    k === "tasks" ||
+    k === "form" ||
     isCollectionBlock(block)
   );
 }
@@ -429,15 +431,64 @@ export function parseCsvStrings(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
+export function parseRelationIds(val: PropValue | undefined): number[] {
+  if (typeof val === "number") return Number.isFinite(val) && val > 0 ? [val] : [];
+  if (typeof val !== "string" || !val.trim()) return [];
+  const trimmed = val.trim();
+  const matches = trimmed.match(/\d+/g);
+  if (!matches) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const m of matches) {
+    const n = Number(m);
+    if (Number.isFinite(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+export function descendantsOfPage(nodes: readonly TrackrNode[], rootId: number): TrackrNode[] {
+  const childrenByParent = new Map<number, TrackrNode[]>();
+  for (const n of nodes) {
+    if (n.parent_id === null) continue;
+    const arr = childrenByParent.get(n.parent_id);
+    if (arr) arr.push(n);
+    else childrenByParent.set(n.parent_id, [n]);
+  }
+  const out: TrackrNode[] = [];
+  const visited = new Set<number>([rootId]);
+  const stack: number[] = [rootId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    const kids = childrenByParent.get(cur);
+    if (!kids) continue;
+    for (const k of kids) {
+      if (visited.has(k.id)) continue;
+      visited.add(k.id);
+      out.push(k);
+      stack.push(k.id);
+    }
+  }
+  return out;
+}
+
 export type BaseFilterOp =
   | "is"
   | "is_not"
+  | "is_any_of"
+  | "is_none_of"
   | "contains"
   | "gt"
   | "lt"
   | "is_today"
   | "is_overdue"
+  | "is_today_or_overdue"
   | "this_week"
+  | "this_month"
+  | "last_week"
+  | "last_month"
   | "is_empty"
   | "is_not_empty"
   | "ago_more"
@@ -452,6 +503,7 @@ export interface BaseFilter {
   field: string;
   op: BaseFilterOp;
   value: string;
+  join?: "and" | "or";
   pinned?: boolean;
   disabled?: boolean;
 }
@@ -495,6 +547,10 @@ export interface SavedBaseView {
   sortDir?: "asc" | "desc";
   sorts?: BaseSortRule[];
   groupBy?: string;
+  boardSwimlaneBy?: string;
+  boardWipLimits?: Record<string, number>;
+  locked?: boolean;
+  dependsOnField?: string;
   /** Canonical desktop/web key for date grouping bucket. */
   groupByDateBucket?: "day" | "week" | "month";
   /** Legacy mobile key — read as fallback only; always write groupByDateBucket. */

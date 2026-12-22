@@ -241,12 +241,18 @@ export interface CollectionLabelSpec {
 export type BaseFilterOp =
   | "is"
   | "is_not"
+  | "is_any_of"
+  | "is_none_of"
   | "contains"
   | "gt"
   | "lt"
   | "is_today"
   | "is_overdue"
+  | "is_today_or_overdue"
   | "this_week"
+  | "this_month"
+  | "last_week"
+  | "last_month"
   | "is_empty"
   | "is_not_empty"
   | "ago_more"
@@ -261,6 +267,7 @@ export interface BaseFilter {
   field: string;
   op: BaseFilterOp;
   value: string;
+  join?: "and" | "or";
   pinned?: boolean;
   disabled?: boolean;
 }
@@ -311,6 +318,16 @@ export interface SavedBaseView {
   groupBy?: string;
   /** When grouping by a date field, bucket by day, week, or month. */
   groupByDateBucket?: DateGroupBucket;
+  /** Board view: optional horizontal swimlane grouping field. */
+  boardSwimlaneBy?: string;
+  /** Board view: per-column WIP limits (column value -> max card count). */
+  boardWipLimits?: Record<string, number>;
+  /** Table view: optional sub-item hierarchy field ("_parent" for parent_id or a relation field name). */
+  tableSubItemField?: string;
+  /** Timeline view: optional relation field name for finish-to-start dependency arrows. */
+  timelineDependencyField?: string;
+  /** Timeline view: auto-shift downstream dependent bars when dragging a blocker later. */
+  timelineAutoShiftDeps?: boolean;
   cardSize?: "md" | "lg";
   showExcerpt?: boolean;
   /** Max items to render before showing a "Show more" button (0 or omitted = show all). */
@@ -320,6 +337,8 @@ export interface SavedBaseView {
   endDateField?: string;
   /** Calendar view: persisted Month / Week / Day mode. */
   calendarSpan?: CalendarSpan;
+  /** Calendar view: event color-coding mode ("auto" uses source collection when merged). */
+  calendarColorBy?: "auto" | "collection" | "status";
   /** Calendar view: bottom summary footer column & aggregation (e.g. sum Hours for the week). */
   calendarSummaryCol?: string;
   calendarSummaryAgg?: ColumnSummaryAgg;
@@ -367,6 +386,8 @@ export interface SavedBaseView {
   lightboxImageField?: string;
   /** Per-view conditional row/card highlight rules (first match wins). */
   highlightRules?: ViewHighlightRule[];
+  /** When true, hides/locks view configuration controls (filters, sorts, columns, grouping) against accidental edits. */
+  locked?: boolean;
 }
 
 export function effectiveSortsOf(v: SavedBaseView): BaseSortRule[] {

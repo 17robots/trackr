@@ -352,6 +352,7 @@ export function createCollectionState(props: CollectionProps) {
       const pool = needsPool ? poolNodes() : props.nodes;
       const cols = q ? allColumns() : [];
       const activeUsername = currentUser()?.username ?? "";
+      const hostPage = props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null;
 
       const filtered = props.nodes.filter((n) => {
         if (
@@ -365,6 +366,7 @@ export function createCollectionState(props: CollectionProps) {
             undefined,
             props.collectionNameByNodeId,
             activeUsername,
+            hostPage,
           )
         ) {
           return false;
@@ -374,6 +376,7 @@ export function createCollectionState(props: CollectionProps) {
           !script.test(n, {
             allNodes: pool,
             currentUser: activeUsername,
+            hostNode: hostPage ?? undefined,
             resolveField: (nd, name) => resolveScriptField(nd, name, pool),
           })
         ) {

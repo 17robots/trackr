@@ -218,6 +218,63 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
+  async function handleAddDocTasks(
+    hostNode: TrackrNode,
+    opts?: Record<string, string>,
+    place?: BlockPlace,
+  ): Promise<PageBlock | null> {
+    if (!workspace()) return null;
+    try {
+      const created = await addBlock(
+        hostNode,
+        "tasks",
+        {
+          title: "Tasks",
+          scope: "subtree",
+          include_self: "true",
+          group_by: "page",
+          show_completed: "false",
+          ...(opts ?? {}),
+        },
+        place,
+      );
+      if (!opts) setEditBlockModal(created);
+      showToast("Added task rollup block");
+      return created;
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
+  async function handleAddDocForm(
+    hostNode: TrackrNode,
+    opts?: Record<string, string>,
+    place?: BlockPlace,
+  ): Promise<PageBlock | null> {
+    if (!workspace()) return null;
+    try {
+      const created = await addBlock(
+        hostNode,
+        "form",
+        {
+          title: "Form",
+          target_kind: "collection",
+          submit_label: "Add",
+          reset_after: "true",
+          ...(opts ?? {}),
+        },
+        place,
+      );
+      if (!opts) setEditBlockModal(created);
+      showToast("Added inline form block");
+      return created;
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }
+
   function handleRunButtonBlock(blk: PageBlock) {
     const cfg = parseFlatDcf(blk.config_dcf);
     const action = cfg.action || "create";
@@ -313,5 +370,5 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock };
+  return { handleAddDocCollection, handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode, handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleAddDocTasks, handleAddDocForm, handleRunButtonBlock };
 }

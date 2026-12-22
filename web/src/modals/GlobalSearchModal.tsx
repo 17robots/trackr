@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import type { Model, TrackrNode } from "../api";
+import type { Model, PropValue, TrackrNode } from "../api";
+import { canEdit } from "../app/access";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   clearRecentSearches,
@@ -9,15 +10,24 @@ import {
   searchWorkspaceMatches,
   type SearchMatchLine,
 } from "../searchEngine";
+import {
+  collectVaultTagUsage,
+  planVaultTagRefactor,
+  previewVaultReplace,
+} from "../vaultRefactor";
 import { pageIcon, type PageView } from "../pageView";
 
 export interface GlobalSearchModalProps {
   nodes: TrackrNode[];
   models: Model[];
   initialQuery?: string;
+  initialTab?: "search" | "replace" | "tags";
   savedQueries?: string[];
   onSaveSearch?: (query: string) => void;
   onServerSearch?: (query: string) => Promise<TrackrNode[]>;
+  onUpdateBody?: (node: TrackrNode, nextBody: string) => Promise<void> | void;
+  onUpdateProps?: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void> | void;
+  onToast?: (msg: string) => void;
   onClose: () => void;
   onOpenNode: (node: TrackrNode, headingContext?: string) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
@@ -41,7 +51,18 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
   let dialogRef: HTMLDivElement | undefined;
   let resultsEl: HTMLDivElement | undefined;
+  const [modalTab, setModalTab] = createSignal<"search" | "replace" | "tags">(
+    props.initialTab ?? "search",
+  );
   const [query, setQuery] = createSignal(props.initialQuery ?? "");
+  const [replaceText, setReplaceText] = createSignal("");
+  const [useRegex, setUseRegex] = createSignal(false);
+  const [wholeWord, setWholeWord] = createSignal(false);
+  const [excludedReplaceIds, setExcludedReplaceIds] = createSignal<Set<number>>(new Set());
+  const [applyingRefactor, setApplyingRefactor] = createSignal(false);
+  const [tagFilter, setTagFilter] = createSignal("");
+  const [editingTag, setEditingTag] = createSignal<string | null>(null);
+  const [tagRenameDraft, setTagRenameDraft] = createSignal("");
   const [caseSensitive, setCaseSensitive] = createSignal(false);
   const [viewFilter, setViewFilter] = createSignal<"all" | PageView>("all");
   const [modelFilter, setModelFilter] = createSignal("");
@@ -137,6 +158,91 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     hits().reduce((acc, h) => acc + h.totalMatches, 0),
   );
 
+  const replacePreview = createMemo(() => {
+    if (modalTab() !== "replace") return { plans: [], totalMatches: 0 };
+    return previewVaultReplace(props.nodes, {
+      query: query(),
+      replacement: replaceText(),
+      caseSensitive: caseSensitive(),
+      useRegex: useRegex(),
+      wholeWord: wholeWord(),
+    });
+  });
+
+  const selectedReplacePlans = createMemo(() => {
+    const excl = excludedReplaceIds();
+    return replacePreview().plans.filter((p) => !excl.has(p.node.id));
+  });
+
+  const selectedReplaceMatches = createMemo(() =>
+    selectedReplacePlans().reduce((acc, p) => acc + p.matchCount, 0),
+  );
+
+  const vaultTags = createMemo(() => {
+    if (modalTab() !== "tags") return [];
+    const all = collectVaultTagUsage(props.nodes);
+    const q = tagFilter().trim().toLowerCase().replace(/^#/, "");
+    return q ? all.filter((t) => t.low.includes(q)) : all;
+  });
+
+  function toggleReplacePage(nodeId: number) {
+    setExcludedReplaceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  }
+
+  async function applySelectedReplacements() {
+    const plans = selectedReplacePlans();
+    if (plans.length === 0 || !props.onUpdateBody || applyingRefactor()) return;
+    setApplyingRefactor(true);
+    try {
+      let total = 0;
+      for (const p of plans) {
+        await props.onUpdateBody(p.node, p.nextBody);
+        total += p.matchCount;
+      }
+      props.onToast?.(
+        `Replaced ${total} ${total === 1 ? "match" : "matches"} across ${plans.length} ${plans.length === 1 ? "page" : "pages"}`,
+      );
+      setExcludedReplaceIds(new Set<number>());
+    } finally {
+      setApplyingRefactor(false);
+    }
+  }
+
+  async function applyTagRefactor(oldTag: string, nextTag: string) {
+    if ((!props.onUpdateBody && !props.onUpdateProps) || applyingRefactor()) return;
+    const edits = planVaultTagRefactor(props.nodes, oldTag, nextTag);
+    if (edits.length === 0) {
+      setEditingTag(null);
+      return;
+    }
+    setApplyingRefactor(true);
+    try {
+      for (const ed of edits) {
+        if (ed.nextBody !== undefined && props.onUpdateBody) {
+          await props.onUpdateBody(ed.node, ed.nextBody);
+        }
+        if (ed.propPatch && props.onUpdateProps) {
+          await props.onUpdateProps(ed.node, ed.propPatch);
+        }
+      }
+      const cleanNext = nextTag.trim().replace(/^#/, "");
+      props.onToast?.(
+        cleanNext
+          ? `Renamed #${oldTag} → #${cleanNext} across ${edits.length} ${edits.length === 1 ? "page" : "pages"}`
+          : `Removed #${oldTag} from ${edits.length} ${edits.length === 1 ? "page" : "pages"}`,
+      );
+      setEditingTag(null);
+      setTagRenameDraft("");
+    } finally {
+      setApplyingRefactor(false);
+    }
+  }
+
   onSettled(() => {
     inputEl?.focus();
     inputEl?.select();
@@ -187,6 +293,41 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
         onClick={(e) => e.stopPropagation()}
       >
         <div class="gsearch-head">
+          <div class="gsearch-mode-bar">
+            <div class="segmented">
+              <button
+                type="button"
+                class={modalTab() === "search" ? "active" : ""}
+                onClick={() => setModalTab("search")}
+              >
+                Search
+              </button>
+              <Show when={canEdit() && props.onUpdateBody}>
+                <button
+                  type="button"
+                  class={modalTab() === "replace" ? "active" : ""}
+                  onClick={() => {
+                    setModalTab("replace");
+                    setExcludedReplaceIds(new Set<number>());
+                  }}
+                >
+                  Find &amp; Replace
+                </button>
+              </Show>
+              <button
+                type="button"
+                class={modalTab() === "tags" ? "active" : ""}
+                onClick={() => setModalTab("tags")}
+              >
+                Tags
+              </button>
+            </div>
+            <button type="button" class="icon-btn" style="margin-left: auto" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
+              ×
+            </button>
+          </div>
+
+          <Show when={modalTab() === "search"}>
           <div class="gsearch-input-row">
             <span class="gsearch-icon">⌕</span>
             <input
@@ -239,9 +380,6 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               onClick={() => setCaseSensitive(!caseSensitive())}
             >
               Aa
-            </button>
-            <button type="button" class="icon-btn" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
-              ×
             </button>
           </div>
 
@@ -308,9 +446,90 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               </For>
             </div>
           </Show>
+          </Show>
+
+          <Show when={modalTab() === "replace"}>
+            <div class="gsearch-replace-controls">
+              <div class="gsearch-input-row">
+                <span class="gsearch-icon">⌕</span>
+                <input
+                  class="gsearch-input"
+                  value={query()}
+                  placeholder="Find text across all page bodies…"
+                  onInput={(e) => {
+                    setQuery(e.currentTarget.value);
+                    setExcludedReplaceIds(new Set<number>());
+                  }}
+                />
+                <button
+                  type="button"
+                  class={caseSensitive() ? "ghost-tool active" : "ghost-tool"}
+                  title="Match case"
+                  onClick={() => setCaseSensitive(!caseSensitive())}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  class={wholeWord() ? "ghost-tool active" : "ghost-tool"}
+                  title="Whole word"
+                  onClick={() => setWholeWord(!wholeWord())}
+                >
+                  \b
+                </button>
+                <button
+                  type="button"
+                  class={useRegex() ? "ghost-tool active" : "ghost-tool"}
+                  title="Regular expression"
+                  onClick={() => setUseRegex(!useRegex())}
+                >
+                  .*
+                </button>
+              </div>
+              <div class="gsearch-input-row" style="margin-top: 6px">
+                <span class="gsearch-icon">⇄</span>
+                <input
+                  class="gsearch-input"
+                  value={replaceText()}
+                  placeholder="Replace with… (leave blank to delete matches)"
+                  onInput={(e) => setReplaceText(e.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  class="btn primary compact"
+                  disabled={selectedReplacePlans().length === 0 || applyingRefactor()}
+                  onClick={() => void applySelectedReplacements()}
+                >
+                  {applyingRefactor()
+                    ? "Replacing…"
+                    : `Replace ${selectedReplaceMatches()} in ${selectedReplacePlans().length}`}
+                </button>
+              </div>
+              <Show when={replacePreview().error && query().length > 0}>
+                <div class="muted" style="font-size: 11.5px; color: var(--danger); margin-top: 4px">
+                  {replacePreview().error}
+                </div>
+              </Show>
+            </div>
+          </Show>
+
+          <Show when={modalTab() === "tags"}>
+            <div class="gsearch-input-row">
+              <span class="gsearch-icon">#</span>
+              <input
+                class="gsearch-input"
+                value={tagFilter()}
+                placeholder="Filter tags across all pages & properties…"
+                onInput={(e) => setTagFilter(e.currentTarget.value)}
+              />
+              <span class="muted" style="font-size: 11.5px; white-space: nowrap">
+                {vaultTags().length} {vaultTags().length === 1 ? "tag" : "tags"}
+              </span>
+            </div>
+          </Show>
         </div>
 
-        <Show when={serverSearchError()}>
+        <Show when={modalTab() === "search" && serverSearchError()}>
           {(err) => (
             <div class="muted" role="status" style="padding: 4px 14px; font-size: 11.5px; color: var(--danger)">
               Server search error ({err()}) — showing local results
@@ -318,6 +537,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
           )}
         </Show>
 
+        <Show when={modalTab() === "search"}>
         <div class="gsearch-results" ref={resultsEl}>
           <Show
             when={query().trim().length > 0}
@@ -426,6 +646,167 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
             </Show>
           </Show>
         </div>
+        </Show>
+
+        <Show when={modalTab() === "replace"}>
+          <div class="gsearch-results">
+            <Show
+              when={query().length > 0 && replacePreview().plans.length > 0}
+              fallback={
+                <div class="gsearch-empty muted">
+                  {query().length === 0
+                    ? "Enter a search string or regex above to preview vault-wide replacements across every note."
+                    : replacePreview().error || `No body matches found for "${query()}".`}
+                </div>
+              }
+            >
+              <For each={replacePreview().plans}>
+                {(plan) => {
+                  const included = () => !excludedReplaceIds().has(plan.node.id);
+                  return (
+                    <div class="gsearch-group">
+                      <div class="gsearch-group-head" style="cursor: default">
+                        <input
+                          type="checkbox"
+                          checked={included()}
+                          onChange={() => toggleReplacePage(plan.node.id)}
+                          title="Include this page in replacement"
+                        />
+                        <span class="gsearch-node-icon">{pageIcon(plan.node)}</span>
+                        <button
+                          type="button"
+                          class="gsearch-node-title"
+                          style="background: none; border: 0; color: inherit; cursor: pointer; text-align: left; padding: 0"
+                          onClick={() => openMatch(plan.node)}
+                        >
+                          {plan.node.title}
+                        </button>
+                        <span class="gsearch-count-badge">{plan.matchCount}</span>
+                      </div>
+                      <div class="gsearch-match-list">
+                        <For each={plan.previews}>
+                          {(pv) => (
+                            <div class="gsearch-replace-diff">
+                              <span class="gsearch-match-loc">L{pv.lineNum}</span>
+                              <div class="gsearch-replace-lines">
+                                <div class="gsearch-replace-before">− {pv.before}</div>
+                                <div class="gsearch-replace-after">+ {pv.after}</div>
+                              </div>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={modalTab() === "tags"}>
+          <div class="gsearch-results">
+            <Show
+              when={vaultTags().length > 0}
+              fallback={
+                <div class="gsearch-empty muted">
+                  No tags found yet. Add inline <code>#tags</code> in notes or values in a <code>Tags</code> property.
+                </div>
+              }
+            >
+              <div class="gsearch-tag-list">
+                <For each={vaultTags()}>
+                  {(t) => {
+                    const isEditing = () => editingTag() === t.tag;
+                    return (
+                      <div class="gsearch-tag-row">
+                        <button
+                          type="button"
+                          class="gsearch-tag-name"
+                          title="Search pages with this tag"
+                          onClick={() => {
+                            setQuery(`#${t.tag}`);
+                            setModalTab("search");
+                          }}
+                        >
+                          <span class="ghost-pill">#{t.tag}</span>
+                          <span class="muted" style="font-size: 11.5px">
+                            {t.pageCount} {t.pageCount === 1 ? "page" : "pages"}
+                            <Show when={t.inlineCount > 0 && t.propCount > 0}>
+                              {" "}({t.inlineCount} inline · {t.propCount} prop)
+                            </Show>
+                          </span>
+                        </button>
+                        <Show
+                          when={isEditing()}
+                          fallback={
+                            <Show when={canEdit() && (props.onUpdateBody || props.onUpdateProps)}>
+                              <div class="gsearch-tag-actions">
+                                <button
+                                  type="button"
+                                  class="ghost-tool"
+                                  title="Rename or merge this tag across the vault"
+                                  onClick={() => {
+                                    setEditingTag(t.tag);
+                                    setTagRenameDraft(t.tag);
+                                  }}
+                                >
+                                  Rename / Merge
+                                </button>
+                                <button
+                                  type="button"
+                                  class="ghost-tool danger-hover"
+                                  title="Remove this tag from all pages"
+                                  disabled={applyingRefactor()}
+                                  onClick={() => void applyTagRefactor(t.tag, "")}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </Show>
+                          }
+                        >
+                          <form
+                            class="gsearch-tag-rename-form"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const next = tagRenameDraft().trim().replace(/^#/, "");
+                              if (!next) return;
+                              void applyTagRefactor(t.tag, next);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              class="input compact"
+                              value={tagRenameDraft()}
+                              placeholder="New tag name…"
+                              autofocus
+                              onInput={(e) => setTagRenameDraft(e.currentTarget.value)}
+                            />
+                            <button
+                              type="submit"
+                              class="btn primary compact"
+                              disabled={!tagRenameDraft().trim() || applyingRefactor()}
+                            >
+                              Apply
+                            </button>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => setEditingTag(null)}
+                            >
+                              Cancel
+                            </button>
+                          </form>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
       </div>
     </div>
   );

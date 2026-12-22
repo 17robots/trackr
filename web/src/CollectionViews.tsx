@@ -10,6 +10,7 @@ import {
 import {
   isComputedField,
   notionColorForValue,
+  relationTargetOf,
   type CalendarSpan,
   type CollectionFieldSpec,
   type CollectionLabelSpec,
@@ -69,6 +70,8 @@ const LightboxView = lazy(() => import("./LightboxView"), { export: "LightboxVie
 
 export interface CollectionProps {
   nodes: TrackrNode[];
+  /** Host page embedding this collection (used for `{{self}}` contextual filters & quick-add). */
+  hostNode?: TrackrNode;
   allNodes?: TrackrNode[];
   allBlocks?: PageBlock[];
   onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
@@ -501,6 +504,20 @@ export function CollectionViews(rawProps: CollectionProps) {
             isCellFocused={isCellFocusedKey}
             onSetQuickAddCol={setQuickAddCol}
             onQuickPropChange={props.onQuickPropChange}
+            onQuickPropsChange={props.onQuickPropsChange}
+            swimlaneBy={activeView().boardSwimlaneBy}
+            swimlaneFieldOptions={allColumns().filter((c) => c !== "page" && c !== "title")}
+            onChangeSwimlaneBy={(field) => patchActiveView({ boardSwimlaneBy: field || undefined })}
+            wipLimits={activeView().boardWipLimits}
+            onSetWipLimit={(colName, limit) => {
+              const next = { ...(activeView().boardWipLimits ?? {}) };
+              if (limit && limit > 0) next[colName] = limit;
+              else delete next[colName];
+              patchActiveView({ boardWipLimits: Object.keys(next).length > 0 ? next : undefined });
+            }}
+            readFieldValue={(n, col) =>
+              fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId)
+            }
             onQuickCreateInCol={(colName, title) => quickCreateInBoardCol(colName, title)}
             onOpenBoardOptionMenu={(col, opt, left, top) => setBoardOptMenu({ col, opt, left, top })}
             onAddBoardGroup={(gk, clean) => {
@@ -548,6 +565,9 @@ export function CollectionViews(rawProps: CollectionProps) {
               onChangeDateField={(field) => patchActiveView({ dateField: field })}
               statusField={statusFieldObj()?.name}
               statusColors={statusFieldColors()}
+              collectionNameByNodeId={props.collectionNameByNodeId}
+              colorBy={activeView().calendarColorBy}
+              onChangeColorBy={(mode) => patchActiveView({ calendarColorBy: mode })}
               visibleCols={visibleColumns().filter(
                 (c) => c !== (activeView().dateField || defaultDateField()),
               )}
@@ -607,6 +627,18 @@ export function CollectionViews(rawProps: CollectionProps) {
               onQuickPropChange={props.onQuickPropChange}
               onQuickPropsChange={props.onQuickPropsChange}
               onDeleteNode={props.onDeleteNode}
+              dependencyField={activeView().timelineDependencyField}
+              dependencyFieldOptions={allColumns().filter((c) => {
+                const f = fieldByCol(c);
+                return Boolean(f && relationTargetOf(f));
+              })}
+              onChangeDependencyField={(field) =>
+                patchActiveView({ timelineDependencyField: field || "" })
+              }
+              autoShiftDeps={activeView().timelineAutoShiftDeps}
+              onChangeAutoShiftDeps={(enabled) =>
+                patchActiveView({ timelineAutoShiftDeps: enabled })
+              }
             />
           </Loading>
         </Show>

@@ -1,5 +1,5 @@
 import type { Element as SolidElement } from "solid-js";
-import type { Attachment, BacklinkEntry, BaseViewStyle, BlockPlace, PageTemplate, TrackrNode } from "../api";
+import type { Attachment, BacklinkEntry, BaseViewStyle, BlockPlace, IncomingRelationGroup, PageTemplate, TrackrNode } from "../api";
 
 export type ObsidianMode = "live" | "source" | "preview";
 
@@ -18,6 +18,12 @@ export interface ObsidianEditorProps {
   allNodes?: TrackrNode[];
   currentNode?: TrackrNode;
   backlinks?: BacklinkEntry[];
+  incomingRelations?: IncomingRelationGroup[];
+  onLinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
+  onUnlinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
+  onCreateRelationItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
+  onSaveComments?: (node: TrackrNode, nextJson: string) => void;
+  onSetWordGoal?: (node: TrackrNode, goal: number | "") => void;
   /** Backlinks and unlinked mentions under the text; off where the page draws them after its other content. */
   linkPanels?: boolean;
   onLinkUnlinkedMention?: (sourceNode: TrackrNode, nextBody: string) => void;

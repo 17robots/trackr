@@ -728,7 +728,7 @@ pub struct AddedBlock {
 
 // Whether a page's rows show blocks of this kind.
 pub fn is_row_block_kind(kind: str) bool {
-  return kind == "collection" || kind == "page" || kind == "button"
+  return kind == "collection" || kind == "page" || kind == "button" || kind == "metric" || kind == "query" || kind == "tasks" || kind == "form"
 }
 
 // The offset where the line after line `end_line` starts, or `len`.

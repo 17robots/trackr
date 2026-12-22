@@ -65,3 +65,22 @@ export function parseIsoDay(raw: string | undefined): Date | null {
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return Number.isNaN(d.getTime()) ? null : d;
 }
+
+/** Returns the next Monday strictly after `fromIso` (always 1..7 days ahead). */
+export function nextMondayIso(fromIso = todayIso()): string {
+  const base = parseIsoDay(fromIso) ?? new Date();
+  const dow = base.getDay(); // 0=Sun .. 6=Sat
+  const delta = dow === 1 ? 7 : (8 - dow) % 7 || 7;
+  return isoDate(addDays(base, delta));
+}
+
+/** Standard quick defer/snooze targets relative to `baseIso` (default today). */
+export function quickDeferTargets(
+  baseIso = todayIso(),
+): { id: "tomorrow" | "next_monday" | "next_week"; label: string; shortLabel: string; iso: string }[] {
+  return [
+    { id: "tomorrow", label: "Tomorrow", shortLabel: "Tom", iso: shiftIsoDay(baseIso, 1).iso },
+    { id: "next_monday", label: "Next Monday", shortLabel: "Mon", iso: nextMondayIso(baseIso) },
+    { id: "next_week", label: "Next week (+7d)", shortLabel: "+7d", iso: shiftIsoDay(baseIso, 7).iso },
+  ];
+}

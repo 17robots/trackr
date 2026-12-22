@@ -13,6 +13,13 @@ import {
 } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import {
+  expandSpanDays,
+  extractNodeDateSpan,
+  formatMultiDayAgendaLabel,
+  resolveCalendarEndDateField,
+  type DateSpan,
+} from "./calendarSpan";
 import { detectDefaultChronicleAxis } from "./chronicleEngine";
 import { CollectionExtraView } from "./CollectionExtraViews";
 import {
@@ -106,7 +113,6 @@ import {
   parseCsvIds,
   parseFlatDcf,
   parseSavedViews,
-  pillColorsForValue,
   resolvePagePolicy,
   todayIso,
   type Automation,
@@ -1139,6 +1145,11 @@ export function CollectionView({
     );
   }, [activeSavedView?.dateField, fields]);
 
+  const calendarEndDateField = useMemo(
+    () => resolveCalendarEndDateField(fields, primaryDateField, activeSavedView?.endDateField),
+    [fields, primaryDateField, activeSavedView?.endDateField],
+  );
+
   const statusChoices = useMemo(() => {
     if (!primarySelectField) return [];
     const set = new Set<string>(primarySelectField.choices);
@@ -1384,44 +1395,10 @@ export function CollectionView({
   const activeBoardGroup =
     boardGroups.find((g) => g.key === currentBoardKey) ?? boardGroups[0];
 
-  // Calendar grid & items by date (with basic recurrence expansion: daily/weekly/monthly)
-  const itemsByDate = useMemo(() => {
-    const map = new Map<string, TrackrNode[]>();
-    const addDate = (iso: string, r: TrackrNode) => {
-      const arr = map.get(iso) ?? [];
-      if (!arr.some((x) => x.id === r.id)) arr.push(r);
-      map.set(iso, arr);
-    };
-    const monthStart = new Date(calYear, calMonth, 1);
-    const monthEnd = new Date(calYear, calMonth + 1, 0);
-    for (const r of filteredAndSortedRows) {
-      const iso =
-        primaryDateField === "updated_at"
-          ? extractIsoDate(r.updated_at)
-          : extractIsoDate(r.props?.[primaryDateField]);
-      if (!iso) continue;
-      addDate(iso, r);
-      const recRaw = String(r.props?.recurrence ?? r.props?.repeat ?? "").trim().toLowerCase();
-      if (recRaw === "daily" || recRaw === "weekly" || recRaw === "monthly") {
-        const [sy, sm, sd] = iso.split("-").map(Number);
-        const startDt = new Date(sy, sm - 1, sd);
-        if (!Number.isNaN(startDt.getTime()) && startDt <= monthEnd) {
-          for (let d = 1; d <= monthEnd.getDate(); d++) {
-            const cur = new Date(calYear, calMonth, d);
-            if (cur <= startDt) continue;
-            if (
-              recRaw === "daily" ||
-              (recRaw === "weekly" && cur.getDay() === startDt.getDay()) ||
-              (recRaw === "monthly" && cur.getDate() === startDt.getDate())
-            ) {
-              addDate(toIso(cur.getFullYear(), cur.getMonth(), cur.getDate()), r);
-            }
-          }
-        }
-      }
-    }
-    return map;
-  }, [filteredAndSortedRows, primaryDateField, calYear, calMonth]);
+  const calendarSpan: "month" | "week" | "day" =
+    activeSavedView?.calendarSpan === "week" || activeSavedView?.calendarSpan === "day"
+      ? activeSavedView.calendarSpan
+      : "month";
 
   const calendarWeeks = useMemo(() => {
     const firstDay = new Date(calYear, calMonth, 1);
@@ -1443,6 +1420,89 @@ export function CollectionView({
     }
     return weeks;
   }, [calYear, calMonth]);
+
+  const visibleCalendarWeeks = useMemo(() => {
+    if (calendarSpan === "month") return calendarWeeks;
+    if (calendarSpan === "day") return [];
+    const matched = calendarWeeks.find((w) => w.some((c) => c.iso === selectedIso));
+    if (matched) return [matched];
+    // Build the 7-day Sun-Sat week around selectedIso
+    const parts = selectedIso.split("-").map(Number);
+    const dt =
+      parts.length === 3 && !parts.some(Number.isNaN)
+        ? new Date(parts[0], parts[1] - 1, parts[2])
+        : new Date();
+    const dow = dt.getDay();
+    const cells: Array<{ iso: string; day: number; inMonth: boolean }> = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - dow + i);
+      cells.push({
+        iso: toIso(d.getFullYear(), d.getMonth(), d.getDate()),
+        day: d.getDate(),
+        inMonth: d.getMonth() === dt.getMonth(),
+      });
+    }
+    return [cells];
+  }, [calendarSpan, calendarWeeks, selectedIso]);
+
+  // Calendar items by date: expands multi-day start..end ranges across all covered days + recurrence
+  const { itemsByDate, spanByNodeId } = useMemo(() => {
+    const map = new Map<string, TrackrNode[]>();
+    const spanMap = new Map<number, DateSpan>();
+
+    const addDate = (iso: string, r: TrackrNode) => {
+      const arr = map.get(iso) ?? [];
+      if (!arr.some((x) => x.id === r.id)) arr.push(r);
+      map.set(iso, arr);
+    };
+
+    const gridStartIso = calendarWeeks[0]?.[0]?.iso ?? toIso(calYear, calMonth, 1);
+    const lastWeek = calendarWeeks[calendarWeeks.length - 1];
+    const gridEndIso = lastWeek?.[lastWeek.length - 1]?.iso ?? toIso(calYear, calMonth + 1, 0);
+    const visStartIso = visibleCalendarWeeks[0]?.[0]?.iso ?? gridStartIso;
+    const lastVisWeek = visibleCalendarWeeks[visibleCalendarWeeks.length - 1];
+    const visEndIso = lastVisWeek?.[lastVisWeek.length - 1]?.iso ?? gridEndIso;
+    const windowStartIso = [gridStartIso, visStartIso, selectedIso].reduce((a, b) => (a < b ? a : b));
+    const windowEndIso = [gridEndIso, visEndIso, selectedIso].reduce((a, b) => (a > b ? a : b));
+    const monthEnd = new Date(calYear, calMonth + 1, 0);
+
+    for (const r of filteredAndSortedRows) {
+      const span = extractNodeDateSpan(r, primaryDateField, calendarEndDateField);
+      if (!span) continue;
+      spanMap.set(r.id, span);
+
+      if (span.end && span.end > span.start) {
+        for (const dayIso of expandSpanDays(span.start, span.end, windowStartIso, windowEndIso)) {
+          addDate(dayIso, r);
+        }
+      } else {
+        addDate(span.start, r);
+      }
+
+      const recRaw = String(r.props?.recurrence ?? r.props?.repeat ?? "").trim().toLowerCase();
+      if (recRaw === "daily" || recRaw === "weekly" || recRaw === "monthly") {
+        const [sy, sm, sd] = span.start.split("-").map(Number);
+        const startDt = new Date(sy, sm - 1, sd);
+        if (!Number.isNaN(startDt.getTime()) && startDt <= monthEnd) {
+          for (let d = 1; d <= monthEnd.getDate(); d++) {
+            const cur = new Date(calYear, calMonth, d);
+            if (cur <= startDt) continue;
+            if (
+              recRaw === "daily" ||
+              (recRaw === "weekly" && cur.getDay() === startDt.getDay()) ||
+              (recRaw === "monthly" && cur.getDate() === startDt.getDate())
+            ) {
+              addDate(toIso(cur.getFullYear(), cur.getMonth(), cur.getDate()), r);
+            }
+          }
+        }
+      }
+    }
+    return {
+      itemsByDate: map,
+      spanByNodeId: spanMap,
+    };
+  }, [filteredAndSortedRows, primaryDateField, calendarEndDateField, calendarWeeks, visibleCalendarWeeks, calYear, calMonth, selectedIso]);
 
   const selectedDayItems = itemsByDate.get(selectedIso) ?? [];
 
@@ -1495,35 +1555,6 @@ export function CollectionView({
       .filter((entry) => entry.matchingIds.length > 0);
   }, [selectedRows, accessiblePageAutomations, allNodes, rows, effectiveUsername]);
 
-  const calendarSpan: "month" | "week" | "day" =
-    activeSavedView?.calendarSpan === "week" || activeSavedView?.calendarSpan === "day"
-      ? activeSavedView.calendarSpan
-      : "month";
-
-  const visibleCalendarWeeks = useMemo(() => {
-    if (calendarSpan === "month") return calendarWeeks;
-    if (calendarSpan === "day") return [];
-    const matched = calendarWeeks.find((w) => w.some((c) => c.iso === selectedIso));
-    if (matched) return [matched];
-    // Build the 7-day Sun-Sat week around selectedIso
-    const parts = selectedIso.split("-").map(Number);
-    const dt =
-      parts.length === 3 && !parts.some(Number.isNaN)
-        ? new Date(parts[0], parts[1] - 1, parts[2])
-        : new Date();
-    const dow = dt.getDay();
-    const cells: Array<{ iso: string; day: number; inMonth: boolean }> = [];
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - dow + i);
-      cells.push({
-        iso: toIso(d.getFullYear(), d.getMonth(), d.getDate()),
-        day: d.getDate(),
-        inMonth: d.getMonth() === dt.getMonth(),
-      });
-    }
-    return [cells];
-  }, [calendarSpan, calendarWeeks, selectedIso]);
-
   const numericFieldNames = useMemo(
     () =>
       fields
@@ -1544,10 +1575,17 @@ export function CollectionView({
     } else {
       for (const w of calendarWeeks) for (const c of w) if (c.inMonth) isos.add(c.iso);
     }
+    const seenIds = new Set<number>();
     const out: TrackrNode[] = [];
     for (const iso of isos) {
       const list = itemsByDate.get(iso);
-      if (list) out.push(...list);
+      if (!list) continue;
+      for (const item of list) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          out.push(item);
+        }
+      }
     }
     return out;
   }, [calendarSpan, selectedDayItems, visibleCalendarWeeks, calendarWeeks, itemsByDate]);
@@ -2966,80 +3004,80 @@ export function CollectionView({
 
               <View style={[styles.calGrid, { borderColor: theme.border }]}>
                 {visibleCalendarWeeks.map((week, wi) => (
-              <View
-                key={wi}
-                style={[
-                  styles.calGridRow,
-                  wi > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border },
-                ]}
-              >
-                {week.map((cell, ci) => {
-                  const items = itemsByDate.get(cell.iso) ?? [];
-                  const isToday = cell.iso === today;
-                  const isSel = cell.iso === selectedIso;
-                  return (
-                    <Pressable
-                      key={cell.iso}
-                      style={[
-                        styles.calCell,
-                        ci > 0 && {
-                          borderLeftWidth: StyleSheet.hairlineWidth,
-                          borderLeftColor: theme.border,
-                        },
-                        isSel && {
-                          backgroundColor: theme.accentBg,
-                          borderColor: theme.accent,
-                        },
-                      ]}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        setSelectedIso(cell.iso);
-                      }}
-                    >
-                      <View
-                        style={[
-                          styles.calDayBadge,
-                          isToday && { backgroundColor: theme.accent },
-                        ]}
-                      >
-                        <Text
+                  <View
+                    key={wi}
+                    style={[
+                      styles.calGridRow,
+                      wi > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border },
+                    ]}
+                  >
+                    {week.map((cell, ci) => {
+                      const items = itemsByDate.get(cell.iso) ?? [];
+                      const isToday = cell.iso === today;
+                      const isSel = cell.iso === selectedIso;
+                      return (
+                        <Pressable
+                          key={cell.iso}
                           style={[
-                            styles.calDayNum,
-                            {
-                              color: isToday
-                                ? theme.accentText
-                                : cell.inMonth
-                                  ? theme.text
-                                  : theme.textDim,
+                            styles.calCell,
+                            ci > 0 && {
+                              borderLeftWidth: StyleSheet.hairlineWidth,
+                              borderLeftColor: theme.border,
                             },
-                            isToday && { fontWeight: "700" },
+                            isSel && {
+                              backgroundColor: theme.accentBg,
+                              borderColor: theme.accent,
+                            },
                           ]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setSelectedIso(cell.iso);
+                          }}
                         >
-                          {cell.day}
-                        </Text>
-                      </View>
-                      <View style={styles.calDotsRow}>
-                        {items.slice(0, 3).map((ev) => {
-                          const statusVal = primarySelectField
-                            ? String(ev.props?.[primarySelectField.name] ?? "")
-                            : "";
-                          const dotColor = statusVal
-                            ? pillColorsForValue(statusVal, theme.mode).fg
-                            : theme.accent;
-                          return (
-                            <View
-                              key={ev.id}
-                              style={[styles.calDot, { backgroundColor: dotColor }]}
-                            />
-                          );
-                        })}
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                          <View
+                            style={[
+                              styles.calDayBadge,
+                              isToday && { backgroundColor: theme.accent },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.calDayNum,
+                                {
+                                  color: isToday
+                                    ? theme.accentText
+                                    : cell.inMonth
+                                      ? theme.text
+                                      : theme.textDim,
+                                },
+                                isToday && { fontWeight: "700" },
+                              ]}
+                            >
+                              {cell.day}
+                            </Text>
+                          </View>
+                          <View style={styles.calDotsRow}>
+                            {items.slice(0, 3).map((ev) => {
+                              const statusVal = primarySelectField
+                                ? String(ev.props?.[primarySelectField.name] ?? "")
+                                : "";
+                              const dotColor = statusVal
+                                ? pillColorsForOption(statusVal, theme.mode, primarySelectField?.choiceColors).fg
+                                : theme.accent;
+                              return (
+                                <View
+                                  key={ev.id}
+                                  style={[styles.calDot, { backgroundColor: dotColor }]}
+                                />
+                              );
+                            })}
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ))}
               </View>
-            ))}
-          </View>
             </>
           )}
 
@@ -3092,6 +3130,11 @@ export function CollectionView({
                     ? parseCheckboxValue(item.props?.[primaryCheckboxField])
                     : false;
                   const pills = getRowPills(item, 2);
+                  const itemSpan = spanByNodeId.get(item.id);
+                  const multiDayLabel =
+                    itemSpan && itemSpan.end && itemSpan.end > itemSpan.start
+                      ? formatMultiDayAgendaLabel(itemSpan.start, itemSpan.end, selectedIso)
+                      : null;
                   return (
                     <View key={item.id} style={styles.agendaItemWrap}>
                       {primaryCheckboxField && (
@@ -3145,6 +3188,14 @@ export function CollectionView({
                           >
                             {item.title || "Untitled"}
                           </Text>
+                          {multiDayLabel ? (
+                            <Text
+                              style={[styles.agendaSpanTxt, { color: theme.accent }]}
+                              numberOfLines={1}
+                            >
+                              {multiDayLabel}
+                            </Text>
+                          ) : null}
                           {pills.length > 0 && (
                             <View style={styles.pillWrap}>
                               {pills.map((p) => {
@@ -5184,6 +5235,10 @@ const styles = StyleSheet.create({
     justifyContent: "flex-start",
     paddingTop: 4,
     gap: 3,
+  },
+  agendaSpanTxt: {
+    fontSize: 11,
+    fontWeight: "600",
   },
   calDayBadge: {
     minWidth: 22,

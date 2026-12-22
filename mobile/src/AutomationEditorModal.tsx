@@ -297,6 +297,8 @@ const STEPS: { kind: StepKind; label: string; hint: string }[] = [
 const FILTER_OPS: { op: BaseFilterOp; label: string; kind: "none" | "text" | "amount" | "date" }[] = [
   { op: "is", label: "is", kind: "text" },
   { op: "is_not", label: "is not", kind: "text" },
+  { op: "is_any_of", label: "is any of", kind: "text" },
+  { op: "is_none_of", label: "is none of", kind: "text" },
   { op: "contains", label: "contains", kind: "text" },
   { op: "is_empty", label: "is empty", kind: "none" },
   { op: "is_not_empty", label: "is not empty", kind: "none" },
@@ -309,7 +311,11 @@ const FILTER_OPS: { op: BaseFilterOp; label: string; kind: "none" | "text" | "am
   { op: "after", label: "is after", kind: "date" },
   { op: "is_today", label: "is today", kind: "none" },
   { op: "is_overdue", label: "is before today", kind: "none" },
+  { op: "is_today_or_overdue", label: "is today or overdue", kind: "none" },
   { op: "this_week", label: "is in the next 7 days", kind: "none" },
+  { op: "this_month", label: "is this month", kind: "none" },
+  { op: "last_week", label: "is last week", kind: "none" },
+  { op: "last_month", label: "is last month", kind: "none" },
   { op: "unchanged_for", label: "unchanged for more than", kind: "amount" },
 ];
 

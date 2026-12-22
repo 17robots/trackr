@@ -1,9 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { PropValue, TrackrNode } from "./api";
+import {
+  formatDateRangeValue,
+  parseDateRange,
+  type PropValue,
+  type TrackrNode,
+} from "./api";
 import { triggerHaptic } from "./app/nativeBridge";
 import { extractNodeTime, formatMinutesLabel } from "./calendarIcal";
 import { buildDailyAgendaEntries, isAgendaNodeDone } from "./dailyAgenda";
-import { todayIso } from "./dates";
+import { diffIsoDays, quickDeferTargets, shiftIsoDay, todayIso } from "./dates";
 
 export { buildDailyAgendaEntries };
 
@@ -70,6 +75,31 @@ export function DailyDueStrip(props: DailyDueStripProps) {
                     props.onQuickPropChange(dueItem, "status", checked ? "done" : "todo");
                   }
                 };
+                const deferItemTo = (nextIso: string) => {
+                  const dateKey =
+                    Object.keys(dueItem.props).find((k) =>
+                      /^(due|due_date|date|deadline|scheduled|start|start_date)$/i.test(k) &&
+                      Boolean(parseDateRange(dueItem.props[k])),
+                    ) ??
+                    ("Date" in dueItem.props ? "Date" : "due" in dueItem.props ? "due" : "date");
+                  const parsed = parseDateRange(dueItem.props[dateKey]);
+                  if (parsed?.end) {
+                    const delta = diffIsoDays(nextIso, parsed.start);
+                    const nextEnd = shiftIsoDay(parsed.end, delta).iso;
+                    props.onQuickPropChange(
+                      dueItem,
+                      dateKey,
+                      formatDateRangeValue(nextIso, nextEnd, parsed.startTime, parsed.endTime),
+                    );
+                  } else {
+                    props.onQuickPropChange(
+                      dueItem,
+                      dateKey,
+                      formatDateRangeValue(nextIso, "", parsed?.startTime),
+                    );
+                  }
+                };
+                const deferOpts = quickDeferTargets(todayIso());
                 let touchStartX = 0;
                 let touchStartY = 0;
                 let swipeOffset = 0;
@@ -132,6 +162,22 @@ export function DailyDueStrip(props: DailyDueStripProps) {
                     </Show>
                     <Show when={dueItem.props.priority ?? dueItem.props.Priority}>
                       {(pr) => <span class="pill">{String(pr())}</span>}
+                    </Show>
+                    <Show when={!isDone() && !entry.recurring}>
+                      <span class="daily-defer-actions" onClick={(e) => e.stopPropagation()}>
+                        <For each={deferOpts}>
+                          {(opt) => (
+                            <button
+                              type="button"
+                              class="daily-defer-btn"
+                              title={`Defer to ${opt.label} (${opt.iso})`}
+                              onClick={() => deferItemTo(opt.iso)}
+                            >
+                              → {opt.shortLabel}
+                            </button>
+                          )}
+                        </For>
+                      </span>
                     </Show>
                   </div>
                 );

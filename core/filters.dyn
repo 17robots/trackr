@@ -17,7 +17,9 @@
 //   a blank field never compares)
 // ops with no value: is_empty, is_not_empty, is_today, is_overdue (before
 //   today), this_week (today through 7 days on); these read the field's
-//   leading YYYY-MM-DD as written.
+//   leading YYYY-MM-DD as written. When the item carries a recurrence rule
+//   (Recurrence / Repeat / Frequency), is_today and this_week also match
+//   projected occurrences strictly after the anchor date.
 // ops on dates and times, whose value is an amount "N unit" (minutes, hours,
 // days, weeks, months, years; a malformed value never matches):
 //   ago_more      the field is at least N before now ("more than 1 month
@@ -78,6 +80,7 @@ pub struct FilterRow {
   field: str,
   op: str,
   value: str,
+  join: str,
 }
 
 // When a property last changed value.
@@ -110,14 +113,17 @@ pub fn parse_filters(list: *const json.Value) []FilterRow in region {
     field := strings.trim(json.get<str>(row, "field") catch "")
     op := strings.trim(json.get<str>(row, "op") catch "")
     if field.len == 0 || op.len == 0 { continue }
-    #push(&out, .{ field: field, op: op, value: json_value_text(json.object_get(row, "value")) })
+    join_raw := strings.trim(json.get<str>(row, "join") catch "")
+    join: str = ""
+    if strings.equal_ascii_fold(join_raw, "or") { join = "or" }
+    #push(&out, .{ field: field, op: op, value: json_value_text(json.object_get(row, "value")), join: join })
   }
   return out[..]
 }
 
 // Whether an op reads no value.
 pub fn op_needs_no_value(op: str) bool {
-  return op == "is_empty" || op == "is_not_empty" || op == "is_today" || op == "is_overdue" || op == "this_week"
+  return op == "is_empty" || op == "is_not_empty" || op == "is_today" || op == "is_overdue" || op == "is_today_or_overdue" || op == "this_week" || op == "this_month" || op == "last_week" || op == "last_month"
 }
 
 // --- Clock ---
@@ -562,6 +568,94 @@ fn compare_moments_lazy(a: Moment, b: Moment, clock: *const Clock) i64 {
   return aa - bb
 }
 
+enum RecurrenceKind {
+  None,
+  Daily,
+  Weekdays,
+  Weekly,
+  Biweekly,
+  Monthly,
+  Yearly,
+}
+
+fn parse_recurrence(raw: str) RecurrenceKind {
+  t := strings.trim(raw)
+  if t.len == 0 || strings.equal_ascii_fold(t, "none") || strings.equal_ascii_fold(t, "never") || strings.equal_ascii_fold(t, "false") {
+    return .None
+  }
+  if strings.equal_ascii_fold(t, "daily") || strings.equal_ascii_fold(t, "every day") || strings.equal_ascii_fold(t, "day") {
+    return .Daily
+  }
+  if strings.equal_ascii_fold(t, "weekdays") || strings.equal_ascii_fold(t, "weekday") || strings.equal_ascii_fold(t, "every weekday") || strings.equal_ascii_fold(t, "mon-fri") {
+    return .Weekdays
+  }
+  if strings.equal_ascii_fold(t, "weekly") || strings.equal_ascii_fold(t, "every week") || strings.equal_ascii_fold(t, "week") {
+    return .Weekly
+  }
+  if strings.equal_ascii_fold(t, "biweekly") || strings.equal_ascii_fold(t, "every 2 weeks") || strings.equal_ascii_fold(t, "every two weeks") || strings.equal_ascii_fold(t, "fortnightly") {
+    return .Biweekly
+  }
+  if strings.equal_ascii_fold(t, "monthly") || strings.equal_ascii_fold(t, "every month") || strings.equal_ascii_fold(t, "month") {
+    return .Monthly
+  }
+  if strings.equal_ascii_fold(t, "yearly") || strings.equal_ascii_fold(t, "annually") || strings.equal_ascii_fold(t, "every year") || strings.equal_ascii_fold(t, "year") {
+    return .Yearly
+  }
+  return .None
+}
+
+fn item_recurrence(item: *const ItemFacts) RecurrenceKind {
+  for p in item.props {
+    if strings.equal_ascii_fold(p.key, "recurrence") || strings.equal_ascii_fold(p.key, "repeat") || strings.equal_ascii_fold(p.key, "frequency") {
+      r := parse_recurrence(p.val_text)
+      if r != .None { return r }
+    }
+  }
+  return .None
+}
+
+// Whether an anchor day with `rule` projects onto `target_day` strictly after `start_day`.
+fn recurs_on_day(start_day: i64, rule: RecurrenceKind, target_day: i64) bool {
+  if rule == .None || target_day <= start_day { return false }
+  case rule {
+    .Daily => { return true }
+    .Weekdays => {
+      dow := ((target_day + 4) % 7 + 7) % 7
+      return dow >= 1 && dow <= 5
+    }
+    .Weekly => { return (target_day - start_day) % 7 == 0 }
+    .Biweekly => { return (target_day - start_day) % 14 == 0 }
+    .Monthly => {
+      s := time.civil_from_days(start_day)
+      t := time.civil_from_days(target_day)
+      max_d := days_in_month(#cast(i64, t.year), #cast(i64, t.month))
+      want_d := #cast(i64, s.day)
+      if want_d > max_d { want_d = max_d }
+      return #cast(i64, t.day) == want_d
+    }
+    .Yearly => {
+      s := time.civil_from_days(start_day)
+      t := time.civil_from_days(target_day)
+      if t.month != s.month { return false }
+      max_d := days_in_month(#cast(i64, t.year), #cast(i64, t.month))
+      want_d := #cast(i64, s.day)
+      if want_d > max_d { want_d = max_d }
+      return #cast(i64, t.day) == want_d
+    }
+    _ => { return false }
+  }
+}
+
+fn recurs_in_range(start_day: i64, rule: RecurrenceKind, from_day: i64, to_day: i64) bool {
+  if rule == .None || start_day >= to_day { return false }
+  d := from_day
+  for d <= to_day {
+    if recurs_on_day(start_day, rule, d) { return true }
+    d += 1
+  }
+  return false
+}
+
 // Whether one row holds for the page.
 pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) bool {
   id_buf: [24]u8
@@ -569,15 +663,54 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
   op := row.op
   if op == "is_empty" { return strings.trim(raw).len == 0 }
   if op == "is_not_empty" { return strings.trim(raw).len > 0 }
-  if op == "is_today" || op == "is_overdue" || op == "this_week" {
+  if op == "is_today" || op == "is_overdue" || op == "is_today_or_overdue" || op == "this_week" || op == "this_month" || op == "last_week" || op == "last_month" {
     day := day_prefix(raw)
     if day.len == 0 { return false }
     m := parse_moment_opts(day, clock, false)
     if !m.valid { return false }
     today := today_of(clock)
-    if op == "is_today" { return m.day == today }
+    if op == "is_today" {
+      if m.day == today { return true }
+      return m.day < today && recurs_on_day(m.day, item_recurrence(item), today)
+    }
     if op == "is_overdue" { return m.day < today }
-    return m.day >= today && m.day <= today + 7
+    if op == "is_today_or_overdue" {
+      rec := item_recurrence(item)
+      if rec != .None {
+        return m.day == today || (m.day < today && recurs_on_day(m.day, rec, today))
+      }
+      return m.day <= today
+    }
+    if op == "this_week" {
+      if m.day >= today && m.day <= today + 7 { return true }
+      return m.day < today && recurs_in_range(m.day, item_recurrence(item), today, today + 7)
+    }
+    if op == "last_week" {
+      dow_mon := ((today + 3) % 7 + 7) % 7
+      this_mon := today - dow_mon
+      start := this_mon - 7
+      end := this_mon - 1
+      if m.day >= start && m.day <= end { return true }
+      return m.day < start && recurs_in_range(m.day, item_recurrence(item), start, end)
+    }
+    c := time.civil_from_days(today)
+    if op == "this_month" {
+      start := time.days_from_civil(c.year, c.month, 1)
+      end := start + days_in_month(#cast(i64, c.year), #cast(i64, c.month)) - 1
+      if m.day >= start && m.day <= end { return true }
+      return m.day < start && recurs_in_range(m.day, item_recurrence(item), start, end)
+    }
+    // last_month
+    py := #cast(i64, c.year)
+    pm := #cast(i64, c.month) - 1
+    if pm < 1 {
+      pm = 12
+      py -= 1
+    }
+    start := time.days_from_civil(#cast(i32, py), #cast(u8, pm), 1)
+    end := start + days_in_month(py, pm) - 1
+    if m.day >= start && m.day <= end { return true }
+    return m.day < start && recurs_in_range(m.day, item_recurrence(item), start, end)
   }
   if op == "ago_more" || op == "within_last" || op == "within_next" || op == "unchanged_for" {
     amt := parse_amount(row.value)
@@ -616,6 +749,27 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
     c := compare_moments_lazy(m, x, clock)
     if op == "before" { return c < 0 }
     return c > 0
+  }
+  if op == "is_any_of" || op == "is_none_of" {
+    actual := canon_trimmed(raw)
+    any_tok := false
+    matched := false
+    s := row.value
+    start: usize = 0
+    for i in 0..s.len + 1 {
+      if i < s.len && s[i] != ',' { continue }
+      tok := canon_trimmed(s[start..i])
+      start = i + 1
+      if tok.len == 0 { continue }
+      any_tok = true
+      if (tok == "false" && actual.len == 0) || strings.equal_ascii_fold(actual, tok) {
+        matched = true
+        break
+      }
+    }
+    if !any_tok { return true }
+    if op == "is_any_of" { return matched }
+    return !matched
   }
   expected := canon_trimmed(row.value)
   if expected.len == 0 { return true }
@@ -657,10 +811,19 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
   return false
 }
 
-// Whether every row holds for the page.
+// Whether the filter rows hold for the page. Rows joined with "or" start a
+// new AND-group (standard AND-before-OR precedence: A && B || C && D).
 pub fn item_matches(item: *const ItemFacts, rows: []const FilterRow, clock: *const Clock) bool {
-  for row in rows {
-    if !row_matches(item, row, clock) { return false }
+  if rows.len == 0 { return true }
+  group_ok := true
+  for i in 0..rows.len {
+    if i > 0 && strings.equal_ascii_fold(strings.trim(rows[i].join), "or") {
+      if group_ok { return true }
+      group_ok = true
+    }
+    if group_ok && !row_matches(item, rows[i], clock) {
+      group_ok = false
+    }
   }
-  return true
+  return group_ok
 }

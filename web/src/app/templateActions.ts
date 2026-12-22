@@ -119,7 +119,7 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       at = { after_block: blk.id };
       return blk;
     });
-    addMade(made, []);
+    addMade(made.pages, made.blocks);
   }
 
   async function handleSavePageAsTemplate(node: TrackrNode) {
@@ -222,7 +222,13 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       const stamp = new Date().toLocaleDateString();
       const title =
         opts.title?.trim() ||
-        (tpl.titlePrefix ? `${tpl.titlePrefix}${stamp}` : col ? tpl.name : `${tpl.name} (${stamp})`);
+        (tpl.builtin?.defaultTitle
+          ? tpl.builtin.defaultTitle
+          : tpl.titlePrefix
+            ? `${tpl.titlePrefix}${stamp}`
+            : col
+              ? tpl.name
+              : `${tpl.name} (${stamp})`);
       // A template page's blocks are copied by the server, and a collection
       // page gets its table when the template brought none (core
       // create_page). A built-in's blocks are added after, in order.

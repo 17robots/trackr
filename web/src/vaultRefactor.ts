@@ -1,0 +1,308 @@
+import { isTemplateNode, isTrashedNode, parseMultiValue, type PropValue, type TrackrNode } from "./api";
+import { isBlockMarkerLine } from "./docEmbeds";
+
+export interface VaultReplaceOptions {
+  query: string;
+  replacement: string;
+  caseSensitive?: boolean;
+  useRegex?: boolean;
+  wholeWord?: boolean;
+}
+
+export interface VaultReplaceLinePreview {
+  lineNum: number;
+  before: string;
+  after: string;
+}
+
+export interface VaultReplacePagePlan {
+  node: TrackrNode;
+  matchCount: number;
+  nextBody: string;
+  previews: VaultReplaceLinePreview[];
+}
+
+export interface VaultTagSummary {
+  tag: string;
+  low: string;
+  pageCount: number;
+  inlineCount: number;
+  propCount: number;
+  pageIds: number[];
+}
+
+export interface VaultTagRefactorEdit {
+  node: TrackrNode;
+  nextBody?: string;
+  propPatch?: Record<string, PropValue>;
+}
+
+const INLINE_TAG_SCAN_RE = /(^|[\s(])#([a-zA-Z0-9][a-zA-Z0-9_/-]{0,47})(?=$|[\s.,;:!?)\]])/g;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Builds a safe global RegExp for vault find & replace, or returns an error string if invalid. */
+export function buildReplaceRegex(
+  opts: Pick<VaultReplaceOptions, "query" | "caseSensitive" | "useRegex" | "wholeWord">,
+): { regex: RegExp; error?: undefined } | { regex?: undefined; error: string } {
+  const q = opts.query;
+  if (!q) return { error: "Enter a search pattern." };
+  let pattern = opts.useRegex ? q : escapeRegExp(q);
+  if (opts.wholeWord) pattern = `\\b(?:${pattern})\\b`;
+  const flags = opts.caseSensitive ? "g" : "gi";
+  try {
+    const regex = new RegExp(pattern, flags);
+    // Reject patterns that match empty string to avoid runaway replacements.
+    if (regex.test("") && !q.includes("^") && !q.includes("$")) {
+      return { error: "Pattern matches empty text." };
+    }
+    regex.lastIndex = 0;
+    return { regex };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Invalid regular expression." };
+  }
+}
+
+/**
+ * Computes a safe body-only replacement on one Markdown string, skipping Trackr
+ * embedded block marker lines so layout/embeds are never corrupted.
+ */
+export function replaceInMarkdownBody(
+  body: string,
+  regex: RegExp,
+  replacement: string,
+  useRegex = false,
+): { nextBody: string; matchCount: number; previews: VaultReplaceLinePreview[] } {
+  if (!body) return { nextBody: body, matchCount: 0, previews: [] };
+  const lines = body.split("\n");
+  let matchCount = 0;
+  const previews: VaultReplaceLinePreview[] = [];
+  const nextLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isBlockMarkerLine(line)) {
+      nextLines.push(line);
+      continue;
+    }
+    regex.lastIndex = 0;
+    let lineMatches = 0;
+    const replaced = line.replace(regex, (...args) => {
+      lineMatches++;
+      if (useRegex) {
+        // Standard regex replacement with $1..$n support via single-match replace
+        const matched = String(args[0]);
+        const singleRe = new RegExp(regex.source, regex.flags.replace("g", ""));
+        return matched.replace(singleRe, replacement);
+      }
+      return replacement;
+    });
+    if (lineMatches > 0) {
+      matchCount += lineMatches;
+      if (previews.length < 4) {
+        previews.push({ lineNum: i + 1, before: line, after: replaced });
+      }
+      nextLines.push(replaced);
+    } else {
+      nextLines.push(line);
+    }
+  }
+
+  return {
+    nextBody: matchCount > 0 ? nextLines.join("\n") : body,
+    matchCount,
+    previews,
+  };
+}
+
+/** Previews vault-wide body replacements across all active non-template nodes. */
+export function previewVaultReplace(
+  nodes: readonly TrackrNode[],
+  opts: VaultReplaceOptions,
+): { plans: VaultReplacePagePlan[]; totalMatches: number; error?: string } {
+  const built = buildReplaceRegex(opts);
+  if (!built.regex) {
+    return { plans: [], totalMatches: 0, error: built.error };
+  }
+  const plans: VaultReplacePagePlan[] = [];
+  let totalMatches = 0;
+
+  for (const node of nodes) {
+    if (isTrashedNode(node) || isTemplateNode(node)) continue;
+    if (!node.body_md) continue;
+    const res = replaceInMarkdownBody(node.body_md, built.regex, opts.replacement, Boolean(opts.useRegex));
+    if (res.matchCount > 0) {
+      totalMatches += res.matchCount;
+      plans.push({
+        node,
+        matchCount: res.matchCount,
+        nextBody: res.nextBody,
+        previews: res.previews,
+      });
+    }
+  }
+  plans.sort((a, b) => b.matchCount - a.matchCount || a.node.title.localeCompare(b.node.title));
+  return { plans, totalMatches };
+}
+
+/** Scans the entire vault for both inline `#tags` and `Tags` / `tags` properties. */
+export function collectVaultTagUsage(nodes: readonly TrackrNode[]): VaultTagSummary[] {
+  const map = new Map<
+    string,
+    { tag: string; inlineCount: number; propCount: number; pages: Set<number> }
+  >();
+
+  const ensure = (raw: string) => {
+    const clean = raw.trim().replace(/^#/, "");
+    if (!clean) return null;
+    const low = clean.toLowerCase();
+    let entry = map.get(low);
+    if (!entry) {
+      entry = { tag: clean, inlineCount: 0, propCount: 0, pages: new Set() };
+      map.set(low, entry);
+    }
+    return entry;
+  };
+
+  for (const node of nodes) {
+    if (isTrashedNode(node) || isTemplateNode(node)) continue;
+
+    // 1. Property tags (`tags` / `Tags` / `tag`)
+    for (const [k, v] of Object.entries(node.props ?? {})) {
+      const kl = k.toLowerCase();
+      if (kl !== "tags" && kl !== "tag") continue;
+      for (const t of parseMultiValue(v)) {
+        const entry = ensure(t);
+        if (entry) {
+          entry.propCount += 1;
+          entry.pages.add(node.id);
+        }
+      }
+    }
+
+    // 2. Inline body `#tags` (skip fenced code blocks and block markers)
+    if (node.body_md) {
+      const lines = node.body_md.split("\n");
+      let inFence = false;
+      for (const line of lines) {
+        const trimmed = line.trimStart();
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence || isBlockMarkerLine(line)) continue;
+        INLINE_TAG_SCAN_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = INLINE_TAG_SCAN_RE.exec(line)) !== null) {
+          const rawTag = m[2];
+          if (!/[a-zA-Z]/.test(rawTag) || /^[0-9a-fA-F]{6}$/.test(rawTag)) continue;
+          const entry = ensure(rawTag);
+          if (entry) {
+            entry.inlineCount += 1;
+            entry.pages.add(node.id);
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(map.entries())
+    .map(([low, e]) => ({
+      tag: e.tag,
+      low,
+      pageCount: e.pages.size,
+      inlineCount: e.inlineCount,
+      propCount: e.propCount,
+      pageIds: Array.from(e.pages),
+    }))
+    .sort((a, b) => b.pageCount - a.pageCount || a.tag.localeCompare(b.tag));
+}
+
+/**
+ * Plans a safe vault-wide rename, merge, or removal of `oldTag`.
+ * - Pass a non-empty `nextTag` to rename/merge (`#old` → `#next` and dedupe in tag props).
+ * - Pass an empty string `""` to remove the tag everywhere.
+ */
+export function planVaultTagRefactor(
+  nodes: readonly TrackrNode[],
+  oldTag: string,
+  nextTag: string,
+): VaultTagRefactorEdit[] {
+  const fromClean = oldTag.trim().replace(/^#/, "");
+  const toClean = nextTag.trim().replace(/^#/, "");
+  if (!fromClean) return [];
+  const fromLow = fromClean.toLowerCase();
+  const toLow = toClean.toLowerCase();
+  if (fromLow === toLow && fromClean === toClean) return [];
+
+  const edits: VaultTagRefactorEdit[] = [];
+
+  for (const node of nodes) {
+    if (isTrashedNode(node) || isTemplateNode(node)) continue;
+    let bodyChanged = false;
+    let nextBody = node.body_md ?? "";
+    const propPatch: Record<string, PropValue> = {};
+    let propChanged = false;
+
+    // 1. Update tag properties
+    for (const [k, v] of Object.entries(node.props ?? {})) {
+      const kl = k.toLowerCase();
+      if (kl !== "tags" && kl !== "tag") continue;
+      const items = parseMultiValue(v);
+      const hasOld = items.some((x) => x.trim().replace(/^#/, "").toLowerCase() === fromLow);
+      if (!hasOld) continue;
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const item of items) {
+        const clean = item.trim().replace(/^#/, "");
+        if (!clean) continue;
+        const mapped = clean.toLowerCase() === fromLow ? toClean : clean;
+        if (!mapped) continue;
+        const ml = mapped.toLowerCase();
+        if (!seen.has(ml)) {
+          seen.add(ml);
+          deduped.push(mapped);
+        }
+      }
+      propPatch[k] = deduped.join(", ");
+      propChanged = true;
+    }
+
+    // 2. Update inline body `#tags` (skip fenced code blocks & trackr block markers)
+    if (nextBody) {
+      const lines = nextBody.split("\n");
+      let inFence = false;
+      const nextLines = lines.map((line) => {
+        const trimmed = line.trimStart();
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+          inFence = !inFence;
+          return line;
+        }
+        if (inFence || isBlockMarkerLine(line)) return line;
+        INLINE_TAG_SCAN_RE.lastIndex = 0;
+        const replaced = line.replace(INLINE_TAG_SCAN_RE, (full, lead: string, tag: string) => {
+          if (tag.toLowerCase() !== fromLow) return full;
+          bodyChanged = true;
+          if (!toClean) return lead;
+          return `${lead}#${toClean}`;
+        });
+        return toClean ? replaced : replaced.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/g, "");
+      });
+      if (bodyChanged) {
+        nextBody = nextLines.join("\n");
+      }
+    }
+
+    if (bodyChanged || propChanged) {
+      edits.push({
+        node,
+        ...(bodyChanged ? { nextBody } : {}),
+        ...(propChanged ? { propPatch } : {}),
+      });
+    }
+  }
+
+  return edits;
+}

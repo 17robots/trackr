@@ -11,6 +11,10 @@ import {
 import { leaveCollectionEdge } from "./collection/viewKeys";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
+import {
+  computeDependencyCascadeShifts,
+  computeTimelineDependencies,
+} from "./timelineDeps";
 
 export interface TimelineViewProps {
   /** Changes when keyboard focus leaves the collection; the view drops its cursor. */
@@ -32,6 +36,12 @@ export interface TimelineViewProps {
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
   onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
   onDeleteNode?: (node: TrackrNode) => void;
+  /** Optional relation field name representing blockers ("Depends on", "Blocked by"). */
+  dependencyField?: string;
+  dependencyFieldOptions?: string[];
+  onChangeDependencyField?: (field: string) => void;
+  autoShiftDeps?: boolean;
+  onChangeAutoShiftDeps?: (enabled: boolean) => void;
 }
 
 export function formatChronoYearLabel(start: number, end?: number | null): string {
@@ -347,6 +357,16 @@ export function TimelineView(props: TimelineViewProps) {
     cleanupBarDrag = null;
   });
 
+  const applyProps = (node: TrackrNode, patch: Record<string, PropValue>) => {
+    if (props.onQuickPropsChange) {
+      props.onQuickPropsChange(node, patch);
+    } else {
+      for (const [k, v] of Object.entries(patch)) {
+        props.onQuickPropChange?.(node, k, v);
+      }
+    }
+  };
+
   function startBarDrag(
     ev: PointerEvent,
     item: { node: TrackrNode; start: Date; end: Date },
@@ -362,16 +382,6 @@ export function TimelineView(props: TimelineViewProps) {
     const stepPx = colPx();
     let moved = false;
     setDragPreview({ nodeId: item.node.id, deltaStart: 0, deltaEnd: 0 });
-
-    const applyProps = (node: TrackrNode, patch: Record<string, PropValue>) => {
-      if (props.onQuickPropsChange) {
-        props.onQuickPropsChange(node, patch);
-      } else {
-        for (const [k, v] of Object.entries(patch)) {
-          props.onQuickPropChange?.(node, k, v);
-        }
-      }
-    };
 
     const onMove = (e: PointerEvent) => {
       if (Math.abs(e.clientX - startX) > 3) moved = true;
@@ -414,9 +424,10 @@ export function TimelineView(props: TimelineViewProps) {
 
       if (mode === "move" && final.deltaStart !== 0) {
         const newStart = isoDate(addDays(item.start, final.deltaStart));
+        const finalEnd = addDays(item.end, final.deltaEnd);
         const inlineRange = parseDateRange(item.node.props[props.startDateField]);
         if (inlineRange?.end) {
-          const newEnd = isoDate(addDays(item.end, final.deltaEnd));
+          const newEnd = isoDate(finalEnd);
           applyProps(item.node, {
             [props.startDateField]: formatDateRangeValue(newStart, newEnd, inlineRange.startTime, inlineRange.endTime),
           });
@@ -425,12 +436,16 @@ export function TimelineView(props: TimelineViewProps) {
             [props.startDateField]: formatDateRangeValue(newStart, "", inlineRange?.startTime),
           };
           if (hasSeparateEndField() && nodeDate(item.node, props.endDateField)) {
-            patch[props.endDateField] = isoDate(addDays(item.end, final.deltaEnd));
+            patch[props.endDateField] = isoDate(finalEnd);
           }
           applyProps(item.node, patch);
         }
+        if (autoShiftOn() && activeDepField() && final.deltaEnd > 0) {
+          applyCascadeShifts(item.node.id, finalEnd);
+        }
       } else if (mode === "resize-end" && final.deltaEnd !== 0) {
-        const newEnd = isoDate(addDays(item.end, final.deltaEnd));
+        const finalEnd = addDays(item.end, final.deltaEnd);
+        const newEnd = isoDate(finalEnd);
         const inlineRange = parseDateRange(item.node.props[props.startDateField]);
         if (hasSeparateEndField() && !inlineRange?.end) {
           props.onQuickPropChange?.(item.node, props.endDateField, newEnd);
@@ -441,6 +456,9 @@ export function TimelineView(props: TimelineViewProps) {
             formatDateRangeValue(isoDate(item.start), newEnd, inlineRange?.startTime, inlineRange?.endTime),
           );
         }
+        if (autoShiftOn() && activeDepField() && final.deltaEnd > 0) {
+          applyCascadeShifts(item.node.id, finalEnd);
+        }
       }
     };
 
@@ -448,6 +466,41 @@ export function TimelineView(props: TimelineViewProps) {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+  }
+
+  const activeDepField = createMemo(() => {
+    if (props.dependencyField !== undefined) return props.dependencyField.trim();
+    const opts = props.dependencyFieldOptions ?? [];
+    return opts.find((f) => /depend|block|prereq|after/i.test(f)) ?? "";
+  });
+  const autoShiftOn = () => Boolean(props.autoShiftDeps);
+
+  const depGraph = createMemo(() =>
+    computeTimelineDependencies(partitioned().scheduled, activeDepField()),
+  );
+
+  function applyCascadeShifts(movedId: number, newEnd: Date) {
+    const field = activeDepField();
+    if (!field) return;
+    const shifts = computeDependencyCascadeShifts(partitioned().scheduled, movedId, newEnd, field);
+    for (const s of shifts) {
+      const inlineRange = parseDateRange(s.node.props[props.startDateField]);
+      const ns = isoDate(s.nextStart);
+      const ne = isoDate(s.nextEnd);
+      if (inlineRange?.end) {
+        applyProps(s.node, {
+          [props.startDateField]: formatDateRangeValue(ns, ne, inlineRange.startTime, inlineRange.endTime),
+        });
+      } else {
+        const patch: Record<string, PropValue> = {
+          [props.startDateField]: formatDateRangeValue(ns, "", inlineRange?.startTime),
+        };
+        if (hasSeparateEndField() && nodeDate(s.node, props.endDateField)) {
+          patch[props.endDateField] = ne;
+        }
+        applyProps(s.node, patch);
+      }
+    }
   }
 
   const numericAxisField = createMemo(() => {
@@ -730,7 +783,37 @@ export function TimelineView(props: TimelineViewProps) {
           </span>
         </div>
 
-        <div class="row" style="gap: 8px">
+        <div class="row" style="gap: 8px; flex-wrap: wrap">
+          <Show when={(props.dependencyFieldOptions?.length ?? 0) > 0 && props.onChangeDependencyField}>
+            <label class="calendar-field-wrap" title="Relation field for finish-to-start dependency arrows">
+              <span class="muted">Deps</span>
+              <select
+                class="calendar-field-select"
+                value={activeDepField()}
+                onChange={(e) => props.onChangeDependencyField?.(e.currentTarget.value)}
+              >
+                <option value="">Off</option>
+                <For each={props.dependencyFieldOptions ?? []}>
+                  {(f) => <option value={f}>{f}</option>}
+                </For>
+              </select>
+            </label>
+          </Show>
+          <Show when={activeDepField() && props.onChangeAutoShiftDeps}>
+            <button
+              type="button"
+              class={autoShiftOn() ? "ghost-tool active" : "ghost-tool"}
+              title="Automatically shift overlapping downstream dependents when dragging a blocker later"
+              onClick={() => props.onChangeAutoShiftDeps?.(!autoShiftOn())}
+            >
+              Auto-shift
+            </button>
+          </Show>
+          <Show when={depGraph().conflictNodeIds.size > 0}>
+            <span class="timeline-conflict-pill" title="Dependent starts before its blocker finishes">
+              ⚠ {depGraph().conflictNodeIds.size} conflict{depGraph().conflictNodeIds.size === 1 ? "" : "s"}
+            </span>
+          </Show>
           <div class="segmented">
             <button
               type="button"
@@ -813,6 +896,64 @@ export function TimelineView(props: TimelineViewProps) {
             }
           >
             <div class="timeline-rows-wrap">
+              <Show when={depGraph().edges.length > 0}>
+                {(() => {
+                  const rowH = 44;
+                  const svgHeight = () => Math.max(rowH, partitioned().scheduled.length * rowH);
+                  const svgWidth = () => 210 + totalDays() * colPx();
+                  return (
+                    <svg
+                      class="timeline-dep-svg"
+                      width={svgWidth()}
+                      height={svgHeight()}
+                      aria-hidden="true"
+                    >
+                      <defs>
+                        <marker id="tl-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--muted)" />
+                        </marker>
+                        <marker id="tl-arrow-conflict" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                          <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--danger, #e03e3e)" />
+                        </marker>
+                      </defs>
+                      <For each={depGraph().edges}>
+                        {(edge) => {
+                          const fromItem = () => partitioned().scheduled[edge.fromIdx];
+                          const toItem = () => partitioned().scheduled[edge.toIdx];
+                          const coords = () => {
+                            const f = fromItem();
+                            const t = toItem();
+                            if (!f || !t) return null;
+                            const x1 = 210 + (diffDays(f.end, anchorDate()) + 1) * colPx() - 2;
+                            const y1 = edge.fromIdx * rowH + rowH / 2;
+                            const x2 = 210 + diffDays(t.start, anchorDate()) * colPx() + 2;
+                            const y2 = edge.toIdx * rowH + rowH / 2;
+                            const midX = x2 > x1 + 14 ? (x1 + x2) / 2 : x1 + 12;
+                            return x2 > x1 + 14
+                              ? `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`
+                              : `M ${x1} ${y1} L ${x1 + 12} ${y1} L ${x1 + 12} ${(y1 + y2) / 2} L ${x2 - 12} ${(y1 + y2) / 2} L ${x2 - 12} ${y2} L ${x2} ${y2}`;
+                          };
+                          return (
+                            <Show when={coords()}>
+                              {(d) => (
+                                <path
+                                  d={d()}
+                                  fill="none"
+                                  stroke={edge.conflict ? "var(--danger, #e03e3e)" : "var(--muted)"}
+                                  stroke-width={edge.conflict ? "1.8" : "1.25"}
+                                  stroke-dasharray={edge.conflict ? "4 2" : undefined}
+                                  opacity={edge.conflict ? "0.95" : "0.6"}
+                                  marker-end={edge.conflict ? "url(#tl-arrow-conflict)" : "url(#tl-arrow)"}
+                                />
+                              )}
+                            </Show>
+                          );
+                        }}
+                      </For>
+                    </svg>
+                  );
+                })()}
+              </Show>
               <Show when={todayOffsetPx() !== null}>
                 <div
                   class="timeline-today-line"
@@ -869,7 +1010,7 @@ export function TimelineView(props: TimelineViewProps) {
 
                       <div class="timeline-track-col">
                         <div
-                          class={`timeline-bar npill-${color()} ${preview() ? "dragging" : ""}`}
+                          class={`timeline-bar npill-${color()} ${preview() ? "dragging" : ""} ${depGraph().conflictNodeIds.has(item.node.id) ? "dep-conflict" : ""}`}
                           style={{
                             left: `${leftPx() + 2}px`,
                             width: `${widthPx()}px`,

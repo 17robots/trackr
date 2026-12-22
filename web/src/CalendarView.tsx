@@ -20,7 +20,13 @@ import {
 } from "./shortcuts";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
 import { leaveCollectionEdge } from "./collection/viewKeys";
-import { buildIcsCalendar, extractNodeTime, formatHourLabel, formatMinutesLabel } from "./calendarIcal";
+import {
+  buildIcsCalendar,
+  buildTimeBlockResizePatch,
+  extractNodeTime,
+  formatHourLabel,
+  formatMinutesLabel,
+} from "./calendarIcal";
 import { createKeySelector } from "./reactive";
 import { diffIsoDays, isoDate, shiftIsoDay } from "./dates";
 import { IconCheckSquare, IconSquare } from "./Icons";
@@ -36,6 +42,11 @@ export interface CalendarViewProps {
   onChangeDateField?: (field: string) => void;
   statusField?: string;
   statusColors?: Record<string, NotionColor>;
+  /** Optional map of nodeId -> source collection name (for multi-source color coding & legend). */
+  collectionNameByNodeId?: ReadonlyMap<number, string>;
+  /** Color-coding strategy: "auto" uses source collection when 2+ collections are merged. */
+  colorBy?: "auto" | "collection" | "status";
+  onChangeColorBy?: (mode: "auto" | "collection" | "status") => void;
   visibleCols?: string[];
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   addLabel?: string;
@@ -174,6 +185,19 @@ export function CalendarView(props: CalendarViewProps) {
   const [addingDate, setAddingDate] = createSignal<string | null>(null);
   const [addDraft, setAddDraft] = createSignal("");
   const [showUnscheduled, setShowUnscheduled] = createSignal(false);
+  const [unscheduledFilter, setUnscheduledFilter] = createSignal("");
+  const [unscheduledDraft, setUnscheduledDraft] = createSignal("");
+  const [drawerDragOver, setDrawerDragOver] = createSignal(false);
+  const [hiddenSources, setHiddenSources] = createSignal<Set<string>>(new Set());
+  const [colorByLocal, setColorByLocal] = createSignal<"auto" | "collection" | "status">(
+    props.colorBy ?? "auto",
+  );
+  createEffect(
+    () => props.colorBy,
+    (mode) => {
+      if (mode) setColorByLocal(mode);
+    },
+  );
   const [focusedDate, setFocusedDateSignal] = createSignal<string | null>(
     initialMem?.focusedDate ?? null,
   );
@@ -268,6 +292,50 @@ export function CalendarView(props: CalendarViewProps) {
   }
 
   const [dragOverSlot, setDragOverSlot] = createSignal<string | null>(null);
+  const [resizeBlock, setResizeBlock] = createSignal<{ nodeId: number; startMin: number; endMin: number } | null>(null);
+  let cleanupTimeResize: (() => void) | null = null;
+  onCleanup(() => {
+    cleanupTimeResize?.();
+    cleanupTimeResize = null;
+  });
+
+  function startTimeBlockResize(e: PointerEvent, node: TrackrNode, startMin: number, initialEndMin: number) {
+    if (!canReschedule()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimeResize?.();
+    const startY = e.clientY;
+    const rowPx = 44; // 1 hour = 44px in .calendar-tg-slot
+    setResizeBlock({ nodeId: node.id, startMin, endMin: initialEndMin });
+
+    const onMove = (mv: PointerEvent) => {
+      const deltaMin = Math.round(((mv.clientY - startY) / rowPx) * 60 / 15) * 15;
+      const nextEnd = Math.min(24 * 60, Math.max(startMin + 15, initialEndMin + deltaMin));
+      setResizeBlock({ nodeId: node.id, startMin, endMin: nextEnd });
+    };
+    const detach = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      cleanupTimeResize = null;
+    };
+    const onCancel = () => {
+      detach();
+      setResizeBlock(null);
+    };
+    const onUp = () => {
+      const fin = resizeBlock();
+      detach();
+      setResizeBlock(null);
+      if (fin && fin.endMin !== initialEndMin) {
+        applyProps(node, buildTimeBlockResizePatch(node, props.dateField, startMin, fin.endMin));
+      }
+    };
+    cleanupTimeResize = detach;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }
 
   function rescheduleNodeToSlot(node: TrackrNode, targetIso: string, targetHour: number | null) {
     if (!canReschedule()) return;
@@ -284,6 +352,58 @@ export function CalendarView(props: CalendarViewProps) {
       patch[timeKey] = formatMinutesLabel(targetHour * 60);
     }
     applyProps(node, patch);
+  }
+
+  function unscheduleNode(node: TrackrNode) {
+    if (!canReschedule()) return;
+    const patch: Record<string, PropValue> = { [props.dateField]: "" };
+    const endField =
+      props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
+    if (endField && node.props[endField] !== undefined && String(node.props[endField]).trim() !== "") {
+      patch[endField] = "";
+    }
+    if (node.props.Time !== undefined && String(node.props.Time).trim() !== "") {
+      patch.Time = "";
+    } else if (node.props.time !== undefined && String(node.props.time).trim() !== "") {
+      patch.time = "";
+    }
+    applyProps(node, patch);
+  }
+
+  const sourceCollections = createMemo(() => {
+    const map = props.collectionNameByNodeId;
+    if (!map || map.size === 0) return [];
+    const counts = new Map<string, number>();
+    for (const n of props.nodes) {
+      const src = map.get(n.id)?.trim();
+      if (!src) continue;
+      counts.set(src, (counts.get(src) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count, color: notionColorForValue(name) }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  });
+
+  const isMultiSource = () => sourceCollections().length > 1;
+  const effectiveColorBy = () => {
+    const m = colorByLocal();
+    if (m === "status") return "status";
+    if (m === "collection") return "collection";
+    return isMultiSource() ? "collection" : "status";
+  };
+
+  function toggleSourceVisibility(name: string) {
+    setHiddenSources((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  function setColorByMode(mode: "auto" | "collection" | "status") {
+    setColorByLocal(mode);
+    props.onChangeColorBy?.(mode);
   }
 
   // O(1) keyed selectors so arrowing across days or dragging updates 2 cells instead of all 42
@@ -481,7 +601,13 @@ export function CalendarView(props: CalendarViewProps) {
     const pEnd = pDays[pDays.length - 1]?.iso ?? "";
     const rangeStart = pStart && (!gridStart || pStart < gridStart) ? pStart : gridStart;
     const rangeEnd = pEnd && (!gridEnd || pEnd > gridEnd) ? pEnd : gridEnd;
+    const hidden = hiddenSources();
+    const srcMap = props.collectionNameByNodeId;
     for (const n of props.nodes) {
+      if (hidden.size > 0 && srcMap) {
+        const src = srcMap.get(n.id)?.trim();
+        if (src && hidden.has(src)) continue;
+      }
       const span = extractDateSpan(n, props.dateField, endField);
       if (!span) {
         unscheduled.push(n);
@@ -975,6 +1101,10 @@ export function CalendarView(props: CalendarViewProps) {
   }
 
   function colorForNode(n: TrackrNode) {
+    if (effectiveColorBy() === "collection") {
+      const src = props.collectionNameByNodeId?.get(n.id)?.trim();
+      if (src) return notionColorForValue(src);
+    }
     const sf = props.statusField;
     if (sf && n.props[sf] !== undefined) {
       return notionColorForValue(String(n.props[sf]), props.statusColors);
@@ -985,6 +1115,27 @@ export function CalendarView(props: CalendarViewProps) {
     if (n.props.priority !== undefined) return notionColorForValue(String(n.props.priority));
     // "item" keeps the color rows had when they still had kinds.
     return notionColorForValue(n.models[0] ?? "item");
+  }
+
+  const filteredUnscheduled = createMemo(() => {
+    const list = nodesByDate().unscheduled;
+    const q = unscheduledFilter().trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((n) => {
+      const src = props.collectionNameByNodeId?.get(n.id) ?? "";
+      return (
+        (n.title || "").toLowerCase().includes(q) ||
+        src.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  async function submitUnscheduledAdd(ev: SubmitEvent) {
+    ev.preventDefault();
+    const t = unscheduledDraft().trim();
+    if (!t || !props.onQuickCreate) return;
+    setUnscheduledDraft("");
+    await props.onQuickCreate(t, {});
   }
 
   function customIconForNode(n: TrackrNode): string {
@@ -1141,6 +1292,28 @@ export function CalendarView(props: CalendarViewProps) {
           </Show>
         </div>
         <div class="row" style="gap: 4px">
+          <Show when={isMultiSource()}>
+            <button
+              type="button"
+              class={effectiveColorBy() === "collection" ? "ghost-tool active" : "ghost-tool"}
+              onClick={() =>
+                setColorByMode(effectiveColorBy() === "collection" ? "status" : "collection")
+              }
+              title="Toggle event coloring between Source Collection and Status"
+            >
+              Color: {effectiveColorBy() === "collection" ? "Source" : "Status"}
+            </button>
+          </Show>
+          <Show when={nodesByDate().unscheduled.length > 0 || showUnscheduled() || canReschedule()}>
+            <button
+              type="button"
+              class={showUnscheduled() ? "ghost-tool active" : "ghost-tool"}
+              onClick={() => setShowUnscheduled(!showUnscheduled())}
+              title="Toggle Unscheduled time-blocking drawer (drag items onto days or hours)"
+            >
+              Unscheduled ({nodesByDate().unscheduled.length})
+            </button>
+          </Show>
           <button
             type="button"
             class="ghost-tool"
@@ -1183,6 +1356,33 @@ export function CalendarView(props: CalendarViewProps) {
           </button>
         </div>
       </div>
+
+      {/* Multi-Source Collection Color Legend (merged calendars) */}
+      <Show when={isMultiSource()}>
+        <div class="calendar-source-legend" aria-label="Source collections">
+          <For each={sourceCollections()}>
+            {(src) => {
+              const isHidden = () => hiddenSources().has(src.name);
+              return (
+                <button
+                  type="button"
+                  class={isHidden() ? "calendar-source-pill muted-out" : "calendar-source-pill"}
+                  onClick={() => toggleSourceVisibility(src.name)}
+                  title={isHidden() ? `Show ${src.name}` : `Hide ${src.name}`}
+                >
+                  <span class={`status-mini-dot ndot-${src.color}`} />
+                  <span>{src.name}</span>
+                  <span class="muted">{src.count}</span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+
+      {/* Main Calendar + Optional Time-Blocking Side Drawer */}
+      <div class={showUnscheduled() ? "calendar-workspace has-drawer" : "calendar-workspace"}>
+      <div class="calendar-main">
 
       {/* Week & Day Hourly Time-Slot Views */}
       <Show when={calSpan() !== "month"}>
@@ -1388,16 +1588,30 @@ export function CalendarView(props: CalendarViewProps) {
                                   const col = () => colorForNode(n);
                                   const icon = () => customIconForNode(n);
                                   const t = () => extractNodeTime(n, props.dateField);
+                                  const resizing = () =>
+                                    resizeBlock()?.nodeId === n.id ? resizeBlock() : null;
+                                  const startM = () => t().startMin ?? hour * 60;
+                                  const endM = () =>
+                                    resizing()?.endMin ?? t().endMin ?? Math.min(24 * 60, startM() + 60);
+                                  const durM = () => Math.max(15, endM() - startM());
+                                  const heightPx = () => Math.max(24, Math.round((durM() / 60) * 44) - 4);
+                                  const liveTimeLabel = () =>
+                                    resizing()
+                                      ? `${formatMinutesLabel(startM())} - ${formatMinutesLabel(endM())}`
+                                      : t().label;
                                   return (
                                     <button
                                       type="button"
                                       class={
-                                        isEventDraggingKey(n.id)
+                                        isEventDraggingKey(n.id) || resizing()
                                           ? "calendar-event calendar-tg-event dragging"
                                           : "calendar-event calendar-tg-event"
                                       }
-                                      style={{ "--cal-accent": `var(--n-${col()}-dot)` }}
-                                      draggable={canReschedule() ? "true" : "false"}
+                                      style={{
+                                        "--cal-accent": `var(--n-${col()}-dot)`,
+                                        "min-height": `${heightPx()}px`,
+                                      }}
+                                      draggable={canReschedule() && !resizing() ? "true" : "false"}
                                       onDragStart={(e) => {
                                         if (!canReschedule()) return;
                                         setDraggingId(n.id);
@@ -1422,8 +1636,8 @@ export function CalendarView(props: CalendarViewProps) {
                                         </Show>
                                         <span class="calendar-event-title">{n.title || "Untitled"}</span>
                                       </div>
-                                      <Show when={t().label}>
-                                        <div class="calendar-tg-time">{t().label}</div>
+                                      <Show when={liveTimeLabel()}>
+                                        <div class="calendar-tg-time">{liveTimeLabel()}</div>
                                       </Show>
                                       <Show
                                         when={
@@ -1436,6 +1650,16 @@ export function CalendarView(props: CalendarViewProps) {
                                             {(propCol) => props.renderPropBadge!(n, propCol)}
                                           </For>
                                         </div>
+                                      </Show>
+                                      <Show when={canReschedule()}>
+                                        <div
+                                          class="calendar-tg-resize-handle"
+                                          title="Drag to resize time block duration"
+                                          onPointerDown={(e) =>
+                                            startTimeBlockResize(e, n, startM(), endM())
+                                          }
+                                          onClick={(e) => e.stopPropagation()}
+                                        />
                                       </Show>
                                     </button>
                                   );
@@ -1904,31 +2128,94 @@ export function CalendarView(props: CalendarViewProps) {
         </Show>
       </div>
 
-      {/* Unscheduled Drawer (drag onto any day to schedule!) */}
-      <Show when={nodesByDate().unscheduled.length > 0}>
-        <div class="calendar-unscheduled">
-          <button
-            type="button"
-            class="backlinks-toggle"
-            onClick={() => setShowUnscheduled(!showUnscheduled())}
-          >
-            <span>{showUnscheduled() ? "▾" : "▸"}</span>
-            <span>
-              Unscheduled ({nodesByDate().unscheduled.length})
-              {canReschedule() ? " · drag onto any day to schedule" : ""}
-            </span>
-          </button>
-          <Show when={showUnscheduled()}>
-            <div class="backlinks-list">
-              <For each={nodesByDate().unscheduled}>
+      </div>
+
+      {/* Time-Blocking Unscheduled Side Drawer (drag onto any day or hour slot; drop here to unschedule) */}
+      <Show when={showUnscheduled()}>
+        <aside
+          class={
+            drawerDragOver()
+              ? "calendar-unscheduled-drawer drag-over"
+              : "calendar-unscheduled-drawer"
+          }
+          onDragOver={(e) => {
+            if (!canReschedule() || draggingId() === null) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            if (!drawerDragOver()) setDrawerDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDrawerDragOver(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDrawerDragOver(false);
+            const rawId = draggingId() ?? Number(e.dataTransfer?.getData("text/plain") || 0);
+            setDraggingId(null);
+            if (!rawId || !canReschedule()) return;
+            const moved = props.nodes.find((x) => x.id === rawId);
+            if (moved && extractDateKey(moved, props.dateField)) {
+              unscheduleNode(moved);
+            }
+          }}
+        >
+          <div class="calendar-drawer-head">
+            <div class="calendar-drawer-title">
+              <strong>Unscheduled</strong>
+              <span class="calendar-drawer-count">{nodesByDate().unscheduled.length}</span>
+            </div>
+            <button
+              type="button"
+              class="icon-btn"
+              title="Close unscheduled drawer"
+              aria-label="Close unscheduled drawer"
+              onClick={() => setShowUnscheduled(false)}
+            >
+              ×
+            </button>
+          </div>
+          <div class="muted calendar-drawer-hint">
+            {canReschedule()
+              ? "Drag onto a day or hour slot to time-block, or drop an event here to unschedule."
+              : "Items without a date."}
+          </div>
+          <Show when={nodesByDate().unscheduled.length > 3}>
+            <input
+              type="search"
+              class="input compact calendar-drawer-search"
+              value={unscheduledFilter()}
+              onInput={(e) => setUnscheduledFilter(e.currentTarget.value)}
+              placeholder="Filter unscheduled…"
+              onPointerDown={(e) => e.stopPropagation()}
+            />
+          </Show>
+          <div class="calendar-drawer-list">
+            <Show
+              when={filteredUnscheduled().length > 0}
+              fallback={
+                <div class="muted" style="font-size: 11.5px; padding: 8px 4px">
+                  {unscheduledFilter().trim()
+                    ? "No matching unscheduled items."
+                    : "All items are scheduled."}
+                </div>
+              }
+            >
+              <For each={filteredUnscheduled()}>
                 {(n) => {
                   const col = () => colorForNode(n);
+                  const srcName = () => props.collectionNameByNodeId?.get(n.id) ?? "";
+                  const scheduleTargetIso = () => focusedDate() || todayIso;
                   return (
-                    <button
-                      type="button"
-                      class={`npill npill-${col()}`}
+                    <div
+                      class={
+                        isEventDraggingKey(n.id)
+                          ? "calendar-drawer-card dragging"
+                          : "calendar-drawer-card"
+                      }
+                      style={{ "--cal-accent": `var(--n-${col()}-dot)` }}
                       draggable={canReschedule() ? "true" : "false"}
                       onDragStart={(e) => {
+                        if (!canReschedule()) return;
                         setDraggingId(n.id);
                         e.dataTransfer?.setData("text/plain", String(n.id));
                         if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
@@ -1936,20 +2223,59 @@ export function CalendarView(props: CalendarViewProps) {
                       onDragEnd={() => {
                         setDraggingId(null);
                         setDragOverDate(null);
+                        setDragOverSlot(null);
+                        setDrawerDragOver(false);
                       }}
-                      onClick={() => props.onOpenNode(n)}
                       onContextMenu={(e) => props.onOpenRowContextMenu?.(n, e)}
                     >
-                      <span class={`status-mini-dot ndot-${col()}`} />
-                      <span>{n.title}</span>
-                    </button>
+                      <button
+                        type="button"
+                        class="calendar-drawer-card-main"
+                        onClick={(e) => openCalendarNode(n, e.metaKey || e.ctrlKey)}
+                        title="Open item · drag onto calendar to schedule"
+                      >
+                        <span class="calendar-drawer-card-title">{n.title || "Untitled"}</span>
+                        <Show when={isMultiSource() && srcName()}>
+                          <span class="calendar-drawer-card-src">{srcName()}</span>
+                        </Show>
+                      </button>
+                      <Show when={canReschedule()}>
+                        <button
+                          type="button"
+                          class="calendar-drawer-quick-sched"
+                          title={`Schedule for ${scheduleTargetIso() === todayIso ? "Today" : formatShortIso(scheduleTargetIso())}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            rescheduleNodeToDate(n, scheduleTargetIso());
+                          }}
+                        >
+                          {scheduleTargetIso() === todayIso ? "Today" : formatShortIso(scheduleTargetIso())}
+                        </button>
+                      </Show>
+                    </div>
                   );
                 }}
               </For>
-            </div>
+            </Show>
+          </div>
+          <Show when={props.onQuickCreate && props.dateField !== "updated_at"}>
+            <form
+              class="calendar-drawer-add"
+              onSubmit={(e) => void submitUnscheduledAdd(e)}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <input
+                type="text"
+                class="input compact"
+                value={unscheduledDraft()}
+                onInput={(e) => setUnscheduledDraft(e.currentTarget.value)}
+                placeholder={`+ Unscheduled ${props.addLabel || "item"}…`}
+              />
+            </form>
           </Show>
-        </div>
+        </aside>
       </Show>
+      </div>
     </div>
   );
 }

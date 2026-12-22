@@ -9,7 +9,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { focusInput } from "./dcfFields";
-import { formatFieldRef } from "../formulas";
+import { compileExpr, evaluateFormula, formatFieldRef } from "../formulas";
 import {
   DefaultValueEditor,
   makeOptionDrafts,
@@ -651,6 +651,59 @@ export function ModelEditorModal(props: {
                                   fields()
                                     .filter((x) => x.id !== fid && x.name.trim())
                                     .map((x) => x.name.trim());
+                                const formulaPreview = () => {
+                                  const expr = (f().formulaExpr ?? "").trim();
+                                  if (!expr) return null;
+                                  const compiled = compileExpr(expr);
+                                  if (!compiled.ok) {
+                                    return { error: compiled.error, rows: [] as { title: string; output: string; err?: string }[] };
+                                  }
+                                  const modelName = (name() || props.initial?.name || "").trim().toLowerCase();
+                                  const pool = (props.allNodes ?? []).filter(
+                                    (n) => !n.props?._trashed && !n.props?._template,
+                                  );
+                                  let samples = modelName
+                                    ? pool.filter((n) => n.models.some((m) => m.toLowerCase() === modelName)).slice(0, 3)
+                                    : [];
+                                  if (samples.length === 0) {
+                                    // Synthesize a sample row from the model's other fields so brand-new models preview live too!
+                                    const synthProps: Record<string, string | number | boolean> = {};
+                                    for (const other of fields()) {
+                                      const oname = other.name.trim();
+                                      if (!oname || other.id === fid) continue;
+                                      if (other.defaultVal?.trim()) synthProps[oname] = other.defaultVal.trim();
+                                      else if (other.kind === "number" || other.kind === "duration") synthProps[oname] = 10;
+                                      else if (other.kind === "date") synthProps[oname] = "2026-12-22";
+                                      else if (other.kind === "checkbox") synthProps[oname] = true;
+                                      else synthProps[oname] = other.options?.[0]?.label || "Sample";
+                                    }
+                                    samples = [
+                                      {
+                                        id: 0,
+                                        workspace_id: 0,
+                                        parent_id: null,
+                                        kind: "page",
+                                        title: "Sample item",
+                                        body_md: "",
+                                        view_mode: "text",
+                                        updated_at: new Date().toISOString(),
+                                        models: modelName ? [name() || props.initial?.name || ""] : [],
+                                        props: synthProps,
+                                      },
+                                    ];
+                                  }
+                                  return {
+                                    error: undefined,
+                                    rows: samples.map((n) => {
+                                      const res = evaluateFormula(n, expr, props.allNodes);
+                                      return {
+                                        title: n.title || "Untitled",
+                                        output: res.display || "(empty)",
+                                        err: res.error,
+                                      };
+                                    }),
+                                  };
+                                };
                                 const insertAt = (snippet: string) => {
                                   const cur = f().formulaExpr ?? "";
                                   const start = formulaEl?.selectionStart ?? cur.length;
@@ -736,7 +789,37 @@ export function ModelEditorModal(props: {
                                       >
                                         hours × rate
                                       </button>
+                                      <button
+                                        type="button"
+                                        class="ghost-pill"
+                                        onClick={() => updateField(fid, { formulaExpr: 'currency(hours * rate)' })}
+                                      >
+                                        currency()
+                                      </button>
                                     </div>
+                                    <Show when={formulaPreview()}>
+                                      {(pv) => (
+                                        <div class={pv().error ? "formula-preview-box is-err" : "formula-preview-box"}>
+                                          <Show
+                                            when={!pv().error}
+                                            fallback={<span>Syntax error: {pv().error}</span>}
+                                          >
+                                            <div class="formula-preview-head">Live preview</div>
+                                            <For each={pv().rows}>
+                                              {(r) => (
+                                                <div class="formula-preview-row">
+                                                  <span class="formula-preview-title">{r.title}</span>
+                                                  <span class="muted">→</span>
+                                                  <code class={r.err ? "formula-preview-err" : "formula-preview-val"}>
+                                                    {r.err ? `ERR: ${r.err}` : r.output}
+                                                  </code>
+                                                </div>
+                                              )}
+                                            </For>
+                                          </Show>
+                                        </div>
+                                      )}
+                                    </Show>
                                   </div>
                                 );
                               })()}

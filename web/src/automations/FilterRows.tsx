@@ -108,6 +108,20 @@ export function FilterRows(props: {
       <For each={props.rows}>
         {(row, i) => (
           <div class="auto-filter-row" data-testid="auto-filter-row">
+            <Show when={i() > 0}>
+              <button
+                type="button"
+                class={row.join === "or" ? "filter-join-btn is-or" : "filter-join-btn"}
+                title="Toggle AND / OR branch"
+                onClick={() =>
+                  props.set((rows) => {
+                    rows[i()].join = rows[i()].join === "or" ? "and" : "or";
+                  })
+                }
+              >
+                {row.join === "or" ? "OR" : "AND"}
+              </button>
+            </Show>
             <input
               class="input compact"
               list={listId}

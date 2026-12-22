@@ -1441,6 +1441,36 @@
   padding: 0;
 }
 
+.daily-defer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.daily-due-row:hover .daily-defer-actions,
+.daily-due-row:focus-within .daily-defer-actions {
+  opacity: 1;
+}
+
+.daily-defer-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.daily-defer-btn:hover {
+  color: var(--text);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
 /* Side-by-Side Split View */
 .canvas-primary-pane {
   min-width: 0;

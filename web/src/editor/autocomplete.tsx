@@ -14,6 +14,13 @@ import { utf8Offset } from "../docEmbeds";
 import { insertTemplateIntoView } from "./editorCommands";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
+import {
+  buildInlineTokenSuggestions,
+  collectVaultTags,
+  detectInlineTokenTrigger,
+  type InlineTokenKind,
+  type InlineTokenSuggestion,
+} from "./inlineSuggest";
 import type { ObsidianEditorProps } from "./types";
 import { pageIcon } from "../pageView";
 
@@ -71,6 +78,27 @@ export function createEditorAutocomplete(
   } | null>(null);
   const [slashIdx, setSlashIdx] = createSignal(0);
   let slashMenuEl: HTMLDivElement | undefined;
+
+  // Floating inline token autocomplete (`#tag`, `@date`/`@mention`, `!priority`)
+  const [tokenSuggest, setTokenSuggest] = createSignal<{
+    kind: InlineTokenKind;
+    startIdx: number;
+    cursorIdx: number;
+    query: string;
+    left: number;
+    top: number;
+    bottom?: number;
+    maxHeight?: number;
+    hasCoords?: boolean;
+  } | null>(null);
+  const [tokenIdx, setTokenIdx] = createSignal(0);
+
+  const vaultTags = createMemo(() => collectVaultTags(props.allNodes ?? []));
+  const tokenMatches = createMemo((): InlineTokenSuggestion[] => {
+    const t = tokenSuggest();
+    if (!t) return [];
+    return buildInlineTokenSuggestions(t, props.allNodes ?? [], new Date(), vaultTags());
+  });
 
   // Floating selection formatting toolbar (appears cleanly above selected text)
   const [selectionBar, setSelectionBar] = createSignal<{
@@ -492,6 +520,7 @@ export function createEditorAutocomplete(
     if (!main.empty) {
       setWikiSuggest(null);
       setSlashSuggest(null);
+      setTokenSuggest(null);
       // Position floating selection formatting bar cleanly above the selected text
       const selText = view.state.sliceDoc(main.from, main.to).trim();
       if (selText.length > 0 && view.hasFocus) {
@@ -523,6 +552,7 @@ export function createEditorAutocomplete(
         const startIdx = line.from + open;
         const prev = wikiSuggest();
         setSlashSuggest(null);
+        setTokenSuggest(null);
         if (prev && prev.startIdx === startIdx && prev.hasCoords) {
           // Keep placement stable while typing query characters on the same `[[` trigger.
           setWikiSuggest({ ...prev, cursorIdx: pos, query: between });
@@ -564,6 +594,7 @@ export function createEditorAutocomplete(
       const slashPosInLine = before.length - slashMatch[2].length - 1;
       const anchorPos = line.from + slashPosInLine;
       const prev = slashSuggest();
+      setTokenSuggest(null);
       if (prev && prev.startIdx === anchorPos && prev.hasCoords) {
         // Keep placement stable while filtering `/query` so the menu never jumps mid-typing.
         setSlashSuggest({ ...prev, cursorIdx: pos, query: slashMatch[2] });
@@ -597,6 +628,39 @@ export function createEditorAutocomplete(
       return;
     }
     setSlashSuggest(null);
+
+    // 3. Check `#tag`, `@date`/`@page`, `!priority` inline token triggers
+    const tok = detectInlineTokenTrigger(before, line.from, pos);
+    if (tok) {
+      const prev = tokenSuggest();
+      if (prev && prev.kind === tok.kind && prev.startIdx === tok.startIdx && prev.hasCoords) {
+        setTokenSuggest({ ...prev, cursorIdx: tok.cursorIdx, query: tok.query });
+      } else {
+        const coords = view.coordsAtPos(tok.startIdx) ?? view.coordsAtPos(pos);
+        const posBox = computePopupPlacement(coords, 260);
+        setTokenSuggest({
+          ...tok,
+          ...posBox,
+          hasCoords: coords !== null,
+        });
+        view.requestMeasure({
+          read: (v) => v.coordsAtPos(tok.startIdx) ?? v.coordsAtPos(Math.min(pos, v.state.doc.length)),
+          write: (measured) => {
+            if (!measured) return;
+            const cur = tokenSuggest();
+            if (!cur || cur.startIdx !== tok.startIdx || cur.kind !== tok.kind) return;
+            setTokenSuggest({
+              ...cur,
+              ...computePopupPlacement(measured, 260),
+              hasCoords: true,
+            });
+          },
+        });
+      }
+      setTokenIdx(0);
+      return;
+    }
+    setTokenSuggest(null);
   }
 
   function insertSlashCommand(cmd: SlashCommandItem) {
@@ -661,6 +725,19 @@ export function createEditorAutocomplete(
     insertWikilinkTitle(item.title);
   }
 
+  function insertTokenSuggestion(item: InlineTokenSuggestion) {
+    const cmView = getView();
+    const s = tokenSuggest();
+    if (!s || !cmView) return;
+    const nextCaret = s.startIdx + item.insertText.length;
+    setTokenSuggest(null);
+    cmView.dispatch({
+      changes: { from: s.startIdx, to: s.cursorIdx, insert: item.insertText },
+      selection: { anchor: nextCaret },
+    });
+    focusViewWithoutScroll(cmView);
+  }
+
   return {
     wikiSuggest,
     setWikiSuggest,
@@ -670,6 +747,10 @@ export function createEditorAutocomplete(
     setSlashSuggest,
     slashIdx,
     setSlashIdx,
+    tokenSuggest,
+    setTokenSuggest,
+    tokenIdx,
+    setTokenIdx,
     selectionBar,
     setSelectionBar,
     setSlashMenuEl: (el: HTMLDivElement) => {
@@ -678,10 +759,12 @@ export function createEditorAutocomplete(
     scrollSlashActiveIntoView,
     wikiMatches,
     slashMatches,
+    tokenMatches,
     detectAutocompleteInView,
     insertSlashCommand,
     insertWikilinkTitle,
     insertWikilink,
+    insertTokenSuggestion,
   };
 }
 
@@ -843,6 +926,55 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
           </Portal>
         );
       })()}
+    </Show>
+  );
+}
+
+export function TokenSuggestMenu(props: { ac: EditorAutocomplete }) {
+  const { tokenSuggest, tokenIdx, setTokenIdx, tokenMatches, insertTokenSuggestion } = props.ac;
+  const heading = () => {
+    const k = tokenSuggest()?.kind;
+    if (k === "tag") return "Tags · ↵";
+    if (k === "priority") return "Priority · ↵";
+    return "Date or page · ↵";
+  };
+  return (
+    <Show when={tokenSuggest() && tokenMatches().length > 0}>
+      <Portal>
+        <div
+          class="wikilink-suggest floating token-suggest"
+          style={{
+            position: "fixed",
+            left: `${Math.max(8, tokenSuggest()!.left)}px`,
+            ...(tokenSuggest()!.bottom !== undefined
+              ? { top: "auto", bottom: `${Math.max(8, tokenSuggest()!.bottom!)}px` }
+              : { top: `${Math.max(8, tokenSuggest()!.top)}px`, bottom: "auto" }),
+            ...(tokenSuggest()!.maxHeight !== undefined
+              ? { "max-height": `${tokenSuggest()!.maxHeight}px` }
+              : {}),
+            "z-index": "95",
+          }}
+        >
+          <div class="popover-label">{heading()}</div>
+          <For each={tokenMatches()}>
+            {(item, idx) => (
+              <button
+                type="button"
+                class={tokenIdx() === idx() ? "popover-item active" : "popover-item"}
+                onMouseEnter={() => setTokenIdx(idx())}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertTokenSuggestion(item);
+                }}
+              >
+                <span class="base-view-icon">{item.icon}</span>
+                <span class="popover-item-label">{item.label}</span>
+                <span class="popover-item-meta">{item.meta}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Portal>
     </Show>
   );
 }

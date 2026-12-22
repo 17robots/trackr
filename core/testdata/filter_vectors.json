@@ -1473,6 +1473,579 @@
     }
    ],
    "match": true
+  },
+  {
+   "name": "is_today: daily recurring from past anchor matches today",
+   "clock": "utc",
+   "item": {
+    "id": 8,
+    "title": "Standup",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-01",
+     "Recurrence": "daily"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today: weekdays recurring matches Tuesday",
+   "clock": "utc",
+   "item": {
+    "id": 9,
+    "title": "Morning Sync",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-02",
+     "Repeat": "weekdays"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today: weekdays recurring skips Saturday",
+   "clock": "newyork",
+   "item": {
+    "id": 10,
+    "title": "Morning Sync",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-02-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-02",
+     "Repeat": "weekdays"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_today: weekly recurring matches same weekday",
+   "clock": "utc",
+   "item": {
+    "id": 11,
+    "title": "Weekly Review",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-10",
+     "frequency": "weekly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today: weekly recurring skips other weekday",
+   "clock": "utc",
+   "item": {
+    "id": 12,
+    "title": "Weekly Review",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-11",
+     "frequency": "weekly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_today: monthly recurring clamps 31st to Feb 28",
+   "clock": "newyork",
+   "item": {
+    "id": 13,
+    "title": "Month End Close",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-31T00:00:00Z",
+    "props": {
+     "Date": "2026-01-31",
+     "Recurrence": "monthly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today: recurring does not project before anchor date",
+   "clock": "utc",
+   "item": {
+    "id": 14,
+    "title": "Future Daily",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-04-05",
+     "Recurrence": "daily"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "this_week: biweekly recurring matches occurrence within next 7 days",
+   "clock": "utc",
+   "item": {
+    "id": 15,
+    "title": "Sprint Demo",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-06",
+     "Recurrence": "biweekly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "this_week",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "this_week: biweekly recurring misses when next hit is more than 7 days away",
+   "clock": "utc",
+   "item": {
+    "id": 16,
+    "title": "Off-week Demo",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-13",
+     "Recurrence": "biweekly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "this_week",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_today_or_overdue: matches overdue non-recurring item",
+   "clock": "utc",
+   "item": {
+    "id": 17,
+    "title": "Late Task",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-29"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today_or_overdue",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_today_or_overdue: skips off-day recurring item from past anchor",
+   "clock": "utc",
+   "item": {
+    "id": 18,
+    "title": "Monday Sync",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-02",
+     "Recurrence": "weekly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today_or_overdue",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "is_today_or_overdue: matches recurring item occurring today",
+   "clock": "utc",
+   "item": {
+    "id": 19,
+    "title": "Tuesday Sync",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-10",
+     "Recurrence": "weekly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today_or_overdue",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_any_of: matches one of comma-separated values case-insensitively",
+   "clock": "utc",
+   "item": {
+    "id": 20,
+    "title": "Blocked Task",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Blocked"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is_any_of",
+     "value": "In Progress, blocked, Review"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "is_none_of: rejects excluded status",
+   "clock": "utc",
+   "item": {
+    "id": 21,
+    "title": "Archived Task",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Status": "Archived"
+    }
+   },
+   "filters": [
+    {
+     "field": "Status",
+     "op": "is_none_of",
+     "value": "Done, Archived"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "or join: today OR (overdue AND not done) matches overdue unfinished",
+   "clock": "utc",
+   "item": {
+    "id": 22,
+    "title": "Unfinished Yesterday",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-30",
+     "Done": "false"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    },
+    {
+     "field": "Date",
+     "op": "is_overdue",
+     "value": "",
+     "join": "or"
+    },
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "false"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "or join: today OR (overdue AND not done) skips overdue done",
+   "clock": "utc",
+   "item": {
+    "id": 23,
+    "title": "Finished Yesterday",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-30",
+     "Done": "true"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    },
+    {
+     "field": "Date",
+     "op": "is_overdue",
+     "value": "",
+     "join": "or"
+    },
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "false"
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "or join: today OR (overdue AND not done) matches done item scheduled today",
+   "clock": "utc",
+   "item": {
+    "id": 24,
+    "title": "Finished Today",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-31",
+     "Done": "true"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "is_today",
+     "value": ""
+    },
+    {
+     "field": "Date",
+     "op": "is_overdue",
+     "value": "",
+     "join": "or"
+    },
+    {
+     "field": "Done",
+     "op": "is",
+     "value": "false"
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "this_month: matches first day of current month",
+   "clock": "utc",
+   "item": {
+    "id": 25,
+    "title": "March Start",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "this_month",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "this_month: skips previous month non-recurring",
+   "clock": "utc",
+   "item": {
+    "id": 26,
+    "title": "Feb End",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-28"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "this_month",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "this_month: matches monthly recurring from prior month",
+   "clock": "utc",
+   "item": {
+    "id": 27,
+    "title": "Rent",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-01-15",
+     "Recurrence": "monthly"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "this_month",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "last_week: matches Monday of previous ISO week",
+   "clock": "utc",
+   "item": {
+    "id": 28,
+    "title": "Last Week Mon",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-23"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "last_week",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "last_week: matches Sunday of previous ISO week",
+   "clock": "utc",
+   "item": {
+    "id": 29,
+    "title": "Last Week Sun",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-29"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "last_week",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "last_week: skips Monday of current ISO week",
+   "clock": "utc",
+   "item": {
+    "id": 30,
+    "title": "This Week Mon",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-30"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "last_week",
+     "value": ""
+    }
+   ],
+   "match": false
+  },
+  {
+   "name": "last_month: matches February on March 31",
+   "clock": "utc",
+   "item": {
+    "id": 31,
+    "title": "Feb Review",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-02-14"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "last_month",
+     "value": ""
+    }
+   ],
+   "match": true
+  },
+  {
+   "name": "last_month: skips March on March 31",
+   "clock": "utc",
+   "item": {
+    "id": 32,
+    "title": "March Review",
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-03-01T00:00:00Z",
+    "props": {
+     "Date": "2026-03-01"
+    }
+   },
+   "filters": [
+    {
+     "field": "Date",
+     "op": "last_month",
+     "value": ""
+    }
+   ],
+   "match": false
   }
  ],
  "dates": [

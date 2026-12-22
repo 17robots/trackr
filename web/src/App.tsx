@@ -738,7 +738,7 @@ export function App() {
   });
 
   const {
-    openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote, stepDailyNote,
+    openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote, stepDailyNote,
     openRandomNote, createFirstPage, handleBulkImport, openBlueprint,
     handleAddCollectionPropertyFromPage, handleReopenClosedTab, copyNodeDirectLink,
     stepTopLevelPage,
@@ -759,6 +759,8 @@ export function App() {
     handleAddDocCanvas,
     handleAddDocMetric,
     handleAddDocQuery,
+    handleAddDocTasks,
+    handleAddDocForm,
     handleRunButtonBlock,
   } = createDocBlockActions({
     workspace, markLocalMutation, nodesById, client, setRawNodes, addBlock,
@@ -1423,7 +1425,7 @@ export function App() {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations: autoActions.automations, triggerAutomationById, triggerAutomationOnItems, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleAddDocTasks, handleAddDocForm, handleRunButtonBlock, automations: autoActions.automations, triggerAutomationById, triggerAutomationOnItems, runAutomationWithInputs: async (auto, inputs) => { await autoActions.run(auto, inputs); }, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -1804,7 +1806,7 @@ export function App() {
     openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
     stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,

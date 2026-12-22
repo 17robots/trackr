@@ -46,9 +46,16 @@ import {
 import {
   createEditorAutocomplete,
   SlashMenu,
+  TokenSuggestMenu,
   WikilinkSuggestMenu,
 } from "./editor/autocomplete";
-import { BacklinksPanel, DocOutline, DocStatsBar, OutgoingLinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import {
+  loadSpellcheckEnabled,
+  loadTypewriterScrollEnabled,
+  SPELLCHECK_CHANGE_EVENT,
+  TYPEWRITER_CHANGE_EVENT,
+} from "./workspacePrefs";
+import { BacklinksPanel, DocOutline, DocStatsBar, OutgoingLinksPanel, PageCommentsPanel, ReverseRelationsPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
 import { isTouchOnlyDevice } from "./app/mobile";
 import { docRows, makeEmbedBlockExtension, rowAtLine, rowEndingAt, rowStartingAt } from "./editor/embedBlocks";
@@ -139,10 +146,18 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     return !!slot && !!cmView && cmView.dom.contains(slot);
   };
   const readOnlyCompartment = new Compartment();
+  const spellcheckCompartment = new Compartment();
+  const spellcheckExtension = (enabled: boolean) =>
+    EditorView.contentAttributes.of({
+      spellcheck: enabled ? "true" : "false",
+      autocorrect: enabled ? "on" : "off",
+      autocapitalize: enabled ? "sentences" : "off",
+    });
   const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
   const [selectionText, setSelectionText] = createSignal("");
   const [editorFocused, setEditorFocused] = createSignal(false);
+  const [typewriterOn, setTypewriterOn] = createSignal(loadTypewriterScrollEnabled());
   let focusBlurTimer: number | undefined;
   let popupBlurTimer: number | undefined;
   let focusAcRaf = 0;
@@ -396,6 +411,8 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     setWikiSuggest,
     slashSuggest,
     setSlashSuggest,
+    tokenSuggest,
+    setTokenSuggest,
     selectionBar,
     setSelectionBar,
     detectAutocompleteInView,
@@ -801,6 +818,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           props.vimMode && getLoadedVim() ? Prec.high(getLoadedVim()!.vim({ status: false })) : [],
         ),
         readOnlyCompartment.of(readOnlyExtension()),
+        spellcheckCompartment.of(spellcheckExtension(loadSpellcheckEnabled())),
         // Guard CodeMirror & Vim from reacting to DOM events originating inside an inline
         // embed slot (while still letting SolidJS's document-level event delegation run).
         Prec.highest(
@@ -835,6 +853,22 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               const sel = update.state.selection.main;
               const nextSel = sel.empty ? "" : update.state.sliceDoc(sel.from, sel.to);
               if (nextSel !== selectionText()) setSelectionText(nextSel);
+              if (typewriterOn() && update.view.hasFocus && (update.docChanged || update.selectionSet)) {
+                const head = sel.head;
+                window.requestAnimationFrame(() => {
+                  if (!cmView || !cmView.hasFocus) return;
+                  const coords = cmView.coordsAtPos(Math.min(head, cmView.state.doc.length));
+                  if (!coords) return;
+                  const scroller = cmView.dom.closest(".node-page-scroll") as HTMLElement | null;
+                  if (!scroller) return;
+                  const rect = scroller.getBoundingClientRect();
+                  const targetY = rect.top + scroller.clientHeight * 0.45;
+                  const diff = coords.top - targetY;
+                  if (Math.abs(diff) > 24) {
+                    scroller.scrollBy({ top: diff, behavior: "auto" });
+                  }
+                });
+              }
             }
           }
         }),
@@ -866,6 +900,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               if (!cmView?.hasFocus) {
                 setWikiSuggest(null);
                 setSlashSuggest(null);
+                setTokenSuggest(null);
                 setSelectionBar(null);
               }
             }, 150);
@@ -874,7 +909,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           },
           click: (e, view) => {
             if (inOwnSlot(e.target)) return false;
-            if (view.hasFocus && !slashSuggest() && !wikiSuggest()) {
+            if (view.hasFocus && !slashSuggest() && !wikiSuggest() && !tokenSuggest()) {
               detectAutocompleteInView(view);
             }
             return false;
@@ -1461,9 +1496,22 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   // A delete or a restore is about to change pages' text on the server: an
   // edit not yet saved goes first, so it never lands on top of the change.
   const onFlushText = () => flushSave();
+  const onSpellcheckChange = (ev: Event) => {
+    const enabled = (ev as CustomEvent<boolean>).detail;
+    cmView?.dispatch({
+      effects: spellcheckCompartment.reconfigure(spellcheckExtension(Boolean(enabled))),
+    });
+  };
+  const onTypewriterChange = (ev: Event) => {
+    setTypewriterOn(Boolean((ev as CustomEvent<boolean>).detail));
+  };
   window.addEventListener("trackr:flush-text", onFlushText);
+  window.addEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
+  window.addEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
   onCleanup(() => {
     window.removeEventListener("trackr:flush-text", onFlushText);
+    window.removeEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
+    window.removeEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
   });
 
@@ -1487,6 +1535,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       lastEmbedIdsKey = idsKey;
       if (mode === "preview") {
         setWikiSuggest(null);
+        setTokenSuggest(null);
         destroyCodeMirror();
       } else {
         const embedExt =
@@ -1781,7 +1830,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         wrapEl = el;
       }}
       data-main-editor={!props.compact ? "true" : undefined}
-      class={dropActive() ? "obsidian-wrap editor-drop-active" : "obsidian-wrap"}
+      class={`obsidian-wrap${dropActive() ? " editor-drop-active" : ""}${typewriterOn() && !props.compact && props.expanded ? " typewriter-mode" : ""}`}
       onMouseOver={hover.handleWrapMouseOver}
       onMouseOut={hover.handleWrapMouseOut}
     >
@@ -2082,11 +2131,16 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       {/* Caret-Anchored Floating / Slash Command Menu */}
       <SlashMenu ac={ac} />
 
-      {/* Quiet Word / Character / Reading-Time Footer */}
+      {/* Caret-Anchored Floating #tag / @date / !priority Menu */}
+      <TokenSuggestMenu ac={ac} />
+
+      {/* Quiet Word / Character / Reading-Time & Target Footer */}
       <DocStatsBar
         visible={Boolean(!props.compact && props.expanded && props.linkPanels !== false)}
         text={props.value}
         selectionText={selectionText()}
+        currentNode={props.currentNode}
+        onSetWordGoal={props.onSetWordGoal}
       />
 
       {/* Backlinks Footer (visible in expanded docs when references exist) */}
@@ -2115,6 +2169,24 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
         onLinkUnlinkedMention={props.onLinkUnlinkedMention}
+      />
+
+      {/* Reverse / Two-Way Relations Footer */}
+      <ReverseRelationsPanel
+        expanded={props.expanded && props.linkPanels !== false}
+        groups={props.incomingRelations}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onLinkItem={props.onLinkRelationItem}
+        onUnlinkItem={props.onUnlinkRelationItem}
+        onCreateLinkedItem={props.onCreateRelationItem}
+      />
+
+      {/* Lightweight Page Discussion / Comments */}
+      <PageCommentsPanel
+        expanded={props.expanded && props.linkPanels !== false}
+        currentNode={props.currentNode}
+        onSaveComments={props.onSaveComments}
       />
       {/* Image Lightbox Modal */}
       <ImageLightbox lightbox={lightbox()} onClose={() => setLightbox(null)} />

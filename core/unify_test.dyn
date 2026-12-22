@@ -68,6 +68,15 @@ fn test_add_block_puts_the_block_in_its_page_body() {
     // A block no row shows, and a page with no rows, leave the text alone.
     auto := added(eng, ws.id, page.id, "automation", "title = Auto", .{})
     testing.expect(auto.block.id > 0 && auto.page.body_md == d.page.body_md, "an automation is not placed")
+    // Dashboard blocks (metric, query, tasks) are placed in page rows just like collections and buttons.
+    tasks := added(eng, ws.id, page.id, "tasks", "title = Tasks", .{})
+    testing.expect(tasks.block.id > 0 && strings.contains(tasks.page.body_md, embed(tasks.block.id)), "a tasks block is placed")
+    metric := added(eng, ws.id, page.id, "metric", "title = Count", .{})
+    testing.expect(metric.block.id > 0 && strings.contains(metric.page.body_md, embed(metric.block.id)), "a metric block is placed")
+    query := added(eng, ws.id, page.id, "query", "title = Search", .{})
+    testing.expect(query.block.id > 0 && strings.contains(query.page.body_md, embed(query.block.id)), "a query block is placed")
+    form := added(eng, ws.id, page.id, "form", "title = Form", .{})
+    testing.expect(form.block.id > 0 && strings.contains(form.page.body_md, embed(form.block.id)), "a form block is placed")
     canvas := create_node(eng, .{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch (.{})
     on_canvas := added(eng, ws.id, canvas.id, "page", "title = X", .{})
     testing.expect(on_canvas.block.id > 0 && on_canvas.page.body_md == "{}", "a canvas body is not touched")

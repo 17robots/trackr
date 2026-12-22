@@ -1,7 +1,15 @@
 import { createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
-import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import {
+  formatDateRangeValue,
+  isTemplateNode,
+  isTrashedNode,
+  parseDateRange,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
 import type { Automation } from "../automations/model";
+import { diffIsoDays, quickDeferTargets, shiftIsoDay } from "../dates";
 import { isRow, pageIcon } from "../pageView";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay, IconZap } from "../Icons";
@@ -19,6 +27,8 @@ export interface RowContextMenuProps {
   onPaste?: () => void;
   onDuplicateNode?: (node: TrackrNode) => void;
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
+  onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
+  defaultDateField?: string;
   onDeleteNode?: (node: TrackrNode) => void;
   rowActions?: Automation[];
   /** When multiple rows are selected and include this row, bulk-run actions across matching selected rows. */
@@ -29,6 +39,39 @@ export interface RowContextMenuProps {
 
 export function RowContextMenu(props: RowContextMenuProps) {
   const [moveOpen, setMoveOpen] = createSignal(false);
+  const [deferOpen, setDeferOpen] = createSignal(false);
+
+  const deferDateField = () => {
+    const n = props.node;
+    const explicit = Object.keys(n.props).find(
+      (k) =>
+        /^(due|due_date|date|deadline|scheduled|start|start_date)$/i.test(k) &&
+        Boolean(parseDateRange(n.props[k])),
+    );
+    if (explicit) return explicit;
+    if (props.defaultDateField && props.defaultDateField !== "updated_at") {
+      return props.defaultDateField;
+    }
+    return null;
+  };
+
+  function deferTo(nextIso: string) {
+    const field = deferDateField();
+    if (!field || !props.onQuickPropChange) return;
+    const n = props.node;
+    const parsed = parseDateRange(n.props[field]);
+    const val = parsed?.end
+      ? formatDateRangeValue(
+          nextIso,
+          shiftIsoDay(parsed.end, diffIsoDays(nextIso, parsed.start)).iso,
+          parsed.startTime,
+          parsed.endTime,
+        )
+      : formatDateRangeValue(nextIso, "", parsed?.startTime);
+    props.onClose();
+    setDeferOpen(false);
+    props.onQuickPropChange(n, field, val);
+  }
 
   // Any page in the sidebar tree can take the row.
   const targets = () =>
@@ -143,6 +186,35 @@ export function RowContextMenu(props: RowContextMenuProps) {
           <span>+</span>
           <span>Duplicate</span>
         </button>
+      </Show>
+      <Show when={props.onQuickPropChange && deferDateField()}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => setDeferOpen(!deferOpen())}
+        >
+          <span>◷</span>
+          <span style="flex: 1">Defer / Snooze</span>
+          <span class="muted">{deferOpen() ? "▾" : "▸"}</span>
+        </button>
+        <Show when={deferOpen()}>
+          <div class="row-move-list">
+            <For each={quickDeferTargets()}>
+              {(opt) => (
+                <button
+                  type="button"
+                  class="popover-item"
+                  style="padding-left: 22px"
+                  onClick={() => deferTo(opt.iso)}
+                >
+                  <span>→</span>
+                  <span style="flex: 1">{opt.label}</span>
+                  <span class="muted" style="font-size: 10.5px">{opt.iso}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
       </Show>
       <Show when={props.onMoveNode && targets().length > 0}>
         <button

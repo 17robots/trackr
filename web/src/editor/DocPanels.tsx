@@ -1,6 +1,18 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { BacklinkEntry, TrackrNode } from "../api";
+import type { BacklinkEntry, IncomingRelationGroup, TrackrNode } from "../api";
+import { canEdit, currentUser } from "../app/access";
 import type { extractDocumentHeadings } from "../markdownHelpers";
+import {
+  addPageComment,
+  deletePageComment,
+  formatCommentTime,
+  PAGE_COMMENTS_PROP_KEY,
+  parsePageComments,
+  serializePageComments,
+  toggleResolvePageComment,
+  type PageComment,
+} from "../pageComments";
+import { pageIcon } from "../pageView";
 import {
   computeMarkdownStats,
   extractOutgoingLinks,
@@ -40,6 +52,397 @@ export function DocOutline(props: {
                 </button>
               )}
             </For>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/** Structured Reverse / Two-Way Relations panel with attach, create, and unlink actions. */
+export function ReverseRelationsPanel(props: {
+  expanded?: boolean;
+  groups?: IncomingRelationGroup[];
+  onOpenNode?: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onLinkItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
+  onUnlinkItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
+  onCreateLinkedItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
+}) {
+  const [open, setOpen] = createSignal(true);
+  const [attachingKey, setAttachingKey] = createSignal<string | null>(null);
+  const [attachQuery, setAttachQuery] = createSignal("");
+  const [creatingKey, setCreatingKey] = createSignal<string | null>(null);
+  const [createDraft, setCreateDraft] = createSignal("");
+
+  const totalCount = createMemo(() =>
+    (props.groups ?? []).reduce((sum, g) => sum + g.items.length, 0),
+  );
+
+  function openItem(node: TrackrNode, e: MouseEvent) {
+    if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
+      e.preventDefault();
+      props.onOpenNodeNewTab(node);
+    } else {
+      props.onOpenNode?.(node);
+    }
+  }
+
+  async function submitCreate(ev: SubmitEvent, grp: IncomingRelationGroup) {
+    ev.preventDefault();
+    const title = createDraft().trim();
+    if (!title || !props.onCreateLinkedItem) return;
+    setCreateDraft("");
+    setCreatingKey(null);
+    await props.onCreateLinkedItem(grp, title);
+  }
+
+  return (
+    <Show when={props.expanded && (props.groups?.length ?? 0) > 0}>
+      <div class="backlinks-panel reverse-relations-panel">
+        <button
+          type="button"
+          class="backlinks-toggle"
+          onClick={() => setOpen(!open())}
+        >
+          <span>{open() ? "▾" : "▸"}</span>
+          <span>Linked Relations ({totalCount()})</span>
+        </button>
+        <Show when={open()}>
+          <div class="reverse-rel-groups">
+            <For each={props.groups ?? []}>
+              {(grp) => {
+                const filteredCandidates = createMemo(() => {
+                  const q = attachQuery().trim().toLowerCase();
+                  const list = grp.candidates;
+                  return q
+                    ? list.filter((c) => (c.title || "").toLowerCase().includes(q)).slice(0, 12)
+                    : list.slice(0, 12);
+                });
+                return (
+                  <div class="reverse-rel-group">
+                    <div class="reverse-rel-group-head">
+                      <div class="reverse-rel-group-title">
+                        <span class="base-view-icon">⇄</span>
+                        <strong>{grp.sourceLabel}</strong>
+                        <span class="muted">via {grp.fieldName}</span>
+                        <span class="reverse-rel-count">{grp.items.length}</span>
+                      </div>
+                      <Show when={canEdit()}>
+                        <div class="reverse-rel-actions">
+                          <Show when={props.onLinkItem && grp.candidates.length > 0}>
+                            <button
+                              type="button"
+                              class={attachingKey() === grp.key ? "ghost-pill active" : "ghost-pill"}
+                              title={`Attach an existing ${grp.sourceLabel} item`}
+                              onClick={() => {
+                                setCreatingKey(null);
+                                if (attachingKey() === grp.key) {
+                                  setAttachingKey(null);
+                                  setAttachQuery("");
+                                } else {
+                                  setAttachingKey(grp.key);
+                                  setAttachQuery("");
+                                }
+                              }}
+                            >
+                              + Link
+                            </button>
+                          </Show>
+                          <Show when={props.onCreateLinkedItem}>
+                            <button
+                              type="button"
+                              class={creatingKey() === grp.key ? "ghost-pill active" : "ghost-pill"}
+                              title={`Create a new ${grp.sourceLabel} item linked here`}
+                              onClick={() => {
+                                setAttachingKey(null);
+                                if (creatingKey() === grp.key) {
+                                  setCreatingKey(null);
+                                  setCreateDraft("");
+                                } else {
+                                  setCreatingKey(grp.key);
+                                  setCreateDraft("");
+                                }
+                              }}
+                            >
+                              + New
+                            </button>
+                          </Show>
+                        </div>
+                      </Show>
+                    </div>
+
+                    <Show when={attachingKey() === grp.key}>
+                      <div class="reverse-rel-picker">
+                        <input
+                          type="search"
+                          class="input compact"
+                          value={attachQuery()}
+                          onInput={(e) => setAttachQuery(e.currentTarget.value)}
+                          placeholder={`Link existing ${grp.sourceLabel}…`}
+                          autofocus
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setAttachingKey(null);
+                              setAttachQuery("");
+                            }
+                          }}
+                        />
+                        <div class="reverse-rel-picker-list">
+                          <Show
+                            when={filteredCandidates().length > 0}
+                            fallback={
+                              <div class="muted" style="font-size: 11.5px; padding: 4px 6px">
+                                No matching unlinked items
+                              </div>
+                            }
+                          >
+                            <For each={filteredCandidates()}>
+                              {(cand) => (
+                                <button
+                                  type="button"
+                                  class="reverse-rel-picker-item"
+                                  onClick={() => {
+                                    props.onLinkItem?.(grp, cand);
+                                    setAttachQuery("");
+                                    setAttachingKey(null);
+                                  }}
+                                >
+                                  <span class="base-view-icon">{pageIcon(cand)}</span>
+                                  <span>{cand.title || "Untitled"}</span>
+                                </button>
+                              )}
+                            </For>
+                          </Show>
+                        </div>
+                      </div>
+                    </Show>
+
+                    <Show when={creatingKey() === grp.key}>
+                      <form
+                        class="reverse-rel-create"
+                        onSubmit={(e) => void submitCreate(e, grp)}
+                      >
+                        <input
+                          type="text"
+                          class="input compact"
+                          value={createDraft()}
+                          onInput={(e) => setCreateDraft(e.currentTarget.value)}
+                          placeholder={`New ${grp.sourceLabel} title…`}
+                          autofocus
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setCreatingKey(null);
+                              setCreateDraft("");
+                            }
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          class="btn compact primary"
+                          disabled={!createDraft().trim()}
+                        >
+                          Add
+                        </button>
+                      </form>
+                    </Show>
+
+                    <Show
+                      when={grp.items.length > 0}
+                      fallback={
+                        <div class="muted" style="font-size: 11.5px; padding: 2px 0">
+                          No linked {grp.sourceLabel.toLowerCase()} yet.
+                        </div>
+                      }
+                    >
+                      <div class="backlinks-list">
+                        <For each={grp.items}>
+                          {(item) => {
+                            const statusVal = () => {
+                              const s = item.props.Status ?? item.props.status;
+                              return s !== undefined && s !== null && String(s).trim()
+                                ? String(s).trim()
+                                : "";
+                            };
+                            return (
+                              <span class="reverse-rel-chip-wrap">
+                                <button
+                                  type="button"
+                                  class="backlink-chip"
+                                  title="Click to open · Ctrl/⌘-click for new tab"
+                                  onClick={(e) => openItem(item, e)}
+                                  onAuxClick={(e) => {
+                                    if (e.button === 1 && props.onOpenNodeNewTab) {
+                                      e.preventDefault();
+                                      props.onOpenNodeNewTab(item);
+                                    }
+                                  }}
+                                >
+                                  <span class="base-view-icon">{pageIcon(item)}</span>
+                                  <span>{item.title || "Untitled"}</span>
+                                  <Show when={statusVal()}>
+                                    <span class="muted" style="font-size: 10.5px">
+                                      · {statusVal()}
+                                    </span>
+                                  </Show>
+                                </button>
+                                <Show when={canEdit() && props.onUnlinkItem}>
+                                  <button
+                                    type="button"
+                                    class="reverse-rel-unlink"
+                                    title={`Unlink ${item.title || "item"} from ${grp.fieldName}`}
+                                    aria-label={`Unlink ${item.title || "item"}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      props.onUnlinkItem?.(grp, item);
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                </Show>
+                              </span>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/** Lightweight page discussion / comment thread stored in `_comments_json`. */
+export function PageCommentsPanel(props: {
+  expanded?: boolean;
+  currentNode?: TrackrNode;
+  onSaveComments?: (node: TrackrNode, nextJson: string) => void;
+}) {
+  const comments = createMemo(() =>
+    props.currentNode ? parsePageComments(props.currentNode.props[PAGE_COMMENTS_PROP_KEY]) : [],
+  );
+  const openComments = createMemo(() => comments().filter((c) => !c.resolved));
+  const resolvedComments = createMemo(() => comments().filter((c) => c.resolved));
+
+  const [panelOpen, setPanelOpen] = createSignal(false);
+  const [userToggled, setUserToggled] = createSignal(false);
+  const [showResolved, setShowResolved] = createSignal(false);
+  const [draft, setDraft] = createSignal("");
+
+  const isExpanded = () => (userToggled() ? panelOpen() : openComments().length > 0);
+  const visibleComments = () => (showResolved() ? comments() : openComments());
+
+  function commit(next: PageComment[]) {
+    if (!props.currentNode || !props.onSaveComments) return;
+    props.onSaveComments(props.currentNode, serializePageComments(next));
+  }
+
+  function submitComment(ev?: Event) {
+    ev?.preventDefault();
+    if (!canEdit() || !props.currentNode || !props.onSaveComments) return;
+    const text = draft().trim();
+    if (!text) return;
+    const author = currentUser()?.username || "You";
+    commit(addPageComment(comments(), author, text));
+    setDraft("");
+    setUserToggled(true);
+    setPanelOpen(true);
+  }
+
+  return (
+    <Show when={props.expanded && props.currentNode && (comments().length > 0 || (canEdit() && props.onSaveComments))}>
+      <div class="backlinks-panel page-comments-panel">
+        <div class="row" style="align-items: center; justify-content: space-between; gap: 8px">
+          <button
+            type="button"
+            class="backlinks-toggle"
+            onClick={() => {
+              const next = !isExpanded();
+              setUserToggled(true);
+              setPanelOpen(next);
+            }}
+          >
+            <span>{isExpanded() ? "▾" : "▸"}</span>
+            <span>
+              Discussion{openComments().length > 0 ? ` (${openComments().length})` : ""}
+            </span>
+          </button>
+          <Show when={isExpanded() && resolvedComments().length > 0}>
+            <button
+              type="button"
+              class={showResolved() ? "ghost-pill active" : "ghost-pill"}
+              onClick={() => setShowResolved(!showResolved())}
+            >
+              ✓ {resolvedComments().length} resolved
+            </button>
+          </Show>
+        </div>
+        <Show when={isExpanded()}>
+          <div class="page-comments-body">
+            <Show when={visibleComments().length > 0}>
+              <div class="page-comments-list">
+                <For each={visibleComments()}>
+                  {(c) => (
+                    <div class={c.resolved ? "page-comment-card resolved" : "page-comment-card"}>
+                      <div class="page-comment-head">
+                        <strong class="page-comment-author">{c.author}</strong>
+                        <span class="muted page-comment-time">{formatCommentTime(c.createdAt)}</span>
+                        <Show when={canEdit() && props.onSaveComments}>
+                          <div class="page-comment-actions">
+                            <button
+                              type="button"
+                              class="page-comment-act"
+                              title={c.resolved ? "Reopen comment" : "Mark resolved"}
+                              onClick={() => commit(toggleResolvePageComment(comments(), c.id))}
+                            >
+                              {c.resolved ? "Reopen" : "✓ Resolve"}
+                            </button>
+                            <button
+                              type="button"
+                              class="page-comment-act danger"
+                              title="Delete comment"
+                              onClick={() => commit(deletePageComment(comments(), c.id))}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                      <div class="page-comment-text">{c.text}</div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={canEdit() && props.onSaveComments}>
+              <form class="page-comment-form" onSubmit={(e) => submitComment(e)}>
+                <textarea
+                  class="input page-comment-input"
+                  rows={2}
+                  value={draft()}
+                  onInput={(e) => setDraft(e.currentTarget.value)}
+                  placeholder="Add a comment or @mention… (⌘/Ctrl+Enter to post)"
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      submitComment();
+                    }
+                  }}
+                />
+                <div class="row" style="justify-content: flex-end">
+                  <button type="submit" class="btn compact primary" disabled={!draft().trim()}>
+                    Comment
+                  </button>
+                </div>
+              </form>
+            </Show>
           </div>
         </Show>
       </div>
@@ -314,12 +717,17 @@ export function OutgoingLinksPanel(props: {
   );
 }
 
-/** Quiet word, character, and reading-time readout at the bottom of expanded text notes. */
+/** Quiet word, character, reading-time, and optional per-page word target bar at the bottom of expanded text notes. */
 export function DocStatsBar(props: {
   visible?: boolean;
   text: string;
   selectionText?: string;
+  currentNode?: TrackrNode;
+  onSetWordGoal?: (node: TrackrNode, goal: number | "") => void;
 }) {
+  const [editingGoal, setEditingGoal] = createSignal(false);
+  const [goalDraft, setGoalDraft] = createSignal("");
+
   const stats = createMemo(() => (props.visible ? computeMarkdownStats(props.text) : { words: 0, chars: 0, readingMinutes: 0 }));
   const selStats = createMemo(() => {
     if (!props.visible || !props.selectionText) return null;
@@ -327,16 +735,65 @@ export function DocStatsBar(props: {
     return s.words > 0 || s.chars > 0 ? s : null;
   });
 
+  const wordGoal = createMemo(() => {
+    const raw = props.currentNode?.props?._word_goal;
+    if (raw === undefined || raw === null || raw === "") return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  });
+
+  const goalPct = createMemo(() => {
+    const g = wordGoal();
+    if (g <= 0) return 0;
+    return Math.min(100, Math.round((stats().words / g) * 100));
+  });
+
+  function startEditGoal() {
+    setGoalDraft(wordGoal() > 0 ? String(wordGoal()) : "500");
+    setEditingGoal(true);
+  }
+
+  function commitGoal(ev: SubmitEvent) {
+    ev.preventDefault();
+    if (!props.currentNode || !props.onSetWordGoal) {
+      setEditingGoal(false);
+      return;
+    }
+    const raw = goalDraft().trim();
+    if (!raw || Number(raw) <= 0) {
+      props.onSetWordGoal(props.currentNode, "");
+    } else {
+      const n = Math.round(Number(raw));
+      if (Number.isFinite(n) && n > 0) props.onSetWordGoal(props.currentNode, n);
+    }
+    setEditingGoal(false);
+  }
+
   return (
-    <Show when={props.visible && (stats().words > 0 || stats().chars > 0)}>
+    <Show when={props.visible && (stats().words > 0 || stats().chars > 0 || wordGoal() > 0 || editingGoal())}>
       <div class="doc-stats-bar" aria-label="Document statistics">
         <Show
           when={selStats()}
           fallback={
             <>
               <span>
-                {stats().words.toLocaleString()} {stats().words === 1 ? "word" : "words"}
+                {stats().words.toLocaleString()}
+                <Show when={wordGoal() > 0}>
+                  {" / "}{wordGoal().toLocaleString()}
+                </Show>{" "}
+                {stats().words === 1 && wordGoal() === 0 ? "word" : "words"}
               </span>
+              <Show when={wordGoal() > 0}>
+                <span class="doc-goal-meter" title={`${goalPct()}% of ${wordGoal().toLocaleString()}-word target`}>
+                  <span
+                    class={goalPct() >= 100 ? "doc-goal-fill is-done" : "doc-goal-fill"}
+                    style={{ width: `${goalPct()}%` }}
+                  />
+                </span>
+                <span class={goalPct() >= 100 ? "doc-goal-pct is-done" : "doc-goal-pct"}>
+                  {goalPct()}%
+                </span>
+              </Show>
               <span class="doc-stats-sep">·</span>
               <span>
                 {stats().chars.toLocaleString()} {stats().chars === 1 ? "char" : "chars"}
@@ -344,6 +801,54 @@ export function DocStatsBar(props: {
               <Show when={stats().readingMinutes > 0}>
                 <span class="doc-stats-sep">·</span>
                 <span>{stats().readingMinutes} min read</span>
+              </Show>
+              <Show when={canEdit() && props.currentNode && props.onSetWordGoal}>
+                <span class="doc-stats-sep">·</span>
+                <Show
+                  when={editingGoal()}
+                  fallback={
+                    <button
+                      type="button"
+                      class="doc-goal-btn"
+                      title={wordGoal() > 0 ? "Edit or clear word target" : "Set a word target for this page"}
+                      onClick={startEditGoal}
+                    >
+                      {wordGoal() > 0 ? "Edit target" : "Set target"}
+                    </button>
+                  }
+                >
+                  <form class="doc-goal-form" onSubmit={commitGoal}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="50"
+                      class="doc-goal-input"
+                      value={goalDraft()}
+                      placeholder="words"
+                      autofocus
+                      onInput={(e) => setGoalDraft(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingGoal(false);
+                        }
+                      }}
+                    />
+                    <button type="submit" class="doc-goal-btn active">Save</button>
+                    <Show when={wordGoal() > 0}>
+                      <button
+                        type="button"
+                        class="doc-goal-btn"
+                        onClick={() => {
+                          if (props.currentNode) props.onSetWordGoal?.(props.currentNode, "");
+                          setEditingGoal(false);
+                        }}
+                      >
+                        Clear
+                      </button>
+                    </Show>
+                  </form>
+                </Show>
               </Show>
             </>
           }

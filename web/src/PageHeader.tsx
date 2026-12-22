@@ -5,6 +5,17 @@ import { MobileSheetPortal } from "./MobileSheetPortal";
 import type { Attachment, Model, PresenceViewer, PropValue, TrackrNode } from "./api";
 import { PageViewPicker } from "./PageMenu";
 import { canEdit } from "./app/access";
+import {
+  activePageTimer,
+  computeLoggedHoursPatch,
+  currentTimerNow,
+  discardPageTimer,
+  elapsedTimerMs,
+  formatTimerClock,
+  pausePageTimer,
+  resumePageTimer,
+  startPageTimer,
+} from "./app/timeTracker";
 import { COVER_GRADIENTS, resolveCoverValue } from "./pageCovers";
 import { VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { QUICK_MODEL_PRESETS } from "./app/modelGraduation";
@@ -414,6 +425,66 @@ export function PageHeader(props: PageHeaderProps) {
                     </Portal>
                   </Show>
                 </div>
+              );
+            })()}
+          </Show>
+          <Show when={canEdit()}>
+            {(() => {
+              const timer = () => activePageTimer();
+              const isHere = () => timer()?.nodeId === props.node.id;
+              const elapsed = () => elapsedTimerMs(timer(), currentTimerNow());
+              return (
+                <Show
+                  when={isHere()}
+                  fallback={
+                    <button
+                      type="button"
+                      class="ghost-tool page-timer-btn"
+                      title={
+                        timer()
+                          ? `Timer running on "${timer()!.nodeTitle}" (${formatTimerClock(elapsed())}) · click to switch timer to this page`
+                          : "Start live time tracker for this page"
+                      }
+                      aria-label="Start focus timer"
+                      onClick={() => startPageTimer(props.node)}
+                    >
+                      ◷{timer() ? ` ${formatTimerClock(elapsed())}` : ""}
+                    </button>
+                  }
+                >
+                  <div class="page-timer-pill" title="Live focus timer — Log adds elapsed time to Hours">
+                    <span class={timer()?.paused ? "page-timer-dot paused" : "page-timer-dot"} />
+                    <span class="page-timer-clock">{formatTimerClock(elapsed())}</span>
+                    <button
+                      type="button"
+                      class="page-timer-act"
+                      title={timer()?.paused ? "Resume timer" : "Pause timer"}
+                      onClick={() => (timer()?.paused ? resumePageTimer() : pausePageTimer())}
+                    >
+                      {timer()?.paused ? "▶" : "❚❚"}
+                    </button>
+                    <button
+                      type="button"
+                      class="page-timer-act log"
+                      title="Log elapsed time to this page's Hours property"
+                      onClick={() => {
+                        const patch = computeLoggedHoursPatch(props.node, elapsed());
+                        props.onUpdateProp(props.node, patch.key, patch.value);
+                        discardPageTimer();
+                      }}
+                    >
+                      Log
+                    </button>
+                    <button
+                      type="button"
+                      class="page-timer-act"
+                      title="Discard timer"
+                      onClick={() => discardPageTimer()}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </Show>
               );
             })()}
           </Show>
