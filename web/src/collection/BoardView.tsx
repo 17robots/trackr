@@ -48,6 +48,13 @@ export interface BoardViewProps {
   isCellFocused: (key: string) => boolean;
   onSetQuickAddCol: (col: string | null) => void;
   onQuickPropChange?: (node: TrackrNode, key: string, value: PropValue) => void;
+  onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
+  swimlaneBy?: string;
+  swimlaneFieldOptions?: string[];
+  onChangeSwimlaneBy?: (field: string) => void;
+  wipLimits?: Record<string, number>;
+  onSetWipLimit?: (colName: string, limit: number | null) => void;
+  readFieldValue?: (node: TrackrNode, col: string) => string;
   onQuickCreateInCol: (colName: string, title: string) => Promise<void> | void;
   onOpenBoardOptionMenu: (col: string, opt: string, left: number, top: number) => void;
   onAddBoardGroup: (groupKey: string, label: string) => void;
@@ -101,10 +108,179 @@ export function BoardView(props: BoardViewProps) {
   const [quickAddColText, setQuickAddColText] = createSignal("");
   const [addingBoardGroup, setAddingBoardGroup] = createSignal(false);
   const [newBoardGroupText, setNewBoardGroupText] = createSignal("");
+  const [editingWipCol, setEditingWipCol] = createSignal<string | null>(null);
+  const [wipDraft, setWipDraft] = createSignal("");
+  const [collapsedLanes, setCollapsedLanes] = createSignal<Set<string>>(new Set());
+  const [dragOverCell, setDragOverCell] = createSignal<string | null>(null);
 
   const isNodeDragging = createKeySelector(draggingNodeId);
   const isColDragOver = createKeySelector(dragOverCol);
   const isQuickAddingCol = createKeySelector(() => props.quickAddCol);
+
+  const activeSwimlane = () => {
+    const sw = (props.swimlaneBy || "").trim();
+    return sw && sw !== props.groupKey ? sw : "";
+  };
+
+  function swimlaneValueOf(n: TrackrNode, field: string): string {
+    const raw = props.readFieldValue
+      ? props.readFieldValue(n, field)
+      : String(n.props[field] ?? "");
+    const trimmed = raw.trim();
+    return trimmed || UNASSIGNED_GROUP;
+  }
+
+  const swimlanes = createMemo(() => {
+    const sw = activeSwimlane();
+    if (!sw) return [];
+    const seen = new Map<string, TrackrNode[]>();
+    for (const colName of props.colNames) {
+      for (const n of props.colMap.get(colName) ?? []) {
+        const lane = swimlaneValueOf(n, sw);
+        let list = seen.get(lane);
+        if (!list) {
+          list = [];
+          seen.set(lane, list);
+        }
+        list.push(n);
+      }
+    }
+    const keys = Array.from(seen.keys()).sort((a, b) => {
+      if (a === UNASSIGNED_GROUP) return 1;
+      if (b === UNASSIGNED_GROUP) return -1;
+      return a.localeCompare(b, undefined, { sensitivity: "base" });
+    });
+    return keys.map((name) => ({ name, count: seen.get(name)?.length ?? 0 }));
+  });
+
+  function toggleLaneCollapsed(lane: string) {
+    setCollapsedLanes((prev) => {
+      const next = new Set(prev);
+      if (next.has(lane)) next.delete(lane);
+      else next.add(lane);
+      return next;
+    });
+  }
+
+  function wipLimitOf(colName: string): number {
+    const raw = props.wipLimits?.[colName];
+    return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+  }
+
+  function commitWipDraft(colName: string) {
+    const raw = wipDraft().trim();
+    setEditingWipCol(null);
+    if (!props.onSetWipLimit) return;
+    if (!raw || raw === "0") {
+      props.onSetWipLimit(colName, null);
+      return;
+    }
+    const n = Math.floor(Number(raw));
+    if (Number.isFinite(n) && n > 0) {
+      props.onSetWipLimit(colName, Math.min(999, n));
+    }
+  }
+
+  function renderWipCountBadge(colName: string, count: number) {
+    const limit = () => wipLimitOf(colName);
+    const over = () => limit() > 0 && count > limit();
+    return (
+      <Show
+        when={editingWipCol() === colName}
+        fallback={
+          <button
+            type="button"
+            class={
+              over()
+                ? "base-count board-wip-btn wip-over"
+                : limit() > 0
+                  ? "base-count board-wip-btn wip-set"
+                  : "base-count board-wip-btn"
+            }
+            title={
+              props.onSetWipLimit
+                ? limit() > 0
+                  ? `${count} of ${limit()} WIP limit · click to edit`
+                  : `${count} items · click to set WIP limit`
+                : `${count} items`
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!props.onSetWipLimit) return;
+              setEditingWipCol(colName);
+              setWipDraft(limit() > 0 ? String(limit()) : "");
+            }}
+          >
+            {limit() > 0 ? `${count}/${limit()}` : count}
+          </button>
+        }
+      >
+        <form
+          class="board-wip-form"
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitWipDraft(colName);
+          }}
+        >
+          <input
+            type="number"
+            min="0"
+            max="999"
+            class="input compact board-wip-input"
+            ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+            value={wipDraft()}
+            onInput={(e) => setWipDraft(e.currentTarget.value)}
+            onBlur={() => commitWipDraft(colName)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setEditingWipCol(null);
+              }
+            }}
+            placeholder="WIP"
+          />
+        </form>
+      </Show>
+    );
+  }
+
+  function dropIdsIntoCell(e: DragEvent, colName: string, laneName?: string) {
+    if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
+    e.preventDefault();
+    setDragOverCol(null);
+    setDragOverCell(null);
+    let ids = readDraggedNodeIds(e);
+    if (ids.length === 0) {
+      const rawId = e.dataTransfer?.getData("text/plain") || String(draggingNodeId() ?? "");
+      ids = Number(rawId) > 0 ? [Number(rawId)] : [];
+    }
+    setDraggingNodeId(null);
+    if (ids.length === 0 || (!props.onQuickPropChange && !props.onQuickPropsChange)) return;
+    const nextColVal = groupValueForColumn(colName);
+    const sw = activeSwimlane();
+    const nextLaneVal = laneName !== undefined ? groupValueForColumn(laneName) : undefined;
+    for (const id of ids) {
+      const moved = props.nodes.find((x) => x.id === id);
+      if (!moved) continue;
+      const patch: Record<string, PropValue> = {};
+      if (props.isEditableProp && String(moved.props[props.groupKey] ?? "") !== nextColVal) {
+        patch[props.groupKey] = nextColVal;
+      }
+      if (sw && nextLaneVal !== undefined && String(moved.props[sw] ?? "") !== nextLaneVal) {
+        patch[sw] = nextLaneVal;
+      }
+      if (Object.keys(patch).length === 0) continue;
+      if (props.onQuickPropsChange) {
+        props.onQuickPropsChange(moved, patch);
+      } else if (props.onQuickPropChange) {
+        for (const [k, v] of Object.entries(patch)) {
+          props.onQuickPropChange(moved, k, v);
+        }
+      }
+    }
+  }
 
   const canEditLocalSelectGroup = () => {
     const fld = props.groupField;
@@ -126,6 +302,172 @@ export function BoardView(props: BoardViewProps) {
   }
 
   return (
+    <div class="board-shell">
+      <Show when={props.onChangeSwimlaneBy && (props.swimlaneFieldOptions?.length ?? 0) > 0}>
+        <div class="board-controls-bar" onPointerDown={(e) => e.stopPropagation()}>
+          <label class="board-swimlane-select-wrap" title="Group rows horizontally into swimlanes">
+            <span class="muted">Swimlanes</span>
+            <select
+              class="input compact"
+              value={activeSwimlane()}
+              onChange={(e) => props.onChangeSwimlaneBy?.(e.currentTarget.value)}
+            >
+              <option value="">None</option>
+              <For each={(props.swimlaneFieldOptions ?? []).filter((f) => f !== props.groupKey)}>
+                {(f) => <option value={f}>{f}</option>}
+              </For>
+            </select>
+          </label>
+          <span class="muted" style="font-size: 11px">
+            Click any column count to set a WIP limit
+          </span>
+        </div>
+      </Show>
+
+    <Show
+      when={!activeSwimlane()}
+      fallback={
+        <div class="board-swimlanes-wrap">
+          <div
+            class="board-swimlane-colheads"
+            style={{
+              "grid-template-columns": `repeat(${Math.max(1, props.colNames.length)}, minmax(220px, 1fr))`,
+            }}
+          >
+            <For each={props.colNames}>
+              {(colName) => {
+                const count = () => (props.colMap.get(colName) ?? []).length;
+                const colColor = () => notionColorForValue(colName, props.groupColors);
+                const over = () => wipLimitOf(colName) > 0 && count() > wipLimitOf(colName);
+                return (
+                  <div class={over() ? "board-swimlane-colhead wip-exceeded" : "board-swimlane-colhead"}>
+                    <span class={`npill npill-${colColor()}`}>
+                      <span class={`status-mini-dot ndot-${colColor()}`} />
+                      <SelectPillLabel
+                        value={colName}
+                        allNodes={props.allNodes}
+                        onOpenWikilink={props.onOpenWikilink}
+                      />
+                    </span>
+                    {renderWipCountBadge(colName, count())}
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+          <For each={swimlanes()}>
+            {(lane) => {
+              const isCollapsed = () => collapsedLanes().has(lane.name);
+              const laneColor = () => notionColorForValue(lane.name);
+              return (
+                <div class="board-swimlane-row">
+                  <button
+                    type="button"
+                    class="board-swimlane-head"
+                    onClick={() => toggleLaneCollapsed(lane.name)}
+                  >
+                    <span>{isCollapsed() ? "▸" : "▾"}</span>
+                    <span class={`status-mini-dot ndot-${laneColor()}`} />
+                    <strong>{displayWikilinkLabel(lane.name)}</strong>
+                    <span class="base-count">{lane.count}</span>
+                  </button>
+                  <Show when={!isCollapsed()}>
+                    <div
+                      class="board-swimlane-cells"
+                      style={{
+                        "grid-template-columns": `repeat(${Math.max(1, props.colNames.length)}, minmax(220px, 1fr))`,
+                      }}
+                    >
+                      <For each={props.colNames}>
+                        {(colName) => {
+                          const cellKey = () => `${lane.name}::${colName}`;
+                          const cellItems = createMemo(() =>
+                            (props.colMap.get(colName) ?? []).filter(
+                              (n) => swimlaneValueOf(n, activeSwimlane()) === lane.name,
+                            ),
+                          );
+                          const over = () =>
+                            wipLimitOf(colName) > 0 &&
+                            (props.colMap.get(colName) ?? []).length > wipLimitOf(colName);
+                          return (
+                            <div
+                              class={[
+                                "board-swimlane-cell",
+                                dragOverCell() === cellKey() ? "drag-over" : "",
+                                over() ? "wip-exceeded" : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
+                              onDragOver={(e) => {
+                                if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
+                                if (!props.canQuickPropChange) return;
+                                e.preventDefault();
+                                if (dragOverCell() !== cellKey()) setDragOverCell(cellKey());
+                              }}
+                              onDragLeave={(e) => {
+                                if (e.currentTarget === e.target) setDragOverCell(null);
+                              }}
+                              onDrop={(e) => dropIdsIntoCell(e, colName, lane.name)}
+                            >
+                              <For each={cellItems()}>
+                                {(n) => (
+                                  <div
+                                    data-item-id={n.id}
+                                    class={[
+                                      "board-card",
+                                      isNodeDragging(n.id) ? "dragging" : "",
+                                      props.isRowFocused(n.id) ? "row-focused" : "",
+                                      props.highlightClassFor?.(n.id) ?? "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" ")}
+                                    draggable="true"
+                                    onDragStart={(e) => {
+                                      setDraggingNodeId(n.id);
+                                      if (props.onStartItemDrag) {
+                                        props.onStartItemDrag(n, e);
+                                      } else {
+                                        e.dataTransfer?.setData("text/plain", String(n.id));
+                                        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                                      }
+                                    }}
+                                    onDragEnd={() => {
+                                      setDraggingNodeId(null);
+                                      setDragOverCell(null);
+                                      props.onEndItemDrag?.();
+                                    }}
+                                    onClick={(e) => {
+                                      props.onFocusRow(n.id);
+                                      props.onOpenNodeWithEvent(n, e);
+                                    }}
+                                    onContextMenu={(e) => props.onOpenRowContextMenu(n, e)}
+                                  >
+                                    <div class="board-card-title">{props.renderEditableTitle(n)}</div>
+                                    <Show when={props.cardCols.length > 0}>
+                                      <div class="card-props">
+                                        <For
+                                          each={props.cardCols.filter((c) => c !== activeSwimlane())}
+                                        >
+                                          {(c) => props.renderEditablePropChip(n, c, false)}
+                                        </For>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      }
+    >
     <div class="board-view">
       {/* Keyed by primitive colName so editing/moving a card NEVER remounts board columns */}
       <For each={props.colNames}>
@@ -166,10 +508,18 @@ export function BoardView(props: BoardViewProps) {
             },
           );
 
+          const wipLimit = () => wipLimitOf(colName);
+          const wipExceeded = () => wipLimit() > 0 && items().length > wipLimit();
           return (
             <div
               ref={(el) => colScroll.setEl(el)}
-              class={isColDragOver(colName) ? "board-col drag-over" : "board-col"}
+              class={[
+                "board-col",
+                isColDragOver(colName) ? "drag-over" : "",
+                wipExceeded() ? "wip-exceeded" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
               onDragOver={(e) => {
                 if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
                 if (!canDrop()) return;
@@ -263,7 +613,7 @@ export function BoardView(props: BoardViewProps) {
                     );
                   })()}
                 </Show>
-                <span class="base-count">{items().length}</span>
+                {renderWipCountBadge(colName, items().length)}
               </div>
 
               <Show when={virtualColWindow().topPad > 0}>
@@ -577,6 +927,8 @@ export function BoardView(props: BoardViewProps) {
           </Show>
         </div>
       </Show>
+    </div>
+    </Show>
     </div>
   );
 }

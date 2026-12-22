@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { notionColorForValue, type PageBlock, type TrackrNode } from "../api";
+import { currentUser } from "../app/access";
 import { pageIcon } from "../pageView";
 import { evaluateQueryWidget } from "./dashboardEngine";
 import { IconSettings } from "../Icons";
@@ -8,6 +9,8 @@ export interface QueryBlockProps {
   block: PageBlock;
   cfg: Record<string, string>;
   allNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
+  hostNodeId?: number;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onEditBlock: (block: PageBlock) => void;
@@ -22,7 +25,13 @@ function shortDate(iso?: string): string {
 
 export function QueryBlock(props: QueryBlockProps) {
   const [liveFilter, setLiveFilter] = createSignal("");
-  const res = createMemo(() => evaluateQueryWidget(props.allNodes, props.cfg, liveFilter()));
+  const res = createMemo(() =>
+    evaluateQueryWidget(props.allNodes, props.cfg, liveFilter(), {
+      allBlocks: props.allBlocks,
+      hostNodeId: props.hostNodeId,
+      currentUsername: currentUser()?.username ?? "",
+    }),
+  );
   const title = () => (props.cfg.title || "Saved Search").trim();
 
   return (

@@ -71,6 +71,7 @@ export interface BlockSurfaceProps {
   automations?: Automation[];
   onRunRowAutomation?: (automationId: number, nodeId: number) => void;
   onRunRowAutomationBulk?: (automationId: number, nodeIds: number[]) => void;
+  onRunAutomationWithInputs?: (auto: Automation, inputs: Record<string, string>) => Promise<void> | void;
   onCreateChild: (opts: {
     parentId?: number;
     parentLabel?: string;

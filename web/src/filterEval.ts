@@ -42,6 +42,7 @@ export interface FilterRowLike {
   field: string;
   op: string;
   value: string;
+  join?: "and" | "or";
   disabled?: boolean;
 }
 
@@ -284,29 +285,154 @@ function numberOf(text: string): number | null {
 const DAY_PREFIX = /^\d{4}-\d{2}-\d{2}/;
 
 /** Ops that read no value. */
-export const NO_VALUE_OPS = new Set(["is_empty", "is_not_empty", "is_today", "is_overdue", "this_week"]);
+export const NO_VALUE_OPS = new Set([
+  "is_empty",
+  "is_not_empty",
+  "is_today",
+  "is_overdue",
+  "is_today_or_overdue",
+  "this_week",
+  "this_month",
+  "last_week",
+  "last_month",
+]);
 /** Ops whose value is an amount ("N unit"). */
 export const AMOUNT_OPS = new Set(["ago_more", "within_last", "within_next", "unchanged_for"]);
 /** Ops whose value is a date expression. */
 export const DATE_EXPR_OPS = new Set(["before", "after"]);
 
+export type FilterRecurrence = "daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly";
+
+export function parseFilterRecurrence(raw: string): FilterRecurrence | null {
+  const low = raw.trim().toLowerCase();
+  if (!low || low === "none" || low === "never" || low === "false") return null;
+  if (low === "daily" || low === "every day" || low === "day") return "daily";
+  if (low === "weekdays" || low === "weekday" || low === "every weekday" || low === "mon-fri") {
+    return "weekdays";
+  }
+  if (low === "weekly" || low === "every week" || low === "week") return "weekly";
+  if (low === "biweekly" || low === "every 2 weeks" || low === "every two weeks" || low === "fortnightly") {
+    return "biweekly";
+  }
+  if (low === "monthly" || low === "every month" || low === "month") return "monthly";
+  if (low === "yearly" || low === "annually" || low === "every year" || low === "year") return "yearly";
+  return null;
+}
+
+export function detectFilterRecurrence(props?: Record<string, unknown> | null): FilterRecurrence | null {
+  if (!props) return null;
+  for (const [k, v] of Object.entries(props)) {
+    const kl = k.toLowerCase();
+    if (kl === "recurrence" || kl === "repeat" || kl === "frequency") {
+      if (v === undefined || v === null) continue;
+      const r = parseFilterRecurrence(String(v));
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+/** Whether an anchor day with `rule` projects onto `targetDay` strictly after `startDay`. */
+export function recursOnDay(startDay: number, rule: FilterRecurrence | null, targetDay: number): boolean {
+  if (!rule || targetDay <= startDay) return false;
+  if (rule === "daily") return true;
+  if (rule === "weekdays") {
+    const dow = (((targetDay + 4) % 7) + 7) % 7;
+    return dow >= 1 && dow <= 5;
+  }
+  if (rule === "weekly") return (targetDay - startDay) % 7 === 0;
+  if (rule === "biweekly") return (targetDay - startDay) % 14 === 0;
+  if (rule === "monthly") {
+    const s = civil(startDay);
+    const t = civil(targetDay);
+    const wantD = Math.min(s.d, daysInMonth(t.y, t.m));
+    return t.d === wantD;
+  }
+  if (rule === "yearly") {
+    const s = civil(startDay);
+    const t = civil(targetDay);
+    if (t.m !== s.m) return false;
+    const wantD = Math.min(s.d, daysInMonth(t.y, t.m));
+    return t.d === wantD;
+  }
+  return false;
+}
+
+function recursInRange(startDay: number, rule: FilterRecurrence | null, fromDay: number, toDay: number): boolean {
+  if (!rule || startDay >= toDay) return false;
+  for (let d = fromDay; d <= toDay; d += 1) {
+    if (recursOnDay(startDay, rule, d)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether one row holds for a field's text. `changedAt` is when the field
- * last changed value (unchanged_for), and `hasField` whether the page has it.
+ * last changed value (unchanged_for), `hasField` whether the page has it, and
+ * `recurrence` an optional recurrence rule on the page for `is_today` / `this_week`.
  */
-export function rowHolds(raw: string, row: FilterRowLike, clock: FilterClock, changedAt = "", hasField = true): boolean {
+export function rowHolds(
+  raw: string,
+  row: FilterRowLike,
+  clock: FilterClock,
+  changedAt = "",
+  hasField = true,
+  recurrence: FilterRecurrence | null = null,
+): boolean {
   const actual = canonValue(raw);
   const op = row.op;
   if (op === "is_empty") return actual === "";
   if (op === "is_not_empty") return actual !== "";
-  if (op === "is_today" || op === "is_overdue" || op === "this_week") {
+  if (
+    op === "is_today" ||
+    op === "is_overdue" ||
+    op === "is_today_or_overdue" ||
+    op === "this_week" ||
+    op === "this_month" ||
+    op === "last_week" ||
+    op === "last_month"
+  ) {
     const p = DAY_PREFIX.exec(raw.trim());
     const m = p ? parseMoment(p[0], clock) : null;
     if (!m) return false;
     const today = todayOf(clock);
-    if (op === "is_today") return m.day === today;
+    if (op === "is_today") {
+      if (m.day === today) return true;
+      return m.day < today && recursOnDay(m.day, recurrence, today);
+    }
     if (op === "is_overdue") return m.day < today;
-    return m.day >= today && m.day <= today + 7;
+    if (op === "is_today_or_overdue") {
+      if (recurrence) {
+        return m.day === today || (m.day < today && recursOnDay(m.day, recurrence, today));
+      }
+      return m.day <= today;
+    }
+    if (op === "this_week") {
+      if (m.day >= today && m.day <= today + 7) return true;
+      return m.day < today && recursInRange(m.day, recurrence, today, today + 7);
+    }
+    if (op === "last_week") {
+      const dowMon = (((today + 3) % 7) + 7) % 7;
+      const thisMon = today - dowMon;
+      const start = thisMon - 7;
+      const end = thisMon - 1;
+      if (m.day >= start && m.day <= end) return true;
+      return m.day < start && recursInRange(m.day, recurrence, start, end);
+    }
+    const c = civil(today);
+    if (op === "this_month") {
+      const start = daysFromCivil(c.y, c.m, 1);
+      const end = start + daysInMonth(c.y, c.m) - 1;
+      if (m.day >= start && m.day <= end) return true;
+      return m.day < start && recursInRange(m.day, recurrence, start, end);
+    }
+    // last_month
+    const py = c.m === 1 ? c.y - 1 : c.y;
+    const pm = c.m === 1 ? 12 : c.m - 1;
+    const start = daysFromCivil(py, pm, 1);
+    const end = start + daysInMonth(py, pm) - 1;
+    if (m.day >= start && m.day <= end) return true;
+    return m.day < start && recursInRange(m.day, recurrence, start, end);
   }
   if (AMOUNT_OPS.has(op)) {
     const amt = parseAmount(row.value);
@@ -339,6 +465,15 @@ export function rowHolds(raw: string, row: FilterRowLike, clock: FilterClock, ch
     if (!m || !x) return false;
     const c = m.dateOnly && x.dateOnly ? m.day - x.day : m.at - x.at;
     return op === "before" ? c < 0 : c > 0;
+  }
+  if (op === "is_any_of" || op === "is_none_of") {
+    const tokens = row.value
+      .split(",")
+      .map((s) => canonValue(s))
+      .filter((s) => s !== "");
+    if (tokens.length === 0) return true;
+    const matched = tokens.some((tok) => (tok === "false" && actual === "") || actual === tok);
+    return op === "is_any_of" ? matched : !matched;
   }
   const expected = canonValue(row.value);
   if (expected === "") return true;
@@ -381,10 +516,19 @@ function factText(f: FilterFacts, field: string): string {
   return "";
 }
 
-/** Whether every enabled row holds for a page's facts (as core/filters.dyn item_matches). */
+/** Whether the filter rows hold for a page's facts (as core/filters.dyn item_matches). */
 export function factsMatch(f: FilterFacts, rows: readonly FilterRowLike[], clock: FilterClock): boolean {
+  const rec = detectFilterRecurrence(f.props);
+  let hasEnabled = false;
+  let groupOk = true;
   for (const row of rows) {
     if (row.disabled || !row.field.trim() || !row.op.trim()) continue;
+    if (hasEnabled && row.join === "or") {
+      if (groupOk) return true;
+      groupOk = true;
+    }
+    hasEnabled = true;
+    if (!groupOk) continue;
     const has =
       Object.prototype.hasOwnProperty.call(f.props, row.field) ||
       row.field === "title" ||
@@ -392,7 +536,9 @@ export function factsMatch(f: FilterFacts, rows: readonly FilterRowLike[], clock
       row.field === "updated_at";
     const fieldTime =
       f.times && Object.prototype.hasOwnProperty.call(f.times, row.field) ? f.times[row.field] : f.updated_at;
-    if (!rowHolds(factText(f, row.field), row, clock, fieldTime, has)) return false;
+    if (!rowHolds(factText(f, row.field), row, clock, fieldTime, has, rec)) {
+      groupOk = false;
+    }
   }
-  return true;
+  return !hasEnabled || groupOk;
 }

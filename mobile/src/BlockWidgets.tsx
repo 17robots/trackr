@@ -10,10 +10,20 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Polyline, Svg } from "react-native-svg";
+import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import { CollectionView } from "./CollectionView";
 import { stripAllEmbedMarkers } from "./docBlocks";
-import { evaluateMetricWidget, evaluateQueryWidget } from "./filterEval";
+import {
+  appendMarkdownTask,
+  evaluateMetricWidget,
+  evaluateQueryWidget,
+  evaluateTasksWidget,
+  expandQuickAddTaskShortcuts,
+  toggleMarkdownTaskLine,
+  type RolledUpTask,
+} from "./filterEval";
 import {
   IconCalendar,
   IconCheck,
@@ -47,9 +57,13 @@ import {
   isTrashedNode,
   pageTileDisplay,
   pageTileTargetId,
+  parseAutomationBlock,
+  parseCollectionFields,
+  parseCsvStrings,
   parseFlatDcf,
   pillColorsForValue,
   resolvePagePolicy,
+  todayIso,
   withTileDisplay,
   type Automation,
   type Model,
@@ -178,18 +192,51 @@ function metricAccentColor(accentKey: string, defaultAccent: string, mode: "dark
 export interface MetricBlockCardProps {
   block: PageBlock;
   allNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
+  hostNodeId?: number;
+  currentUsername?: string;
   onOpenNode: (node: TrackrNode) => void;
   onEditBlock?: (block: PageBlock) => void;
 }
 
-export function MetricBlockCard({ block, allNodes, onOpenNode, onEditBlock }: MetricBlockCardProps) {
+export function MetricBlockCard({
+  block,
+  allNodes,
+  allBlocks,
+  hostNodeId,
+  currentUsername,
+  onOpenNode,
+  onEditBlock,
+}: MetricBlockCardProps) {
   const { theme } = useTheme();
   const cfg = useMemo(() => parseFlatDcf(block.config_dcf), [block.config_dcf]);
   const [drillOpen, setDrillOpen] = useState(false);
 
-  const res = useMemo(() => evaluateMetricWidget(allNodes, cfg), [allNodes, cfg]);
+  const res = useMemo(
+    () => evaluateMetricWidget(allNodes, cfg, { allBlocks, hostNodeId, currentUsername }),
+    [allNodes, cfg, allBlocks, hostNodeId, currentUsername],
+  );
   const accentColor = metricAccentColor(cfg.accent || "accent", theme.accent, theme.mode);
-  const title = (cfg.title || "KPI Metric").trim();
+  const title = (cfg.title || "Summary").trim();
+
+  const sparklinePoints = useMemo(() => {
+    const pts = res.trend?.points;
+    if (!pts || pts.length < 2) return "";
+    const w = 96;
+    const h = 24;
+    const pad = 2;
+    const vals = pts.map((p) => p.value);
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const span = max - min || 1;
+    return pts
+      .map((p, idx) => {
+        const x = pad + (idx / (pts.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((p.value - min) / span) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  }, [res.trend]);
 
   const scopeLabel = useMemo(() => {
     const parts: string[] = [];
@@ -250,12 +297,52 @@ export function MetricBlockCard({ block, allNodes, onOpenNode, onEditBlock }: Me
           <Text style={[styles.metricValue, { color: theme.text }]} numberOfLines={1}>
             {res.formatted}
           </Text>
+          {res.targetFormatted ? (
+            <Text style={[styles.metricTargetTxt, { color: theme.textMuted }]} numberOfLines={1}>
+              / {res.targetFormatted} ({res.percent ?? 0}%)
+            </Text>
+          ) : null}
           {cfg.subtitle ? (
             <Text style={[styles.metricSub, { color: theme.textMuted }]} numberOfLines={1}>
               {cfg.subtitle}
             </Text>
           ) : null}
         </View>
+
+        {res.trend && (
+          <View style={styles.metricTrendRow}>
+            {sparklinePoints ? (
+              <Svg width={96} height={24}>
+                <Polyline
+                  points={sparklinePoints}
+                  fill="none"
+                  stroke={accentColor}
+                  strokeWidth={1.8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            ) : null}
+            <Text
+              style={[
+                styles.metricDeltaTxt,
+                {
+                  color:
+                    res.trend.delta > 0
+                      ? theme.ok
+                      : res.trend.delta < 0
+                        ? theme.err
+                        : theme.textMuted,
+                },
+              ]}
+            >
+              {res.trend.delta > 0 ? "▲" : res.trend.delta < 0 ? "▼" : "•"}{" "}
+              {res.trend.delta > 0 ? `+${res.trend.delta}` : String(res.trend.delta)}
+              {res.trend.deltaPct !== null ? ` (${res.trend.deltaPct > 0 ? "+" : ""}${res.trend.deltaPct}%)` : ""}{" "}
+              · {res.trend.window}
+            </Text>
+          </View>
+        )}
 
         {res.percent !== null && (
           <View style={[styles.metricBarTrack, { backgroundColor: theme.pillBg }]}>
@@ -325,18 +412,29 @@ export function MetricBlockCard({ block, allNodes, onOpenNode, onEditBlock }: Me
 export interface QueryBlockCardProps {
   block: PageBlock;
   allNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
+  hostNodeId?: number;
+  currentUsername?: string;
   onOpenNode: (node: TrackrNode) => void;
   onEditBlock?: (block: PageBlock) => void;
 }
 
-export function QueryBlockCard({ block, allNodes, onOpenNode, onEditBlock }: QueryBlockCardProps) {
+export function QueryBlockCard({
+  block,
+  allNodes,
+  allBlocks,
+  hostNodeId,
+  currentUsername,
+  onOpenNode,
+  onEditBlock,
+}: QueryBlockCardProps) {
   const { theme } = useTheme();
   const cfg = useMemo(() => parseFlatDcf(block.config_dcf), [block.config_dcf]);
   const [liveFilter, setLiveFilter] = useState("");
 
   const res = useMemo(
-    () => evaluateQueryWidget(allNodes, cfg, liveFilter),
-    [allNodes, cfg, liveFilter],
+    () => evaluateQueryWidget(allNodes, cfg, liveFilter, { allBlocks, hostNodeId, currentUsername }),
+    [allNodes, cfg, liveFilter, allBlocks, hostNodeId, currentUsername],
   );
   const title = (cfg.title || "Saved Search").trim();
 
@@ -1217,6 +1315,597 @@ export function AutomationInputsSheet({
   );
 }
 
+// ============================================================================
+// 5. Task Rollup Widget Card (matching web/src/dashboard/TasksBlock.tsx)
+// ============================================================================
+
+export interface TasksBlockCardProps {
+  block: PageBlock;
+  allNodes: TrackrNode[];
+  allBlocks: PageBlock[];
+  hostNode: TrackrNode;
+  currentUsername?: string;
+  readOnly?: boolean;
+  onOpenNode: (node: TrackrNode) => void;
+  onSaveBody: (nodeId: number, bodyMd: string) => Promise<void>;
+  onEditBlock?: (block: PageBlock) => void;
+}
+
+export function TasksBlockCard({
+  block,
+  allNodes,
+  allBlocks,
+  hostNode,
+  currentUsername,
+  readOnly = false,
+  onOpenNode,
+  onSaveBody,
+  onEditBlock,
+}: TasksBlockCardProps) {
+  const { theme } = useTheme();
+  const cfg = useMemo(() => parseFlatDcf(block.config_dcf), [block.config_dcf]);
+  const [liveFilter, setLiveFilter] = useState("");
+  const [showCompleted, setShowCompleted] = useState(cfg.show_completed === "true");
+  const [newTask, setNewTask] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const res = useMemo(
+    () =>
+      evaluateTasksWidget(allNodes, cfg, {
+        allBlocks,
+        hostNodeId: hostNode.id,
+        currentUsername,
+        extraQuery: liveFilter,
+        showCompletedOverride: showCompleted,
+      }),
+    [allNodes, cfg, allBlocks, hostNode.id, currentUsername, liveFilter, showCompleted],
+  );
+
+  const title = (cfg.title || "Tasks").trim();
+  const allowQuickAdd = !readOnly && cfg.quick_add !== "false";
+
+  const handleToggle = async (t: RolledUpTask) => {
+    if (readOnly) return;
+    const next = toggleMarkdownTaskLine(t.node.body_md || "", t.lineIdx);
+    if (next === null) return;
+    void Haptics.selectionAsync();
+    try {
+      await onSaveBody(t.node.id, next);
+    } catch {
+      // Handled by parent
+    }
+  };
+
+  const handleQuickAdd = async () => {
+    const clean = newTask.trim();
+    if (!clean || busy || readOnly) return;
+    const targetId = Number(cfg.quick_add_node_id || 0) || hostNode.id;
+    const target = allNodes.find((n) => n.id === targetId) ?? hostNode;
+    const expanded = expandQuickAddTaskShortcuts(clean);
+    const nextBody = appendMarkdownTask(target.body_md || "", expanded);
+    setBusy(true);
+    try {
+      await onSaveBody(target.id, nextBody);
+      setNewTask("");
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={[styles.queryCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+      <View style={styles.queryHead}>
+        <View style={styles.queryHeadLeft}>
+          <IconCheck size={14} color={theme.accent} strokeWidth={2.4} />
+          <Text style={[styles.queryTitle, { color: theme.text }]} numberOfLines={1}>
+            {title}
+          </Text>
+          <View style={[styles.queryBadge, { backgroundColor: theme.pillBg }]}>
+            <Text style={[styles.queryBadgeTxt, { color: theme.textMuted }]}>
+              {res.openCount} open
+            </Text>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Pressable
+            style={[
+              styles.tileGhostPill,
+              {
+                borderColor: showCompleted ? theme.accent : theme.border,
+                backgroundColor: showCompleted ? theme.bgElevated : "transparent",
+              },
+            ]}
+            onPress={() => setShowCompleted((v) => !v)}
+          >
+            <Text style={[styles.tileGhostPillTxt, { color: showCompleted ? theme.accent : theme.textMuted }]}>
+              Done ({res.completedCount})
+            </Text>
+          </Pressable>
+          {onEditBlock && (
+            <Pressable
+              hitSlop={8}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onEditBlock(block);
+              }}
+            >
+              <IconSettings size={13} color={theme.textDim} />
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      {allowQuickAdd && (
+        <View style={[styles.tasksQuickAddRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+          <TextInput
+            style={[styles.queryFilterInput, { color: theme.text }]}
+            value={newTask}
+            onChangeText={setNewTask}
+            placeholder="Add task (@today !high #tag)..."
+            placeholderTextColor={theme.textMuted}
+            returnKeyType="done"
+            onSubmitEditing={() => void handleQuickAdd()}
+          />
+          <Pressable
+            disabled={busy || !newTask.trim()}
+            style={[
+              styles.tasksQuickAddBtn,
+              { backgroundColor: newTask.trim() ? theme.accent : theme.pillBg },
+            ]}
+            onPress={() => void handleQuickAdd()}
+          >
+            <IconPlus size={13} color={newTask.trim() ? "#ffffff" : theme.textMuted} strokeWidth={2.4} />
+          </Pressable>
+        </View>
+      )}
+
+      {res.tasks.length > 6 || liveFilter ? (
+        <View style={[styles.queryFilterBox, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+          <IconSearch size={13} color={theme.textMuted} />
+          <TextInput
+            style={[styles.queryFilterInput, { color: theme.text }]}
+            value={liveFilter}
+            onChangeText={setLiveFilter}
+            placeholder="Filter tasks (@today !high #tag)..."
+            placeholderTextColor={theme.textMuted}
+          />
+          {liveFilter ? (
+            <Pressable hitSlop={8} onPress={() => setLiveFilter("")}>
+              <IconX size={13} color={theme.textMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      <View style={styles.queryList}>
+        {res.tasks.length === 0 ? (
+          <Text style={[styles.queryEmpty, { color: theme.textMuted }]}>
+            {res.openCount === 0 && res.completedCount > 0
+              ? "All tasks complete!"
+              : "No tasks in scope yet."}
+          </Text>
+        ) : (
+          res.tasks.slice(0, 40).map((t, idx) => (
+            <View
+              key={`${t.node.id}:${t.lineIdx}`}
+              style={[
+                styles.taskRow,
+                idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.rowSep },
+              ]}
+            >
+              <Pressable
+                hitSlop={8}
+                style={[
+                  styles.taskCheckbox,
+                  {
+                    borderColor: t.checked ? theme.accent : theme.borderStrong,
+                    backgroundColor: t.checked ? theme.accent : "transparent",
+                  },
+                ]}
+                onPress={() => void handleToggle(t)}
+              >
+                {t.checked ? <IconCheck size={11} color="#ffffff" strokeWidth={2.8} /> : null}
+              </Pressable>
+              <Pressable style={styles.taskRowBody} onPress={() => onOpenNode(t.node)}>
+                <Text
+                  style={[
+                    styles.taskRowText,
+                    { color: t.checked ? theme.textMuted : theme.text },
+                    t.checked && styles.taskRowTextDone,
+                  ]}
+                  numberOfLines={2}
+                >
+                  {t.displayText}
+                </Text>
+                <View style={styles.taskMetaRow}>
+                  <Text style={[styles.taskSourceTxt, { color: theme.textDim }]} numberOfLines={1}>
+                    {t.node.title || "Untitled"}
+                  </Text>
+                  {t.dueDate ? (
+                    <Text style={[styles.taskMetaPill, { color: theme.accent, borderColor: theme.border }]}>
+                      @{t.dueDate}
+                    </Text>
+                  ) : null}
+                  {t.priority ? (
+                    <Text style={[styles.taskMetaPill, { color: theme.err, borderColor: theme.border }]}>
+                      !{t.priority}
+                    </Text>
+                  ) : null}
+                  {t.tags.slice(0, 2).map((tg) => (
+                    <Text key={tg} style={[styles.taskMetaPill, { color: theme.textSoft, borderColor: theme.border }]}>
+                      #{tg}
+                    </Text>
+                  ))}
+                </View>
+              </Pressable>
+            </View>
+          ))
+        )}
+      </View>
+    </View>
+  );
+}
+
+// ============================================================================
+// 6. Embedded Inline Form Widget Card (matching web/src/dashboard/FormBlock.tsx)
+// ============================================================================
+
+export interface FormBlockCardProps {
+  block: PageBlock;
+  allNodes: TrackrNode[];
+  allBlocks: PageBlock[];
+  hostNode: TrackrNode;
+  server: SavedServer;
+  workspaceId: number;
+  formsByModel: Record<string, ModelForm>;
+  readOnly?: boolean;
+  onSubmitted?: () => void;
+  onNotify?: (msg: string) => void;
+  onEditBlock?: (block: PageBlock) => void;
+}
+
+export function FormBlockCard({
+  block,
+  allNodes,
+  allBlocks,
+  hostNode,
+  server,
+  workspaceId,
+  formsByModel,
+  readOnly = false,
+  onSubmitted,
+  onNotify,
+  onEditBlock,
+}: FormBlockCardProps) {
+  const { theme } = useTheme();
+  const cfg = useMemo(() => parseFlatDcf(block.config_dcf), [block.config_dcf]);
+  const mode = (cfg.target_kind || cfg.mode || "collection").trim();
+  const title = (cfg.title || "Quick Form").trim();
+  const submitLabel = (cfg.submit_label || (mode === "automation" ? "Run" : "Submit")).trim();
+  const showNotes = cfg.include_body === "true" || cfg.show_notes === "true";
+
+  const targetColBlock = useMemo(() => {
+    const id = Number(cfg.collection_block_id || cfg.target_collection || 0);
+    return id > 0 ? allBlocks.find((b) => b.id === id) ?? null : null;
+  }, [allBlocks, cfg.collection_block_id, cfg.target_collection]);
+
+  const targetAuto = useMemo(() => {
+    const id = Number(cfg.automation_id || 0);
+    if (id <= 0) return null;
+    const b = allBlocks.find((x) => x.id === id);
+    return b ? parseAutomationBlock(b) : null;
+  }, [allBlocks, cfg.automation_id]);
+
+  const fields = useMemo(() => {
+    if (mode === "automation") {
+      return (targetAuto?.inputs ?? []).map((inp) => ({
+        name: inp.id,
+        label: inp.label || inp.id,
+        type: inp.type || "text",
+        choices: inp.choices ?? [],
+        defaultValue: inp.default || "",
+      }));
+    }
+    if (!targetColBlock) return [];
+    const colCfg = parseFlatDcf(targetColBlock.config_dcf);
+    const localFields = parseCollectionFields(colCfg);
+    const modelName = (colCfg.model || "").trim();
+    const modelForm = modelName ? formsByModel[modelName] : undefined;
+    const merged: Array<{ name: string; label: string; type: string; choices: string[]; defaultValue: string }> = [];
+    const seen = new Set<string>();
+    for (const mf of modelForm?.fields ?? []) {
+      seen.add(mf.name);
+      merged.push({
+        name: mf.name,
+        label: mf.name,
+        type: mf.widget,
+        choices: mf.choices ?? [],
+        defaultValue: mf.default || "",
+      });
+    }
+    for (const lf of localFields) {
+      if (seen.has(lf.name)) continue;
+      seen.add(lf.name);
+      merged.push({
+        name: lf.name,
+        label: lf.name,
+        type: lf.type,
+        choices: lf.choices ?? [],
+        defaultValue: lf.defaultValue ?? "",
+      });
+    }
+    const subset = parseCsvStrings(cfg.include_fields || cfg.fields);
+    if (subset.length > 0) {
+      const want = new Set(subset.map((s) => s.toLowerCase()));
+      return merged.filter((f) => want.has(f.name.toLowerCase()));
+    }
+    return merged.slice(0, 8);
+  }, [mode, targetAuto, targetColBlock, formsByModel, cfg.fields]);
+
+  const parsedDefaults = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (cfg.default_props) {
+      try {
+        const parsed = JSON.parse(cfg.default_props) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v !== undefined && v !== null) out[k] = String(v);
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+    return out;
+  }, [cfg.default_props]);
+
+  const resolveDefault = (raw: string): string => {
+    const t = raw.trim();
+    if (/^today$/i.test(t) || /\{\{\s*today\s*\}\}/i.test(t)) return todayIso();
+    if (/\{\{\s*(?:self|page)\.id\s*\}\}/i.test(t)) return String(hostNode.id);
+    if (/\{\{\s*(?:self|page)\s*\}\}/i.test(t)) return hostNode.title || String(hostNode.id);
+    return raw;
+  };
+
+  const buildInitialValues = () => {
+    const init: Record<string, string> = {};
+    for (const f of fields) {
+      const raw = parsedDefaults[f.name] ?? f.defaultValue ?? "";
+      init[f.name] = resolveDefault(raw);
+    }
+    return init;
+  };
+
+  const [itemTitle, setItemTitle] = useState("");
+  const [notes, setNotes] = useState("");
+  const [values, setValues] = useState<Record<string, string>>(buildInitialValues);
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    setValues(buildInitialValues());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [block.id, block.config_dcf]);
+
+  const handleSubmit = async () => {
+    if (submitting || readOnly) return;
+    setErr("");
+    if (mode === "automation") {
+      if (!targetAuto) {
+        setErr("No automation configured.");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        await trackrApi.runAutomation(server, workspaceId, targetAuto.id, {
+          inputs: values,
+        });
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        onNotify?.(`Ran "${targetAuto.name}"`);
+        onSubmitted?.();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not run automation");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!targetColBlock) {
+      setErr("No target collection configured.");
+      return;
+    }
+    const cleanTitle = itemTitle.trim();
+    if (!cleanTitle) {
+      setErr("Please enter a title.");
+      return;
+    }
+    const colCfg = parseFlatDcf(targetColBlock.config_dcf);
+    const props: Record<string, PropValue> = {};
+    for (const [k, raw] of Object.entries(parsedDefaults)) {
+      const resolved = resolveDefault(raw);
+      if (resolved !== "") props[k] = resolved;
+    }
+    for (const f of fields) {
+      const v = (values[f.name] ?? "").trim();
+      if (v === "") continue;
+      if (f.type === "checkbox") props[f.name] = v === "true";
+      else if (f.type === "number") {
+        const n = Number(v);
+        props[f.name] = Number.isFinite(n) ? n : v;
+      } else {
+        props[f.name] = v;
+      }
+    }
+    if (colCfg.collection_tag) props._collection = colCfg.collection_tag;
+    const model = (colCfg.model || "").trim();
+
+    setSubmitting(true);
+    try {
+      await trackrApi.createPage(server, workspaceId, {
+        title: cleanTitle,
+        parent_id: targetColBlock.container_id,
+        body_md: showNotes ? notes.trim() : "",
+        models: model ? [model] : [],
+        props,
+        collection_block: targetColBlock.id,
+      });
+      setItemTitle("");
+      setNotes("");
+      setValues(buildInitialValues());
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(`Added "${cleanTitle}"`);
+      onSubmitted?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not submit form");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <View style={[styles.queryCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+      <View style={styles.queryHead}>
+        <View style={styles.queryHeadLeft}>
+          <IconPlus size={14} color={theme.accent} strokeWidth={2.4} />
+          <Text style={[styles.queryTitle, { color: theme.text }]} numberOfLines={1}>
+            {title}
+          </Text>
+        </View>
+        {onEditBlock && (
+          <Pressable
+            hitSlop={8}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onEditBlock(block);
+            }}
+          >
+            <IconSettings size={13} color={theme.textDim} />
+          </Pressable>
+        )}
+      </View>
+
+      {mode === "collection" && (
+        <View style={styles.autoFieldWrap}>
+          <Text style={[styles.autoFieldLabel, { color: theme.textSoft }]}>Title</Text>
+          <TextInput
+            style={[
+              styles.autoInput,
+              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+            ]}
+            value={itemTitle}
+            onChangeText={setItemTitle}
+            placeholder="New item title..."
+            placeholderTextColor={theme.textMuted}
+            editable={!readOnly}
+          />
+        </View>
+      )}
+
+      {fields.map((f) => (
+        <View key={f.name} style={styles.autoFieldWrap}>
+          <Text style={[styles.autoFieldLabel, { color: theme.textSoft }]}>{f.label}</Text>
+          {f.type === "checkbox" ? (
+            <Pressable
+              style={[
+                styles.autoChoiceChip,
+                {
+                  alignSelf: "flex-start",
+                  borderColor: values[f.name] === "true" ? theme.accent : theme.border,
+                  backgroundColor: values[f.name] === "true" ? theme.bgElevated : theme.bgInput,
+                },
+              ]}
+              onPress={() =>
+                !readOnly &&
+                setValues((prev) => ({
+                  ...prev,
+                  [f.name]: prev[f.name] === "true" ? "false" : "true",
+                }))
+              }
+            >
+              <Text style={[styles.autoChoiceTxt, { color: theme.text }]}>
+                {values[f.name] === "true" ? "Checked" : "Unchecked"}
+              </Text>
+            </Pressable>
+          ) : f.choices.length > 0 ? (
+            <View style={styles.autoChoicesWrap}>
+              {f.choices.map((c) => {
+                const active = values[f.name] === c;
+                return (
+                  <Pressable
+                    key={c}
+                    style={[
+                      styles.autoChoiceChip,
+                      {
+                        borderColor: active ? theme.accent : theme.border,
+                        backgroundColor: active ? theme.bgElevated : theme.bgInput,
+                      },
+                    ]}
+                    onPress={() => !readOnly && setValues((prev) => ({ ...prev, [f.name]: active ? "" : c }))}
+                  >
+                    <Text style={[styles.autoChoiceTxt, { color: active ? theme.accent : theme.text }]}>{c}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <TextInput
+              style={[
+                styles.autoInput,
+                f.type === "textarea" && styles.autoTextarea,
+                { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+              ]}
+              value={values[f.name] ?? ""}
+              onChangeText={(txt) => setValues((prev) => ({ ...prev, [f.name]: txt }))}
+              placeholder={f.type === "date" ? "YYYY-MM-DD" : f.label}
+              placeholderTextColor={theme.textMuted}
+              multiline={f.type === "textarea"}
+              keyboardType={f.type === "number" ? "numeric" : "default"}
+              editable={!readOnly}
+            />
+          )}
+        </View>
+      ))}
+
+      {mode === "collection" && showNotes && (
+        <View style={styles.autoFieldWrap}>
+          <Text style={[styles.autoFieldLabel, { color: theme.textSoft }]}>Notes</Text>
+          <TextInput
+            style={[
+              styles.autoInput,
+              styles.autoTextarea,
+              { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+            ]}
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="Optional notes or checklist..."
+            placeholderTextColor={theme.textMuted}
+            multiline
+            editable={!readOnly}
+          />
+        </View>
+      )}
+
+      {err ? <Text style={[styles.autoErr, { color: theme.err }]}>{err}</Text> : null}
+
+      <Pressable
+        disabled={submitting || readOnly}
+        style={[
+          styles.formSubmitBtn,
+          { backgroundColor: readOnly ? theme.pillBg : theme.accent, opacity: submitting ? 0.7 : 1 },
+        ]}
+        onPress={() => void handleSubmit()}
+      >
+        {submitting ? (
+          <ActivityIndicator size={14} color="#ffffff" />
+        ) : (
+          <Text style={styles.formSubmitTxt}>{submitLabel}</Text>
+        )}
+      </Pressable>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   // Button Block
   inlineBtn: {
@@ -1278,6 +1967,97 @@ const styles = StyleSheet.create({
   },
   metricSub: {
     fontSize: 12,
+  },
+  metricTargetTxt: {
+    fontSize: 12.5,
+    fontWeight: "500",
+    fontVariant: ["tabular-nums"],
+  },
+  metricTrendRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginTop: 2,
+  },
+  metricDeltaTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  tasksQuickAddRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 36,
+    paddingLeft: 10,
+    paddingRight: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  tasksQuickAddBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  taskRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+  },
+  taskCheckbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 2,
+  },
+  taskRowBody: {
+    flex: 1,
+    gap: 3,
+  },
+  taskRowText: {
+    fontSize: 14,
+    lineHeight: 19,
+  },
+  taskRowTextDone: {
+    textDecorationLine: "line-through",
+  },
+  taskMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 5,
+  },
+  taskSourceTxt: {
+    fontSize: 11.5,
+    maxWidth: 140,
+  },
+  taskMetaPill: {
+    fontSize: 11,
+    fontWeight: "600",
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: 1,
+  },
+  formSubmitBtn: {
+    height: 38,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 2,
+  },
+  formSubmitTxt: {
+    color: "#ffffff",
+    fontSize: 14,
+    fontWeight: "600",
   },
   metricBarTrack: {
     height: 5,

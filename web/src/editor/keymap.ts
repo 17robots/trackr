@@ -109,14 +109,20 @@ export function createEditorKeymap(
     setSlashSuggest,
     slashIdx,
     setSlashIdx,
+    tokenSuggest,
+    setTokenSuggest,
+    tokenIdx,
+    setTokenIdx,
     selectionBar,
     setSelectionBar,
     scrollSlashActiveIntoView,
     wikiMatches,
     slashMatches,
+    tokenMatches,
     insertSlashCommand,
     insertWikilink,
     insertWikilinkTitle,
+    insertTokenSuggestion,
   } = deps.ac;
   return Prec.highest(
     keymap.of([
@@ -217,6 +223,11 @@ export function createEditorKeymap(
             scrollSlashActiveIntoView();
             return true;
           }
+          const tm = tokenMatches();
+          if (tokenSuggest() && tm.length > 0) {
+            setTokenIdx((tokenIdx() + 1) % tm.length);
+            return true;
+          }
           const sel = view.state.selection.main;
           if (sel.empty) {
             const doc = view.state.doc;
@@ -250,6 +261,11 @@ export function createEditorKeymap(
           if (slashSuggest() && sm.length > 0) {
             setSlashIdx((slashIdx() - 1 + sm.length) % sm.length);
             scrollSlashActiveIntoView();
+            return true;
+          }
+          const tm = tokenMatches();
+          if (tokenSuggest() && tm.length > 0) {
+            setTokenIdx((tokenIdx() - 1 + tm.length) % tm.length);
             return true;
           }
           const sel = view.state.selection.main;
@@ -291,6 +307,11 @@ export function createEditorKeymap(
           const sm = slashMatches();
           if (slashSuggest() && sm.length > 0) {
             insertSlashCommand(sm[slashIdx()] ?? sm[0]);
+            return true;
+          }
+          const tm = tokenMatches();
+          if (tokenSuggest() && tm.length > 0) {
+            insertTokenSuggestion(tm[tokenIdx()] ?? tm[0]);
             return true;
           }
           if (props.vimMode && vimStatus() !== "INSERT") return false;
@@ -354,6 +375,11 @@ export function createEditorKeymap(
             insertSlashCommand(sm[slashIdx()] ?? sm[0]);
             return true;
           }
+          const tm = tokenMatches();
+          if (tokenSuggest() && tm.length > 0) {
+            insertTokenSuggestion(tm[tokenIdx()] ?? tm[0]);
+            return true;
+          }
           if (props.vimMode && vimStatus() !== "INSERT") return false;
           return indentListLine(view, false);
         },
@@ -374,6 +400,10 @@ export function createEditorKeymap(
           }
           if (slashSuggest()) {
             setSlashSuggest(null);
+            return true;
+          }
+          if (tokenSuggest()) {
+            setTokenSuggest(null);
             return true;
           }
           if (selectionBar()) {

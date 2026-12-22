@@ -29,11 +29,14 @@ import {
   vaultApiBase,
 } from "./api";
 import { AddBlockSheet, BlockSettingsModal } from "./BlockStudioModals";
+import { nodeCoversIsoDate } from "./calendarSpan";
 import {
   ButtonBlockWidget,
+  FormBlockCard,
   MetricBlockCard,
   PageTileBlock,
   QueryBlockCard,
+  TasksBlockCard,
 } from "./BlockWidgets";
 import { BottomSheet } from "./BottomSheet";
 import { cleanupTempExportFile, writeTempExportFile } from "./cache";
@@ -812,11 +815,7 @@ const PageScreenInner = function PageScreen({
     return allNodes
       .filter((n) => {
         if (n.id === node.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
-        for (const [k, v] of Object.entries(n.props ?? {})) {
-          if (k.startsWith("_")) continue;
-          if (typeof v === "string" && v.startsWith(target)) return true;
-        }
-        return false;
+        return nodeCoversIsoDate(n.props, target);
       })
       .slice(0, 12);
   }, [isDailyNote, node.id, node.title, allNodes]);
@@ -1718,6 +1717,9 @@ const PageScreenInner = function PageScreen({
           key={blk.id}
           block={blk}
           allNodes={allNodes}
+          allBlocks={blocks}
+          hostNodeId={node.id}
+          currentUsername={server.username}
           onOpenNode={onSelectNode}
           onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
         />
@@ -1730,7 +1732,48 @@ const PageScreenInner = function PageScreen({
           key={blk.id}
           block={blk}
           allNodes={allNodes}
+          allBlocks={blocks}
+          hostNodeId={node.id}
+          currentUsername={server.username}
           onOpenNode={onSelectNode}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
+        />
+      );
+    }
+
+    if (kind === "tasks") {
+      return (
+        <TasksBlockCard
+          key={blk.id}
+          block={blk}
+          allNodes={allNodes}
+          allBlocks={blocks}
+          hostNode={node}
+          currentUsername={server.username}
+          readOnly={pageLocked || isViewer}
+          onOpenNode={onSelectNode}
+          onSaveBody={async (nodeId, bodyMd) => {
+            await onSavePatch(nodeId, { body_md: bodyMd });
+          }}
+          onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
+        />
+      );
+    }
+
+    if (kind === "form") {
+      return (
+        <FormBlockCard
+          key={blk.id}
+          block={blk}
+          allNodes={allNodes}
+          allBlocks={blocks}
+          hostNode={node}
+          server={server}
+          workspaceId={workspaceId}
+          formsByModel={formsByModelName}
+          readOnly={pageLocked || isViewer}
+          onSubmitted={onRefresh}
+          onNotify={onNotify}
           onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
         />
       );

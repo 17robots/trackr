@@ -88,10 +88,13 @@ export interface PagePropsDeps {
   handleAddDocCanvas: NonNullable<NodePageViewProps["onAddDocCanvas"]>;
   handleAddDocMetric: NonNullable<NodePageViewProps["onAddDocMetric"]>;
   handleAddDocQuery: NonNullable<NodePageViewProps["onAddDocQuery"]>;
+  handleAddDocTasks: NonNullable<NodePageViewProps["onAddDocTasks"]>;
+  handleAddDocForm: NonNullable<NodePageViewProps["onAddDocForm"]>;
   handleRunButtonBlock: (blk: PageBlock) => void;
   automations: Accessor<Automation[]>;
   triggerAutomationById: (id: number, itemId?: number) => void;
   triggerAutomationOnItems: (id: number, itemIds: number[]) => void;
+  runAutomationWithInputs: (auto: Automation, inputs: Record<string, string>) => Promise<void> | void;
   commitBlock: (b: PageBlock, recordHistory?: boolean) => Promise<void>;
   setEditBlockModal: Setter<PageBlock | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
@@ -185,7 +188,7 @@ export function createPageProps(deps: PagePropsDeps) {
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
-    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleRunButtonBlock, automations, triggerAutomationById, triggerAutomationOnItems, commitBlock,
+    handleAddDocButton, handleAddDocCanvas, handleAddDocMetric, handleAddDocQuery, handleAddDocTasks, handleAddDocForm, handleRunButtonBlock, automations, triggerAutomationById, triggerAutomationOnItems, runAutomationWithInputs, commitBlock,
     setEditBlockModal, setMoveParentTarget, handleDeleteBlock, performUndo, performRedo, handleQuickCreate,
     handleDeletePageNode, handleDuplicateNode, upsertCollectionField, renameExtraFieldOnBlock,
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
@@ -334,6 +337,8 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddDocCanvas: handleAddDocCanvas,
       onAddDocMetric: handleAddDocMetric,
       onAddDocQuery: handleAddDocQuery,
+      onAddDocTasks: handleAddDocTasks,
+      onAddDocForm: handleAddDocForm,
       onInsertTemplate: insertTemplate,
       onDropNodesToHostPage: handleDropNodesToHostPage,
       get shareActions() {
@@ -509,6 +514,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get automations() { return automations(); },
       onRunRowAutomation: (autoId: number, nodeId: number) => triggerAutomationById(autoId, nodeId),
       onRunRowAutomationBulk: (autoId: number, nodeIds: number[]) => triggerAutomationOnItems(autoId, nodeIds),
+      onRunAutomationWithInputs: (auto: Automation, inputs: Record<string, string>) => runAutomationWithInputs(auto, inputs),
       onCreateSourceCollection: (opts) => handleCreateSourceCollection(host(), opts),
       onSurfaceCollection: (page, mode) => void handleSurfaceCollection(page, mode),
       onDiscardUnusedBackingList: (blockId) => void discardUnusedBackingList(blockId),

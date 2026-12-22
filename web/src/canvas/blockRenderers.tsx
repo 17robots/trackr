@@ -27,6 +27,12 @@ const MetricBlock = lazy(() => import("../dashboard/MetricBlock"), {
 const QueryBlock = lazy(() => import("../dashboard/QueryBlock"), {
   export: "QueryBlock",
 });
+const TasksBlock = lazy(() => import("../dashboard/TasksBlock"), {
+  export: "TasksBlock",
+});
+const FormBlock = lazy(() => import("../dashboard/FormBlock"), {
+  export: "FormBlock",
+});
 
 // The one renderer for every block kind, in the rows of a text page and on a
 // collection page: button, collection and page tile, and the
@@ -118,6 +124,8 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             block={live()}
             cfg={cfg()}
             allNodes={props.allNodes}
+            allBlocks={props.allBlocks}
+            hostNodeId={props.page.id}
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onEditBlock={props.onEditBlock}
@@ -134,8 +142,48 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             block={live()}
             cfg={cfg()}
             allNodes={props.allNodes}
+            allBlocks={props.allBlocks}
+            hostNodeId={props.page.id}
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onEditBlock={props.onEditBlock}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onContextMenu={openBlockMenuFromContext}
+          />
+        </Loading>
+      );
+    }
+    if (initialBlock.kind === "tasks") {
+      return (
+        <Loading fallback={<div class="dash-tasks-card muted">Loading tasks…</div>}>
+          <TasksBlock
+            block={live()}
+            cfg={cfg()}
+            hostNode={props.page}
+            allNodes={props.allNodes}
+            allBlocks={props.allBlocks}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onUpdateBody={(target, body) => props.onUpdateBody(target, body)}
+            onEditBlock={props.onEditBlock}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onContextMenu={openBlockMenuFromContext}
+          />
+        </Loading>
+      );
+    }
+    if (initialBlock.kind === "form") {
+      return (
+        <Loading fallback={<div class="dash-form-card muted">Loading form…</div>}>
+          <FormBlock
+            block={live()}
+            cfg={cfg()}
+            hostNode={props.page}
+            allBlocks={props.allBlocks}
+            formsByModel={props.formsByModel}
+            automations={props.automations}
+            onQuickCreate={props.onQuickCreate}
+            onRunAutomationWithInputs={props.onRunAutomationWithInputs}
             onEditBlock={props.onEditBlock}
             onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
             onContextMenu={openBlockMenuFromContext}

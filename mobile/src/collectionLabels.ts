@@ -56,6 +56,8 @@ export const LABEL_CONDITION_OPTIONS: { value: CollectionLabelCondition; label: 
 export const LABEL_FILTER_OPS: { value: BaseFilterOp; label: string }[] = [
   { value: "is", label: "is" },
   { value: "is_not", label: "is not" },
+  { value: "is_any_of", label: "is any of" },
+  { value: "is_none_of", label: "is none of" },
   { value: "contains", label: "contains" },
   { value: "is_empty", label: "is empty" },
   { value: "is_not_empty", label: "is not empty" },

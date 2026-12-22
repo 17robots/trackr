@@ -21,7 +21,7 @@ export interface ParsedCapture {
   time?: string;
   /** Optional parsed recurrence rule ("daily" | "weekdays" | "weekly" | "biweekly" | "monthly" | "yearly"). */
   recurrence?: string;
-  priority?: "low" | "medium" | "high";
+  priority?: "low" | "medium" | "high" | "urgent";
   tags: string[];
   targetPageId: number | null;
   targetPageTitle?: string;
@@ -219,12 +219,22 @@ export function parseQuickCaptureInput(
   let due: string | undefined;
   let time: string | undefined;
   let recurrence: string | undefined;
-  let priority: "low" | "medium" | "high" | undefined;
+  let priority: "low" | "medium" | "high" | "urgent" | undefined;
   const tags: string[] = [];
   let targetPageId = defaultParentId;
   let targetPageTitle: string | undefined;
   let targetCollectionBlockId = defaultCollectionBlockId;
   let targetCollectionTitle: string | undefined;
+
+  // Inline @YYYY-MM-DD / @today / @tomorrow date tokens (unified with Markdown task syntax!)
+  text = text.replace(/@(\d{4}-\d{2}-\d{2})\b/g, (_, iso: string) => {
+    if (!due) due = iso;
+    return "";
+  });
+  text = text.replace(/@(today|tomorrow)\b/gi, (_, kw: string) => {
+    if (!due) due = isoDateOffset(kw.toLowerCase() === "tomorrow" ? 1 : 0, now);
+    return "";
+  });
 
   // @CollectionName or @PageName routing (collections matched first, then pages)
   text = text.replace(/@([A-Za-z0-9_-]+)/g, (match, name: string) => {
@@ -265,10 +275,13 @@ export function parseQuickCaptureInput(
     return match;
   });
 
-  // !high / !medium / !low priority
-  text = text.replace(/!(high|med|medium|low)\b/gi, (_, p: string) => {
+  // !urgent / !high / !medium / !low (plus !p1..p4) priority
+  text = text.replace(/!(urgent|critical|high|med|medium|low|p[1-4])\b/gi, (_, p: string) => {
     const low = p.toLowerCase();
-    priority = low === "med" ? "medium" : (low as "low" | "medium" | "high");
+    if (low === "urgent" || low === "critical" || low === "p1") priority = "urgent";
+    else if (low === "high" || low === "p2") priority = "high";
+    else if (low === "med" || low === "medium" || low === "p3") priority = "medium";
+    else priority = "low";
     return "";
   });
 
@@ -318,7 +331,8 @@ export function parseQuickCaptureInput(
     }
   }
 
-  // Date tokens: YYYY-MM-DD, today, tomorrow, next week, in N days/weeks, (next) weekday, Month Day
+  // Date tokens: YYYY-MM-DD, today, tomorrow, end of week (eow), end of month (eom), next week, in N days/weeks, (next) weekday, Month Day
+  if (!due) {
   const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
   if (isoMatch) {
     due = isoMatch[1];
@@ -329,6 +343,15 @@ export function parseQuickCaptureInput(
   } else if (/\btoday\b/i.test(text)) {
     due = isoDateOffset(0, now);
     text = text.replace(/\btoday\b/i, "");
+  } else if (/\b(?:end\s+of\s+week|eow)\b/i.test(text)) {
+    const curDow = now.getDay();
+    const delta = curDow <= 5 ? 5 - curDow : 5 + (7 - curDow);
+    due = isoDateOffset(delta, now);
+    text = text.replace(/\b(?:end\s+of\s+week|eow)\b/i, "");
+  } else if (/\b(?:end\s+of\s+month|eom)\b/i.test(text)) {
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    due = isoDate(lastDay);
+    text = text.replace(/\b(?:end\s+of\s+month|eom)\b/i, "");
   } else if (/\bnext\s+week\b/i.test(text)) {
     due = isoDateOffset(7, now);
     text = text.replace(/\bnext\s+week\b/i, "");
@@ -367,6 +390,7 @@ export function parseQuickCaptureInput(
         }
       }
     }
+  }
   }
   if (!due && (time || recurrence)) {
     due = isoDateOffset(0, now);

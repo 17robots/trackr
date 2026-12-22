@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { PageBlock, TrackrNode } from "../api";
+import { currentUser } from "../app/access";
 import { pageIcon } from "../pageView";
 import { evaluateMetricWidget } from "./dashboardEngine";
 import { IconSettings } from "../Icons";
@@ -8,6 +9,8 @@ export interface MetricBlockProps {
   block: PageBlock;
   cfg: Record<string, string>;
   allNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
+  hostNodeId?: number;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onEditBlock: (block: PageBlock) => void;
@@ -17,9 +20,38 @@ export interface MetricBlockProps {
 
 export function MetricBlock(props: MetricBlockProps) {
   const [drillOpen, setDrillOpen] = createSignal(false);
-  const res = createMemo(() => evaluateMetricWidget(props.allNodes, props.cfg));
+  const res = createMemo(() =>
+    evaluateMetricWidget(props.allNodes, props.cfg, {
+      allBlocks: props.allBlocks,
+      hostNodeId: props.hostNodeId,
+      currentUsername: currentUser()?.username ?? "",
+    }),
+  );
   const accent = () => props.cfg.accent || "accent";
-  const label = () => (props.cfg.title || "KPI Metric").trim();
+  const label = () => (props.cfg.title || "Summary").trim();
+  const sparklinePath = createMemo(() => {
+    const tr = res().trend;
+    if (!tr || tr.points.length < 2) return null;
+    const vals = tr.points.map((p) => p.value);
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const span = max - min || 1;
+    const w = 120;
+    const h = 28;
+    const padY = 3;
+    const coords = vals.map((v, i) => {
+      const x = (i / (vals.length - 1)) * w;
+      const y = h - padY - ((v - min) / span) * (h - padY * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    return {
+      line: `M ${coords.join(" L ")}`,
+      area: `M 0,${h} L ${coords.join(" L ")} L ${w},${h} Z`,
+      window: tr.window,
+      delta: tr.delta,
+      deltaPct: tr.deltaPct,
+    };
+  });
   const scopeLabel = () => {
     const parts: string[] = [];
     if (props.cfg.model) parts.push(`❖ ${props.cfg.model}`);
@@ -45,7 +77,7 @@ export function MetricBlock(props: MetricBlockProps) {
           <button
             type="button"
             class="icon-btn"
-            title="Configure KPI metric"
+            title="Configure summary block"
             onClick={(e) => {
               e.stopPropagation();
               props.onEditBlock(props.block);
@@ -73,11 +105,40 @@ export function MetricBlock(props: MetricBlockProps) {
         title="Click to inspect matching pages"
         onClick={() => setDrillOpen(!drillOpen())}
       >
-        <span class="dash-kpi-value">{res().formatted}</span>
+        <div class="dash-kpi-value-row">
+          <span class="dash-kpi-value">{res().formatted}</span>
+          <Show when={res().targetFormatted}>
+            <span class="dash-kpi-target">
+              / {res().targetFormatted} ({res().percent ?? 0}%)
+            </span>
+          </Show>
+          <Show when={sparklinePath()}>
+            {(sp) => (
+              <span
+                class={`dash-kpi-delta ${sp().delta > 0 ? "is-up" : sp().delta < 0 ? "is-down" : ""}`}
+                title={`Compared with previous ${sp().window} window`}
+              >
+                {sp().delta > 0 ? "▲" : sp().delta < 0 ? "▼" : "•"}{" "}
+                {sp().deltaPct !== null ? `${Math.abs(sp().deltaPct!)}%` : Math.abs(sp().delta)}
+              </span>
+            )}
+          </Show>
+        </div>
         <Show when={props.cfg.subtitle}>
           <span class="dash-kpi-sub">{props.cfg.subtitle}</span>
         </Show>
       </button>
+
+      <Show when={sparklinePath()}>
+        {(sp) => (
+          <div class="dash-kpi-sparkline" title={`Trend over last ${sp().window}`}>
+            <svg viewBox="0 0 120 28" preserveAspectRatio="none" width="100%" height="28">
+              <path d={sp().area} class="dash-spark-area" />
+              <path d={sp().line} class="dash-spark-line" />
+            </svg>
+          </div>
+        )}
+      </Show>
 
       <Show when={res().percent !== null}>
         <div class="dash-kpi-bar">

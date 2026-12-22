@@ -113,6 +113,42 @@ export function formatMinutesLabel(mins: number): string {
   return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
 }
 
+/**
+ * Builds the property patch when resizing a time-blocked calendar event's end time.
+ * Clamps duration to 15m..midnight, writes `Time` range (or separate `End Time`), and
+ * keeps an existing numeric `Hours` / `Duration` property in sync when present.
+ */
+export function buildTimeBlockResizePatch(
+  node: TrackrNode,
+  dateField: string,
+  startMin: number,
+  rawEndMin: number,
+): Record<string, PropValue> {
+  const snappedEnd = Math.min(24 * 60, Math.max(startMin + 15, Math.round(rawEndMin / 15) * 15));
+  const patch: Record<string, PropValue> = {};
+  const endLabel =
+    snappedEnd >= 24 * 60 ? "11:59 PM" : formatMinutesLabel(snappedEnd);
+
+  const sepEndKey = END_TIME_KEYS.find(
+    (k) => node.props[k] !== undefined && String(node.props[k]).trim() !== "",
+  );
+  if (sepEndKey) {
+    patch[sepEndKey] = endLabel;
+  } else {
+    const timeKey =
+      TIME_KEYS.find((k) => node.props[k] !== undefined && String(node.props[k]).trim() !== "") ??
+      (node.props.time !== undefined && node.props.Time === undefined ? "time" : "Time");
+    patch[timeKey] = `${formatMinutesLabel(startMin)} - ${endLabel}`;
+  }
+
+  const durHours = Math.round(((snappedEnd - startMin) / 60) * 100) / 100;
+  const hoursKey = Object.keys(node.props).find((k) => /^(hours|hrs)$/i.test(k));
+  if (hoursKey && dateField !== hoursKey) {
+    patch[hoursKey] = durHours;
+  }
+  return patch;
+}
+
 function escapeIcsText(raw: string): string {
   return raw
     .replace(/\\/g, "\\\\")

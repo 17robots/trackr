@@ -332,12 +332,18 @@ const VIEW_TYPE_DEFS: Array<{
 const FILTER_OP_DEFS: Array<{ op: BaseFilterOp; label: string; shortLabel: string }> = [
   { op: "is", label: "is", shortLabel: "=" },
   { op: "is_not", label: "is not", shortLabel: "!=" },
+  { op: "is_any_of", label: "is any of", shortLabel: "in" },
+  { op: "is_none_of", label: "is none of", shortLabel: "not in" },
   { op: "contains", label: "contains", shortLabel: "has" },
   { op: "gt", label: "greater than", shortLabel: ">" },
   { op: "lt", label: "less than", shortLabel: "<" },
   { op: "is_today", label: "is today", shortLabel: "today" },
   { op: "is_overdue", label: "is overdue", shortLabel: "overdue" },
+  { op: "is_today_or_overdue", label: "today or overdue", shortLabel: "<= today" },
   { op: "this_week", label: "this week", shortLabel: "7d" },
+  { op: "this_month", label: "this month", shortLabel: "month" },
+  { op: "last_week", label: "last week", shortLabel: "last wk" },
+  { op: "last_month", label: "last month", shortLabel: "last mo" },
   { op: "is_empty", label: "is empty", shortLabel: "empty" },
   { op: "is_not_empty", label: "is not empty", shortLabel: "filled" },
   { op: "ago_more", label: "more than X ago", shortLabel: "ago >" },
@@ -718,6 +724,17 @@ function LayoutSubSettingsPanel({
                 fieldOptsWithEmpty("Auto", ["updated_at"]),
                 view.dateField || "",
                 (val) => onPatch({ dateField: val || undefined }),
+              ),
+          )}
+          {renderSelectButton(
+            "End Date Field",
+            view.endDateField || "Auto (end / inline range)",
+            () =>
+              openPicker(
+                "Calendar End Date Field",
+                fieldOptsWithEmpty("Auto (end / inline range)"),
+                view.endDateField || "",
+                (val) => onPatch({ endDateField: val || undefined }),
               ),
           )}
           {renderSegmented(

@@ -22,7 +22,15 @@ import {
   type ServerMeta,
   type ServerUser,
 } from "../servers";
-import { THEMES, type ScaleId, type ThemeId } from "../workspacePrefs";
+import {
+  loadSpellcheckEnabled,
+  loadTypewriterScrollEnabled,
+  saveSpellcheckEnabled,
+  saveTypewriterScrollEnabled,
+  THEMES,
+  type ScaleId,
+  type ThemeId,
+} from "../workspacePrefs";
 import { IconClock, IconKeyboard, IconLock, IconPencil, IconScissors, IconSmartphone, IconUnlock } from "../Icons";
 import { loadRemindersEnabled, saveRemindersEnabled } from "../app/reminders";
 import {
@@ -441,6 +449,84 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             Applies universally across all pages and inline editors (<code>:w</code> saves).
           </div>
         </div>
+        </Show>
+
+        <Show when={showItem("general", "spellcheck spelling grammar autocorrect editor")}>
+        {(() => {
+          const [spellOn, setSpellOn] = createSignal(loadSpellcheckEnabled());
+          const setSpell = (next: boolean) => {
+            saveSpellcheckEnabled(next);
+            setSpellOn(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Editor Spellcheck</span>
+                <span class="muted">{spellOn() ? "Enabled" : "Off"}</span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={spellOn() ? "active" : ""}
+                  onClick={() => setSpell(true)}
+                >
+                  On
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={!spellOn() ? "active" : ""}
+                  onClick={() => setSpell(false)}
+                >
+                  Off
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Uses your browser&apos;s native spellcheck and right-click suggestions inside the Markdown editor.
+              </div>
+            </div>
+          );
+        })()}
+        </Show>
+
+        <Show when={showItem("general", "typewriter scroll center writing focus editor")}>
+        {(() => {
+          const [twOn, setTwOn] = createSignal(loadTypewriterScrollEnabled());
+          const setTw = (next: boolean) => {
+            saveTypewriterScrollEnabled(next);
+            setTwOn(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Typewriter Scroll</span>
+                <span class="muted">{twOn() ? "Centered" : "Off"}</span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={twOn() ? "active" : ""}
+                  onClick={() => setTw(true)}
+                >
+                  On
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={!twOn() ? "active" : ""}
+                  onClick={() => setTw(false)}
+                >
+                  Off
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Keeps the active line comfortably centered vertically while writing long notes.
+              </div>
+            </div>
+          );
+        })()}
         </Show>
 
         <Show when={showItem("general", "event reminders notify notifications calendar alert time")}>

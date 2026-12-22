@@ -6,6 +6,7 @@ import {
   isMultiSelectField,
   isProgressField,
   isRatingField,
+  parseRelationIds,
   relationTargetOf,
   resolveDynamicSelectChoices,
   resolveRelationNodes,
@@ -19,7 +20,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { evaluateComputedField } from "./formulas";
-import { NO_VALUE_OPS, rowHolds, systemClock, type FilterClock } from "./filterEval";
+import { detectFilterRecurrence, NO_VALUE_OPS, rowHolds, systemClock, type FilterClock } from "./filterEval";
 import { pageViewOf, VIEW_LABELS } from "./pageView";
 
 export const CORE_PROPERTY_TYPES: {
@@ -225,46 +226,129 @@ export function isZeroArgFilterOp(op: BaseFilter["op"]): boolean {
   return NO_VALUE_OPS.has(op);
 }
 
-/** Resolves dynamic filter tokens such as `{{user}}`. */
-export function resolveFilterValue(value: string, currentUsername = ""): string {
+export interface FilterHostContext {
+  id: number;
+  title: string;
+}
+
+const SELF_TOKEN_ONLY_RE = /^\s*\{\{\s*(?:self|page)\s*\}\}\s*$/i;
+const SELF_TOKEN_ANY_RE = /\{\{\s*(?:self|page)(?:\.id)?\s*\}\}/i;
+
+export function isSelfFilterToken(value: string): boolean {
+  return SELF_TOKEN_ONLY_RE.test(value);
+}
+
+/** Resolves dynamic filter tokens: `{{user}}`, `{{self}}` / `{{page}}`, `{{self.id}}` / `{{page.id}}`. */
+export function resolveFilterValue(
+  value: string,
+  currentUsername = "",
+  hostPage?: FilterHostContext | null,
+): string {
   if (!value || !value.includes("{{")) return value;
-  return value.replace(/\{\{\s*user\s*\}\}/gi, currentUsername);
+  return value
+    .replace(/\{\{\s*user\s*\}\}/gi, currentUsername)
+    .replace(/\{\{\s*(?:self|page)\.id\s*\}\}/gi, hostPage ? String(hostPage.id) : "")
+    .replace(/\{\{\s*(?:self|page)\s*\}\}/gi, hostPage ? hostPage.title : "");
+}
+
+function rowMatchesWithHost(
+  node: TrackrNode,
+  f: Pick<BaseFilter, "field" | "op" | "value" | "disabled" | "join">,
+  allNodes: TrackrNode[] | undefined,
+  form: ModelForm | undefined,
+  formsByModel: Record<string, ModelForm> | undefined,
+  clock: FilterClock,
+  collectionNameByNodeId: ReadonlyMap<number, string> | undefined,
+  currentUsername: string,
+  hostPage: FilterHostContext | null | undefined,
+  rec: ReturnType<typeof detectFilterRecurrence>,
+): boolean {
+  const raw = fieldValueOf(node, f.field, allNodes, form, formsByModel, collectionNameByNodeId);
+  const has =
+    f.field in node.props ||
+    f.field === "title" ||
+    f.field === "updated_at" ||
+    f.field === "page" ||
+    f.field === "collection";
+  const hasUserToken = /\{\{\s*user\s*\}\}/i.test(f.value);
+  const hasSelfToken = SELF_TOKEN_ANY_RE.test(f.value);
+  const resolvedVal = resolveFilterValue(f.value, currentUsername, hostPage);
+  // When filtering by `{{user}}` with no signed-in user, or `{{self}}` with no host page,
+  // `is`/`contains`/`is_any_of` should not silently match everything.
+  if (
+    ((hasUserToken && !currentUsername.trim()) || (hasSelfToken && !hostPage)) &&
+    !resolvedVal.trim() &&
+    (f.op === "is" || f.op === "contains" || f.op === "is_any_of")
+  ) {
+    return false;
+  }
+  const resolvedRow = resolvedVal === f.value ? f : { ...f, value: resolvedVal };
+  const baseMatch = rowHolds(raw, resolvedRow, clock, node.updated_at, has, rec);
+
+  // Relation-aware `{{self}}` / `{{page}}` match: also match stored target node IDs
+  // so single relations, multi-relations, and renamed pages all resolve reliably.
+  if (hostPage && hasSelfToken) {
+    const selfIdHit = parseRelationIds(node.props[f.field]).includes(hostPage.id);
+    if (isSelfFilterToken(f.value)) {
+      if (f.op === "is" || f.op === "contains") return baseMatch || selfIdHit;
+      if (f.op === "is_not") return baseMatch && !selfIdHit;
+    } else if (f.op === "is_any_of" || f.op === "is_none_of") {
+      const listHasSelf = f.value.split(",").some((tok) => isSelfFilterToken(tok));
+      if (listHasSelf) {
+        if (f.op === "is_any_of") return baseMatch || selfIdHit;
+        return baseMatch && !selfIdHit;
+      }
+    }
+  }
+  return baseMatch;
 }
 
 /**
- * Whether a page passes every enabled filter row: the one evaluator
+ * Whether a page passes the filter rows: the one evaluator
  * (filterEval.ts, as core/filters.dyn on the server) over the field's value
- * as a view shows it. `clock` is now in this browser's zone unless given.
+ * as a view shows it, with OR-group combinators (`join: "or"`).
+ * `clock` is now in this browser's zone unless given.
  */
 export function matchesFilters(
   node: TrackrNode,
-  filters: readonly (Pick<BaseFilter, "field" | "op" | "value" | "disabled"> & { id?: string })[],
+  filters: readonly (Pick<BaseFilter, "field" | "op" | "value" | "disabled" | "join"> & { id?: string })[],
   allNodes?: TrackrNode[],
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
   clock: FilterClock = systemClock(),
   collectionNameByNodeId?: ReadonlyMap<number, string>,
   currentUsername = "",
+  hostPage?: FilterHostContext | null,
 ): boolean {
+  const rec = detectFilterRecurrence(node.props);
+  let hasEnabled = false;
+  let groupOk = true;
   for (const f of filters) {
     if (f.disabled) continue;
-    const raw = fieldValueOf(node, f.field, allNodes, form, formsByModel, collectionNameByNodeId);
-    const has =
-      f.field in node.props ||
-      f.field === "title" ||
-      f.field === "updated_at" ||
-      f.field === "page" ||
-      f.field === "collection";
-    const hasUserToken = /\{\{\s*user\s*\}\}/i.test(f.value);
-    const resolvedVal = resolveFilterValue(f.value, currentUsername);
-    // When filtering by `{{user}}` with no signed-in user, `is`/`contains` should not silently match everything.
-    if (hasUserToken && !resolvedVal.trim() && (f.op === "is" || f.op === "contains")) {
-      return false;
+    if (hasEnabled && f.join === "or") {
+      if (groupOk) return true;
+      groupOk = true;
     }
-    const resolvedRow = resolvedVal === f.value ? f : { ...f, value: resolvedVal };
-    if (!rowHolds(raw, resolvedRow, clock, node.updated_at, has)) return false;
+    hasEnabled = true;
+    if (!groupOk) continue;
+    if (
+      !rowMatchesWithHost(
+        node,
+        f,
+        allNodes,
+        form,
+        formsByModel,
+        clock,
+        collectionNameByNodeId,
+        currentUsername,
+        hostPage,
+        rec,
+      )
+    ) {
+      groupOk = false;
+    }
   }
-  return true;
+  return !hasEnabled || groupOk;
 }
 
 /** Board / group-by label for items with no value in the grouped property. */

@@ -56,6 +56,7 @@ import { formatPageMarkdownForCopy } from "./editor/editorHelpers";
 import { checkMergeSourceSafety, type ExtractPlan } from "./editor/noteComposer";
 import { parseWikilinkRef } from "./markdownHelpers";
 import {
+  applyTemplatePromptValues,
   insertableTemplatesForNode,
   planTemplateFieldMerge,
 } from "./editor/templateInsert";
@@ -282,6 +283,8 @@ export interface AppModalsCtx {
   capturePrefill: Accessor<{ title: string; body: string } | null>;
   setCapturePrefill: Setter<{ title: string; body: string } | null>;
   openDailyNote: (targetIso?: string) => Promise<void>;
+  openWeeklyNote: (targetKey?: string) => Promise<void>;
+  openMonthlyNote: (targetKey?: string) => Promise<void>;
   openYesterdayDailyNote: () => Promise<void>;
   openTomorrowDailyNote: () => Promise<void>;
   stepDailyNote: (dir: -1 | 1) => Promise<void>;
@@ -425,7 +428,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
     stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
@@ -468,6 +471,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     propPatch: Record<string, PropValue>;
     targetNode: TrackrNode;
     fromPeek: boolean;
+    promptValues?: Record<string, string>;
   }) {
     const patchKeys = Object.keys(opts.propPatch);
     // Apply property merge before inserting template body/blocks so server
@@ -475,8 +479,37 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     if (patchKeys.length > 0) {
       await handleQuickPropsChange(opts.targetNode, opts.propPatch);
     }
+    let effectiveTemplate = opts.template;
+    const hasPromptValues = Boolean(opts.promptValues);
+    const tplBlocksCount = effectiveTemplate.nodeId
+      ? allBlocks().filter((b) => b.container_id === effectiveTemplate.nodeId).length
+      : (effectiveTemplate.builtin?.blocks?.length ?? 0);
+    if (hasPromptValues) {
+      const resolvedBody = applyTemplatePromptValues(
+        effectiveTemplate.body_md || "",
+        opts.promptValues!,
+        { title: opts.targetNode.title },
+      );
+      if (tplBlocksCount === 0) {
+        effectiveTemplate = { ...effectiveTemplate, nodeId: undefined, body_md: resolvedBody };
+      } else if (!effectiveTemplate.nodeId) {
+        effectiveTemplate = { ...effectiveTemplate, body_md: resolvedBody };
+      }
+    }
     requestAnimationFrame(() => {
-      dispatchPaneEditorCommand("insert:template", opts.fromPeek, { template: opts.template });
+      dispatchPaneEditorCommand("insert:template", opts.fromPeek, { template: effectiveTemplate });
+      if (hasPromptValues && effectiveTemplate.nodeId && tplBlocksCount > 0) {
+        window.setTimeout(() => {
+          const live = nodesById().get(opts.targetNode.id);
+          if (!live || !live.body_md.includes("{{")) return;
+          const replaced = applyTemplatePromptValues(live.body_md, opts.promptValues!, {
+            title: live.title,
+          });
+          if (replaced !== live.body_md) {
+            void handleQuickBodyChange(live, replaced);
+          }
+        }, 250);
+      }
     });
     if (patchKeys.length > 0) {
       showToast(
@@ -788,6 +821,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             initialQuery={globalSearchInitialQuery()}
             savedQueries={savedSearches().map((s) => s.query)}
             onSaveSearch={(q) => saveSearch(q)}
+            onUpdateBody={(node, nextBody) => handleQuickBodyChange(node, nextBody)}
+            onUpdateProps={(node, patch) => handleQuickPropsChange(node, patch)}
+            onToast={(msg) => showToast(msg)}
             onServerSearch={async (q) => {
               const ws = workspace();
               if (!ws || !connected()) return [];
@@ -1135,6 +1171,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onSelectScale={(id) => selectScale(id as ScaleId)}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenDailyNote={() => void openDailyNote()}
+          onOpenWeeklyNote={() => void openWeeklyNote()}
+          onOpenMonthlyNote={() => void openMonthlyNote()}
           onOpenYesterdayDailyNote={() => void openYesterdayDailyNote()}
           onOpenTomorrowDailyNote={() => void openTomorrowDailyNote()}
           onStepDailyNote={(dir) => void stepDailyNote(dir)}

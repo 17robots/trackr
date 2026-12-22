@@ -4,6 +4,7 @@
 // blocks are added here one by one through core add_block.
 
 import {
+  encodeFlatDcf,
   TEMPLATE_MARKER_PROPS,
   templatePageInput,
   type BuiltinCollection,
@@ -64,10 +65,15 @@ export async function makeRowTemplates(
 /** Adds one block to the page a built-in fills (core add_block, in order). */
 export type BuiltinBlockAdder = (kind: string, cfg: Record<string, string>) => Promise<PageBlock>;
 
+export interface BuiltinBuildResult {
+  pages: TrackrNode[];
+  blocks: PageBlock[];
+}
+
 /**
- * Builds a built-in template's blocks on page, in order, through `add`: a
- * collection template's rows table, or each block of its list. Answers the
- * pages made (child pages and row templates).
+ * Builds a built-in template's backing collections and blocks on page, in order,
+ * through `add`. Answers the extra pages and blocks made (child pages, backing
+ * collections + their blocks, and row templates).
  */
 export async function buildBuiltinBlocks(
   client: TrackrClient,
@@ -75,13 +81,40 @@ export async function buildBuiltinBlocks(
   b: BuiltinTemplate,
   page: TrackrNode,
   add: BuiltinBlockAdder,
-): Promise<TrackrNode[]> {
-  const made: TrackrNode[] = [];
+): Promise<BuiltinBuildResult> {
+  const pages: TrackrNode[] = [];
+  const blocks: PageBlock[] = [];
   if (b.view === "collection" && b.collection) {
     const table = await add("collection", builtinCollectionConfig(page.title, b.collection));
-    made.push(...(await makeRowTemplates(client, workspaceId, table, b.collection)));
-    return made;
+    pages.push(...(await makeRowTemplates(client, workspaceId, table, b.collection)));
+    return { pages, blocks };
   }
+
+  const refBlocks = new Map<string, PageBlock>();
+  const refSpecs = new Map<string, BuiltinCollection>();
+
+  // 1. Create any backing child collections (optionally sidebar-hidden) so blocks on the page can link to them.
+  for (const bc of b.backingCollections ?? []) {
+    const madeCol = await client.createPage(workspaceId, {
+      title: bc.title,
+      parent_id: page.id,
+      view_mode: "collection",
+      own_blocks: true,
+      ...(bc.sidebarHidden ? { props: { _sidebar_hidden: "true" } } : {}),
+    });
+    pages.push(madeCol.node, ...madeCol.pages);
+    blocks.push(...madeCol.blocks);
+    const added = await client.addBlock(workspaceId, madeCol.node.id, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf(builtinCollectionConfig(bc.title, bc.collection)),
+    });
+    blocks.push(added.block);
+    refBlocks.set(bc.ref, added.block);
+    refSpecs.set(bc.ref, bc.collection);
+    pages.push(...(await makeRowTemplates(client, workspaceId, added.block, bc.collection)));
+  }
+
+  // 2. Add each block on the host page in order, wiring any sourceRef/targetRef IDs.
   for (const spec of b.blocks ?? []) {
     if (spec.kind === "button") {
       await add("button", { label: spec.label, action: spec.action });
@@ -91,12 +124,57 @@ export async function buildBuiltinBlocks(
         parent_id: page.id,
         body_md: spec.body_md,
       });
-      made.push(child);
+      pages.push(child);
       await add(PAGE_TILE, { title: spec.title, node_id: String(child.id) });
-    } else {
-      const blk = await add("collection", builtinCollectionConfig(spec.title, spec.collection, { openIn: spec.openIn }));
-      made.push(...(await makeRowTemplates(client, workspaceId, blk, spec.collection)));
+    } else if (spec.kind === "collection") {
+      const refTarget = spec.sourceRef ? refBlocks.get(spec.sourceRef) : undefined;
+      if (refTarget) {
+        const refCol = spec.sourceRef ? refSpecs.get(spec.sourceRef) : undefined;
+        const views =
+          spec.views && spec.views.length > 0
+            ? spec.views
+            : [{ id: "default", name: "Table", type: "table" as const, filters: [], sortField: "title", sortDir: "asc" as const }];
+        const blk = await add("collection", {
+          title: spec.title,
+          scope: "custom",
+          source_collections: String(refTarget.id),
+          view: views[0].type,
+          active_view: views[0].id,
+          open_in: spec.openIn ?? "side",
+          views_json: JSON.stringify(views),
+          ...(refCol && refCol.fields.length > 0 ? { fields_json: JSON.stringify(refCol.fields) } : {}),
+        });
+        if (spec.ref) refBlocks.set(spec.ref, blk);
+      } else if (spec.collection) {
+        const blk = await add("collection", builtinCollectionConfig(spec.title, spec.collection, { openIn: spec.openIn }));
+        if (spec.ref) {
+          refBlocks.set(spec.ref, blk);
+          refSpecs.set(spec.ref, spec.collection);
+        }
+        pages.push(...(await makeRowTemplates(client, workspaceId, blk, spec.collection)));
+      }
+    } else if (spec.kind === "tasks") {
+      const refTarget = spec.sourceRef ? refBlocks.get(spec.sourceRef) : undefined;
+      await add("tasks", {
+        title: spec.title,
+        ...(spec.config ?? {}),
+        ...(refTarget ? { scope: "custom", source_collections: String(refTarget.id) } : {}),
+      });
+    } else if (spec.kind === "form") {
+      const refTarget = spec.targetRef ? refBlocks.get(spec.targetRef) : undefined;
+      await add("form", {
+        title: spec.title,
+        ...(spec.config ?? {}),
+        ...(refTarget ? { target_kind: "collection", collection_block_id: String(refTarget.id) } : {}),
+      });
+    } else if (spec.kind === "metric" || spec.kind === "query") {
+      const refTarget = spec.sourceRef ? refBlocks.get(spec.sourceRef) : undefined;
+      await add(spec.kind, {
+        title: spec.title,
+        ...(spec.config ?? {}),
+        ...(refTarget ? { scope: "custom", source_collections: String(refTarget.id) } : {}),
+      });
     }
   }
-  return made;
+  return { pages, blocks };
 }

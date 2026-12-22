@@ -12,20 +12,25 @@ import { MobileSheetPortal } from "./MobileSheetPortal";
 import { IconPaperclip } from "./Icons";
 import { safeMediaUrl } from "./urlSafety";
 import {
+  appendRelationTarget,
   computeBacklinks,
+  computeIncomingRelations,
   formatFileSize,
   isImageMime,
   isTemplateNode,
   isTrashedNode,
+  removeRelationTarget,
   resolveBlobUrl,
   TrackrClient,
   type Attachment,
   type BaseViewStyle,
   type BlockPlace,
+  type IncomingRelationGroup,
   type PageBlock,
   type Model,
   type ModelForm,
   type PageTemplate,
+  type PropValue,
   type TrackrNode,
 } from "./api";
 import type { ObsidianMode } from "./ObsidianEditor";
@@ -85,7 +90,8 @@ import {
 
 export { checklistStatsOf };
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
-import { BacklinksPanel, OutgoingLinksPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import { BacklinksPanel, OutgoingLinksPanel, PageCommentsPanel, ReverseRelationsPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import { PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import { loadDefaultEditorMode, saveDefaultEditorMode } from "./workspacePrefs";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
@@ -114,6 +120,8 @@ type BodyBlockHandlers = Partial<Pick<
   | "onAddDocCanvas"
   | "onAddDocMetric"
   | "onAddDocQuery"
+  | "onAddDocTasks"
+  | "onAddDocForm"
   | "onInsertTemplate"
   | "onDropNodesToHostPage"
 >>;
@@ -571,6 +579,18 @@ export function createPageBody(props: PageBodyProps) {
     return (await props.onAddDocQuery(props.node, opts, place))?.id ?? null;
   }
 
+  async function embedTasks(opts?: Record<string, string>, place?: BlockPlace) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocTasks) return null;
+    return (await props.onAddDocTasks(props.node, opts, place))?.id ?? null;
+  }
+
+  async function embedForm(opts?: Record<string, string>, place?: BlockPlace) {
+    setEmbedMenuOpen(false);
+    if (!props.onAddDocForm) return null;
+    return (await props.onAddDocForm(props.node, opts, place))?.id ?? null;
+  }
+
   /**
    * Deletes a block the way the app deletes blocks (app/deletion.ts: its row in
    * the text goes too, in the same undo step); `done` hears whether it went.
@@ -909,6 +929,10 @@ export function createPageBody(props: PageBodyProps) {
           onExpandBlock: (id: number | null) => props.onExpandBlock?.(id),
           onOpenNode: (n: TrackrNode) => props.onOpenNode(n),
           get onOpenCollectionNode() { return props.onOpenCollectionNode; },
+          onUpdateBody: (target: TrackrNode, body: string, how?: BodyChangeHow) => {
+            if (target.id === props.node.id) setDraft(null);
+            handlers.onUpdateBody(target, body, how);
+          },
         }) as BlockSurfaceProps,
         model,
         arrangement,
@@ -953,7 +977,47 @@ export function createPageBody(props: PageBodyProps) {
     return out;
   };
 
-  const backlinks = createMemo(() => computeBacklinks(props.node, props.allNodes, props.formsByModel));
+  const incomingRelations = createMemo(() =>
+    computeIncomingRelations(props.node, props.allNodes, props.formsByModel, props.allBlocks ?? []),
+  );
+
+  const backlinks = createMemo(() => {
+    const raw = computeBacklinks(props.node, props.allNodes, props.formsByModel);
+    const coveredRelIds = new Set<number>();
+    for (const g of incomingRelations()) {
+      for (const item of g.items) coveredRelIds.add(item.id);
+    }
+    return raw.filter((bl) => bl.via !== "relation" || !coveredRelIds.has(bl.node.id));
+  });
+
+  function handleLinkRelationItem(group: IncomingRelationGroup, item: TrackrNode) {
+    const h = props.blockHandlers;
+    if (!h?.onQuickPropChange) return;
+    const nextVal = appendRelationTarget(item.props[group.fieldName], props.node.id);
+    h.onQuickPropChange(item, group.fieldName, nextVal);
+  }
+
+  function handleUnlinkRelationItem(group: IncomingRelationGroup, item: TrackrNode) {
+    const h = props.blockHandlers;
+    if (!h?.onQuickPropChange) return;
+    const nextVal = removeRelationTarget(item.props[group.fieldName], props.node.id);
+    h.onQuickPropChange(item, group.fieldName, nextVal);
+  }
+
+  async function handleCreateRelationItem(group: IncomingRelationGroup, title: string) {
+    const h = props.blockHandlers;
+    if (!h?.onQuickCreate) return;
+    const initProps: Record<string, PropValue> = {
+      ...(group.createExtraProps ?? {}),
+      [group.fieldName]: props.node.id,
+    };
+    await h.onQuickCreate({
+      title,
+      parentId: group.createParentId,
+      model: group.sourceModel,
+      props: initProps,
+    });
+  }
 
   const embeddablePages = () => {
     const q = embedPageFilter().trim().toLowerCase();
@@ -1529,6 +1593,20 @@ export function createPageBody(props: PageBodyProps) {
               allNodes={props.allNodes}
               currentNode={props.node}
               backlinks={backlinks()}
+              incomingRelations={incomingRelations()}
+              onLinkRelationItem={props.blockHandlers ? handleLinkRelationItem : undefined}
+              onUnlinkRelationItem={props.blockHandlers ? handleUnlinkRelationItem : undefined}
+              onCreateRelationItem={props.blockHandlers ? handleCreateRelationItem : undefined}
+              onSaveComments={
+                props.blockHandlers?.onQuickPropChange
+                  ? (nd, nextJson) => props.blockHandlers!.onQuickPropChange(nd, PAGE_COMMENTS_PROP_KEY, nextJson)
+                  : undefined
+              }
+              onSetWordGoal={
+                props.blockHandlers?.onQuickPropChange
+                  ? (nd, goal) => props.blockHandlers!.onQuickPropChange(nd, "_word_goal", goal)
+                  : undefined
+              }
               linkPanels={!proseOnly()}
               onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
               pageTemplates={props.pageTemplates}
@@ -1698,6 +1776,24 @@ export function createPageBody(props: PageBodyProps) {
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
+          />
+          <ReverseRelationsPanel
+            expanded={true}
+            groups={incomingRelations()}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onLinkItem={props.blockHandlers ? handleLinkRelationItem : undefined}
+            onUnlinkItem={props.blockHandlers ? handleUnlinkRelationItem : undefined}
+            onCreateLinkedItem={props.blockHandlers ? handleCreateRelationItem : undefined}
+          />
+          <PageCommentsPanel
+            expanded={true}
+            currentNode={props.node}
+            onSaveComments={
+              props.blockHandlers?.onQuickPropChange
+                ? (nd, nextJson) => props.blockHandlers!.onQuickPropChange(nd, PAGE_COMMENTS_PROP_KEY, nextJson)
+                : undefined
+            }
           />
         </div>
       </Show>
@@ -1961,14 +2057,26 @@ export function createPageBody(props: PageBodyProps) {
                   </div>
                 </Show>
               </Show>
-              <Show when={props.onAddDocButton || props.onAddDocCanvas || props.onAddDocMetric || props.onAddDocQuery}>
+              <Show when={props.onAddDocButton || props.onAddDocCanvas || props.onAddDocMetric || props.onAddDocQuery || props.onAddDocTasks || props.onAddDocForm}>
                 <div class="popover-divider" />
-                <div class="popover-label">Dashboard &amp; Blocks</div>
+                <div class="popover-label">Blocks &amp; Widgets</div>
                 <div class="popover-list">
+                  <Show when={props.onAddDocTasks}>
+                    <button type="button" class="popover-item" onClick={() => void embedTasks()}>
+                      <span class="base-view-icon">☑</span>
+                      <span class="popover-item-label">Task rollup</span>
+                    </button>
+                  </Show>
+                  <Show when={props.onAddDocForm}>
+                    <button type="button" class="popover-item" onClick={() => void embedForm()}>
+                      <span class="base-view-icon">▤</span>
+                      <span class="popover-item-label">Inline form</span>
+                    </button>
+                  </Show>
                   <Show when={props.onAddDocMetric}>
                     <button type="button" class="popover-item" onClick={() => void embedMetric()}>
                       <span class="base-view-icon">Σ</span>
-                      <span class="popover-item-label">KPI metric card</span>
+                      <span class="popover-item-label">Summary card</span>
                     </button>
                   </Show>
                   <Show when={props.onAddDocQuery}>

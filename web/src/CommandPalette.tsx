@@ -15,6 +15,12 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
+import {
+  loadSpellcheckEnabled,
+  loadTypewriterScrollEnabled,
+  saveSpellcheckEnabled,
+  saveTypewriterScrollEnabled,
+} from "./workspacePrefs";
 import type { EditorCommand } from "./editor/editorCommands";
 import { renderUiIcon } from "./Icons";
 import {
@@ -192,6 +198,8 @@ export function CommandPaletteModal(props: {
   onSelectScale: (id: string) => void;
   onOpenQuickCapture?: () => void;
   onOpenDailyNote?: () => void;
+  onOpenWeeklyNote?: () => void;
+  onOpenMonthlyNote?: () => void;
   onOpenYesterdayDailyNote?: () => void;
   onOpenTomorrowDailyNote?: () => void;
   onStepDailyNote?: (dir: -1 | 1) => void;
@@ -796,8 +804,28 @@ export function CommandPaletteModal(props: {
         icon: "◷",
         label: "Open Today's Daily Note",
         shortcut: COMMAND_SHORTCUTS.daily,
-        keywords: "today daily journal",
+        keywords: "today daily journal periodic note",
         run: props.onOpenDailyNote,
+      });
+    }
+    if (props.onOpenWeeklyNote) {
+      cmds.push({
+        id: "cmd:weekly",
+        group: "Actions",
+        icon: "◷",
+        label: "Open This Week's Weekly Note",
+        keywords: "weekly note review periodic iso week",
+        run: props.onOpenWeeklyNote,
+      });
+    }
+    if (props.onOpenMonthlyNote) {
+      cmds.push({
+        id: "cmd:monthly",
+        group: "Actions",
+        icon: "◷",
+        label: "Open This Month's Monthly Note",
+        keywords: "monthly note review periodic month",
+        run: props.onOpenMonthlyNote,
       });
     }
     if (props.onOpenYesterdayDailyNote) {
@@ -827,16 +855,16 @@ export function CommandPaletteModal(props: {
           id: "cmd:daily-prev",
           group: "Navigation",
           icon: "←",
-          label: "Open Previous Daily Note",
-          keywords: "previous earlier daily note journal step back",
+          label: "Open Previous Periodic Note",
+          keywords: "previous earlier daily weekly monthly periodic note journal step back",
           run: () => stepDaily(-1),
         },
         {
           id: "cmd:daily-next",
           group: "Navigation",
           icon: "→",
-          label: "Open Next Daily Note",
-          keywords: "next later daily note journal step forward",
+          label: "Open Next Periodic Note",
+          keywords: "next later daily weekly monthly periodic note journal step forward",
           run: () => stepDaily(1),
         },
       );
@@ -1538,6 +1566,24 @@ export function CommandPaletteModal(props: {
             },
           ]
         : []),
+      {
+        id: "cmd:spellcheck",
+        group: "Workspace",
+        icon: "✓",
+        label: loadSpellcheckEnabled() ? "Disable Editor Spellcheck" : "Enable Editor Spellcheck",
+        hint: loadSpellcheckEnabled() ? "ON" : "OFF",
+        keywords: "spellcheck spelling grammar autocorrect editor",
+        run: () => saveSpellcheckEnabled(!loadSpellcheckEnabled()),
+      },
+      {
+        id: "cmd:typewriter",
+        group: "Workspace",
+        icon: "≡",
+        label: loadTypewriterScrollEnabled() ? "Disable Typewriter Scroll" : "Enable Typewriter Scroll",
+        hint: loadTypewriterScrollEnabled() ? "ON" : "OFF",
+        keywords: "typewriter scroll center writing focus editor",
+        run: () => saveTypewriterScrollEnabled(!loadTypewriterScrollEnabled()),
+      },
       ...(props.onOpenTrash
         ? [
             {

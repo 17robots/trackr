@@ -30,11 +30,12 @@ export interface AutomationPermissions {
   users?: string[];
 }
 
-/** One filter row (core/filters.dyn; the format views use): all rows must hold. */
+/** One filter row (core/filters.dyn; the format views use); `join: "or"` starts an OR branch. */
 export interface AutomationFilter {
   field: string;
   op: BaseFilterOp;
   value: string;
+  join?: "and" | "or";
 }
 
 /** The pages a trigger or a step's match looks at. */
@@ -597,6 +598,8 @@ export type FilterValueKind = "none" | "text" | "amount" | "date";
 export const FILTER_OPS: { op: BaseFilterOp; label: string; value: FilterValueKind }[] = [
   { op: "is", label: "is", value: "text" },
   { op: "is_not", label: "is not", value: "text" },
+  { op: "is_any_of", label: "is any of", value: "text" },
+  { op: "is_none_of", label: "is none of", value: "text" },
   { op: "contains", label: "contains", value: "text" },
   { op: "is_empty", label: "is empty", value: "none" },
   { op: "is_not_empty", label: "is not empty", value: "none" },
@@ -609,7 +612,11 @@ export const FILTER_OPS: { op: BaseFilterOp; label: string; value: FilterValueKi
   { op: "after", label: "is after", value: "date" },
   { op: "is_today", label: "is today", value: "none" },
   { op: "is_overdue", label: "is before today", value: "none" },
+  { op: "is_today_or_overdue", label: "is today or overdue", value: "none" },
   { op: "this_week", label: "is in the next 7 days", value: "none" },
+  { op: "this_month", label: "is this month", value: "none" },
+  { op: "last_week", label: "is last week", value: "none" },
+  { op: "last_month", label: "is last month", value: "none" },
   { op: "unchanged_for", label: "has been the same for more than", value: "amount" },
 ];
 
@@ -643,14 +650,20 @@ export function describeFilter(f: AutomationFilter): string {
   switch (f.op) {
     case "is": return `${name} is ${shownValue(v)}`;
     case "is_not": return `${name} is not ${shownValue(v)}`;
+    case "is_any_of": return `${name} is any of ${quote(v)}`;
+    case "is_none_of": return `${name} is none of ${quote(v)}`;
     case "contains": return `${name} contains ${quote(v)}`;
     case "gt": return `${name} is more than ${v}`;
     case "lt": return `${name} is less than ${v}`;
     case "is_empty": return `${name} is empty`;
     case "is_not_empty": return `${name} is set`;
     case "is_today": return `${name} is today`;
+    case "is_today_or_overdue": return `${name} is today or overdue`;
     case "is_overdue": return `${name} is before today`;
     case "this_week": return `${name} is in the next 7 days`;
+    case "this_month": return `${name} is this month`;
+    case "last_week": return `${name} is last week`;
+    case "last_month": return `${name} is last month`;
     case "ago_more": return f.field === "created_at" ? `created more than ${v} ago` : f.field === "updated_at" ? `last edited more than ${v} ago` : `${name} is more than ${v} ago`;
     case "within_last": return `${name} is within the last ${v}`;
     case "within_next": return `${name} is within the next ${v}`;

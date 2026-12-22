@@ -90,7 +90,7 @@ export function descendantIdSet(rootId: number, all: readonly TrackrNode[]): Set
   return out;
 }
 
-function descendantsOfPage(allNodes: readonly TrackrNode[], rootId: number): TrackrNode[] {
+export function descendantsOfPage(allNodes: readonly TrackrNode[], rootId: number): TrackrNode[] {
   const byParent = getNodesByParentMap(allNodes);
   const visited = new Set<number>([rootId]);
   const out: TrackrNode[] = [];
@@ -1104,4 +1104,172 @@ export function computeBacklinks(
   }
 
   return out;
+}
+
+// --- Reverse / Two-Way Relations ---
+
+export interface IncomingRelationGroup {
+  key: string;
+  sourceLabel: string;
+  fieldName: string;
+  sourceModel?: string;
+  sourceBlock?: PageBlock;
+  /** Parent container where newly created linked items should be created. */
+  createParentId?: number;
+  /** Extra props applied when creating a linked item in a collection block (e.g. `_collection_tag`). */
+  createExtraProps?: Record<string, PropValue>;
+  /** Relation target hint (e.g. "Project", "any"). */
+  relationTarget: string;
+  /** Active pages pointing to `target.id` via `fieldName`. */
+  items: TrackrNode[];
+  /** Active unlinked candidates in the same source collection/model that can be attached. */
+  candidates: TrackrNode[];
+}
+
+/** Appends `targetId` to a single or comma-separated multi-relation property value. */
+export function appendRelationTarget(
+  rawVal: PropValue | undefined,
+  targetId: number,
+): PropValue {
+  const ids = parseRelationIds(rawVal);
+  if (!ids.includes(targetId)) ids.push(targetId);
+  return formatRelationIds(ids);
+}
+
+/** Removes `targetId` from a single or comma-separated multi-relation property value. */
+export function removeRelationTarget(
+  rawVal: PropValue | undefined,
+  targetId: number,
+): PropValue {
+  const next = parseRelationIds(rawVal).filter((id) => id !== targetId);
+  return formatRelationIds(next);
+}
+
+function relationTargetMatchesNode(relationTarget: string, target: TrackrNode): boolean {
+  const want = relationTarget.trim().toLowerCase();
+  if (!want || want === "any" || want === "page" || want === "*") return false;
+  return target.models.some((m) => m.trim().toLowerCase() === want);
+}
+
+/**
+ * Computes structured incoming / reverse relation groups pointing at `target`,
+ * spanning both typed Model relation fields and Collection-scoped relation columns.
+ *
+ * Includes any relation source that either already links to `target` OR explicitly
+ * targets one of `target`'s models (so users can attach or create linked items
+ * right from a fresh target page).
+ */
+export function computeIncomingRelations(
+  target: TrackrNode,
+  allNodes: TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+  allBlocks: PageBlock[] = [],
+): IncomingRelationGroup[] {
+  if (isTrashedNode(target) || isTemplateNode(target)) return [];
+  const groups: IncomingRelationGroup[] = [];
+  const coveredModelFields = new Set<string>();
+  const nodesById = getNodeByIdMap(allNodes);
+
+  // 1. Collection-scoped relation fields (checked first so collection title + container win for create!)
+  for (const blk of allBlocks) {
+    if (blk.kind !== "collection") continue;
+    const cfg = parseFlatDcf(blk.config_dcf);
+    const fields = parseCollectionFields(cfg);
+    const relSpecs = fields.filter((f) => f.type === "relation" && f.name.trim());
+    if (relSpecs.length === 0) continue;
+
+    const host = nodesById.get(blk.container_id);
+    if (host && (isTrashedNode(host) || isTemplateNode(host) || isBackingList(host))) continue;
+
+    const sourceLabel = (cfg.title || host?.title || "Collection").trim();
+    const cfgModels = parseCsvStrings(cfg.models);
+    const sourceModel = cfgModels.length === 1 ? cfgModels[0] : undefined;
+    const srcContainers = parseCsvIds(cfg.source_containers);
+    const createParentId = srcContainers[0] ?? blk.container_id;
+    const createExtraProps: Record<string, PropValue> = {};
+    if (cfg.collection_tag && cfg.collection_tag.trim()) {
+      createExtraProps._collection_tag = cfg.collection_tag.trim();
+    }
+
+    const pool = resolveCollectionNodes(blk, allNodes, allBlocks).filter(
+      (n) => n.id !== target.id && !isTrashedNode(n) && !isTemplateNode(n),
+    );
+
+    for (const spec of relSpecs) {
+      const fieldName = spec.name.trim();
+      const relTarget = (spec.relationTarget || "any").trim() || "any";
+      const items: TrackrNode[] = [];
+      const candidates: TrackrNode[] = [];
+      for (const n of pool) {
+        if (parseRelationIds(n.props[fieldName]).includes(target.id)) {
+          items.push(n);
+        } else {
+          candidates.push(n);
+        }
+      }
+      const matchesSchema = relationTargetMatchesNode(relTarget, target);
+      if (items.length === 0 && !matchesSchema) continue;
+
+      if (sourceModel) {
+        coveredModelFields.add(`${sourceModel.toLowerCase()}::${fieldName.toLowerCase()}`);
+      }
+      items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      groups.push({
+        key: `col:${blk.id}:${fieldName}`,
+        sourceLabel,
+        fieldName,
+        sourceModel,
+        sourceBlock: blk,
+        createParentId,
+        createExtraProps: Object.keys(createExtraProps).length > 0 ? createExtraProps : undefined,
+        relationTarget: relTarget,
+        items,
+        candidates,
+      });
+    }
+  }
+
+  // 2. Typed Model relation fields not already represented by a single-model collection column
+  const activeNodes = allNodes.filter((n) => n.id !== target.id && !isTrashedNode(n) && !isTemplateNode(n));
+  for (const [modelName, form] of Object.entries(formsByModel)) {
+    for (const field of form.fields) {
+      const relTarget = relationTargetOf(field);
+      if (!relTarget) continue;
+      const sig = `${modelName.toLowerCase()}::${field.name.toLowerCase()}`;
+      if (coveredModelFields.has(sig)) continue;
+
+      const items: TrackrNode[] = [];
+      const candidates: TrackrNode[] = [];
+      for (const n of activeNodes) {
+        if (!n.models.includes(modelName)) continue;
+        if (parseRelationIds(n.props[field.name]).includes(target.id)) {
+          items.push(n);
+        } else {
+          candidates.push(n);
+        }
+      }
+      const matchesSchema = relationTargetMatchesNode(relTarget, target);
+      if (items.length === 0 && !matchesSchema) continue;
+
+      items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      groups.push({
+        key: `model:${modelName}:${field.name}`,
+        sourceLabel: modelName,
+        fieldName: field.name,
+        sourceModel: modelName,
+        relationTarget: relTarget,
+        items,
+        candidates,
+      });
+    }
+  }
+
+  groups.sort(
+    (a, b) =>
+      b.items.length - a.items.length ||
+      a.sourceLabel.localeCompare(b.sourceLabel, undefined, { sensitivity: "base" }),
+  );
+  return groups;
 }

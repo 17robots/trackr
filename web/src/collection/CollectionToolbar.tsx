@@ -7,7 +7,7 @@ import { evaluateComputedField } from "../formulas";
 import { iconForViewType } from "../collectionEngine";
 import { isDateLikeColumn, sortFieldLabel } from "./collectionHelpers";
 import type { DateGroupBucket } from "../api";
-import { IconSettings } from "../Icons";
+import { IconLock, IconSettings, IconUnlock } from "../Icons";
 import type { CollectionCtx } from "./context";
 
 const FilterPopover = lazy(() => import("./FilterPopover"), { export: "FilterPopover" });
@@ -415,6 +415,18 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </div>
         </Show>
 
+        <Show when={activeView().locked}>
+          <button
+            type="button"
+            class="ghost-tool active view-lock-pill"
+            title="View layout & filters are locked — click to unlock"
+            onClick={() => patchActiveView({ locked: undefined })}
+          >
+            <IconLock size={12} /> Locked
+          </button>
+        </Show>
+
+        <Show when={!activeView().locked}>
         {/* Filter Popover (Visual Rules + Scriptable Filter Expressions) */}
         <div class="popover-anchor">
           <button
@@ -449,6 +461,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 allColumns={allColumns()}
                 nodes={props.nodes}
                 poolNodes={poolNodes()}
+                hostNode={props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null}
                 resolveScriptField={resolveScriptField}
                 onSetFilterTab={setFilterTab}
                 onPatchActiveView={patchActiveView}
@@ -798,6 +811,19 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </div>
         </Show>
 
+        <button
+          type="button"
+          class="ghost-tool"
+          title="Lock this view's filters, sorts, and columns against accidental edits"
+          onClick={() => {
+            setOpenMenu(null);
+            patchActiveView({ locked: true });
+          }}
+        >
+          <IconUnlock size={13} />
+        </button>
+        </Show>
+
         <Show when={props.onAddNew}>
           {(() => {
             const activeDefaultTpl = () =>
@@ -879,48 +905,76 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
     <Show when={activeView().filters.length > 0 || activeFilterScriptText().length > 0 || activeSorts().length > 1}>
       <div class="base-filters">
         <For each={activeView().filters}>
-          {(f) => (
-            <span
-              class={[
-                "filter-pill",
-                f.pinned ? "pinned" : "",
-                f.disabled ? "disabled" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              title={
-                f.disabled
-                  ? "Click to enable this filter"
-                  : "Click to pause/toggle this filter"
-              }
-              onClick={() => toggleFilterEnabled(f.id)}
-            >
-              <button
-                type="button"
-                class={f.pinned ? "filter-pin active" : "filter-pin"}
-                title={f.pinned ? "Unpin quick filter" : "Pin as quick filter"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleFilterPinned(f.id);
+          {(f, idx) => (
+            <>
+              <Show when={idx() > 0}>
+                <button
+                  type="button"
+                  class={f.join === "or" ? "filter-join-btn is-or" : "filter-join-btn"}
+                  title={activeView().locked ? "View is locked" : "Click to switch AND / OR"}
+                  disabled={Boolean(activeView().locked)}
+                  onClick={() => {
+                    if (activeView().locked) return;
+                    patchActiveView({
+                      filters: activeView().filters.map((x) =>
+                        x.id === f.id ? { ...x, join: x.join === "or" ? "and" : "or" } : x,
+                      ),
+                    });
+                  }}
+                >
+                  {f.join === "or" ? "OR" : "AND"}
+                </button>
+              </Show>
+              <span
+                class={[
+                  "filter-pill",
+                  f.pinned ? "pinned" : "",
+                  f.disabled ? "disabled" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                title={
+                  activeView().locked
+                    ? "View is locked"
+                    : f.disabled
+                      ? "Click to enable this filter"
+                      : "Click to pause/toggle this filter"
+                }
+                onClick={() => {
+                  if (!activeView().locked) toggleFilterEnabled(f.id);
                 }}
               >
-                {f.pinned ? "★" : "☆"}
-              </button>
-              <span class="muted">{f.field}</span>
-              <span class="muted">{f.op.replace("_", " ")}</span>
-              <strong>{f.value}</strong>
-              <button
-                type="button"
-                class="filter-x"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removeFilter(f.id);
-                }}
-                title="Remove filter"
-              >
-                ×
-              </button>
-            </span>
+                <Show when={!activeView().locked}>
+                  <button
+                    type="button"
+                    class={f.pinned ? "filter-pin active" : "filter-pin"}
+                    title={f.pinned ? "Unpin quick filter" : "Pin as quick filter"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFilterPinned(f.id);
+                    }}
+                  >
+                    {f.pinned ? "★" : "☆"}
+                  </button>
+                </Show>
+                <span class="muted">{f.field}</span>
+                <span class="muted">{f.op.replace(/_/g, " ")}</span>
+                <strong>{f.value}</strong>
+                <Show when={!activeView().locked}>
+                  <button
+                    type="button"
+                    class="filter-x"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeFilter(f.id);
+                    }}
+                    title="Remove filter"
+                  >
+                    ×
+                  </button>
+                </Show>
+              </span>
+            </>
           )}
         </For>
         <Show when={activeFilterScriptText().length > 0}>
@@ -928,30 +982,34 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
             class="filter-pill filter-script-pill"
             title="Click to edit filter script"
             onClick={() => {
+              if (activeView().locked) return;
               setFilterTab("script");
               setOpenMenu("filter");
             }}
           >
             <span class="computed-glyph">ƒ</span>
             <code class="filter-script-pill-code">{activeFilterScriptText()}</code>
-            <button
-              type="button"
-              class="filter-x"
-              title="Clear filter script"
-              onClick={(e) => {
-                e.stopPropagation();
-                patchActiveView({ filterScript: undefined });
-              }}
-            >
-              ×
-            </button>
+            <Show when={!activeView().locked}>
+              <button
+                type="button"
+                class="filter-x"
+                title="Clear filter script"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  patchActiveView({ filterScript: undefined });
+                }}
+              >
+                ×
+              </button>
+            </Show>
           </span>
         </Show>
         <Show when={activeSorts().length > 1}>
           <span
             class="filter-pill sort-chain-pill"
-            title={`Click to edit multi-level sort order (${p.ctx.props.pageKeys ? "Ctrl+S" : "S"})`}
+            title={activeView().locked ? "View is locked" : `Click to edit multi-level sort order (${p.ctx.props.pageKeys ? "Ctrl+S" : "S"})`}
             onClick={() => {
+              if (activeView().locked) return;
               setOpenMenu("sort");
               const firstField = activeSorts()[0]?.field ?? "title";
               focusSortKey(`rule:${firstField}`);
@@ -966,20 +1024,22 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
                 </span>
               )}
             </For>
-            <button
-              type="button"
-              class="filter-x"
-              title="Reset sort order"
-              onClick={(e) => {
-                e.stopPropagation();
-                resetSorts();
-              }}
-            >
-              ×
-            </button>
+            <Show when={!activeView().locked}>
+              <button
+                type="button"
+                class="filter-x"
+                title="Reset sort order"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  resetSorts();
+                }}
+              >
+                ×
+              </button>
+            </Show>
           </span>
         </Show>
-        <Show when={activeView().filters.some((f) => !f.pinned)}>
+        <Show when={!activeView().locked && activeView().filters.some((f) => !f.pinned)}>
           <button
             type="button"
             class="popover-ghost"

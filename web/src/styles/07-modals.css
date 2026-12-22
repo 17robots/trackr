@@ -3386,3 +3386,155 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* Vault Find & Replace + Tag Manager inside GlobalSearchModal */
+.gsearch-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.gsearch-replace-controls {
+  display: flex;
+  flex-direction: column;
+}
+
+.gsearch-replace-diff {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.gsearch-replace-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.gsearch-replace-before {
+  color: var(--danger);
+  background: rgba(220, 38, 38, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gsearch-replace-after {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gsearch-tag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.gsearch-tag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.gsearch-tag-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.gsearch-tag-actions,
+.gsearch-tag-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Template Interactive Prompts & Formula Live Preview */
+.tpl-prompts-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+}
+
+.tpl-prompts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+.formula-preview-box {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.formula-preview-box.is-err {
+  border-color: rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.07);
+  color: var(--danger);
+}
+
+.formula-preview-head {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.formula-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.formula-preview-title {
+  color: var(--text-soft);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.formula-preview-val {
+  color: var(--accent);
+  font-family: var(--mono);
+}
+
+.formula-preview-err {
+  color: var(--danger);
+  font-family: var(--mono);
+}

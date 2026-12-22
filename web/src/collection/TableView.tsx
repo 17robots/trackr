@@ -1,10 +1,11 @@
-import { For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   formulaExprOf,
   isComputedField,
   isMultiSelectField,
   notionColorForValue,
   parseCheckboxValue,
+  relationTargetOf,
   rollupSpecOf,
   type ColumnSummaryAgg,
   type PropValue,
@@ -14,7 +15,7 @@ import { isTypingTarget } from "../shortcuts";
 import { isNarrowViewport } from "../app/mobile";
 import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from "../collectionEngine";
 import { clearNodeDrag } from "../dragTransfer";
-import { summarizeColumn } from "./collectionHelpers";
+import { buildTableSubItemTree, summarizeColumn } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
 import type { CollectionCtx } from "./context";
@@ -154,9 +155,78 @@ export function TableView(p: { ctx: CollectionCtx }) {
     );
   }
 
+  const [expandedParents, setExpandedParents] = createSignal<Set<number>>(new Set());
+  const [addingSubForId, setAddingSubForId] = createSignal<number | null>(null);
+  const [subItemDraft, setSubItemDraft] = createSignal("");
+
+  const relationFieldOptions = createMemo(() =>
+    visibleColumns().filter((c) => {
+      const f = fieldByCol(c);
+      return Boolean(f && relationTargetOf(f));
+    }),
+  );
+  const subItemField = () => (activeView().tableSubItemField || "").trim();
+  const hasAnyParentLinks = createMemo(() => {
+    const ids = new Set(visibleNodes().map((n) => n.id));
+    return visibleNodes().some((n) => n.parent_id !== null && ids.has(n.parent_id));
+  });
+  const showSubItemSelector = () =>
+    !activeRowGroups() &&
+    (Boolean(subItemField()) || relationFieldOptions().length > 0 || hasAnyParentLinks());
+
+  const subItemTreeRows = createMemo(() => {
+    const f = subItemField();
+    if (!f || activeRowGroups()) return null;
+    return buildTableSubItemTree(visibleNodes(), f, expandedParents());
+  });
+
+  function toggleParentExpanded(id: number) {
+    setExpandedParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function submitInlineSubItem(ev: SubmitEvent, parentNode: TrackrNode) {
+    ev.preventDefault();
+    const title = subItemDraft().trim();
+    const field = subItemField();
+    if (!title || !props.onQuickCreate || !field) return;
+    setSubItemDraft("");
+    setAddingSubForId(null);
+    setExpandedParents((prev) => {
+      const next = new Set(prev);
+      next.add(parentNode.id);
+      return next;
+    });
+    const initProps: Record<string, PropValue> =
+      field === "_parent" ? {} : { [field]: parentNode.id };
+    await props.onQuickCreate(title, initProps);
+  }
 
   return (
     <div class="table-wrap">
+      <Show when={showSubItemSelector()}>
+        <div class="table-subitem-bar" onPointerDown={(e) => e.stopPropagation()}>
+          <span class="muted">Sub-items</span>
+          <select
+            class="input compact"
+            aria-label="Sub-items grouping"
+            value={subItemField()}
+            onChange={(e) =>
+              patchActiveView({ tableSubItemField: e.currentTarget.value || undefined })
+            }
+          >
+            <option value="">Flat</option>
+            <option value="_parent">Nested pages</option>
+            <For each={relationFieldOptions()}>
+              {(col) => <option value={col}>By {col}</option>}
+            </For>
+          </select>
+        </div>
+      </Show>
       <table
         class="data-table"
         ref={(el) => setTableEl(el)}
@@ -360,9 +430,16 @@ export function TableView(p: { ctx: CollectionCtx }) {
         </thead>
         <tbody>
           {(() => {
-            const renderTableRow = (n: TrackrNode) => {
+            const renderTableRow = (
+              n: TrackrNode,
+              treeMeta?: { depth: number; childCount: number; doneCount: number },
+            ) => {
               const isChecked = () => selectedIdSet().has(n.id);
+              const isExpanded = () => expandedParents().has(n.id);
+              const canCreateSub = () =>
+                Boolean(treeMeta && subItemField() && subItemField() !== "_parent" && props.onQuickCreate);
               return (
+                <>
                 <tr
                   data-item-id={n.id}
                   draggable={!isRowRenaming(n.id) ? "true" : "false"}
@@ -437,7 +514,28 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       }
                     }}
                   >
-                    <div class="table-name-cell-inner">
+                    <div
+                      class="table-name-cell-inner"
+                      style={treeMeta && treeMeta.depth > 0 ? { "padding-left": `${treeMeta.depth * 18}px` } : undefined}
+                    >
+                      <Show when={treeMeta}>
+                        <Show
+                          when={(treeMeta?.childCount ?? 0) > 0}
+                          fallback={<span class="table-subitem-spacer" />}
+                        >
+                          <button
+                            type="button"
+                            class="table-subitem-toggle"
+                            title={isExpanded() ? "Collapse sub-items" : "Expand sub-items"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleParentExpanded(n.id);
+                            }}
+                          >
+                            {isExpanded() ? "▾" : "▸"}
+                          </button>
+                        </Show>
+                      </Show>
                       <span
                         class="row-drag-grip"
                         title="Drag to reorder or move outside collection"
@@ -464,6 +562,30 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         onChange={() => toggleSelectRow(n.id)}
                       />
                       {renderEditableTitle(n, true)}
+                      <Show when={treeMeta && treeMeta.childCount > 0}>
+                        <span
+                          class="table-subitem-badge"
+                          title={`${treeMeta!.doneCount} of ${treeMeta!.childCount} sub-items done`}
+                        >
+                          {treeMeta!.doneCount > 0
+                            ? `${treeMeta!.doneCount}/${treeMeta!.childCount}`
+                            : treeMeta!.childCount}
+                        </span>
+                      </Show>
+                      <Show when={canCreateSub()}>
+                        <button
+                          type="button"
+                          class="table-subitem-add-btn"
+                          title={`Add sub-item under ${n.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAddingSubForId(n.id);
+                            setSubItemDraft("");
+                          }}
+                        >
+                          +
+                        </button>
+                      </Show>
                       <button
                         type="button"
                         class="mobile-only-row-menu"
@@ -509,6 +631,48 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     <td class="table-add-col-td" />
                   </Show>
                 </tr>
+                <Show when={addingSubForId() === n.id}>
+                  <tr class="table-subitem-add-row">
+                    <td colspan={totalColSpan()}>
+                      <form
+                        class="row"
+                        style={`gap: 6px; padding-left: ${((treeMeta?.depth ?? 0) + 1) * 18 + 24}px`}
+                        onSubmit={(e) => void submitInlineSubItem(e, n)}
+                      >
+                        <input
+                          type="text"
+                          class="input compact"
+                          style="max-width: 280px"
+                          ref={(el) => queueMicrotask(() => el.focus())}
+                          value={subItemDraft()}
+                          onInput={(e) => setSubItemDraft(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setAddingSubForId(null);
+                              setSubItemDraft("");
+                            }
+                          }}
+                          placeholder={`New sub-item for ${n.title}…`}
+                        />
+                        <button type="submit" class="btn compact primary" disabled={!subItemDraft().trim()}>
+                          Add
+                        </button>
+                        <button
+                          type="button"
+                          class="btn compact"
+                          onClick={() => {
+                            setAddingSubForId(null);
+                            setSubItemDraft("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    </td>
+                  </tr>
+                </Show>
+                </>
               );
             };
 
@@ -616,27 +780,44 @@ export function TableView(p: { ctx: CollectionCtx }) {
               <Show
                 when={activeRowGroups()}
                 fallback={
-                  <>
-                    <Show when={virtualTableWindow().topPad > 0}>
-                      <tr aria-hidden="true">
-                        <td
-                          colspan={totalColSpan()}
-                          style={`height: ${virtualTableWindow().topPad}px; padding: 0; border: none`}
-                        />
-                      </tr>
-                    </Show>
-                    <For each={virtualTableWindow().items}>
-                      {(n) => renderTableRow(n)}
-                    </For>
-                    <Show when={virtualTableWindow().bottomPad > 0}>
-                      <tr aria-hidden="true">
-                        <td
-                          colspan={totalColSpan()}
-                          style={`height: ${virtualTableWindow().bottomPad}px; padding: 0; border: none`}
-                        />
-                      </tr>
-                    </Show>
-                  </>
+                  <Show
+                    when={subItemTreeRows()}
+                    fallback={
+                      <>
+                        <Show when={virtualTableWindow().topPad > 0}>
+                          <tr aria-hidden="true">
+                            <td
+                              colspan={totalColSpan()}
+                              style={`height: ${virtualTableWindow().topPad}px; padding: 0; border: none`}
+                            />
+                          </tr>
+                        </Show>
+                        <For each={virtualTableWindow().items}>
+                          {(n) => renderTableRow(n)}
+                        </For>
+                        <Show when={virtualTableWindow().bottomPad > 0}>
+                          <tr aria-hidden="true">
+                            <td
+                              colspan={totalColSpan()}
+                              style={`height: ${virtualTableWindow().bottomPad}px; padding: 0; border: none`}
+                            />
+                          </tr>
+                        </Show>
+                      </>
+                    }
+                  >
+                    {(treeRows) => (
+                      <For each={treeRows()}>
+                        {(row) =>
+                          renderTableRow(row.node, {
+                            depth: row.depth,
+                            childCount: row.childCount,
+                            doneCount: row.doneCount,
+                          })
+                        }
+                      </For>
+                    )}
+                  </Show>
                 }
               >
                 <>

@@ -176,11 +176,18 @@ const METRIC_ACCENTS: Array<{ value: MetricAccentChoice; label: string; dot: str
 const WIDGET_FILTER_OPS: Array<{ value: BaseFilterOp; label: string }> = [
   { value: "is", label: "is" },
   { value: "is_not", label: "is not" },
+  { value: "is_any_of", label: "is any of" },
+  { value: "is_none_of", label: "is none of" },
   { value: "contains", label: "contains" },
   { value: "gt", label: ">" },
   { value: "lt", label: "<" },
   { value: "is_overdue", label: "overdue" },
   { value: "is_today", label: "today" },
+  { value: "is_today_or_overdue", label: "today or overdue" },
+  { value: "this_week", label: "this week" },
+  { value: "this_month", label: "this month" },
+  { value: "last_week", label: "last week" },
+  { value: "last_month", label: "last month" },
   { value: "is_empty", label: "empty" },
   { value: "is_not_empty", label: "filled" },
 ];

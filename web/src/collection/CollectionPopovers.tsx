@@ -241,6 +241,8 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               onPaste={props.onPasteNodes ? () => void pasteIntoActiveView() : undefined}
               onDuplicateNode={props.onDuplicateNode}
               onMoveNode={props.onMoveNode}
+              onQuickPropChange={props.onQuickPropChange}
+              defaultDateField={p.ctx.activeView().dateField || p.ctx.defaultDateField()}
               onDeleteNode={props.onDeleteNode}
               rowActions={(() => {
                 const node = rm().node;

@@ -24,11 +24,32 @@ export interface BuiltinCollection {
   rowTemplates?: BuiltinRowTemplate[];
 }
 
+/** A child collection page created alongside a built-in template (e.g., sidebar-hidden backing collection). */
+export interface BuiltinBackingCollection {
+  ref: string;
+  title: string;
+  sidebarHidden?: boolean;
+  collection: BuiltinCollection;
+}
+
 /** A block a built-in text template starts with, one full-width row each, in order. */
 export type BuiltinBlock =
-  | { kind: "collection"; title: string; collection: BuiltinCollection; openIn?: "center" | "side" | "full" }
+  | {
+      kind: "collection";
+      title: string;
+      ref?: string;
+      collection?: BuiltinCollection;
+      /** Reference to a backingCollection or earlier collection block to render as a linked view. */
+      sourceRef?: string;
+      views?: SavedBaseView[];
+      openIn?: "center" | "side" | "full";
+    }
   | { kind: "page"; title: string; body_md: string }
-  | { kind: "button"; label: string; action: "create" | "daily" };
+  | { kind: "button"; label: string; action: "create" | "daily" }
+  | { kind: "tasks"; title: string; sourceRef?: string; config?: Record<string, string> }
+  | { kind: "form"; title: string; targetRef?: string; config?: Record<string, string> }
+  | { kind: "metric"; title: string; sourceRef?: string; config?: Record<string, string> }
+  | { kind: "query"; title: string; sourceRef?: string; config?: Record<string, string> };
 
 export interface BuiltinTemplate {
   id: string;
@@ -39,7 +60,10 @@ export interface BuiltinTemplate {
   view: "text" | "collection";
   /** New pages are titled this plus the date. */
   titlePrefix?: string;
+  /** Fixed default title for standing hub pages (without appending a date). */
+  defaultTitle?: string;
   body_md: string;
+  backingCollections?: BuiltinBackingCollection[];
   blocks?: BuiltinBlock[];
   collection?: BuiltinCollection;
 }
@@ -250,7 +274,145 @@ const CHARACTERS: BuiltinCollection = {
   ],
 };
 
+const MY_DAY_CALENDAR: BuiltinCollection = {
+  openIn: "side",
+  fields: [
+    { name: "Date", type: "date", defaultValue: "today" },
+    {
+      name: "Recurrence",
+      type: "select",
+      choices: ["None", "Daily", "Weekdays", "Weekly", "Monthly"],
+      choiceColors: {
+        None: "gray",
+        Daily: "blue",
+        Weekdays: "purple",
+        Weekly: "green",
+        Monthly: "orange",
+      },
+      defaultValue: "None",
+    },
+    {
+      name: "Status",
+      type: "select",
+      choices: ["Planned", "In Progress", "Done"],
+      choiceColors: { Planned: "gray", "In Progress": "blue", Done: "green" },
+      defaultValue: "Planned",
+    },
+    {
+      name: "Category",
+      type: "select",
+      choices: ["Focus", "Meeting", "Routine", "Errand"],
+      choiceColors: { Focus: "purple", Meeting: "blue", Routine: "green", Errand: "orange" },
+    },
+  ],
+  views: [
+    {
+      id: "v_cal",
+      name: "Calendar",
+      type: "calendar",
+      filters: [],
+      sortField: "Date",
+      sortDir: "asc",
+      dateField: "Date",
+    },
+    {
+      id: "default",
+      name: "All Items",
+      type: "table",
+      filters: [],
+      sortField: "Date",
+      sortDir: "desc",
+    },
+  ],
+  rowTemplates: [
+    {
+      name: "Daily Item",
+      icon: "◷",
+      props: { Status: "Planned" },
+      body_md: "## Checklist\n- [ ] \n\n## Notes\n",
+    },
+  ],
+};
+
 export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
+  {
+    id: "builtin_my_day_hub",
+    name: "My Day Hub",
+    icon: "☀",
+    description: "Standing daily hub: sidebar-hidden calendar collection filtered to today, live task rollup, and 1-click capture form",
+    view: "text",
+    defaultTitle: "My Day",
+    body_md: "## Scratchpad & Notes\n\n",
+    backingCollections: [
+      {
+        ref: "my_day_cal",
+        title: "My Day Calendar",
+        sidebarHidden: true,
+        collection: MY_DAY_CALENDAR,
+      },
+    ],
+    blocks: [
+      {
+        kind: "tasks",
+        title: "Today's To-Dos",
+        sourceRef: "my_day_cal",
+        config: {
+          scope: "custom",
+          filter_field: "Date",
+          filter_op: "is_today",
+          include_self: "true",
+          quick_add: "true",
+          group_by: "page",
+          task_sort: "due_asc",
+        },
+      },
+      {
+        kind: "collection",
+        title: "Today's Items",
+        sourceRef: "my_day_cal",
+        openIn: "side",
+        views: [
+          {
+            id: "v_today",
+            name: "Today",
+            type: "table",
+            filters: [{ id: "f_today", field: "Date", op: "is_today", value: "" }],
+            sortField: "title",
+            sortDir: "asc",
+            locked: true,
+          },
+          {
+            id: "v_cal",
+            name: "Calendar",
+            type: "calendar",
+            filters: [],
+            sortField: "Date",
+            sortDir: "asc",
+            dateField: "Date",
+          },
+          {
+            id: "v_all",
+            name: "All Items",
+            type: "table",
+            filters: [],
+            sortField: "Date",
+            sortDir: "desc",
+          },
+        ],
+      },
+      {
+        kind: "form",
+        title: "Quick Add to Today",
+        targetRef: "my_day_cal",
+        config: {
+          target_kind: "collection",
+          include_fields: "Date,Recurrence,Category,Status",
+          include_body: "true",
+          submit_label: "Add to Today",
+        },
+      },
+    ],
+  },
   {
     id: "builtin_meeting",
     name: "Meeting Notes",

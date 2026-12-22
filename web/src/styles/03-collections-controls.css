@@ -1075,6 +1075,33 @@ tr:hover .table-open-pill,
   border-style: dashed;
 }
 
+.filter-join-btn {
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border-radius: 5px;
+  padding: 1px 5px;
+  line-height: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.filter-join-btn:hover {
+  color: var(--text);
+  border-color: var(--text-soft);
+}
+
+.filter-join-btn.is-or {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .filter-pin {
   background: transparent;
   border: none;

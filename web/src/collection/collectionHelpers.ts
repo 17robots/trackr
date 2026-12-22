@@ -1,6 +1,8 @@
 import {
   isComputedField,
   parseCheckboxValue,
+  parseRelationIds,
+  relationTargetOf,
   type BaseSortRule,
   type ColumnSummaryAgg,
   type DateGroupBucket,
@@ -9,7 +11,12 @@ import {
   type SavedBaseView,
   type TrackrNode,
 } from "../api";
-import { UNASSIGNED_GROUP } from "../collectionEngine";
+import {
+  isSelfFilterToken,
+  resolveFilterValue,
+  UNASSIGNED_GROUP,
+  type FilterHostContext,
+} from "../collectionEngine";
 import { shiftIsoDay } from "../dates";
 import { parseSummaryNumber } from "./collectionLabels";
 
@@ -353,8 +360,10 @@ export function inferQuickAddProps(input: {
   calendarDate?: string | null;
   defaultDateField: string;
   today: string;
+  currentUsername?: string;
+  hostNode?: FilterHostContext | null;
 }): Record<string, PropValue> {
-  const { fields, fieldByCol, view, groupValue, today } = input;
+  const { fields, fieldByCol, view, groupValue, today, currentUsername = "", hostNode = null } = input;
   const out: Record<string, PropValue> = {};
 
   for (const f of fields) {
@@ -371,17 +380,34 @@ export function inferQuickAddProps(input: {
     }
   }
 
-  for (const flt of view.filters ?? []) {
-    if (flt.disabled || !flt.field || BUILTIN_COLUMNS.has(flt.field)) continue;
-    const fld = fieldByCol(flt.field);
-    if (fld && isComputedField(fld)) continue;
-    if (flt.op === "is" && flt.value.trim()) {
-      if (fld?.widget === "checkbox") {
-        out[flt.field] = flt.value.trim().toLowerCase() === "true";
-      } else if (fld?.widget === "number" && !Number.isNaN(Number(flt.value))) {
-        out[flt.field] = Number(flt.value);
-      } else {
-        out[flt.field] = flt.value;
+  const enabledFilters = (view.filters ?? []).filter((flt) => !flt.disabled && flt.field);
+  const hasOrBranch = enabledFilters.some((flt, idx) => idx > 0 && flt.join === "or");
+  if (!hasOrBranch) {
+    for (const flt of enabledFilters) {
+      if (BUILTIN_COLUMNS.has(flt.field)) continue;
+      const fld = fieldByCol(flt.field);
+      if (fld && isComputedField(fld)) continue;
+      if (flt.op === "is" && flt.value.trim()) {
+        if (isSelfFilterToken(flt.value)) {
+          if (hostNode) {
+            out[flt.field] = fld && relationTargetOf(fld) ? String(hostNode.id) : hostNode.title;
+          }
+          continue;
+        }
+        const resolved = resolveFilterValue(flt.value, currentUsername, hostNode).trim();
+        if (!resolved) continue;
+        if (fld?.widget === "checkbox") {
+          out[flt.field] = resolved.toLowerCase() === "true" || resolved.toLowerCase() === "yes";
+        } else if (fld?.widget === "number" && !Number.isNaN(Number(resolved))) {
+          out[flt.field] = Number(resolved);
+        } else {
+          out[flt.field] = resolved;
+        }
+      } else if (
+        (flt.op === "is_today" || flt.op === "is_today_or_overdue") &&
+        isDateLikeColumn(flt.field, fld)
+      ) {
+        out[flt.field] = today;
       }
     }
   }
@@ -446,6 +472,9 @@ export function renameFieldInViews(views: SavedBaseView[], from: string, to: str
     copy.colSummaries = renameKeys(copy.colSummaries, from, to);
     if (copy.sortField === from) copy.sortField = to;
     if (copy.groupBy === from) copy.groupBy = to;
+    if (copy.boardSwimlaneBy === from) copy.boardSwimlaneBy = to;
+    if (copy.tableSubItemField === from) copy.tableSubItemField = to;
+    if (copy.timelineDependencyField === from) copy.timelineDependencyField = to;
     if (copy.dateField === from) copy.dateField = to;
     if (copy.startDateField === from) copy.startDateField = to;
     if (copy.endDateField === from) copy.endDateField = to;
@@ -480,6 +509,9 @@ export function removeFieldFromViews(views: SavedBaseView[], name: string): Save
       if (first) copy.sortDir = first.dir;
     }
     if (copy.groupBy === name) delete copy.groupBy;
+    if (copy.boardSwimlaneBy === name) delete copy.boardSwimlaneBy;
+    if (copy.tableSubItemField === name) delete copy.tableSubItemField;
+    if (copy.timelineDependencyField === name) delete copy.timelineDependencyField;
     if (copy.dateField === name) delete copy.dateField;
     if (copy.startDateField === name) delete copy.startDateField;
     if (copy.endDateField === name) delete copy.endDateField;
@@ -489,4 +521,190 @@ export function removeFieldFromViews(views: SavedBaseView[], name: string): Save
     if (Array.isArray(copy.filters)) copy.filters = copy.filters.filter((f) => f.field !== name);
     return copy;
   });
+}
+
+export interface TableSubItemRow {
+  node: TrackrNode;
+  depth: number;
+  childCount: number;
+  doneCount: number;
+}
+
+function isRowCompleted(n: TrackrNode): boolean {
+  for (const [k, v] of Object.entries(n.props)) {
+    const kl = k.toLowerCase();
+    if (kl === "done" || kl === "completed" || kl === "complete") {
+      return parseCheckboxValue(v);
+    }
+    if (kl === "status") {
+      const sv = String(v ?? "").trim().toLowerCase();
+      if (sv === "done" || sv === "completed" || sv === "closed" || sv === "shipped") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Organizes `rows` into an expandable sub-item hierarchy using either `"_parent"` (`node.parent_id`)
+ * or a self-relation property field name. Cycle-safe and preserves input row order among siblings.
+ */
+export function buildTableSubItemTree(
+  rows: readonly TrackrNode[],
+  subItemField: string,
+  expandedIds: ReadonlySet<number>,
+): TableSubItemRow[] {
+  const rowById = new Map<number, TrackrNode>();
+  for (const r of rows) rowById.set(r.id, r);
+
+  const parentOf = (n: TrackrNode): number | null => {
+    if (subItemField === "_parent") {
+      return n.parent_id !== null && n.parent_id !== n.id && rowById.has(n.parent_id)
+        ? n.parent_id
+        : null;
+    }
+    const ids = parseRelationIds(n.props[subItemField]);
+    for (const pid of ids) {
+      if (pid !== n.id && rowById.has(pid)) return pid;
+    }
+    return null;
+  };
+
+  const childrenByParent = new Map<number, TrackrNode[]>();
+  const roots: TrackrNode[] = [];
+
+  for (const r of rows) {
+    const pid = parentOf(r);
+    if (pid === null) {
+      roots.push(r);
+    } else {
+      let list = childrenByParent.get(pid);
+      if (!list) {
+        list = [];
+        childrenByParent.set(pid, list);
+      }
+      list.push(r);
+    }
+  }
+
+  const out: TableSubItemRow[] = [];
+  const emitted = new Set<number>();
+
+  // Mark every node reachable from at least one root so collapsed descendants aren't mistaken for cycles.
+  const reachable = new Set<number>();
+  const markReachable = (id: number) => {
+    if (reachable.has(id)) return;
+    reachable.add(id);
+    for (const kid of childrenByParent.get(id) ?? []) markReachable(kid.id);
+  };
+  for (const root of roots) markReachable(root.id);
+
+  const visit = (node: TrackrNode, depth: number) => {
+    if (emitted.has(node.id) || depth > 6) return;
+    emitted.add(node.id);
+    const kids = childrenByParent.get(node.id) ?? [];
+    const doneCount = kids.filter(isRowCompleted).length;
+    out.push({ node, depth, childCount: kids.length, doneCount });
+    if (kids.length > 0 && expandedIds.has(node.id)) {
+      for (const kid of kids) visit(kid, depth + 1);
+    }
+  };
+
+  for (const root of roots) visit(root, 0);
+  // Break any pure disconnected cycles so no visible row is ever lost
+  for (const r of rows) {
+    if (!reachable.has(r.id) && !emitted.has(r.id)) {
+      markReachable(r.id);
+      visit(r, 0);
+    }
+  }
+  return out;
+}
+
+export interface TabularPasteRow {
+  title: string;
+  props: Record<string, string>;
+}
+
+const TITLE_HEADER_NAMES = new Set(["title", "name", "item", "page", "task", "summary"]);
+
+/**
+ * Parses tab-separated (spreadsheet / TSV) paste text into structured rows with
+ * title + column properties. Auto-detects an optional header row matching visible
+ * or schema column names; otherwise maps col 0 -> title and col 1..N -> visibleCols.
+ */
+export function parseTabularPaste(
+  raw: string,
+  visibleCols: readonly string[],
+  allCols: readonly string[] = visibleCols,
+): TabularPasteRow[] | null {
+  if (!raw.includes("\t")) return null;
+  const rawLines = raw
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .filter((l) => l.trim().length > 0);
+  if (rawLines.length === 0) return null;
+
+  const grid = rawLines.map((line) => line.split("\t").map((cell) => cell.trim()));
+  if (!grid.some((r) => r.length >= 2)) return null;
+
+  const colLookup = new Map<string, string>();
+  for (const c of allCols) colLookup.set(c.toLowerCase(), c);
+  for (const c of visibleCols) colLookup.set(c.toLowerCase(), c);
+
+  let startRow = 0;
+  let titleIdx = 0;
+  let colMap: Array<string | null> = [];
+
+  // Check if first row looks like a header row (when 2+ rows pasted)
+  if (grid.length >= 2) {
+    const first = grid[0];
+    let matchedCols = 0;
+    let foundTitleIdx = -1;
+    const candidateMap: Array<string | null> = first.map((cell, idx) => {
+      const low = cell.toLowerCase();
+      if (foundTitleIdx < 0 && TITLE_HEADER_NAMES.has(low)) {
+        foundTitleIdx = idx;
+        matchedCols++;
+        return "__TITLE__";
+      }
+      const hit = colLookup.get(low);
+      if (hit) {
+        matchedCols++;
+        return hit;
+      }
+      return null;
+    });
+    if (matchedCols >= 2 || (foundTitleIdx >= 0 && matchedCols >= 1 && first.length >= 2)) {
+      startRow = 1;
+      titleIdx = foundTitleIdx >= 0 ? foundTitleIdx : 0;
+      colMap = candidateMap;
+    }
+  }
+
+  if (colMap.length === 0) {
+    titleIdx = 0;
+    const editableCols = visibleCols.filter((c) => c !== "page" && c !== "collection" && c !== "view");
+    colMap = ["__TITLE__", ...editableCols];
+  }
+
+  const out: TabularPasteRow[] = [];
+  for (let r = startRow; r < grid.length; r++) {
+    const cells = grid[r];
+    const title = (cells[titleIdx] ?? "").trim();
+    if (!title) continue;
+    const props: Record<string, string> = {};
+    for (let c = 0; c < cells.length; c++) {
+      if (c === titleIdx) continue;
+      const targetCol = colMap[c];
+      const val = (cells[c] ?? "").trim();
+      if (targetCol && targetCol !== "__TITLE__" && val) {
+        props[targetCol] = val;
+      }
+    }
+    out.push({ title, props });
+  }
+
+  return out.length > 0 ? out : null;
 }

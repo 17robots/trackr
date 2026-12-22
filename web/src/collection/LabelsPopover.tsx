@@ -79,7 +79,15 @@ export function LabelsPopover(props: LabelsPopoverProps) {
   const needsCountValue = (c: CollectionLabelCondition) =>
     c === "count_eq" || c === "count_lt" || c === "count_gte";
   const opNeedsValue = (op?: BaseFilterOp) =>
-    op !== "is_empty" && op !== "is_not_empty" && op !== "is_today" && op !== "is_overdue" && op !== "this_week";
+    op !== "is_empty" &&
+    op !== "is_not_empty" &&
+    op !== "is_today" &&
+    op !== "is_overdue" &&
+    op !== "is_today_or_overdue" &&
+    op !== "this_week" &&
+    op !== "this_month" &&
+    op !== "last_week" &&
+    op !== "last_month";
 
   return (
     <div
