@@ -318,9 +318,6 @@ export function BoardView(props: BoardViewProps) {
               </For>
             </select>
           </label>
-          <span class="muted" style="font-size: 11px">
-            Click any column count to set a WIP limit
-          </span>
         </div>
       </Show>
 

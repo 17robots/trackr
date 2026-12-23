@@ -7,7 +7,16 @@ import { evaluateComputedField } from "../formulas";
 import { iconForViewType } from "../collectionEngine";
 import { isDateLikeColumn, sortFieldLabel } from "./collectionHelpers";
 import type { DateGroupBucket } from "../api";
-import { IconLock, IconSettings, IconUnlock } from "../Icons";
+import {
+  IconArrowUpDown,
+  IconFilter,
+  IconGroup,
+  IconList,
+  IconLock,
+  IconPlus,
+  IconSearch,
+  IconUnlock,
+} from "../Icons";
 import type { CollectionCtx } from "./context";
 
 const FilterPopover = lazy(() => import("./FilterPopover"), { export: "FilterPopover" });
@@ -175,32 +184,33 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
       <div class="base-header-left">
         <Show when={props.headerLeft}>{props.headerLeft}</Show>
 
-        {/* Obsidian Bases View Switcher & Full View Manager Popover */}
+        {/* Obsidian Bases View Switcher & Drill-Down View Manager Popover */}
         <div class="popover-anchor base-view-anchor-group" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
-            class={openMenu() === "views" ? "base-view-trigger active" : "base-view-trigger"}
-            onClick={() => toggleMenu("views")}
-            title="Switch, edit, delete, or add views (V · Alt+V to add · Shift+V cycle)"
+            class={
+              openMenu() === "views" || openMenu() === "newView" || openMenu() === "viewOptions"
+                ? "base-view-trigger active"
+                : (activeView().highlightRules?.length ?? 0) > 0
+                  ? "base-view-trigger has-rules"
+                  : "base-view-trigger"
+            }
+            onClick={() => {
+              if (openMenu() === "views" || openMenu() === "newView" || openMenu() === "viewOptions") {
+                setOpenMenu(null);
+              } else {
+                toggleMenu("views");
+              }
+            }}
+            title="Switch, configure, or add views (V · , or Alt+⇧V configure · Alt+V add · ⇧V cycle)"
           >
             <span class="base-view-icon">{iconForViewType(activeView().type)}</span>
             <span>{activeView().name}</span>
-            <span class="base-caret">▾</span>
-          </button>
-          <button
-            type="button"
-            class={
-              openMenu() === "viewOptions"
-                ? "base-view-opts-btn active"
-                : (activeView().highlightRules?.length ?? 0) > 0
-                  ? "base-view-opts-btn has-rules"
-                  : "base-view-opts-btn"
-            }
-            onClick={() => toggleMenu("viewOptions")}
-            title={`Configure "${activeView().name}" view settings`}
-            aria-label="View options"
-          >
-            <IconSettings size={14} />
+            <span class="base-caret" aria-hidden="true">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+                <path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
           </button>
 
           <Show when={openMenu() === "views" || openMenu() === "newView" || openMenu() === "viewOptions"}>
@@ -233,7 +243,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 onEditingChange={setViewsEditPinned}
                 onClose={() => {
                   // Hand keyboard focus back to the collection when closing the views menu.
-                  const fromKeyboard = openMenu() === "newView" || openMenu() === "views";
+                  const fromKeyboard =
+                    openMenu() === "newView" || openMenu() === "views" || openMenu() === "viewOptions";
                   setViewsEditPinned(false);
                   setOpenMenu(null);
                   if (fromKeyboard) refocusCollection();
@@ -243,6 +254,109 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                 onImportMarkdown={handleImportMarkdownClick}
               />
             </MobileToolbarPopover>
+          </Show>
+        </div>
+
+        {/* Quiet Obsidian Bases-style results count right next to the view switcher */}
+        <div class="popover-anchor" onPointerDown={(e) => e.stopPropagation()}>
+          <Show
+            when={supportsPageLimit()}
+            fallback={
+              <span class="base-count">
+                {visibleNodes().length === 1
+                  ? "1 result"
+                  : `${visibleNodes().length} results`}
+              </span>
+            }
+          >
+            <button
+              type="button"
+              class={
+                openMenu() === "limit"
+                  ? "base-count base-count-btn active"
+                  : "base-count base-count-btn"
+              }
+              title={
+                remainingCount() > 0
+                  ? `Showing ${displayedNodes().length} of ${visibleNodes().length} — click to change load limit`
+                  : `${visibleNodes().length} results — click to set load limit`
+              }
+              onClick={() => {
+                setCustomLimitDraft(activePageLimit() > 0 ? String(activePageLimit()) : "");
+                toggleMenu("limit");
+              }}
+            >
+              {remainingCount() > 0
+                ? `${displayedNodes().length} of ${visibleNodes().length} results`
+                : visibleNodes().length === 1
+                  ? "1 result"
+                  : `${visibleNodes().length} results`}
+            </button>
+            <Show when={openMenu() === "limit"}>
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <div
+                  class="base-popover"
+                  style="left: 0; top: calc(100% + 4px); min-width: 215px"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div class="popover-label">Rows to display</div>
+                  <div class="popover-list">
+                    <For each={[5, 10, 25, 50, 100, 0] as const}>
+                      {(lim) => (
+                        <button
+                          type="button"
+                          class={
+                            activePageLimit() === lim ? "popover-item active" : "popover-item"
+                          }
+                          onClick={() => {
+                            patchActiveView({ pageLimit: lim > 0 ? lim : undefined });
+                            setExtraShown(0);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span class="popover-item-label">
+                            {lim === 0 ? "All rows" : `${lim} rows`}
+                          </span>
+                          <Show when={activePageLimit() === lim}>
+                            <span class="popover-check">✓</span>
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <div class="popover-divider" />
+                  <form
+                    class="row"
+                    style="gap: 6px; padding: 4px 2px 2px"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = Math.floor(Number(customLimitDraft().trim()));
+                      if (Number.isFinite(n) && n > 0) {
+                        patchActiveView({ pageLimit: n });
+                        setExtraShown(0);
+                      } else {
+                        patchActiveView({ pageLimit: undefined });
+                        setExtraShown(0);
+                      }
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <input
+                      type="number"
+                      min="1"
+                      class="input compact"
+                      style="flex: 1; min-width: 0"
+                      placeholder="Custom #…"
+                      value={customLimitDraft()}
+                      onInput={(e) => setCustomLimitDraft(e.currentTarget.value)}
+                    />
+                    <button type="submit" class="btn compact">
+                      Set
+                    </button>
+                  </form>
+                </div>
+              </MobileToolbarPopover>
+            </Show>
           </Show>
         </div>
 
@@ -309,7 +423,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         </Show>
       </div>
 
-      {/* Right Controls: Quiet Inline Search / Filter / Sort / Properties + Count + Add/Templates + Block Actions */}
+      {/* Right Controls: Obsidian Bases-style Sort / Group / Filter / Properties / Search / + New */}
       <div
         class={
           openMenu() !== null ||
@@ -323,6 +437,287 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         }
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <Show when={activeView().locked}>
+          <button
+            type="button"
+            class="ghost-tool active view-lock-pill"
+            title="View layout & filters are locked — click to unlock"
+            onClick={() => patchActiveView({ locked: undefined })}
+          >
+            <IconLock size={12} /> Locked
+          </button>
+        </Show>
+
+        <Show when={!activeView().locked}>
+          {/* Multi-Level Nested Sort Popover (Persistent Keyboard Focus!) */}
+          <div class="popover-anchor">
+            <button
+              type="button"
+              class={
+                openMenu() === "sort" || hasCustomSort()
+                  ? "ghost-tool active"
+                  : "ghost-tool"
+              }
+              title={`Sort & multi-level nested sort (${props.pageKeys ? "Ctrl+S, or S on a row" : "S or Ctrl+S"})`}
+              onClick={() => toggleMenu("sort")}
+            >
+              <IconArrowUpDown size={13} />
+              <span>Sort</span>
+              <Show when={hasCustomSort()}>
+                <span class="tool-badge">
+                  {activeSorts().length > 1
+                    ? `${activeSorts().length}`
+                    : activeSorts()[0]?.dir === "desc"
+                      ? "↓"
+                      : "↑"}
+                </span>
+              </Show>
+            </button>
+
+            <Show when={openMenu() === "sort"}>
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <SortPopover
+                  allColumns={allColumns()}
+                  activeSorts={activeSorts()}
+                  hasCustomSort={hasCustomSort()}
+                  sortFocusKey={sortFocusKey()}
+                  sortFieldLabel={sortFieldLabel}
+                  onSetSortFocusKey={setSortFocusKey}
+                  onFocusSortKey={focusSortKey}
+                  onClose={() => {
+                    setOpenMenu(null);
+                    refocusCollection();
+                  }}
+                  onResetSorts={resetSorts}
+                  onToggleSortRuleDir={toggleSortRuleDir}
+                  onMoveSortRule={moveSortRule}
+                  onRemoveSortRule={removeSortRule}
+                  onSetPrimarySort={setPrimarySort}
+                  onAddNestedSort={addNestedSort}
+                />
+              </MobileToolbarPopover>
+            </Show>
+          </div>
+
+          {/* Row Grouping (Table & List views) */}
+          <Show
+            when={
+              (activeView().type === "table" || activeView().type === "list") &&
+              allColumns().length > 0
+            }
+          >
+            <div class="popover-anchor">
+              <button
+                type="button"
+                class={
+                  activeView().groupBy || openMenu() === "group"
+                    ? "ghost-tool active"
+                    : "ghost-tool"
+                }
+                title="Group rows by property"
+                onClick={() => toggleMenu("group")}
+              >
+                <IconGroup size={13} />
+                <span>Group</span>
+                <Show when={activeView().groupBy}>
+                  <span class="tool-badge">
+                    {activeView().groupBy}
+                    {activeView().groupByDateBucket && activeView().groupByDateBucket !== "day"
+                      ? ` · ${activeView().groupByDateBucket}`
+                      : ""}
+                  </span>
+                </Show>
+              </button>
+              <Show when={openMenu() === "group"}>
+                <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                  <div
+                    class="base-popover"
+                    style="right: 0; top: calc(100% + 4px); min-width: 224px"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div class="popover-label">Group rows by</div>
+                    <div class="popover-list">
+                      <button
+                        type="button"
+                        class={!activeView().groupBy ? "popover-item active" : "popover-item"}
+                        onClick={() => {
+                          patchActiveView({ groupBy: undefined, groupByDateBucket: undefined });
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span class="popover-item-label">None</span>
+                        <Show when={!activeView().groupBy}>
+                          <span class="popover-check">✓</span>
+                        </Show>
+                      </button>
+                      <For each={allColumns()}>
+                        {(col) => (
+                          <button
+                            type="button"
+                            class={
+                              activeView().groupBy === col ? "popover-item active" : "popover-item"
+                            }
+                            onClick={() => {
+                              const isDate = isDateLikeColumn(col, fieldByCol(col));
+                              patchActiveView({
+                                groupBy: col,
+                                groupByDateBucket: isDate
+                                  ? (activeView().groupByDateBucket ?? "week")
+                                  : undefined,
+                              });
+                              setCollapsedGroups({});
+                              if (!isDate) setOpenMenu(null);
+                            }}
+                          >
+                            <span class="popover-item-label">{col}</span>
+                            <Show when={activeView().groupBy === col}>
+                              <span class="popover-check">✓</span>
+                            </Show>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                    <Show
+                      when={
+                        activeView().groupBy &&
+                        isDateLikeColumn(activeView().groupBy!, fieldByCol(activeView().groupBy!))
+                      }
+                    >
+                      <div class="popover-divider" />
+                      <div class="popover-label">Date grouping</div>
+                      <div class="segmented" style="width: 100%; margin-top: 4px">
+                        {(["day", "week", "month"] as DateGroupBucket[]).map((bucket) => (
+                          <button
+                            type="button"
+                            style="flex: 1"
+                            class={(activeView().groupByDateBucket ?? "day") === bucket ? "active" : ""}
+                            onClick={() => {
+                              patchActiveView({ groupByDateBucket: bucket });
+                              setCollapsedGroups({});
+                            }}
+                          >
+                            {bucket[0].toUpperCase() + bucket.slice(1)}
+                          </button>
+                        ))}
+                      </div>
+                    </Show>
+                  </div>
+                </MobileToolbarPopover>
+              </Show>
+            </div>
+          </Show>
+
+          {/* Filter Popover (Visual Rules + Scriptable Filter Expressions) */}
+          <div class="popover-anchor">
+            <button
+              type="button"
+              class={
+                openMenu() === "filter" || hasActiveFilter()
+                  ? "ghost-tool active"
+                  : "ghost-tool"
+              }
+              title="Filter rules & scriptable filter expressions (Shift+F)"
+              onClick={() => toggleMenu("filter")}
+            >
+              <IconFilter size={13} />
+              <span>Filter</span>
+              <Show when={hasActiveFilter()}>
+                <span class="tool-badge">
+                  {activeView().filters.filter((f) => !f.disabled).length > 0 &&
+                  activeFilterScriptText().length > 0
+                    ? `${activeView().filters.filter((f) => !f.disabled).length}+ƒ`
+                    : activeFilterScriptText().length > 0
+                      ? "ƒ"
+                      : activeView().filters.filter((f) => !f.disabled).length}
+                </span>
+              </Show>
+            </button>
+
+            <Show when={openMenu() === "filter"}>
+              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                <FilterPopover
+                  activeView={activeView()}
+                  filterTab={filterTab()}
+                  filterableFields={filterableFields()}
+                  allColumns={allColumns()}
+                  nodes={props.nodes}
+                  poolNodes={poolNodes()}
+                  hostNode={props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null}
+                  resolveScriptField={resolveScriptField}
+                  onSetFilterTab={setFilterTab}
+                  onPatchActiveView={patchActiveView}
+                  onClose={() => {
+                    setOpenMenu(null);
+                    refocusCollection();
+                  }}
+                />
+              </MobileToolbarPopover>
+            </Show>
+          </div>
+
+          {/* Properties Popover */}
+          <Show when={allColumns().length > 0 || props.onSaveFieldSpec || props.onAddProperty}>
+            <div class="popover-anchor">
+              <button
+                type="button"
+                class={
+                  openMenu() === "properties" || (activeView().hiddenCols?.length ?? 0) > 0
+                    ? "ghost-tool active"
+                    : "ghost-tool"
+                }
+                onClick={() => toggleMenu("properties")}
+                title="Show, hide, reorder, or edit properties (P · Alt+P to add)"
+              >
+                <IconList size={13} />
+                <span>Properties</span>
+              </button>
+
+              <Show when={openMenu() === "properties"}>
+                <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
+                  <PropertiesPopover
+                    allColumns={allColumns()}
+                    hiddenCols={activeView().hiddenCols ?? []}
+                    sharedModelName={props.sharedModelName}
+                    collectionTitle={props.exportName}
+                    canAddProperty={Boolean(props.onSaveFieldSpec || props.onAddProperty)}
+                    canEditLocalProps={Boolean(props.onSaveFieldSpec || props.onRenameProperty)}
+                    canDeleteProperty={Boolean(props.onDeleteProperty)}
+                    fieldByCol={fieldByCol}
+                    isSharedModelField={isSharedModelField}
+                    onShowAll={() => patchActiveView({ hiddenCols: [] })}
+                    onToggleColumn={toggleColumn}
+                    onMoveColumnOrder={moveColumnOrder}
+                    onEditCol={(col, anchor) => openColEditPopover(col, anchor, true)}
+                    onDeleteProperty={props.onDeleteProperty}
+                    onOpenAddProp={(anchor) => openAddPropPopover(anchor)}
+                    onEditSharedModel={
+                      props.sharedModelName && props.onAddProperty
+                        ? () => {
+                            setOpenMenu(null);
+                            props.onAddProperty?.();
+                          }
+                        : undefined
+                    }
+                    onPromoteToModel={
+                      props.onPromoteToModel
+                        ? (modelName) =>
+                            props.onPromoteToModel?.(
+                              modelName,
+                              allColumns().filter((c) => c !== "page" && c !== "collection" && !isSharedModelField(c)),
+                            )
+                        : undefined
+                    }
+                    onClose={() => {
+                      setOpenMenu(null);
+                      refocusCollection();
+                    }}
+                  />
+                </MobileToolbarPopover>
+              </Show>
+            </div>
+          </Show>
+        </Show>
+
         {/* Inline Quick Search */}
         <Show
           when={searchOpen() || searchQuery().trim().length > 0}
@@ -330,15 +725,16 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             <button
               type="button"
               class="ghost-tool base-search-trigger"
-              title="Filter rows in this collection (/ or F)"
+              title="Search rows in this collection (/ or F)"
               onClick={() => setSearchOpen(true)}
             >
-              ⌕
+              <IconSearch size={13} />
+              <span>Search</span>
             </button>
           }
         >
           <div class="base-inline-search">
-            <span class="muted" style="font-size: 12px">⌕</span>
+            <IconSearch size={12} class="muted" />
             <input
               ref={(el) => {
                 refs.searchInput = el;
@@ -397,7 +793,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   refocusCollection();
                 }
               }}
-              placeholder="Filter… (↵ open · ↓ browse)"
+              placeholder="Search… (↵ open · ↓ browse)"
             />
             <Show when={searchQuery().length > 0}>
               <button
@@ -415,415 +811,6 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </div>
         </Show>
 
-        <Show when={activeView().locked}>
-          <button
-            type="button"
-            class="ghost-tool active view-lock-pill"
-            title="View layout & filters are locked — click to unlock"
-            onClick={() => patchActiveView({ locked: undefined })}
-          >
-            <IconLock size={12} /> Locked
-          </button>
-        </Show>
-
-        <Show when={!activeView().locked}>
-        {/* Filter Popover (Visual Rules + Scriptable Filter Expressions) */}
-        <div class="popover-anchor">
-          <button
-            type="button"
-            class={
-              openMenu() === "filter" || hasActiveFilter()
-                ? "ghost-tool active"
-                : "ghost-tool"
-            }
-            title="Filter rules & scriptable filter expressions (Shift+F)"
-            onClick={() => toggleMenu("filter")}
-          >
-            Filter
-            <Show when={hasActiveFilter()}>
-              <span class="tool-badge">
-                {activeView().filters.filter((f) => !f.disabled).length > 0 &&
-                activeFilterScriptText().length > 0
-                  ? `${activeView().filters.filter((f) => !f.disabled).length}+ƒ`
-                  : activeFilterScriptText().length > 0
-                    ? "ƒ"
-                    : activeView().filters.filter((f) => !f.disabled).length}
-              </span>
-            </Show>
-          </button>
-
-          <Show when={openMenu() === "filter"}>
-            <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
-              <FilterPopover
-                activeView={activeView()}
-                filterTab={filterTab()}
-                filterableFields={filterableFields()}
-                allColumns={allColumns()}
-                nodes={props.nodes}
-                poolNodes={poolNodes()}
-                hostNode={props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null}
-                resolveScriptField={resolveScriptField}
-                onSetFilterTab={setFilterTab}
-                onPatchActiveView={patchActiveView}
-                onClose={() => {
-                  setOpenMenu(null);
-                  refocusCollection();
-                }}
-              />
-            </MobileToolbarPopover>
-          </Show>
-        </div>
-
-        {/* Multi-Level Nested Sort Popover (Persistent Keyboard Focus!) */}
-        <div class="popover-anchor">
-          <button
-            type="button"
-            class={
-              openMenu() === "sort" || hasCustomSort()
-                ? "ghost-tool active"
-                : "ghost-tool"
-            }
-            title={`Sort & multi-level nested sort (${props.pageKeys ? "Ctrl+S, or S on a row" : "S or Ctrl+S"})`}
-            onClick={() => toggleMenu("sort")}
-          >
-            Sort
-            <Show when={hasCustomSort()}>
-              <span class="tool-badge">
-                {activeSorts().length > 1
-                  ? `${activeSorts().length}`
-                  : activeSorts()[0]?.dir === "desc"
-                    ? "↓"
-                    : "↑"}
-              </span>
-            </Show>
-          </button>
-
-          <Show when={openMenu() === "sort"}>
-            <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
-              <SortPopover
-                allColumns={allColumns()}
-                activeSorts={activeSorts()}
-                hasCustomSort={hasCustomSort()}
-                sortFocusKey={sortFocusKey()}
-                sortFieldLabel={sortFieldLabel}
-                onSetSortFocusKey={setSortFocusKey}
-                onFocusSortKey={focusSortKey}
-                onClose={() => {
-                  setOpenMenu(null);
-                  refocusCollection();
-                }}
-                onResetSorts={resetSorts}
-                onToggleSortRuleDir={toggleSortRuleDir}
-                onMoveSortRule={moveSortRule}
-                onRemoveSortRule={removeSortRule}
-                onSetPrimarySort={setPrimarySort}
-                onAddNestedSort={addNestedSort}
-              />
-            </MobileToolbarPopover>
-          </Show>
-        </div>
-
-        {/* Properties Popover */}
-        <Show when={allColumns().length > 0 || props.onSaveFieldSpec || props.onAddProperty}>
-          <div class="popover-anchor">
-            <button
-              type="button"
-              class={
-                openMenu() === "properties" || (activeView().hiddenCols?.length ?? 0) > 0
-                  ? "ghost-tool active"
-                  : "ghost-tool"
-              }
-              onClick={() => toggleMenu("properties")}
-              title="Show, hide, reorder, or edit properties (P · Alt+P to add)"
-            >
-              Properties
-            </button>
-
-            <Show when={openMenu() === "properties"}>
-              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
-                <PropertiesPopover
-                  allColumns={allColumns()}
-                  hiddenCols={activeView().hiddenCols ?? []}
-                  sharedModelName={props.sharedModelName}
-                  collectionTitle={props.exportName}
-                  canAddProperty={Boolean(props.onSaveFieldSpec || props.onAddProperty)}
-                  canEditLocalProps={Boolean(props.onSaveFieldSpec || props.onRenameProperty)}
-                  canDeleteProperty={Boolean(props.onDeleteProperty)}
-                  fieldByCol={fieldByCol}
-                  isSharedModelField={isSharedModelField}
-                  onShowAll={() => patchActiveView({ hiddenCols: [] })}
-                  onToggleColumn={toggleColumn}
-                  onMoveColumnOrder={moveColumnOrder}
-                  onEditCol={(col, anchor) => openColEditPopover(col, anchor, true)}
-                  onDeleteProperty={props.onDeleteProperty}
-                  onOpenAddProp={(anchor) => openAddPropPopover(anchor)}
-                  onEditSharedModel={
-                    props.sharedModelName && props.onAddProperty
-                      ? () => {
-                          setOpenMenu(null);
-                          props.onAddProperty?.();
-                        }
-                      : undefined
-                  }
-                  onPromoteToModel={
-                    props.onPromoteToModel
-                      ? (modelName) =>
-                          props.onPromoteToModel?.(
-                            modelName,
-                            allColumns().filter((c) => c !== "page" && c !== "collection" && !isSharedModelField(c)),
-                          )
-                      : undefined
-                  }
-                  onClose={() => {
-                    setOpenMenu(null);
-                    refocusCollection();
-                  }}
-                />
-              </MobileToolbarPopover>
-            </Show>
-          </div>
-        </Show>
-
-        {/* Row Grouping (Table & List views) */}
-        <Show
-          when={
-            (activeView().type === "table" || activeView().type === "list") &&
-            allColumns().length > 0
-          }
-        >
-          <div class="popover-anchor">
-            <button
-              type="button"
-              class={
-                activeView().groupBy || openMenu() === "group"
-                  ? "ghost-tool active"
-                  : "ghost-tool"
-              }
-              title="Group rows by property"
-              onClick={() => toggleMenu("group")}
-            >
-              <span>Group</span>
-              <Show when={activeView().groupBy}>
-                <span class="tool-badge">
-                  {activeView().groupBy}
-                  {activeView().groupByDateBucket && activeView().groupByDateBucket !== "day"
-                    ? ` · ${activeView().groupByDateBucket}`
-                    : ""}
-                </span>
-              </Show>
-            </button>
-            <Show when={openMenu() === "group"}>
-              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
-                <div
-                  class="base-popover"
-                  style="right: 0; top: calc(100% + 4px); min-width: 224px"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div class="popover-label">Group rows by</div>
-                  <div class="popover-list">
-                    <button
-                      type="button"
-                      class={!activeView().groupBy ? "popover-item active" : "popover-item"}
-                      onClick={() => {
-                        patchActiveView({ groupBy: undefined, groupByDateBucket: undefined });
-                        setOpenMenu(null);
-                      }}
-                    >
-                      <span class="popover-item-label">None</span>
-                      <Show when={!activeView().groupBy}>
-                        <span class="popover-check">✓</span>
-                      </Show>
-                    </button>
-                    <For each={allColumns()}>
-                      {(col) => (
-                        <button
-                          type="button"
-                          class={
-                            activeView().groupBy === col ? "popover-item active" : "popover-item"
-                          }
-                          onClick={() => {
-                            const isDate = isDateLikeColumn(col, fieldByCol(col));
-                            patchActiveView({
-                              groupBy: col,
-                              groupByDateBucket: isDate
-                                ? (activeView().groupByDateBucket ?? "week")
-                                : undefined,
-                            });
-                            setCollapsedGroups({});
-                            if (!isDate) setOpenMenu(null);
-                          }}
-                        >
-                          <span class="popover-item-label">{col}</span>
-                          <Show when={activeView().groupBy === col}>
-                            <span class="popover-check">✓</span>
-                          </Show>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                  <Show
-                    when={
-                      activeView().groupBy &&
-                      isDateLikeColumn(activeView().groupBy!, fieldByCol(activeView().groupBy!))
-                    }
-                  >
-                    <div class="popover-divider" />
-                    <div class="popover-label">Date grouping</div>
-                    <div class="segmented" style="width: 100%; margin-top: 4px">
-                      {(["day", "week", "month"] as DateGroupBucket[]).map((bucket) => (
-                        <button
-                          type="button"
-                          style="flex: 1"
-                          class={(activeView().groupByDateBucket ?? "day") === bucket ? "active" : ""}
-                          onClick={() => {
-                            patchActiveView({ groupByDateBucket: bucket });
-                            setCollapsedGroups({});
-                          }}
-                        >
-                          {bucket[0].toUpperCase() + bucket.slice(1)}
-                        </button>
-                      ))}
-                    </div>
-                  </Show>
-                </div>
-              </MobileToolbarPopover>
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={props.onToggleItemWidth}>
-          <button
-            type="button"
-            class={
-              props.itemWidth === "full"
-                ? "ghost-tool collection-desktop-only active"
-                : "ghost-tool collection-desktop-only"
-            }
-            title={`Collection entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
-            onClick={() => props.onToggleItemWidth?.()}
-          >
-            {props.itemWidth === "full" ? "↔ Full" : "↔ Std"}
-          </button>
-        </Show>
-
-        <Show
-          when={supportsPageLimit()}
-          fallback={
-            <span class="base-count">
-              {visibleNodes().length}
-              {hasActiveFilter() || searchQuery().trim().length > 0
-                ? `/${props.nodes.length}`
-                : ""}
-            </span>
-          }
-        >
-          <div class="popover-anchor">
-            <button
-              type="button"
-              class={
-                activePageLimit() > 0 || openMenu() === "limit"
-                  ? "base-count base-count-btn active"
-                  : "base-count base-count-btn"
-              }
-              title={
-                remainingCount() > 0
-                  ? `Showing ${displayedNodes().length} of ${visibleNodes().length} — click to change load limit`
-                  : `${visibleNodes().length} rows — click to set load limit`
-              }
-              onClick={() => {
-                setCustomLimitDraft(activePageLimit() > 0 ? String(activePageLimit()) : "");
-                toggleMenu("limit");
-              }}
-            >
-              {remainingCount() > 0
-                ? `${displayedNodes().length}/${visibleNodes().length}`
-                : `${visibleNodes().length}${
-                    hasActiveFilter() || searchQuery().trim().length > 0
-                      ? `/${props.nodes.length}`
-                      : ""
-                  }`}
-            </button>
-            <Show when={openMenu() === "limit"}>
-              <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
-                <div
-                  class="base-popover"
-                  style="right: 0; top: calc(100% + 4px); min-width: 215px"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div class="popover-label">Rows to display</div>
-                  <div class="popover-list">
-                    <For each={[5, 10, 25, 50, 100, 0] as const}>
-                      {(lim) => (
-                        <button
-                          type="button"
-                          class={
-                            activePageLimit() === lim ? "popover-item active" : "popover-item"
-                          }
-                          onClick={() => {
-                            patchActiveView({ pageLimit: lim > 0 ? lim : undefined });
-                            setExtraShown(0);
-                            setOpenMenu(null);
-                          }}
-                        >
-                          <span class="popover-item-label">
-                            {lim === 0 ? "All rows" : `${lim} rows`}
-                          </span>
-                          <Show when={activePageLimit() === lim}>
-                            <span class="popover-check">✓</span>
-                          </Show>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                  <div class="popover-divider" />
-                  <form
-                    class="row"
-                    style="gap: 6px; padding: 4px 2px 2px"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const n = Math.floor(Number(customLimitDraft().trim()));
-                      if (Number.isFinite(n) && n > 0) {
-                        patchActiveView({ pageLimit: n });
-                        setExtraShown(0);
-                      } else {
-                        patchActiveView({ pageLimit: undefined });
-                        setExtraShown(0);
-                      }
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <input
-                      type="number"
-                      min="1"
-                      class="input compact"
-                      style="flex: 1; min-width: 0"
-                      placeholder="Custom #…"
-                      value={customLimitDraft()}
-                      onInput={(e) => setCustomLimitDraft(e.currentTarget.value)}
-                    />
-                    <button type="submit" class="btn compact">
-                      Set
-                    </button>
-                  </form>
-                </div>
-              </MobileToolbarPopover>
-            </Show>
-          </div>
-        </Show>
-
-        <button
-          type="button"
-          class="ghost-tool"
-          title="Lock this view's filters, sorts, and columns against accidental edits"
-          onClick={() => {
-            setOpenMenu(null);
-            patchActiveView({ locked: true });
-          }}
-        >
-          <IconUnlock size={13} />
-        </button>
-        </Show>
-
         <Show when={props.onAddNew}>
           {(() => {
             const activeDefaultTpl = () =>
@@ -837,12 +824,13 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               class="base-add-btn"
               title={
                 activeDefaultTpl()
-                  ? `New ${props.addLabel || "page"} (Shift+N · default template: "${activeDefaultTpl()!.name}")`
-                  : `New ${props.addLabel || "page"} (Shift+N)`
+                  ? `New ${props.addLabel || "page"} (N inline · ⇧N form · default template: "${activeDefaultTpl()!.name}")`
+                  : `New ${props.addLabel || "page"} (N inline · ⇧N full form)`
               }
               onClick={() => triggerToolbarAddNew()}
             >
-              New
+              <IconPlus size={13} />
+              <span>New</span>
             </button>
             <Show when={props.onCreateFromTemplate || props.onNewTemplate || props.onAddWithView}>
               <button
@@ -879,32 +867,58 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           })()}
         </Show>
 
+        <Show when={!activeView().locked}>
+          <Show when={props.onToggleItemWidth}>
+            <button
+              type="button"
+              class={
+                props.itemWidth === "full"
+                  ? "ghost-tool collection-desktop-only base-secondary-tool active"
+                  : "ghost-tool collection-desktop-only base-secondary-tool"
+              }
+              title={`Collection entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
+              onClick={() => props.onToggleItemWidth?.()}
+            >
+              {props.itemWidth === "full" ? "↔ Full" : "↔ Std"}
+            </button>
+          </Show>
+
+          <button
+            type="button"
+            class="ghost-tool base-secondary-tool"
+            title="Lock this view's filters, sorts, and columns against accidental edits"
+            onClick={() => {
+              setOpenMenu(null);
+              patchActiveView({ locked: true });
+            }}
+          >
+            <IconUnlock size={13} />
+          </button>
+        </Show>
+
         <Show when={props.headerRight}>{props.headerRight}</Show>
       </div>
     </div>
   );
 }
 
-// The strip under the header listing active filters, the filter script and a multi-level sort.
+// The strip under the header listing explicitly pinned quick-filters.
+// Regular active filters & multi-sorts are signaled by the highlighted Filter / Sort buttons in the toolbar.
 export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
   const {
-    setOpenMenu,
-    setFilterTab,
     activeView,
-    activeSorts,
-    activeFilterScriptText,
     patchActiveView,
     removeFilter,
-    focusSortKey,
-    resetSorts,
     toggleFilterEnabled,
     toggleFilterPinned,
   } = p.ctx;
 
+  const pinnedFilters = () => activeView().filters.filter((f) => f.pinned);
+
   return (
-    <Show when={activeView().filters.length > 0 || activeFilterScriptText().length > 0 || activeSorts().length > 1}>
+    <Show when={pinnedFilters().length > 0}>
       <div class="base-filters">
-        <For each={activeView().filters}>
+        <For each={pinnedFilters()}>
           {(f, idx) => (
             <>
               <Show when={idx() > 0}>
@@ -928,7 +942,7 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
               <span
                 class={[
                   "filter-pill",
-                  f.pinned ? "pinned" : "",
+                  "pinned",
                   f.disabled ? "disabled" : "",
                 ]
                   .filter(Boolean)
@@ -947,14 +961,14 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
                 <Show when={!activeView().locked}>
                   <button
                     type="button"
-                    class={f.pinned ? "filter-pin active" : "filter-pin"}
-                    title={f.pinned ? "Unpin quick filter" : "Pin as quick filter"}
+                    class="filter-pin active"
+                    title="Unpin quick filter"
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleFilterPinned(f.id);
                     }}
                   >
-                    {f.pinned ? "★" : "☆"}
+                    ★
                   </button>
                 </Show>
                 <span class="muted">{f.field}</span>
@@ -977,81 +991,6 @@ export function CollectionFilterStrip(p: { ctx: CollectionCtx }) {
             </>
           )}
         </For>
-        <Show when={activeFilterScriptText().length > 0}>
-          <span
-            class="filter-pill filter-script-pill"
-            title="Click to edit filter script"
-            onClick={() => {
-              if (activeView().locked) return;
-              setFilterTab("script");
-              setOpenMenu("filter");
-            }}
-          >
-            <span class="computed-glyph">ƒ</span>
-            <code class="filter-script-pill-code">{activeFilterScriptText()}</code>
-            <Show when={!activeView().locked}>
-              <button
-                type="button"
-                class="filter-x"
-                title="Clear filter script"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  patchActiveView({ filterScript: undefined });
-                }}
-              >
-                ×
-              </button>
-            </Show>
-          </span>
-        </Show>
-        <Show when={activeSorts().length > 1}>
-          <span
-            class="filter-pill sort-chain-pill"
-            title={activeView().locked ? "View is locked" : `Click to edit multi-level sort order (${p.ctx.props.pageKeys ? "Ctrl+S" : "S"})`}
-            onClick={() => {
-              if (activeView().locked) return;
-              setOpenMenu("sort");
-              const firstField = activeSorts()[0]?.field ?? "title";
-              focusSortKey(`rule:${firstField}`);
-            }}
-          >
-            <span class="muted">Sort:</span>
-            <For each={activeSorts()}>
-              {(r, i) => (
-                <span>
-                  {i() > 0 ? " → " : ""}
-                  <strong>{sortFieldLabel(r.field)}</strong> {r.dir === "desc" ? "↓" : "↑"}
-                </span>
-              )}
-            </For>
-            <Show when={!activeView().locked}>
-              <button
-                type="button"
-                class="filter-x"
-                title="Reset sort order"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  resetSorts();
-                }}
-              >
-                ×
-              </button>
-            </Show>
-          </span>
-        </Show>
-        <Show when={!activeView().locked && activeView().filters.some((f) => !f.pinned)}>
-          <button
-            type="button"
-            class="popover-ghost"
-            onClick={() =>
-              patchActiveView({
-                filters: activeView().filters.filter((f) => f.pinned),
-              })
-            }
-          >
-            Clear
-          </button>
-        </Show>
       </div>
     </Show>
   );

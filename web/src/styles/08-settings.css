@@ -1096,8 +1096,6 @@ pre.blueprint {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  font-size: 11px;
-  letter-spacing: -1px;
   padding: 0 2px;
   cursor: grab;
   user-select: none;

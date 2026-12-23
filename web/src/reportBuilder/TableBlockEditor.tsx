@@ -11,7 +11,7 @@ import {
   type ReportValueFormat,
 } from "../reportStudio";
 import type { StudioEditor } from "./studioHelpers";
-import { IconAlertTriangle } from "../Icons";
+import { IconAlertTriangle, IconGripVertical } from "../Icons";
 
 export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<ReportDocBlock> }) {
   const modal = props.studio.modal;
@@ -311,7 +311,7 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                           title="Drag to reorder column"
                           aria-hidden="true"
                         >
-                          ⋮⋮
+                          <IconGripVertical size={12} />
                         </span>
                       </Show>
                       <input

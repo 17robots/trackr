@@ -404,6 +404,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             hasFilters={activeView().filters.length > 0}
             addLabel={props.addLabel}
             canQuickCreate={Boolean(props.onQuickCreate)}
+            quickAddExpanded={state.quickAddExpanded()}
             quickAddText={quickAddText()}
             dragRowId={dragRowId()}
             isRowFocused={isRowFocused}
@@ -453,6 +454,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             showExcerpt={activeView().showExcerpt !== false}
             addLabel={props.addLabel}
             canQuickCreate={Boolean(props.onQuickCreate)}
+            quickAddOpen={state.quickAddExpanded()}
             quickAddText={quickAddText()}
             blobBaseUrl={props.blobBaseUrl}
             isRowFocused={isRowFocused}
@@ -571,7 +573,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               visibleCols={visibleColumns().filter(
                 (c) => c !== (activeView().dateField || defaultDateField()),
               )}
-              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, true)}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
               addLabel={props.addLabel}
               keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
@@ -621,7 +623,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   c !== (activeView().startDateField || defaultDateField()) &&
                   c !== (activeView().endDateField ?? defaultEndDateField()),
               )}
-              renderPropBadge={renderCompactPropBadge}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
               keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
               onQuickPropChange={props.onQuickPropChange}
@@ -651,7 +653,9 @@ export function CollectionViews(rawProps: CollectionProps) {
               onExitDown={props.onExitDown}
               resetTick={ctx.leaveTick()}
               nodes={visibleNodes()}
-              dateField={activeView().chronicleDateField ?? defaultDateField()}
+              dateField={
+                activeView().chronicleDateField ?? activeView().startDateField ?? defaultDateField()
+              }
               labelField={activeView().chronicleLabelField}
               eraField={activeView().chronicleEraField}
               summaryField={activeView().chronicleSummaryField}
@@ -671,8 +675,8 @@ export function CollectionViews(rawProps: CollectionProps) {
                 if (raw !== undefined && raw !== null && raw !== "") return raw;
                 return fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId);
               }}
-              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
-              renderPropBadge={renderCompactPropBadge}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, false)}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
               keyboardActive={ownViewKeysActive()}
               onOpenNode={props.onOpenNode}
               onDeleteNode={props.onDeleteNode}
@@ -691,9 +695,14 @@ export function CollectionViews(rawProps: CollectionProps) {
               resetTick={ctx.leaveTick()}
               nodes={visibleNodes()}
               visibleCols={visibleColumns().filter((c) => c !== "completed_dates")}
-              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, false)}
               addLabel={props.addLabel}
               keyboardActive={ownViewKeysActive()}
+              quickAddOpen={ctx.quickAddExpanded()}
+              onCloseQuickAdd={() => ctx.setQuickAddExpanded(false)}
+              onSetQuickAddInputRef={(el) => {
+                ctx.refs.quickAddInput = el;
+              }}
               onOpenNode={props.onOpenNode}
               onQuickPropChange={props.onQuickPropChange}
               onQuickCreate={props.onQuickCreate}
@@ -755,8 +764,8 @@ export function CollectionViews(rawProps: CollectionProps) {
               onQuickRename={props.onQuickRename}
               onQuickCreate={props.onQuickCreate}
               onDeleteNode={props.onDeleteNode}
-              renderPropBadge={renderCompactPropBadge}
-              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, false)}
               highlightClassFor={highlightClassFor}
             />
           </Loading>
@@ -781,7 +790,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onUpdateBody={props.onUpdateBody}
               onQuickCreate={props.onQuickCreate}
               onDeleteNode={props.onDeleteNode}
-              renderPropBadge={renderCompactPropBadge}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
               highlightClassFor={highlightClassFor}
             />
@@ -819,7 +828,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   onExitDown={props.onExitDown}
                   onOpenNode={props.onOpenNode}
                   onDeleteNode={props.onDeleteNode}
-                  renderPropBadge={renderCompactPropBadge}
+                  renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
                   renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
                 />
               );
@@ -843,13 +852,18 @@ export function CollectionViews(rawProps: CollectionProps) {
                 const fld = fieldByCol(k);
                 return !fld || !isComputedField(fld);
               };
+              const matrixChoicesFor = (k: string): string[] => {
+                const fld = fieldByCol(k);
+                if (!fld || fld.widget === "relation" || Boolean(relationTargetOf(fld))) return [];
+                return ctx.currentOptionsForCol(k).choices;
+              };
               return (
                 <MatrixView
                   nodes={visibleNodes()}
                   rowField={rowKey()}
                   colField={colKey()}
-                  rowChoices={ctx.currentOptionsForCol(rowKey()).choices}
-                  colChoices={ctx.currentOptionsForCol(colKey()).choices}
+                  rowChoices={matrixChoicesFor(rowKey())}
+                  colChoices={matrixChoicesFor(colKey())}
                   rowColors={colorsForCol(rowKey())}
                   colColors={colorsForCol(colKey())}
                   mode={activeView().matrixMode ?? "cards"}
@@ -890,8 +904,8 @@ export function CollectionViews(rawProps: CollectionProps) {
               onQuickPropChange={props.onQuickPropChange}
               onAddNew={props.onAddNew}
               onDeleteNode={props.onDeleteNode}
-              renderPropBadge={renderCompactPropBadge}
-              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, false)}
             />
           </Loading>
         </Show>
@@ -917,7 +931,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                   onExitUp={props.onExitUp}
                   onExitDown={props.onExitDown}
                   onOpenNode={props.onOpenNode}
-                  renderPropBadge={renderCompactPropBadge}
+                  renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
                 />
               );
             })()}
@@ -941,7 +955,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onExitDown={props.onExitDown}
               onOpenNode={props.onOpenNode}
               onQuickCreate={props.onQuickCreate}
-              renderPropBadge={renderCompactPropBadge}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
             />
           </Loading>
         </Show>
@@ -960,8 +974,8 @@ export function CollectionViews(rawProps: CollectionProps) {
               onExitDown={props.onExitDown}
               onOpenNode={props.onOpenNode}
               onDeleteNode={props.onDeleteNode}
-              renderPropBadge={renderCompactPropBadge}
-              renderPropCell={(node, col) => renderEditablePropChip(node, col, true)}
+              renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}
+              renderPropCell={(node, col) => renderEditablePropChip(node, col, false)}
             />
           </Loading>
         </Show>

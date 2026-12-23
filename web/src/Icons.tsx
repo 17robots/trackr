@@ -268,6 +268,57 @@ export function IconList(p: IconProps) {
   );
 }
 
+export function IconGripVertical(p: IconProps) {
+  const size = p.size ?? 14;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      class={p.class ? `ui-icon ${p.class}` : "ui-icon"}
+    >
+      <circle cx="6" cy="4" r="1.15" />
+      <circle cx="10" cy="4" r="1.15" />
+      <circle cx="6" cy="8" r="1.15" />
+      <circle cx="10" cy="8" r="1.15" />
+      <circle cx="6" cy="12" r="1.15" />
+      <circle cx="10" cy="12" r="1.15" />
+    </svg>
+  );
+}
+
+export function IconArrowUpDown(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <path d="M7 16V4" />
+      <path d="M4 7l3-3 3 3" />
+      <path d="M17 8v12" />
+      <path d="M14 17l3 3 3-3" />
+    </svg>
+  );
+}
+
+export function IconGroup(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <rect x="4" y="4" width="16" height="6" rx="1.5" />
+      <rect x="4" y="14" width="16" height="6" rx="1.5" />
+    </svg>
+  );
+}
+
+export function IconFilter(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 13, p.class)}>
+      <line x1="3" y1="6" x2="21" y2="6" />
+      <line x1="6" y1="12" x2="18" y2="12" />
+      <line x1="10" y1="18" x2="14" y2="18" />
+    </svg>
+  );
+}
+
 export type UiIconName =
   | "sidebar"
   | "search"
@@ -293,7 +344,11 @@ export type UiIconName =
   | "square"
   | "printer"
   | "music"
-  | "list";
+  | "list"
+  | "grip"
+  | "sort"
+  | "group"
+  | "filter";
 
 const UI_ICON_MAP: Record<UiIconName, (p: IconProps) => JSX.Element> = {
   sidebar: IconSidebar,
@@ -321,6 +376,10 @@ const UI_ICON_MAP: Record<UiIconName, (p: IconProps) => JSX.Element> = {
   printer: IconPrinter,
   music: IconMusic,
   list: IconList,
+  grip: IconGripVertical,
+  sort: IconArrowUpDown,
+  group: IconGroup,
+  filter: IconFilter,
 };
 
 export function UiIcon(p: IconProps & { name: UiIconName }): JSX.Element {

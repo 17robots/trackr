@@ -220,7 +220,9 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                 }}
                 title={`${info().title} · Drag to reorder · Right-click for options · Middle-click or ⌘W to close`}
               >
-                <span class="ws-tab-icon">{info().icon}</span>
+                <Show when={info().icon && info().icon !== "¶"}>
+                  <span class="ws-tab-icon">{info().icon}</span>
+                </Show>
                 <span class="ws-tab-title">{info().title}</span>
                 <Show when={isSplit()}>
                   <span class="ws-tab-split-dot" title="Shown in Split Pane">◫</span>

@@ -4,34 +4,34 @@
 :root,
 :root[data-theme="notion"] {
   color-scheme: dark;
-  --bg: #191919;
-  --sidebar: #202020;
-  --surface: #202020;
-  --surface-hover: rgba(255, 255, 255, 0.055);
+  --bg: #1e1e1e;
+  --sidebar: #181818;
+  --surface: #1e1e1e;
+  --surface-hover: rgba(255, 255, 255, 0.048);
   --surface-raised: #262626;
-  --popover: #252525;
-  --border: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --row-sep: rgba(255, 255, 255, 0.06);
-  --text: rgba(255, 255, 255, 0.88);
-  --text-soft: rgba(255, 255, 255, 0.72);
-  --muted: rgba(255, 255, 255, 0.56);
-  --accent: #2383e2;
-  --accent-soft: rgba(35, 131, 226, 0.17);
-  --accent-border: rgba(35, 131, 226, 0.42);
+  --popover: #242424;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --row-sep: rgba(255, 255, 255, 0.055);
+  --text: rgba(255, 255, 255, 0.87);
+  --text-soft: rgba(255, 255, 255, 0.70);
+  --muted: rgba(255, 255, 255, 0.48);
+  --accent: #7aa2e3;
+  --accent-soft: rgba(122, 162, 227, 0.12);
+  --accent-border: rgba(122, 162, 227, 0.28);
   --accent-fg: #ffffff;
   --green: #4dab7a;
   --danger: #e06c75;
-  --input-bg: rgba(255, 255, 255, 0.055);
-  --code-bg: rgba(255, 255, 255, 0.05);
-  --card-bg: rgba(255, 255, 255, 0.03);
-  --pill-bg: rgba(255, 255, 255, 0.075);
-  --subtle-bg: rgba(255, 255, 255, 0.04);
-  --subtle-hover: rgba(255, 255, 255, 0.085);
-  --scroll-thumb: rgba(255, 255, 255, 0.12);
-  --scroll-thumb-hover: rgba(255, 255, 255, 0.24);
-  --shadow: rgba(0, 0, 0, 0.55);
-  --backdrop: rgba(15, 15, 15, 0.68);
+  --input-bg: rgba(255, 255, 255, 0.045);
+  --code-bg: #242424;
+  --card-bg: rgba(255, 255, 255, 0.024);
+  --pill-bg: rgba(255, 255, 255, 0.065);
+  --subtle-bg: rgba(255, 255, 255, 0.032);
+  --subtle-hover: rgba(255, 255, 255, 0.072);
+  --scroll-thumb: rgba(255, 255, 255, 0.11);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.22);
+  --shadow: rgba(0, 0, 0, 0.48);
+  --backdrop: rgba(12, 12, 12, 0.65);
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
 }
 
@@ -57,7 +57,7 @@
   --green: #0f7b6c;
   --danger: #e03e3e;
   --input-bg: rgba(55, 53, 47, 0.035);
-  --code-bg: #f7f6f3;
+  --code-bg: #f6f6f6;
   --card-bg: #ffffff;
   --pill-bg: rgba(55, 53, 47, 0.07);
   --subtle-bg: rgba(55, 53, 47, 0.04);
@@ -200,54 +200,54 @@
   --backdrop: rgba(25, 22, 18, 0.34);
 }
 
-/* --- Display Scale Tokens (Normal is generous & comfortable by default!) --- */
+/* --- Display Scale Tokens (Obsidian-crisp default rhythm) --- */
 :root,
 :root[data-scale="comfortable"] {
-  --fs-base: 15px;
-  --fs-sm: 13.5px;
+  --fs-base: 14.5px;
+  --fs-sm: 13px;
   --fs-xs: 12px;
   --fs-title: 18px;
-  --sidebar-w: 272px;
-  --btn-h: 35px;
-  --icon-btn: 30px;
-  --tool-h: 32px;
-  --block-head-h: 46px;
-  --cell-py: 11px;
-  --cell-px: 14px;
-  --card-min: 240px;
-  --board-min: 260px;
+  --sidebar-w: 256px;
+  --btn-h: 32px;
+  --icon-btn: 28px;
+  --tool-h: 27px;
+  --block-head-h: 36px;
+  --cell-py: 6px;
+  --cell-px: 10px;
+  --card-min: 228px;
+  --board-min: 248px;
 }
 
 :root[data-scale="compact"] {
   --fs-base: 13.5px;
-  --fs-sm: 12.5px;
+  --fs-sm: 12px;
   --fs-xs: 11px;
   --fs-title: 15.5px;
-  --sidebar-w: 248px;
-  --btn-h: 30px;
-  --icon-btn: 25px;
-  --tool-h: 27px;
-  --block-head-h: 40px;
-  --cell-py: 8px;
-  --cell-px: 11px;
-  --card-min: 205px;
-  --board-min: 225px;
+  --sidebar-w: 240px;
+  --btn-h: 28px;
+  --icon-btn: 24px;
+  --tool-h: 24px;
+  --block-head-h: 32px;
+  --cell-py: 4px;
+  --cell-px: 8px;
+  --card-min: 198px;
+  --board-min: 218px;
 }
 
 :root[data-scale="spacious"] {
-  --fs-base: 16.5px;
-  --fs-sm: 15px;
-  --fs-xs: 13px;
+  --fs-base: 16px;
+  --fs-sm: 14.5px;
+  --fs-xs: 12.5px;
   --fs-title: 20px;
-  --sidebar-w: 292px;
-  --btn-h: 39px;
-  --icon-btn: 34px;
-  --tool-h: 36px;
-  --block-head-h: 52px;
-  --cell-py: 13px;
-  --cell-px: 16px;
-  --card-min: 270px;
-  --board-min: 290px;
+  --sidebar-w: 284px;
+  --btn-h: 36px;
+  --icon-btn: 32px;
+  --tool-h: 32px;
+  --block-head-h: 44px;
+  --cell-py: 9px;
+  --cell-px: 13px;
+  --card-min: 264px;
+  --board-min: 282px;
 }
 
 * {
@@ -405,16 +405,16 @@ body,
   align-items: center;
   gap: 5px;
   height: var(--tool-h);
-  padding: 0 10px;
-  border-radius: 6px;
+  padding: 0 7px;
+  border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 110ms ease, color 110ms ease;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
 }
 
 .ghost-tool:hover {
@@ -423,8 +423,13 @@ body,
 }
 
 .ghost-tool.active {
-  color: var(--accent);
-  background: var(--accent-soft);
+  color: var(--text);
+  background: transparent;
+  border-color: transparent;
+}
+
+.ghost-tool.active:hover {
+  background: var(--surface-hover);
 }
 
 @keyframes popoverPopIn {
@@ -452,35 +457,35 @@ body,
 /* Floating Obsidian Base Popover */
 .base-popover {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 5px);
   background: var(--popover);
   border: 1px solid var(--border-strong);
-  border-radius: 11px;
-  padding: 8px;
-  box-shadow: 0 18px 46px var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 10px 30px var(--shadow);
   z-index: 95;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-width: 220px;
-  animation: popoverPopIn 110ms cubic-bezier(0.16, 1, 0.3, 1);
+  gap: 3px;
+  min-width: 210px;
+  animation: popoverPopIn 100ms cubic-bezier(0.16, 1, 0.3, 1);
   transform-origin: top center;
 }
 
 .popover-label {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--muted);
-  padding: 2px 6px;
+  padding: 3px 7px 2px;
 }
 
 .popover-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 220px;
+  gap: 1px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
@@ -489,16 +494,16 @@ body,
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   color: var(--text-soft);
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
-  transition: background 100ms ease, color 100ms ease;
+  transition: background 90ms ease, color 90ms ease;
 }
 
 .popover-item:hover {
@@ -507,7 +512,7 @@ body,
 }
 
 .popover-item.active {
-  background: var(--accent-soft);
+  background: var(--subtle-hover);
   color: var(--text);
 }
 
@@ -821,19 +826,19 @@ select option {
 .popover-view-row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 7px;
-  padding-right: 4px;
-  transition: background 100ms ease;
+  gap: 2px;
+  border-radius: 5px;
+  padding-right: 3px;
+  transition: background 90ms ease;
 }
 
 .popover-view-row:hover,
 .popover-view-row.kbd-highlighted {
-  background: var(--surface-raised);
+  background: var(--surface-hover);
 }
 
 .popover-view-row.active {
-  background: color-mix(in srgb, var(--accent) 18%, var(--popover));
+  background: var(--subtle-hover);
 }
 
 .popover-view-select {
@@ -841,13 +846,13 @@ select option {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 8px;
+  gap: 7px;
+  padding: 5px 7px;
   border: none;
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
 }
@@ -887,33 +892,33 @@ select option {
 /* --- Notion Semantic Status & Tag Palette (Dark + Light tuned!) --- */
 
 :root {
-  --n-gray-bg: rgba(155, 154, 151, 0.18);
-  --n-gray-fg: #c2c0bc;
-  --n-gray-dot: #9b9a97;
-  --n-brown-bg: rgba(147, 114, 100, 0.22);
-  --n-brown-fg: #d1a996;
-  --n-brown-dot: #ba856f;
-  --n-orange-bg: rgba(217, 115, 13, 0.22);
-  --n-orange-fg: #f0a868;
-  --n-orange-dot: #d9730d;
-  --n-yellow-bg: rgba(203, 145, 47, 0.22);
-  --n-yellow-fg: #ebd078;
-  --n-yellow-dot: #cb912f;
-  --n-green-bg: rgba(45, 170, 108, 0.2);
-  --n-green-fg: #72cf9b;
-  --n-green-dot: #34b375;
-  --n-blue-bg: rgba(46, 132, 214, 0.22);
-  --n-blue-fg: #76b6f5;
-  --n-blue-dot: #3b93ec;
-  --n-purple-bg: rgba(144, 101, 176, 0.22);
-  --n-purple-fg: #c39ee3;
-  --n-purple-dot: #9d6cc4;
-  --n-pink-bg: rgba(193, 76, 138, 0.22);
-  --n-pink-fg: #eb93be;
-  --n-pink-dot: #d15b97;
-  --n-red-bg: rgba(224, 90, 90, 0.22);
-  --n-red-fg: #f29494;
-  --n-red-dot: #e05a5a;
+  --n-gray-bg: rgba(155, 154, 151, 0.13);
+  --n-gray-fg: #b8b6b2;
+  --n-gray-dot: #8f8e8b;
+  --n-brown-bg: rgba(147, 114, 100, 0.14);
+  --n-brown-fg: #caa390;
+  --n-brown-dot: #b07f6a;
+  --n-orange-bg: rgba(217, 115, 13, 0.14);
+  --n-orange-fg: #e2a26a;
+  --n-orange-dot: #cf7620;
+  --n-yellow-bg: rgba(203, 145, 47, 0.14);
+  --n-yellow-fg: #dfc577;
+  --n-yellow-dot: #c49134;
+  --n-green-bg: rgba(45, 170, 108, 0.13);
+  --n-green-fg: #75c699;
+  --n-green-dot: #3da872;
+  --n-blue-bg: rgba(88, 150, 232, 0.14);
+  --n-blue-fg: #82b4ec;
+  --n-blue-dot: #5894dc;
+  --n-purple-bg: rgba(154, 112, 196, 0.15);
+  --n-purple-fg: #be9ee0;
+  --n-purple-dot: #9b72c4;
+  --n-pink-bg: rgba(193, 76, 138, 0.14);
+  --n-pink-fg: #de92b8;
+  --n-pink-dot: #c45e93;
+  --n-red-bg: rgba(224, 90, 90, 0.14);
+  --n-red-fg: #e59393;
+  --n-red-dot: #d66060;
 }
 
 :root[data-theme="notion-light"],
@@ -950,16 +955,16 @@ select option {
 .npill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 6px;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 4px;
   border: 1px solid transparent;
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.45;
   white-space: nowrap;
-  transition: filter 110ms ease, transform 110ms ease;
+  transition: filter 100ms ease, background 100ms ease;
 }
 
 .npill.clickable {
@@ -967,12 +972,12 @@ select option {
 }
 
 .npill.clickable:hover {
-  filter: brightness(1.12);
+  filter: brightness(1.1);
 }
 
 .status-mini-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
 }
@@ -1086,6 +1091,13 @@ select option {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+
+.popover-prop-row:hover .popover-prop-actions,
+.popover-prop-row:focus-within .popover-prop-actions {
+  opacity: 1;
 }
 
 .btn.danger-outline-btn {

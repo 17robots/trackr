@@ -16,6 +16,7 @@ import {
 import type { DropZone } from "../gridLayout";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { createKeySelector } from "../reactive";
+import { IconGripVertical } from "../Icons";
 import type { BlockSurfaceProps } from "./blockSurface";
 
 /** One column of a block row: its width out of 12 and its stack of item ids (a text cell's is negative, see docEmbeds BodyRow). */
@@ -171,7 +172,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
           onDragStart={(e) => beginBlockDrag(blockId, e)}
           onDragEnd={() => clearDragState()}
         >
-          ⋮⋮
+          <IconGripVertical size={14} />
         </span>
       </Show>
     );

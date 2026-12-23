@@ -15,6 +15,9 @@ export interface TrackerViewProps {
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
   addLabel?: string;
   keyboardActive?: boolean;
+  quickAddOpen?: boolean;
+  onCloseQuickAdd?: () => void;
+  onSetQuickAddInputRef?: (el: HTMLInputElement | undefined) => void;
   onOpenNode: (node: TrackrNode) => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
   onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
@@ -224,10 +227,21 @@ export function TrackerView(props: TrackerViewProps) {
     return `${list[0].iso.slice(5)} → ${list[list.length - 1].iso.slice(5)}`;
   };
 
+  const todaySummary = createMemo(() => {
+    const total = props.nodes.length;
+    if (total === 0) return null;
+    const tIso = todayIso();
+    let done = 0;
+    for (const n of props.nodes) {
+      if (parseCompletedDates(n).has(tIso)) done++;
+    }
+    return done > 0 ? { done, total } : null;
+  });
+
   return (
     <div ref={trackerRootEl} class="tracker-view">
       <div class="tracker-bar">
-        <div class="row" style="gap: 6px">
+        <div class="tracker-bar-nav">
           <button
             type="button"
             class="ghost-tool"
@@ -254,13 +268,17 @@ export function TrackerView(props: TrackerViewProps) {
           >
             →
           </button>
-          <span class="muted" style="font-size: 12px; margin-left: 4px">
+          <span class="tracker-range-label">
             {rangeLabel()}
           </span>
         </div>
-        <span class="muted" style="font-size: 12px">
-          Click any day cell to toggle check-in
-        </span>
+        <Show when={todaySummary()}>
+          {(s) => (
+            <span class="tracker-today-summary">
+              {s().done}/{s().total} today
+            </span>
+          )}
+        </Show>
       </div>
 
       <div class="table-wrap">
@@ -312,43 +330,49 @@ export function TrackerView(props: TrackerViewProps) {
                         setFocusedColIdx(0);
                       }}
                     >
-                      <button
-                        type="button"
-                        class={doneToday() ? "tracker-today-btn done" : "tracker-today-btn"}
-                        title={doneToday() ? "Completed today — click to undo" : "Check off for today"}
-                        aria-label={doneToday() ? `Uncheck ${node.title} for today` : `Check off ${node.title} for today`}
-                        aria-pressed={doneToday() ? "true" : "false"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleDate(node, todayIso());
-                        }}
-                      >
-                        {doneToday() ? "✓" : ""}
-                      </button>
-                      <button
-                        type="button"
-                        class="tracker-title-btn"
-                        onClick={() => props.onOpenNode(node)}
-                      >
-                        <Show when={icon()}>
-                          <span style="margin-right: 5px">{icon()}</span>
-                        </Show>
-                        <span>{node.title}</span>
-                      </button>
-                      <Show when={props.onDeleteNode}>
+                      <div class="tracker-name-inner">
                         <button
                           type="button"
-                          class="inline-rename-btn danger-hover"
-                          title="Delete page"
-                          aria-label={`Delete ${node.title}`}
+                          class={doneToday() ? "tracker-today-btn done" : "tracker-today-btn"}
+                          title={doneToday() ? "Completed today — click to undo" : "Check off for today"}
+                          aria-label={doneToday() ? `Uncheck ${node.title} for today` : `Check off ${node.title} for today`}
+                          aria-pressed={doneToday() ? "true" : "false"}
                           onClick={(e) => {
                             e.stopPropagation();
-                            props.onDeleteNode?.(node);
+                            toggleDate(node, todayIso());
                           }}
                         >
-                          ×
+                          <Show when={doneToday()}>
+                            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                              <path d="M2.5 6.3 5 8.8 9.7 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                          </Show>
                         </button>
-                      </Show>
+                        <button
+                          type="button"
+                          class="tracker-title-btn"
+                          onClick={() => props.onOpenNode(node)}
+                        >
+                          <Show when={icon()}>
+                            <span class="tracker-title-icon">{icon()}</span>
+                          </Show>
+                          <span class="tracker-title-text">{node.title}</span>
+                        </button>
+                        <Show when={props.onDeleteNode}>
+                          <button
+                            type="button"
+                            class="inline-rename-btn danger-hover tracker-delete-btn"
+                            title="Delete page"
+                            aria-label={`Delete ${node.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              props.onDeleteNode?.(node);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </Show>
+                      </div>
                     </td>
 
                     <Show when={props.renderPropCell}>
@@ -380,13 +404,18 @@ export function TrackerView(props: TrackerViewProps) {
                               type="button"
                               class={checked() ? "tracker-dot checked" : "tracker-dot"}
                               title={`${node.title} · ${d.iso}`}
+                              aria-pressed={checked() ? "true" : "false"}
                               onClick={() => {
                                 setFocusedRowIdx(rIdx());
                                 setFocusedColIdx(dIdx() + 1);
                                 toggleDate(node, d.iso);
                               }}
                             >
-                              {checked() ? "✓" : ""}
+                              <Show when={checked()}>
+                                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                                  <path d="M2.4 6.3 5 8.9 9.8 3.3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                              </Show>
                             </button>
                           </td>
                         );
@@ -394,20 +423,17 @@ export function TrackerView(props: TrackerViewProps) {
                     </For>
 
                     <td class="tracker-stat-td">
-                      <Show
-                        when={streak() > 0}
-                        fallback={<span class="muted">—</span>}
-                      >
-                        <span class="npill npill-orange">{streak()}d</span>
+                      <Show when={streak() > 0}>
+                        <span class="tracker-streak-pill">{streak()}d</span>
                       </Show>
                     </td>
 
                     <td class="tracker-stat-td">
-                      <div class="rollup-progress" style="min-width: 78px">
-                        <span class="rollup-bar-track" style="width: 44px">
-                          <span class="rollup-bar-fill" style={{ width: `${weekPct()}%` }} />
+                      <div class={weekHits() === 0 ? "tracker-progress is-empty" : weekHits() === 7 ? "tracker-progress is-full" : "tracker-progress"}>
+                        <span class="tracker-bar-track">
+                          <span class="tracker-bar-fill" style={{ width: `${weekPct()}%` }} />
                         </span>
-                        <span class="rollup-pct">{weekHits()}/7</span>
+                        <span class="tracker-pct">{weekHits()}/7</span>
                       </div>
                     </td>
                   </tr>
@@ -415,7 +441,7 @@ export function TrackerView(props: TrackerViewProps) {
               }}
             </For>
 
-            <Show when={props.nodes.length === 0 && !props.onQuickCreate}>
+            <Show when={props.nodes.length === 0 && !(props.onQuickCreate && props.quickAddOpen)}>
               <tr>
                 <td
                   colspan={10 + (props.renderPropCell ? (props.visibleCols?.length ?? 0) : 0)}
@@ -426,24 +452,28 @@ export function TrackerView(props: TrackerViewProps) {
               </tr>
             </Show>
 
-            <Show when={props.onQuickCreate}>
+            <Show when={props.onQuickCreate && props.quickAddOpen}>
               <tr class="table-quick-add-row">
                 <td colspan={10 + (props.renderPropCell ? (props.visibleCols?.length ?? 0) : 0)}>
                   <form class="inline-quick-add" onSubmit={(e) => void submitQuick(e)}>
                     <span class="muted">+</span>
                     <input
+                      ref={(el) => props.onSetQuickAddInputRef?.(el)}
                       value={quickTitle()}
                       onInput={(e) => setQuickTitle(e.currentTarget.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Escape") {
                           e.preventDefault();
                           e.stopPropagation();
+                          setQuickTitle("");
+                          props.onCloseQuickAdd?.();
                           e.currentTarget.blur();
                           const wrap = trackerRootEl?.closest(".base-wrap");
                           if (wrap instanceof HTMLElement) wrap.focus({ preventScroll: true });
                         } else if (e.key === "ArrowUp" && !e.currentTarget.value) {
                           e.preventDefault();
                           e.stopPropagation();
+                          props.onCloseQuickAdd?.();
                           e.currentTarget.blur();
                           if (props.nodes.length > 0) setFocusedRowIdx(props.nodes.length - 1);
                           const wrap = trackerRootEl?.closest(".base-wrap");

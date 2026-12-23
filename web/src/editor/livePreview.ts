@@ -153,7 +153,10 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           codeLang = fenceMatch[1].trim();
           const hasCodeBody =
             inView && ln + 1 <= doc.lines && !/^\s*```/.test(doc.line(ln + 1).text);
-          out.push(Decoration.line({ class: "cm-md-code-line cm-md-code-start" }).range(line.from));
+          const startClass = !onLine && !codeLang
+            ? "cm-md-code-line cm-md-code-start cm-md-code-start-plain"
+            : "cm-md-code-line cm-md-code-start";
+          out.push(Decoration.line({ class: startClass }).range(line.from));
           if (!onLine && line.from < line.to) {
             out.push(
               Decoration.replace({
@@ -166,7 +169,13 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         } else {
           inCodeBlock = false;
           codeLang = "";
-          out.push(Decoration.line({ class: "cm-md-code-line cm-md-code-end" }).range(line.from));
+          out.push(
+            Decoration.line({
+              class: onLine
+                ? "cm-md-code-line cm-md-code-end"
+                : "cm-md-code-line cm-md-code-end cm-md-code-closed",
+            }).range(line.from),
+          );
           if (!onLine && line.from < line.to) {
             out.push(
               Decoration.replace({

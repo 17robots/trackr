@@ -83,7 +83,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar(props: SidebarProps) {
-  const [recentCollapsed, setRecentCollapsed] = createSignal(false);
+  const [recentCollapsed, setRecentCollapsed] = createSignal(true);
   const [hiddenOpen, setHiddenOpen] = createSignal(false);
   const [treeFilter, setTreeFilter] = createSignal("");
   const [sidebarDragId, setSidebarDragId] = createSignal<number | null>(null);
@@ -117,8 +117,10 @@ export function Sidebar(props: SidebarProps) {
   const recentNodes = createMemo(
     () => {
       const byId = nodesById();
+      const pinnedSet = new Set(props.pinnedIds);
       const out: TrackrNode[] = [];
       for (const id of props.recentIds) {
+        if (pinnedSet.has(id)) continue;
         const n = byId.get(id);
         if (n && !isTemplateNode(n)) {
           out.push(n);
@@ -144,6 +146,10 @@ export function Sidebar(props: SidebarProps) {
   }
 
   const iconOf = (n: TrackrNode) => props.nodeIconOf(n, pageIcon(n));
+  const sidebarIconOf = (n: TrackrNode) => {
+    const ic = iconOf(n);
+    return ic === "¶" ? "" : ic;
+  };
 
   function openFromClick(n: TrackrNode, e: MouseEvent) {
     if (e.metaKey || e.ctrlKey) {
@@ -185,7 +191,6 @@ export function Sidebar(props: SidebarProps) {
           aria-expanded={hasChildren() ? (isExp() ? "true" : "false") : undefined}
           tabindex={0}
           draggable={isRenaming() || !canEdit() ? "false" : "true"}
-          style={{ "padding-left": `${6 + depth * 14}px` }}
           title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
           onDragStart={(e) => {
             setSidebarDragId(page.id);
@@ -266,13 +271,17 @@ export function Sidebar(props: SidebarProps) {
               props.onToggleExpanded(page.id);
             }}
           >
-            <Show when={hasChildren()} fallback={<span style="opacity: 0.25">·</span>}>
-              <IconChevron size={12} open={isExp()} />
+            <Show when={hasChildren()}>
+              <IconChevron size={11} open={isExp()} />
             </Show>
           </span>
-          <span class="tree-icon">
-            <span style="font-size: 13px; opacity: 0.78">{iconOf(page)}</span>
-          </span>
+          <Show when={sidebarIconOf(page)}>
+            {(ic) => (
+              <span class="tree-icon">
+                <span>{ic()}</span>
+              </span>
+            )}
+          </Show>
           <Show
             when={isRenaming()}
             fallback={<span class="tree-label">{page.title}</span>}
@@ -435,7 +444,7 @@ export function Sidebar(props: SidebarProps) {
         <Show when={!filterTerm() && pinnedNodes().length > 0}>
           <div class="sidebar-section">
             <div class="sidebar-heading">
-              <span>★ Favorites</span>
+              <span>Favorites</span>
             </div>
             <For each={pinnedNodes()}>
               {(fav) => {
@@ -448,9 +457,13 @@ export function Sidebar(props: SidebarProps) {
                     tabindex={0}
                     onClick={(e) => openFromClick(fav, e)}
                   >
-                    <span class="tree-icon">
-                      <span>{iconOf(fav)}</span>
-                    </span>
+                    <Show when={sidebarIconOf(fav)}>
+                      {(ic) => (
+                        <span class="tree-icon">
+                          <span>{ic()}</span>
+                        </span>
+                      )}
+                    </Show>
                     <span class="tree-label">{fav.title}</span>
                     <span class="tree-actions">
                       <Show when={canEdit()}>
@@ -545,9 +558,13 @@ export function Sidebar(props: SidebarProps) {
                     }}
                     onClick={(e) => openFromClick(rec, e)}
                   >
-                    <span class="tree-icon">
-                      <span>{iconOf(rec)}</span>
-                    </span>
+                    <Show when={sidebarIconOf(rec)}>
+                      {(ic) => (
+                        <span class="tree-icon">
+                          <span>{ic()}</span>
+                        </span>
+                      )}
+                    </Show>
                     <span class="tree-label">{rec.title}</span>
                     <span class="tree-actions">
                       <Show when={canEdit()}>

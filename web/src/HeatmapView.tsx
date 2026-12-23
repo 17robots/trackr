@@ -252,7 +252,7 @@ export function HeatmapView(props: HeatmapViewProps) {
 
       <div class="heatmap-foot">
         <span class="muted" style="font-size: 11px">
-          {hoverInfo() || `by ${props.dateField} · click any day to inspect`}
+          {hoverInfo() || `by ${props.dateField}`}
         </span>
         <span class="heatmap-legend muted">
           Less

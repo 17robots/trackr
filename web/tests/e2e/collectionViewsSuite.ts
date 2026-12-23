@@ -277,10 +277,11 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     })()`)) as boolean;
     assert(afterModalCancel, "expected inline collection to keep focus after canceling CreateNodeModal");
 
-    // 3. Inline Table quick-add: clicking/focusing quick-add keeps focus in the expanded input,
+    // 3. Inline Table quick-add: pressing `n` opens & focuses the expanded quick-add input,
     // Enter adds the item and keeps focus in quick-add, Escape returns focus to .base-wrap,
     // and only a subsequent Escape exits to .cm-embed-slot.
-    await cdp.eval(`document.querySelector('.cm-embed-slot .table-quick-add-row input')?.focus()`);
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "n", code: "KeyN", text: "n", windowsVirtualKeyCode: 78 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "n", code: "KeyN", windowsVirtualKeyCode: 78 });
     await cdp.eval(`new Promise(r => setTimeout(r, 120))`);
     const expandedInputFocused = (await cdp.eval(`(() => {
       const inp = document.querySelector('.cm-embed-slot .table-quick-add-row.expanded input');
@@ -790,12 +791,16 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       `Rich property render/edit failed: ${JSON.stringify(propsCheck)}`,
     );
 
-    // 2. Click 1-click inline View Options gear -> add conditional highlight rule (status = Blocked -> red) -> verify row gets .hl-item.hl-red
+    // 2. Open Views switcher -> click › chevron to configure view -> add conditional highlight rule (status = Blocked -> red) -> verify row gets .hl-item.hl-red
     const hlCheck = (await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const gear = document.querySelector('.base-view-opts-btn');
-      if (!gear) return { step: 'no-gear' };
-      gear.click();
+      const trigger = document.querySelector('.base-view-trigger');
+      if (!trigger) return { step: 'no-trigger' };
+      trigger.click();
+      await sleep(180);
+      const chevron = document.querySelector('.views-popover .popover-view-row.active .vs-configure-btn, .views-popover .vs-configure-btn');
+      if (!chevron) return { step: 'no-chevron' };
+      chevron.click();
       await sleep(200);
       const addRule = Array.from(document.querySelectorAll('.views-popover button')).find(b => b.textContent?.trim() === '+ Rule');
       if (!addRule) return { step: 'no-add-rule' };
@@ -805,10 +810,9 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       if (!valInput) return { step: 'no-val-input' };
       valInput.value = 'Blocked';
       valInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await sleep(80);
-      const saveBtn = Array.from(document.querySelectorAll('.views-popover button')).find(b => b.textContent?.trim() === 'Save');
-      if (!saveBtn) return { step: 'no-save' };
-      saveBtn.click();
+      await sleep(150);
+      const closeBtn = document.querySelector('.views-popover .vs-head .icon-btn');
+      closeBtn?.click();
       await sleep(250);
       const r1Cls = document.querySelector('tr[data-item-id="${p1.id}"]')?.className ?? '';
       return { step: 'done', r1Cls };

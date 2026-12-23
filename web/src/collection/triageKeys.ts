@@ -422,6 +422,22 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     }
 
+    // Alt+Shift+V or `,` -> Configure active view settings directly
+    if (
+      (e.altKey && e.shiftKey && !mod && (e.code === "KeyV" || low === "v")) ||
+      (!e.altKey && !e.shiftKey && !mod && (e.key === "," || e.code === "Comma"))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openMenu() === "viewOptions") {
+        setOpenMenu(null);
+        refocusCollection();
+      } else {
+        setOpenMenu("viewOptions");
+      }
+      return;
+    }
+
     // Alt+V -> New view: name, ↑↓ type, ↵ add (e.code: Alt+V types "√" on macOS)
     if (e.altKey && !mod && !e.shiftKey && (e.code === "KeyV" || low === "v")) {
       e.preventDefault();

@@ -122,7 +122,7 @@ export class CodeFenceCapWidget extends WidgetType {
     if (this.isEnd) return wrap;
     const langEl = document.createElement("span");
     langEl.className = "cm-md-fence-lang";
-    langEl.textContent = this.lang || "code";
+    langEl.textContent = this.lang;
     wrap.appendChild(langEl);
     if (this.hasCodeBody) {
       const btn = document.createElement("button");

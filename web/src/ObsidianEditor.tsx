@@ -33,6 +33,7 @@ import {
   type LayoutDragPayload,
 } from "./dragTransfer";
 import { todayIso } from "./dates";
+import { IconGripVertical } from "./Icons";
 import { bodyRows, utf8Offset } from "./docEmbeds";
 import {
   computeSelectionWrap,
@@ -1835,11 +1836,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       onMouseOut={hover.handleWrapMouseOut}
     >
       {/* Collapsible Document Outline / Table of Contents (auto-appears when doc has 2+ headings) */}
-      <DocOutline
-        compact={props.compact}
-        headings={docHeadings()}
-        onJump={(text, lineIdx) => jumpToHeading(text, lineIdx)}
-      />
+      <Show when={!props.hideOutline}>
+        <DocOutline
+          compact={props.compact}
+          headings={docHeadings()}
+          onJump={(text, lineIdx) => jumpToHeading(text, lineIdx)}
+        />
+      </Show>
       <input
         ref={(el) => {
           fileInputEl = el;
@@ -1974,7 +1977,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                 }}
                 onClick={(e) => e.stopPropagation()}
               >
-                ⋮⋮
+                <IconGripVertical size={14} />
               </span>
             )}
           </Show>

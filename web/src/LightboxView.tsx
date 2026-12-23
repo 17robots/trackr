@@ -11,7 +11,21 @@ import { type TrackrNode } from "./api";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { resolveLightboxMedia } from "./collectionViewsEngine";
 import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
-import { COVER_GRADIENTS } from "./pageCovers";
+
+const EDITORIAL_ACCENTS = [
+  "#7aa2e3", // soft slate-blue
+  "#7db89c", // muted sage
+  "#c9a26b", // warm ochre
+  "#a38bd4", // muted violet
+  "#c98492", // dusty rose
+  "#6fb1bd", // muted teal
+  "#9aa3b2", // cool pewter
+  "#b89477", // warm sand
+];
+
+function editorialAccent(id: number): string {
+  return EDITORIAL_ACCENTS[Math.abs(id) % EDITORIAL_ACCENTS.length];
+}
 
 export interface LightboxViewProps {
   nodes: TrackrNode[];
@@ -26,10 +40,6 @@ export interface LightboxViewProps {
   onDeleteNode?: (node: TrackrNode) => void;
   renderPropCell?: (node: TrackrNode, col: string) => SolidElement;
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
-}
-
-function fallbackGradient(id: number): string {
-  return COVER_GRADIENTS[Math.abs(id) % COVER_GRADIENTS.length].css;
 }
 
 const FILMSTRIP_WINDOW_THRESHOLD = 80;
@@ -155,12 +165,18 @@ export function LightboxView(props: LightboxViewProps) {
         {(item) => (
           <>
             <div
-              class={containFit() ? "lb-stage contain" : "lb-stage"}
+              class={[
+                "lb-stage",
+                containFit() ? "contain" : "",
+                !item().cover ? "is-editorial" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
               style={
                 item().cover?.kind === "gradient"
-                  ? { background: item().cover!.kind === "gradient" ? (item().cover as { css: string }).css : undefined }
+                  ? { background: (item().cover as { css: string }).css }
                   : !item().cover
-                    ? { background: fallbackGradient(item().node.id) }
+                    ? { "--lb-accent": editorialAccent(item().node.id) }
                     : undefined
               }
             >
@@ -168,8 +184,12 @@ export function LightboxView(props: LightboxViewProps) {
                 when={item().cover?.kind === "image"}
                 fallback={
                   <div class="lb-fallback-card">
+                    <div class="lb-fallback-accent" aria-hidden="true" />
                     <div class="lb-fallback-title">{item().node.title || "Untitled"}</div>
-                    <Show when={extractPlainMarkdownExcerpt(item().node.body_md, 160)}>
+                    <Show
+                      when={extractPlainMarkdownExcerpt(item().node.body_md, 240)}
+                      fallback={<p class="lb-fallback-empty">No cover image or preview text yet</p>}
+                    >
                       {(ex) => <p class="lb-fallback-excerpt">{ex()}</p>}
                     </Show>
                   </div>
@@ -262,18 +282,34 @@ export function LightboxView(props: LightboxViewProps) {
                     <button
                       type="button"
                       data-item-id={m.node.id}
-                      class={isSel() ? "lb-thumb row-focused active" : "lb-thumb"}
+                      class={[
+                        "lb-thumb",
+                        isSel() ? "row-focused active" : "",
+                        !m.cover ? "is-editorial" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                       style={
                         m.cover?.kind === "gradient"
                           ? { background: m.cover.css }
                           : !m.cover
-                            ? { background: fallbackGradient(m.node.id) }
+                            ? { "--lb-accent": editorialAccent(m.node.id) }
                             : undefined
                       }
                       onClick={() => selectIdx(idx)}
                       onDblClick={() => props.onOpenNode(m.node)}
                     >
-                      <Show when={m.cover?.kind === "image"}>
+                      <Show
+                        when={m.cover?.kind === "image"}
+                        fallback={
+                          <Show when={!m.cover}>
+                            <span class="lb-thumb-bar" aria-hidden="true" />
+                            <span class="lb-thumb-excerpt">
+                              {extractPlainMarkdownExcerpt(m.node.body_md, 48) || "Note"}
+                            </span>
+                          </Show>
+                        }
+                      >
                         <img
                           class="lb-thumb-img"
                           src={(m.cover as { kind: "image"; url: string }).url}

@@ -23,7 +23,7 @@ import { shallowArrayEqual } from "../reactive";
 import type { CollectionBlockActions } from "./collectionBlocks";
 import { type PageView } from "../pageView";
 import type { PageKeyActions } from "../pageKeys";
-import { IconLock } from "../Icons";
+import { IconGripVertical, IconLock } from "../Icons";
 import {
   canEdit,
   collectionCanCreate,
@@ -125,7 +125,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const primaryModel = () => modelNames()[0] || "";
     const colTag = () => (cfg().collection_tag || "").trim();
     const isMultiSource = () =>
-      linkedCols().length > 0 ||
+      linkedCols().length > 1 ||
       explicitConts().length > 1 ||
       cfg().scope === "global" ||
       cfg().scope === "subtree";
@@ -195,7 +195,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                 <span class="subtle-tag">{badgeText()}</span>
               </Show>
             </button>
-            <div class="block-actions" style="opacity: 0.75">
+            <div class="block-actions">
               <button
                 type="button"
                 class="icon-btn"
@@ -291,7 +291,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                   }}
                   onPointerDown={(e) => beginBlockPointerDrag(menuTarget().id, e)}
                 >
-                  ⋮⋮
+                  <IconGripVertical size={13} />
                 </span>
               </Show>
               <Show when={canCollapse()}>

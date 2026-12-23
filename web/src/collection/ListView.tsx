@@ -23,6 +23,7 @@ export interface ListViewProps {
   hasFilters: boolean;
   addLabel?: string;
   canQuickCreate: boolean;
+  quickAddExpanded: boolean;
   quickAddText: string;
   dragRowId: number | null;
   isRowFocused: (id: number) => boolean;
@@ -219,6 +220,7 @@ export function ListView(props: ListViewProps) {
             onChange={() => props.onToggleSelect?.(n.id)}
           />
         </Show>
+        <span class="list-row-bullet" aria-hidden="true">•</span>
         <div
           data-col-idx={0}
           class={
@@ -241,7 +243,7 @@ export function ListView(props: ListViewProps) {
                 }
                 onClick={() => props.onFocusCell(n.id, idx() + 1)}
               >
-                {props.renderEditablePropChip(n, col, true)}
+                {props.renderEditablePropChip(n, col, false)}
               </span>
             )}
           </For>
@@ -355,7 +357,7 @@ export function ListView(props: ListViewProps) {
         </Show>
       </Show>
 
-      <Show when={props.canQuickCreate}>
+      <Show when={props.canQuickCreate && props.quickAddExpanded}>
         <form class="inline-quick-add" onSubmit={(e) => props.onSubmitQuickAdd(e)}>
           <span class="muted">+</span>
           <input
@@ -364,7 +366,7 @@ export function ListView(props: ListViewProps) {
             onInput={(e) => props.onQuickAddTextChange(e.currentTarget.value)}
             onKeyDown={(e) => props.onQuickAddKeyDown(e)}
             onPaste={(e) => props.onQuickAddPaste(e)}
-            placeholder={`New ${props.addLabel || "page"}... (N · Enter to add · Esc to exit)`}
+            placeholder={`New ${props.addLabel || "page"}… (Enter to add · Esc to close)`}
           />
         </form>
       </Show>

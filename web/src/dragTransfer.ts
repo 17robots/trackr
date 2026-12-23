@@ -89,8 +89,33 @@ export function startLayoutPointerDrag(
     opts?.onStart?.();
     const el = document.createElement("div");
     el.className = "layout-drag-ghost";
+    const svgNS = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(svgNS, "svg");
+    icon.setAttribute("width", "13");
+    icon.setAttribute("height", "13");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    icon.setAttribute("fill", "currentColor");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "ui-icon");
+    for (const [cx, cy] of [
+      ["6", "4"],
+      ["10", "4"],
+      ["6", "8"],
+      ["10", "8"],
+      ["6", "12"],
+      ["10", "12"],
+    ]) {
+      const c = document.createElementNS(svgNS, "circle");
+      c.setAttribute("cx", cx);
+      c.setAttribute("cy", cy);
+      c.setAttribute("r", "1.15");
+      icon.appendChild(c);
+    }
+    const labelSpan = document.createElement("span");
     const text = payload.label.trim().replace(/\s+/g, " ");
-    el.textContent = `⋮⋮ ${text.length > 36 ? `${text.slice(0, 35)}…` : text || "Block"}`;
+    labelSpan.textContent = text.length > 36 ? `${text.slice(0, 35)}…` : text || "Block";
+    el.appendChild(icon);
+    el.appendChild(labelSpan);
     document.body.appendChild(el);
     ghostEl = el;
     positionGhost(x, y);

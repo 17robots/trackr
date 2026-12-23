@@ -74,7 +74,7 @@
   opacity: 0.32;
 }
 
-/* Classic Notion Left-Gutter ⋮⋮ Drag Handle (flush with .notion-block: no hover gap) */
+/* Left-gutter 6-dot drag handle (flush with .notion-block: no hover gap) */
 .notion-gutter-grip {
   position: absolute;
   left: -24px;
@@ -88,8 +88,6 @@
   justify-content: center;
   border-radius: 5px;
   color: var(--muted);
-  font-size: 13px;
-  letter-spacing: -1px;
   cursor: grab;
   opacity: 0;
   user-select: none;
@@ -118,24 +116,29 @@
   cursor: grabbing;
 }
 
+/* Avoid showing two adjacent drag grips when a collection block renders its own inline grip */
+.notion-block:has(.block-inline-grip) > .notion-gutter-grip {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
 /* Inline drag grip inside collection headers and text cells */
 .block-inline-grip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
+  width: 0;
   height: 20px;
+  overflow: hidden;
   border-radius: 4px;
   color: var(--muted);
-  font-size: 12px;
-  letter-spacing: -1px;
   cursor: grab;
-  opacity: 0.35;
+  opacity: 0;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
   flex-shrink: 0;
-  transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
+  transition: width 110ms ease, opacity 110ms ease, background 100ms ease, color 100ms ease;
 }
 
 .notion-db-block:hover .block-inline-grip,
@@ -143,7 +146,8 @@
 .row-text-cell:hover .block-inline-grip,
 .row-text-cell:focus-within .block-inline-grip,
 .row-text-cell.kbd-focused .block-inline-grip {
-  opacity: 0.72;
+  width: 16px;
+  opacity: 0.65;
 }
 
 .block-inline-grip:hover {
@@ -243,9 +247,9 @@
   background: var(--accent);
 }
 
-/* Frameless Inline Notion Database (NO outer card box!) */
+/* Frameless Inline Obsidian-Bases Database (NO outer card box!) */
 .notion-db-block {
-  padding: 6px 0 12px;
+  padding: 2px 0 8px;
   min-width: 0;
   max-width: 100%;
   overflow: visible;
@@ -258,15 +262,140 @@
 }
 
 .notion-db-block .base-header {
-  padding: 6px 2px 9px;
+  padding: 2px 0 6px;
   background: transparent;
-  border-bottom: 1px solid var(--border);
+  border-bottom: none;
+  min-height: 30px;
+  gap: 4px 6px;
 }
 
 .notion-db-block .notion-db-title {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  gap: 4px;
+}
+
+/* Collapse secondary inline chrome (fold caret & "N linked" badge) until header hover */
+.notion-db-block .doc-col-fold-btn {
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: width 110ms ease, padding 110ms ease, opacity 110ms ease, color 100ms ease;
+}
+
+.notion-db-block:hover .doc-col-fold-btn,
+.notion-db-block:focus-within .doc-col-fold-btn {
+  width: 18px;
+  padding: 0 2px;
+  opacity: 0.65;
+}
+
+.notion-db-block .notion-db-title .subtle-tag {
+  max-width: 0;
+  padding: 0;
+  border-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  transition: max-width 120ms ease, padding 120ms ease, opacity 120ms ease;
+}
+
+.notion-db-block:hover .notion-db-title .subtle-tag,
+.notion-db-block:focus-within .notion-db-title .subtle-tag {
+  max-width: 120px;
+  padding: 1px 6px;
+  border-width: 1px;
+  opacity: 0.85;
+}
+
+/* Narrow side-by-side dashboard columns: keep Base header on a single crisp row */
+.notion-row.multi-col .notion-db-block .base-header {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.notion-row.multi-col .notion-db-block .base-header-left {
+  flex-wrap: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  gap: 3px;
+}
+
+.notion-row.multi-col .notion-db-block .notion-db-title {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
+.notion-row.multi-col .notion-db-block .notion-db-title > span:not(.block-inline-grip):not(.subtle-tag) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notion-row.multi-col .notion-db-block .base-view-anchor-group {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.notion-row.multi-col .notion-db-block .base-view-trigger {
+  padding: 0 5px;
+  font-size: 12px;
+  max-width: 140px;
+  min-width: 0;
+}
+
+.notion-row.multi-col .notion-db-block .base-view-trigger > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notion-row.multi-col .notion-db-block .base-count-btn {
+  padding: 1px 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.notion-row.multi-col .notion-db-block .base-header-right {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 1px;
+}
+
+.notion-row.multi-col .notion-db-block .base-header-right .ghost-tool > span:not(.tool-badge),
+.notion-row.multi-col .notion-db-block .base-header-right .base-add-btn > span {
+  display: none;
+}
+
+.notion-row.multi-col .notion-db-block .base-header-right .ghost-tool {
+  padding: 3px 5px;
+  gap: 2px;
+}
+
+.notion-row.multi-col .notion-db-block .base-header-right .base-add-btn {
+  padding: 0 5px;
+}
+
+.notion-row.multi-col .notion-db-block .base-header-right .base-add-caret {
+  padding: 0 3px;
+}
+
+/* Reclaim header width from hover-only block actions (expand/menu) at rest */
+.notion-db-block .base-header-right .block-actions {
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: max-width 120ms ease, opacity 120ms ease;
+}
+
+.notion-db-block:hover .base-header-right .block-actions,
+.notion-db-block:focus-within .base-header-right .block-actions {
+  max-width: 68px;
+  opacity: 1;
 }
 
 .notion-db-block .base-body {
@@ -275,7 +404,7 @@
   max-width: 100%;
   min-width: 0;
   flex: none;
-  padding: 2px 0 0;
+  padding: 0;
 }
 
 .notion-db-block .chart-view {
@@ -456,7 +585,7 @@
 .cm-embed-slot {
   display: block;
   width: 100%;
-  padding: 8px 0;
+  padding: 2px 0;
   white-space: normal;
   line-height: normal;
   font-family: var(--font-sans, inherit);
@@ -493,8 +622,8 @@
 }
 
 .doc-embedded-container-title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -504,22 +633,33 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 1px 4px;
+}
+
+.doc-embedded-collapsed-bar .block-actions {
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.doc-embedded-collapsed-bar:hover .block-actions,
+.doc-embedded-collapsed-bar:focus-within .block-actions {
+  opacity: 0.85;
 }
 
 .doc-embedded-collapsed-main {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex: 1;
   min-width: 0;
   background: transparent;
   border: none;
-  padding: 3px 5px;
-  border-radius: 6px;
-  color: var(--text);
+  padding: 2px 4px;
+  border-radius: 5px;
+  color: var(--text-soft);
   font: inherit;
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
   outline: none;
@@ -527,7 +667,8 @@
 
 .doc-embedded-collapsed-main:hover,
 .doc-embedded-collapsed-main:focus-visible {
-  background: var(--surface-hover);
+  background: transparent;
+  color: var(--text);
 }
 
 /* --- Action Button Flash & Inline Page Property Creator --- */

@@ -645,7 +645,13 @@ export function PageHeader(props: PageHeaderProps) {
 
       <div
         data-item-slot={props.titleSlot}
-        class={props.titleFocused ? "page-header-hero item-row-focused" : "page-header-hero"}
+        class={[
+          "page-header-hero",
+          props.titleFocused ? "item-row-focused" : "",
+          icon() || iconPickerOpen() ? "has-custom-icon" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         onClick={() => props.onTitleRowClick?.()}
       >
         <div class="popover-anchor page-icon-anchor">

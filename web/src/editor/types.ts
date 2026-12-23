@@ -14,6 +14,8 @@ export interface ObsidianEditorProps {
   foldHeadings?: boolean;
   /** The click-to-continue pad below the text; off where the page goes on below it. */
   tailPad?: boolean;
+  /** Hide the inline DocOutline bar when the host page header already provides an Outline toggle. */
+  hideOutline?: boolean;
   placeholder?: string;
   allNodes?: TrackrNode[];
   currentNode?: TrackrNode;

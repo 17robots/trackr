@@ -17,7 +17,7 @@ import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from ".
 import { clearNodeDrag } from "../dragTransfer";
 import { buildTableSubItemTree, summarizeColumn } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
-import { IconPlay } from "../Icons";
+import { IconGripVertical, IconPlay } from "../Icons";
 import type { CollectionCtx } from "./context";
 
 // The table view: sortable, resizable, draggable column headers, grouped or
@@ -109,7 +109,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     let rafId = 0;
 
     const onMove = (mv: PointerEvent) => {
-      latestWidth = Math.max(84, Math.min(520, Math.round(startWidth + (mv.clientX - startX))));
+      latestWidth = Math.max(64, Math.min(520, Math.round(startWidth + (mv.clientX - startX))));
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
@@ -142,10 +142,29 @@ export function TableView(p: { ctx: CollectionCtx }) {
     window.addEventListener("pointercancel", onUp);
   }
 
+  function defaultWidthForTableCol(col: string): number | undefined {
+    if (!(props.onSaveFieldSpec || props.onAddProperty)) return undefined;
+    if (col === "__title__") return 240;
+    const f = fieldByCol(col);
+    const w = f?.widget ?? "";
+    if (w === "checkbox") return 76;
+    if (w === "number" || w === "duration" || w === "size") return 104;
+    if (w === "date" || w === "datetime") return 124;
+    if (f && isMultiSelectField(f)) return 165;
+    if (w === "select") return 126;
+    if (w === "tags") return 165;
+    if (w === "relation" || (f && relationTargetOf(f))) return 160;
+    if (w === "url" || w === "email") return 185;
+    if (f && isComputedField(f)) return 120;
+    return 155;
+  }
+
   function widthForTableCol(col: string): number | undefined {
     const ov = colWidthOverrides()[col];
     if (ov !== undefined) return ov;
-    return activeView().colWidths?.[col];
+    const saved = activeView().colWidths?.[col];
+    if (saved !== undefined) return saved;
+    return defaultWidthForTableCol(col);
   }
 
   function computeColSummary(col: string, agg: ColumnSummaryAgg): string {
@@ -172,7 +191,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
   });
   const showSubItemSelector = () =>
     !activeRowGroups() &&
-    (Boolean(subItemField()) || relationFieldOptions().length > 0 || hasAnyParentLinks());
+    (Boolean(subItemField()) || hasAnyParentLinks());
 
   const subItemTreeRows = createMemo(() => {
     const f = subItemField();
@@ -207,7 +226,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
   }
 
   return (
-    <div class="table-wrap">
+    <>
       <Show when={showSubItemSelector()}>
         <div class="table-subitem-bar" onPointerDown={(e) => e.stopPropagation()}>
           <span class="muted">Sub-items</span>
@@ -227,6 +246,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
           </select>
         </div>
       </Show>
+      <div class="table-wrap">
       <table
         class="data-table"
         ref={(el) => setTableEl(el)}
@@ -552,7 +572,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                           clearNodeDrag();
                         }}
                       >
-                        ⋮⋮
+                        <IconGripVertical size={12} />
                       </span>
                       <input
                         type="checkbox"
@@ -849,7 +869,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
             );
           })()}
 
-          <Show when={visibleNodes().length === 0 && !props.onQuickCreate}>
+          <Show when={visibleNodes().length === 0 && !quickAddExpanded()}>
             <tr>
               <td
                 colspan={
@@ -862,49 +882,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
               >
                 {activeView().filters.length > 0 || searchQuery().trim().length > 0
                   ? "No pages match this view's search or filters."
-                  : "Empty collection."}
+                  : "No items yet."}
               </td>
             </tr>
           </Show>
 
-          <Show when={props.onQuickCreate}>
-            <Show
-              when={quickAddExpanded()}
-              fallback={
-                <tr class="table-quick-add-row">
-                  <td
-                    colspan={
-                      visibleColumns().length +
-                      1 +
-                      (hasRowActions() ? 1 : 0) +
-                      (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0)
-                    }
-                  >
-                    <form class="inline-quick-add" onSubmit={(e) => void submitQuickAdd(e)}>
-                      <span class="muted">+</span>
-                      <input
-                        ref={(el) => {
-                          refs.quickAddInput = el;
-                        }}
-                        value={quickAddText()}
-                        onFocus={() => {
-                          openTableQuickAdd();
-                        }}
-                        onInput={(e) => setQuickAddText(e.currentTarget.value)}
-                        onKeyDown={(e) => handleQuickAddKeyDown(e)}
-                        onPaste={(e) => void handleQuickAddPaste(e)}
-                        placeholder={
-                          isNarrowViewport()
-                            ? `New ${props.addLabel || "page"}...`
-                            : `New ${props.addLabel || "page"}... (N · Tab to prefill columns · ⇧N full form)`
-                        }
-                      />
-                    </form>
-                  </td>
-                </tr>
-              }
-            >
-              <tr class="table-quick-add-row expanded">
+          <Show when={props.onQuickCreate && quickAddExpanded()}>
+            <tr class="table-quick-add-row expanded">
                 <td class="table-name-cell">
                   <div class="inline-quick-add">
                     <span class="muted">+</span>
@@ -1040,7 +1024,6 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   </td>
                 </Show>
               </tr>
-            </Show>
           </Show>
         </tbody>
         <Show when={visibleNodes().length > 0}>
@@ -1118,6 +1101,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
           </tfoot>
         </Show>
       </table>
-    </div>
+      </div>
+    </>
   );
 }

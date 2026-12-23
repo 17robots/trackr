@@ -19,6 +19,7 @@ export interface CardsViewProps {
   showExcerpt: boolean;
   addLabel?: string;
   canQuickCreate: boolean;
+  quickAddOpen?: boolean;
   quickAddText: string;
   isRowFocused: (id: number) => boolean;
   isCellFocused: (key: string) => boolean;
@@ -222,7 +223,7 @@ export function CardsView(props: CardsViewProps) {
         />
       </Show>
 
-      <Show when={props.canQuickCreate}>
+      <Show when={props.canQuickCreate && props.quickAddOpen}>
         <form class="base-card quick-add-card" onSubmit={(e) => props.onSubmitQuickAdd(e)}>
           <span class="muted" style="font-size: 13px">
             + New {props.addLabel || "Page"}

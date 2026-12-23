@@ -5,7 +5,7 @@ import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighl
 import { CHART_KINDS, descriptionForViewType, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
 import { buildPresetPatch, recommendViewsForCollection, VIEW_PRESETS, type RecommendedView } from "./viewPresets";
-import { IconPencil } from "../Icons";
+import { IconGripVertical } from "../Icons";
 
 export interface ViewsPopoverProps {
   /** Open straight on the New View form (Alt+V). */
@@ -74,15 +74,26 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const [newOptsOpen, setNewOptsOpen] = createSignal(false);
   const [editingViewId, setEditingViewId] = createSignal<string | null>(initialEdit?.id ?? null);
   const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(initialEdit);
-  const [editOriginal, setEditOriginal] = createSignal<SavedBaseView | null>(
-    initialEdit ? cloneView(initialEdit) : null,
-  );
   const [renameDraft, setRenameDraft] = createSignal(initialEdit?.name ?? "");
   const [layoutPickerOpen, setLayoutPickerOpen] = createSignal(false);
   const [highlightsOpen, setHighlightsOpen] = createSignal((initialEdit?.highlightRules?.length ?? 0) > 0);
   const [highlightedIdx, setHighlightedIdx] = createSignal(
     Math.max(0, props.viewsList.findIndex((v) => v.id === props.activeView.id)),
   );
+  const [dragViewId, setDragViewId] = createSignal<string | null>(null);
+  const [dragOver, setDragOver] = createSignal<{ id: string; pos: "before" | "after" } | null>(null);
+
+  function reorderViewDrag(fromId: string, toId: string, pos: "before" | "after") {
+    if (fromId === toId) return;
+    const list = [...props.viewsList];
+    const fromIdx = list.findIndex((v) => v.id === fromId);
+    if (fromIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    const toIdx = list.findIndex((v) => v.id === toId);
+    if (toIdx < 0) return;
+    list.splice(pos === "after" ? toIdx + 1 : toIdx, 0, moved);
+    props.onChangeViews(list, props.activeView.id);
+  }
 
   const editedView = () => editDraft();
   const nonPageCols = () => props.allColumns.filter((c) => c !== "page");
@@ -110,7 +121,6 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     setCreatingView(false);
     setEditingViewId(v.id);
     const snap = cloneView(v);
-    setEditOriginal(cloneView(v));
     setEditDraft(snap);
     setRenameDraft(v.name);
     setLayoutPickerOpen(false);
@@ -121,19 +131,26 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   function backToViewsList() {
     setEditingViewId(null);
     setEditDraft(null);
-    setEditOriginal(null);
     setLayoutPickerOpen(false);
     props.onEditingChange?.(false);
   }
 
-  function cancelEditView() {
-    const orig = editOriginal();
-    if (orig) {
-      const { id: _id, ...rest } = orig;
-      props.onPatchViewById(orig.id, rest);
-    }
-    backToViewsList();
-  }
+  // Sync mode if the user triggers Configure (, / Alt+Shift+V) or New View while the popover is open.
+  createEffect(
+    () => [Boolean(props.startEditingActive), Boolean(props.startCreating)] as const,
+    ([wantEdit, wantCreate], prev) => {
+      if (!prev) return;
+      if (wantEdit) {
+        beginEditView(props.activeView);
+      } else if (wantCreate) {
+        backToViewsList();
+        setCreatingView(true);
+      } else {
+        setCreatingView(false);
+        backToViewsList();
+      }
+    },
+  );
 
   function patchDraft(patch: Partial<SavedBaseView>) {
     const cur = editDraft();
@@ -216,7 +233,6 @@ export function ViewsPopover(props: ViewsPopoverProps) {
       if (creating) {
         setEditingViewId(null);
         setEditDraft(null);
-        setEditOriginal(null);
         setCreatingView(true);
       }
     },
@@ -261,9 +277,29 @@ export function ViewsPopover(props: ViewsPopoverProps) {
           e.stopPropagation();
           setEditingViewId(null);
           setEditDraft(null);
-          setEditOriginal(null);
           setCreatingView(true);
         }
+        return;
+      }
+      // Direct configure shortcuts: `,` or `Alt+Shift+V`
+      const isComma = !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === "," || e.code === "Comma");
+      const isAltShiftV =
+        e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && (e.code === "KeyV" || e.key.toLowerCase() === "v");
+      if (!inField && (isComma || isAltShiftV)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (editedView()) {
+          backToViewsList();
+          props.onClose();
+        } else {
+          beginEditView(props.activeView);
+        }
+        return;
+      }
+      if (editedView() && !inField && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        backToViewsList();
         return;
       }
       if (inSubPanel() || inField) return;
@@ -275,7 +311,17 @@ export function ViewsPopover(props: ViewsPopoverProps) {
       }
       const list = props.viewsList;
       if (list.length === 0) return;
-      if (e.key === "ArrowDown") {
+      if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        const picked = list[highlightedIdx()];
+        if (picked && list.length > 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          const dir: -1 | 1 = e.key === "ArrowUp" ? -1 : 1;
+          const nextIdx = Math.max(0, Math.min(list.length - 1, highlightedIdx() + dir));
+          props.onMoveViewOrder(picked.id, dir);
+          setHighlightedIdx(nextIdx);
+        }
+      } else if (e.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
         setHighlightedIdx((i) => (i + 1) % list.length);
@@ -357,45 +403,72 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     const remaining = list.filter((v) => v.id !== id);
     const nextActive = props.activeView.id === id ? remaining[0].id : props.activeView.id;
     props.onChangeViews(remaining, nextActive);
-    if (editingViewId() === id) cancelEditView();
+    if (editingViewId() === id) backToViewsList();
   }
 
   const inSubPanel = () => Boolean(editedView()) || creatingView();
 
   return (
-    <div class="base-popover views-popover" style="left: 0">
-      {/* LIST MODE (default) */}
+    <div class={inSubPanel() ? "base-popover views-popover is-panel" : "base-popover views-popover"} style="left: 0">
+      {/* LIST MODE (clean Obsidian Bases view switcher with drag-to-reorder & right › chevron) */}
       <Show when={!inSubPanel()}>
-        <div class="vs-head">
-          <span class="vs-head-title">Views</span>
-          <div class="vs-head-actions">
-            <button
-              type="button"
-              class="icon-btn"
-              title="Close views menu"
-              onClick={() => props.onClose()}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-
         <div class="popover-list vs-view-list">
           <For each={props.viewsList}>
             {(v, idx) => {
               const isCur = () => v.id === props.activeView.id;
               const isHi = () => idx() === highlightedIdx();
+              const isDragging = () => dragViewId() === v.id;
+              const dropPos = () => (dragOver()?.id === v.id ? dragOver()!.pos : undefined);
               return (
                 <div
-                  class={
-                    isCur()
-                      ? "popover-view-row active"
-                      : isHi()
-                        ? "popover-view-row kbd-highlighted"
-                        : "popover-view-row"
-                  }
+                  class={[
+                    "popover-view-row",
+                    isCur() ? "active" : "",
+                    isHi() ? "kbd-highlighted" : "",
+                    isDragging() ? "is-dragging" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  data-drop={dropPos()}
+                  draggable={props.viewsList.length > 1 ? "true" : "false"}
                   onMouseEnter={() => setHighlightedIdx(idx())}
+                  onDragStart={(e) => {
+                    if (props.viewsList.length <= 1) return;
+                    setDragViewId(v.id);
+                    e.dataTransfer?.setData("text/plain", v.id);
+                    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => {
+                    const from = dragViewId();
+                    if (!from || from === v.id) return;
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pos = e.clientY - rect.top > rect.height / 2 ? "after" : "before";
+                    setDragOver({ id: v.id, pos });
+                  }}
+                  onDragLeave={() => {
+                    if (dragOver()?.id === v.id) setDragOver(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = dragViewId();
+                    const target = dragOver();
+                    if (from && target && target.id === v.id) {
+                      reorderViewDrag(from, v.id, target.pos);
+                    }
+                    setDragViewId(null);
+                    setDragOver(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragViewId(null);
+                    setDragOver(null);
+                  }}
                 >
+                  <Show when={props.viewsList.length > 1}>
+                    <span class="vs-view-grip" aria-hidden="true" title="Drag to reorder">
+                      <IconGripVertical size={11} />
+                    </span>
+                  </Show>
                   <button
                     type="button"
                     class="popover-view-select view-row-main"
@@ -406,61 +479,31 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                   >
                     <span class="base-view-icon">{iconForViewType(v.type)}</span>
                     <span class="popover-item-label">{v.name}</span>
-                    <span class="popover-item-meta">{v.type}</span>
                     <Show when={isCur()}>
                       <span class="popover-check">✓</span>
                     </Show>
                   </button>
-                  <div class="popover-view-actions vs-hover-actions">
-                    <Show when={props.viewsList.length > 1}>
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        title="Move up"
-                        disabled={idx() === 0}
-                        onClick={() => props.onMoveViewOrder(v.id, -1)}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        title="Move down"
-                        disabled={idx() === props.viewsList.length - 1}
-                        onClick={() => props.onMoveViewOrder(v.id, 1)}
-                      >
-                        ↓
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="vs-configure-btn"
-                      title={`Configure "${v.name}" view`}
-                      aria-label={`Configure "${v.name}" view`}
-                      onClick={() => beginEditView(v)}
-                    >
-                      <IconPencil size={12} />
-                    </button>
-                    <Show when={props.viewsList.length > 1}>
-                      <button
-                        type="button"
-                        class="icon-btn danger-hover"
-                        title={`Delete "${v.name}" view`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteViewById(v.id);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </Show>
-                  </div>
+                  <button
+                    type="button"
+                    class="vs-configure-btn"
+                    title={`Configure "${v.name}" view`}
+                    aria-label={`Configure "${v.name}" view`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      beginEditView(v);
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                      <path d="M4.5 2.5 8 6 4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
                 </div>
               );
             }}
           </For>
         </div>
 
+        <div class="popover-sep" />
         <button
           type="button"
           class="vs-add-view-row add-view-btn"
@@ -479,23 +522,23 @@ export function ViewsPopover(props: ViewsPopoverProps) {
           <div class="vs-io-group">
             <span class="vs-io-label">Export</span>
             <button type="button" class="popover-ghost vs-io-btn" title="Visible items and columns as CSV" onClick={() => props.onExport("csv")}>
-              ↓ CSV
+              CSV
             </button>
             <button type="button" class="popover-ghost vs-io-btn" title="Visible items as one Markdown file" onClick={() => props.onExport("md")}>
-              ↓ .md
+              .md
             </button>
             <button type="button" class="popover-ghost vs-io-btn" title="Visible items as JSON" onClick={() => props.onExport("json")}>
-              ↓ JSON
+              JSON
             </button>
           </div>
           <Show when={props.canImport}>
             <div class="vs-io-group">
               <span class="vs-io-label">Import</span>
               <button type="button" class="popover-ghost vs-io-btn" title="Import rows from a CSV file" onClick={() => props.onImportCsv()}>
-                ↑ CSV
+                CSV
               </button>
               <button type="button" class="popover-ghost vs-io-btn" title="Import Markdown (.md) notes with YAML frontmatter" onClick={() => props.onImportMarkdown()}>
-                ↑ .md
+                .md
               </button>
             </div>
           </Show>
@@ -1306,37 +1349,17 @@ export function ViewsPopover(props: ViewsPopoverProps) {
               </div>
             </div>
 
-            <div class="vs-footer">
-              <Show
-                when={props.viewsList.length > 1}
-                fallback={<span class="muted" style="font-size: 11px">Only view</span>}
-              >
+            <Show when={props.viewsList.length > 1}>
+              <div class="vs-footer">
                 <button
                   type="button"
                   class="vs-ghost-sm danger"
                   onClick={() => deleteViewById(ev().id)}
                 >
-                  Delete
-                </button>
-              </Show>
-              <div class="row" style="gap: 4px">
-                <button
-                  type="button"
-                  class="vs-ghost-sm"
-                  onClick={() => cancelEditView()}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  class="btn primary compact"
-                  style="padding: 3px 10px; font-size: 12px"
-                  onClick={() => saveEditView(true)}
-                >
-                  Save
+                  Delete view
                 </button>
               </div>
-            </div>
+            </Show>
           </div>
         )}
       </Show>

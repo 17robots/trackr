@@ -251,10 +251,12 @@ function CodeBlockPreview(props: { lang: string; code: string }) {
         </div>
       }
     >
-    <pre class="md-pre">
+    <pre class={props.lang.trim() ? "md-pre has-lang" : "md-pre"}>
       <div class="md-pre-head">
-        <span class="md-pre-lang">{props.lang || "code"}</span>
-        <div class="row" style="gap: 4px">
+        <Show when={props.lang.trim()}>
+          <span class="md-pre-lang">{props.lang.trim()}</span>
+        </Show>
+        <div class="row md-pre-actions" style="gap: 4px">
           <Show when={isMermaid() && mermaidRes()?.svg}>
             <button
               type="button"
@@ -524,7 +526,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                         followWikilink(blk.target, e.ctrlKey || e.metaKey, props.onOpenWikilink, props.onJumpToHeading)
                       }
                     >
-                      ¶ {resolved.resolvedTitle}
+                      {resolved.resolvedTitle}
                     </button>
                     <button
                       type="button"

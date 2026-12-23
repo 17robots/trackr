@@ -253,7 +253,7 @@ class TransclusionWidget extends WidgetType {
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
     titleBtn.className = "md-transclusion-title";
-    titleBtn.textContent = `¶ ${this.resolvedTitle}`;
+    titleBtn.textContent = this.resolvedTitle;
     titleBtn.title = this.exists
       ? `Open "${this.target}"`
       : `Create & open "${this.target}"`;

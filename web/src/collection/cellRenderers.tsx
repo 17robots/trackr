@@ -1153,7 +1153,7 @@ export function createCellRenderers(deps: CollectionActions) {
             setFocusedColIdx(colIdx);
           }}
         >
-          <Show when={res} fallback={<span class="muted">—</span>}>
+          <Show when={res} fallback={<span class="table-empty-cell" />}>
             {(r) => renderComputedValue(r(), false)}
           </Show>
         </td>
@@ -1226,7 +1226,7 @@ export function createCellRenderers(deps: CollectionActions) {
       if (relTarget) {
         const linked = resolveRelationNodes(poolNodesById(), raw);
         return (
-          <Show when={linked.length > 0} fallback={<span class="muted">—</span>}>
+          <Show when={linked.length > 0} fallback={<span class="table-empty-cell" />}>
             <span class="relation-chip-group">
               <For each={linked}>
                 {(target) => (
@@ -1252,7 +1252,7 @@ export function createCellRenderers(deps: CollectionActions) {
       if (f && isProgressField(f)) {
         const pct = parseProgressValue(raw);
         return (
-          <Show when={pct !== null} fallback={<span class="muted">—</span>}>
+          <Show when={pct !== null} fallback={<span class="table-empty-cell" />}>
             <div class="progress-cell" title={`${pct}%`}>
               <span class="progress-track">
                 <span
@@ -1269,7 +1269,7 @@ export function createCellRenderers(deps: CollectionActions) {
       if (f && isCurrencyField(f)) {
         const formatted = formatCurrencyValue(raw, currencySymbolOf(f));
         return (
-          <Show when={formatted} fallback={<span class="muted">—</span>}>
+          <Show when={formatted} fallback={<span class="table-empty-cell" />}>
             <span class="currency-cell">{formatted}</span>
           </Show>
         );
@@ -1279,7 +1279,7 @@ export function createCellRenderers(deps: CollectionActions) {
         const vals = parseMultiValue(raw);
         const colMap = colorsForCol(col);
         return (
-          <Show when={vals.length > 0} fallback={<span class="muted">—</span>}>
+          <Show when={vals.length > 0} fallback={<span class="table-empty-cell" />}>
             <div class="multi-pills-wrap">
               <For each={vals}>
                 {(v) => {
@@ -1302,7 +1302,7 @@ export function createCellRenderers(deps: CollectionActions) {
       }
 
       return (
-        <Show when={raw !== undefined && String(raw) !== ""} fallback={<span class="muted">—</span>}>
+        <Show when={raw !== undefined && String(raw) !== ""} fallback={<span class="table-empty-cell" />}>
           <Show
             when={isStatusLikeCol(col, f)}
             fallback={

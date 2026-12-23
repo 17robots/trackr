@@ -107,7 +107,13 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
       setQuickAddCol(targetCol);
       return;
     }
-    if (activeView().type === "table" && props.onQuickCreate) {
+    if (
+      (activeView().type === "table" ||
+        activeView().type === "list" ||
+        activeView().type === "cards" ||
+        activeView().type === "tracker") &&
+      props.onQuickCreate
+    ) {
       openTableQuickAdd();
       return;
     }

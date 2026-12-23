@@ -1583,6 +1583,7 @@ export function createPageBody(props: PageBodyProps) {
               mode={noteMode()}
               expanded={true}
               foldHeadings={true}
+              hideOutline={true}
               tailPad={!proseOnly()}
               scrollToHeading={props.scrollToHeading}
               onClickTag={props.onClickTag}
