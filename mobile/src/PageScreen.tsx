@@ -2086,27 +2086,6 @@ const PageScreenInner = function PageScreen({
             Properties{propRows.length > 0 ? ` (${propRows.length})` : ""}
           </Text>
         </Pressable>
-
-        {propsExpanded && !pageLocked && (
-          <Pressable
-            hitSlop={8}
-            style={[
-              styles.propsHeaderAddBtn,
-              { borderColor: theme.border, backgroundColor: theme.bgElevated },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
-              setNewPropKey("");
-              setNewPropVal("");
-              setNewPropType("text");
-              setAddingProp(true);
-            }}
-          >
-            <IconPlus size={12} color={theme.accent} strokeWidth={2.4} />
-            <Text style={[styles.propsHeaderAddTxt, { color: theme.accent }]}>Add</Text>
-          </Pressable>
-        )}
       </View>
 
       {propsExpanded && (
@@ -4560,19 +4539,6 @@ const styles = StyleSheet.create({
   },
   propsHeaderTxt: {
     fontSize: 12,
-    fontWeight: "600",
-  },
-  propsHeaderAddBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  propsHeaderAddTxt: {
-    fontSize: 11.5,
     fontWeight: "600",
   },
   propsBody: {
