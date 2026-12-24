@@ -1176,22 +1176,62 @@
 
 .table-name-th-inner,
 .table-name-cell-inner {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
+.table-name-th-inner .row-check-box {
+  margin-left: auto;
+}
+
+/* Right-aligned hover action strip inside Name cells: fades in without shifting row titles */
+.table-row-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 16px;
+  background: transparent;
+  pointer-events: none;
+  z-index: 2;
+}
+
+tr:hover .table-row-actions,
+tr.row-focused .table-row-actions {
+  background: linear-gradient(to right, transparent, var(--name-cell-bg, var(--surface-hover)) 16px);
+}
+
+tr.row-selected .table-name-cell-inner {
+  padding-right: 20px;
+}
+
+.table-row-actions .table-open-pill {
+  margin-left: 0;
+  pointer-events: none;
+}
+
+tr:hover .table-row-actions .table-open-pill,
+.table-name-cell:hover .table-row-actions .table-open-pill,
+tr:hover .table-row-actions .inline-rename-btn,
+tr.row-focused .table-row-actions .inline-rename-btn {
+  pointer-events: auto;
+}
+
 .row-check-box {
-  width: 0;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   margin: 0;
-  margin-right: -6px;
   cursor: pointer;
   flex-shrink: 0;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 90ms ease, width 90ms ease, margin-right 90ms ease;
+  transition: opacity 90ms ease;
 }
 
 tr:hover .row-check-box,
@@ -1199,8 +1239,6 @@ tr:hover .row-check-box,
 .list-row:hover .row-check-box,
 .base-card:hover .row-check-box,
 .row-check-box.visible {
-  width: 14px;
-  margin-right: 0;
   opacity: 1;
   pointer-events: auto;
 }
@@ -1327,21 +1365,20 @@ tr:hover .table-open-pill,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 0;
-  margin-right: -6px;
-  overflow: hidden;
+  width: 14px;
+  height: 18px;
   color: var(--muted);
   opacity: 0;
+  pointer-events: none;
   cursor: grab;
   flex-shrink: 0;
-  transition: opacity 90ms ease, width 90ms ease, margin-right 90ms ease;
+  transition: opacity 90ms ease, color 90ms ease;
 }
 
 tr:hover .row-drag-grip,
 tr.row-focused .row-drag-grip {
-  width: 14px;
-  margin-right: 0;
   opacity: 0.65;
+  pointer-events: auto;
 }
 
 .row-drag-grip:hover {

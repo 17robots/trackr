@@ -87,6 +87,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     handleQuickAddPaste,
     renderEditableTitle,
     renderTableCell,
+    openNodeWithEvent,
     highlightClassFor,
     hasRowActions,
     rowActionsForItem,
@@ -262,6 +263,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
               }
             >
               <div class="table-name-th-inner">
+                <span>Name</span>
                 <input
                   type="checkbox"
                   class={
@@ -282,7 +284,6 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     }
                   }}
                 />
-                <span>Name</span>
               </div>
               <span
                 class="th-resize-handle"
@@ -556,31 +557,6 @@ export function TableView(p: { ctx: CollectionCtx }) {
                           </button>
                         </Show>
                       </Show>
-                      <span
-                        class="row-drag-grip"
-                        title="Drag to reorder or move outside collection"
-                        draggable="true"
-                        onClick={(e) => e.stopPropagation()}
-                        onDragStart={(e) => {
-                          e.stopPropagation();
-                          setDragRowId(n.id);
-                          beginItemDrag(n, e);
-                        }}
-                        onDragEnd={() => {
-                          setDragRowId(null);
-                          setDragOverRowId(null);
-                          clearNodeDrag();
-                        }}
-                      >
-                        <IconGripVertical size={12} />
-                      </span>
-                      <input
-                        type="checkbox"
-                        class={isChecked() ? "row-check-box visible" : "row-check-box"}
-                        checked={isChecked()}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() => toggleSelectRow(n.id)}
-                      />
                       {renderEditableTitle(n, true)}
                       <Show when={treeMeta && treeMeta.childCount > 0}>
                         <span
@@ -605,6 +581,66 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         >
                           +
                         </button>
+                      </Show>
+                      <Show when={!isRowRenaming(n.id)}>
+                        <div class="table-row-actions">
+                          <button
+                            type="button"
+                            class="table-open-pill"
+                            title="Open page · Ctrl/⌘-click for new tab"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openNodeWithEvent(n, e);
+                            }}
+                            onAuxClick={(e) => {
+                              if (e.button === 1 && props.onOpenNodeNewTab) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                props.onOpenNodeNewTab(n);
+                              }
+                            }}
+                          >
+                            Open ↗
+                          </button>
+                          <span
+                            class="row-drag-grip"
+                            title="Drag to reorder or move outside collection"
+                            draggable="true"
+                            onClick={(e) => e.stopPropagation()}
+                            onDragStart={(e) => {
+                              e.stopPropagation();
+                              setDragRowId(n.id);
+                              beginItemDrag(n, e);
+                            }}
+                            onDragEnd={() => {
+                              setDragRowId(null);
+                              setDragOverRowId(null);
+                              clearNodeDrag();
+                            }}
+                          >
+                            <IconGripVertical size={12} />
+                          </span>
+                          <Show when={props.onDeleteNode}>
+                            <button
+                              type="button"
+                              class="inline-rename-btn danger-hover"
+                              title="Delete page"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onDeleteNode?.(n);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </Show>
+                          <input
+                            type="checkbox"
+                            class={isChecked() ? "row-check-box visible" : "row-check-box"}
+                            checked={isChecked()}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleSelectRow(n.id)}
+                          />
+                        </div>
                       </Show>
                       <button
                         type="button"

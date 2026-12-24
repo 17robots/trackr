@@ -55,7 +55,6 @@ export function createCellRenderers(deps: CollectionActions) {
     openCellEditor,
     refocusCollection,
     navigateFromCell,
-    openNodeWithEvent,
   } = deps;
 
   function commitInlineCell(node: TrackrNode, col: string, rawVal: string) {
@@ -132,26 +131,6 @@ export function createCellRenderers(deps: CollectionActions) {
             <span class="container-glyph">{viewIcon(pageViewOf(node))}</span>
           </Show>
           <span class="editable-title-text">{node.title}</span>
-          <Show when={tableMode}>
-            <button
-              type="button"
-              class="table-open-pill"
-              title="Open page · Ctrl/⌘-click for new tab"
-              onClick={(e) => {
-                e.stopPropagation();
-                openNodeWithEvent(node, e);
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && props.onOpenNodeNewTab) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  props.onOpenNodeNewTab(node);
-                }
-              }}
-            >
-              Open ↗
-            </button>
-          </Show>
           <Show when={props.onQuickRename && !tableMode}>
             <button
               type="button"
@@ -165,7 +144,7 @@ export function createCellRenderers(deps: CollectionActions) {
               <IconPencil size={12} />
             </button>
           </Show>
-          <Show when={props.onDeleteNode}>
+          <Show when={props.onDeleteNode && !tableMode}>
             <button
               type="button"
               class="inline-rename-btn danger-hover"

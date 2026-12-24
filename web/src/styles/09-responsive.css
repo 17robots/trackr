@@ -1513,6 +1513,13 @@
 
   /* Free up ~90px inside the mobile Name cell: hide drag grip, unchecked boxes, Open ↗ & ×;
      tapping the Name directly opens the page and ⋯ opens the full bottom action sheet. */
+  .data-table .table-row-actions {
+    position: static;
+    transform: none;
+    padding-left: 0;
+    background: none !important;
+  }
+
   .data-table .row-drag-grip,
   .data-table .row-check-box:not(.visible),
   .data-table .table-open-pill,
