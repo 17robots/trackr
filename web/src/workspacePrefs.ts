@@ -598,6 +598,33 @@ export function saveFocusModeEnabled(enabled: boolean): void {
   }
 }
 
+const PAGE_FOOTER_LINKS_STORAGE_KEY = "trackr:page-footer-links";
+export const PAGE_FOOTER_LINKS_CHANGE_EVENT = "trackr:page-footer-links-change";
+
+/**
+ * Show Backlinks, Outgoing Links, Unlinked Mentions, Linked Relations, and Comments
+ * inline at the bottom of pages (off by default — use the Right Sidebar Inspector instead).
+ */
+export function loadShowPageFooterLinks(): boolean {
+  try {
+    const raw = localStorage.getItem(PAGE_FOOTER_LINKS_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveShowPageFooterLinks(enabled: boolean): void {
+  try {
+    localStorage.setItem(PAGE_FOOTER_LINKS_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<boolean>(PAGE_FOOTER_LINKS_CHANGE_EVENT, { detail: enabled }));
+  }
+}
+
 /* ============================================================================
  * Obsidian Bookmark Folders & Saved Workspace Layouts
  * ============================================================================ */

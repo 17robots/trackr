@@ -1,13 +1,16 @@
 import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
 import {
+  appendRelationTarget,
   isBackingList,
   isSidebarHidden,
   isTemplateNode,
   parseFlatDcf,
+  removeRelationTarget,
   resolveBlobUrl,
   TrackrClient,
   type PageBlock,
   type PresenceViewer,
+  type PropValue,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
@@ -2606,6 +2609,7 @@ export function App() {
               width={rightSidebarWidth()}
               currentNode={currentPage() ?? null}
               allNodes={nodes()}
+              allBlocks={allBlocks()}
               formsByModel={formsByModel()}
               onChangeTab={setRightSidebarTab}
               onClose={() => setRightSidebarOpen(false)}
@@ -2621,6 +2625,32 @@ export function App() {
               onLinkUnlinkedMention={(srcNode, nextBody) => {
                 handleQuickBodyChange(srcNode, nextBody);
                 showToast(`Linked mention in "${srcNode.title}"`);
+              }}
+              onLinkRelationItem={(group, item) => {
+                const cur = currentPage();
+                if (!cur) return;
+                const nextVal = appendRelationTarget(item.props[group.fieldName], cur.id);
+                void handleQuickPropChange(item, group.fieldName, nextVal);
+              }}
+              onUnlinkRelationItem={(group, item) => {
+                const cur = currentPage();
+                if (!cur) return;
+                const nextVal = removeRelationTarget(item.props[group.fieldName], cur.id);
+                void handleQuickPropChange(item, group.fieldName, nextVal);
+              }}
+              onCreateRelationItem={async (group, title) => {
+                const cur = currentPage();
+                if (!cur) return;
+                const initProps: Record<string, PropValue> = {
+                  ...(group.createExtraProps ?? {}),
+                  [group.fieldName]: cur.id,
+                };
+                await handleQuickCreate({
+                  title,
+                  parentId: group.createParentId,
+                  model: group.sourceModel,
+                  props: initProps,
+                });
               }}
               onSaveComments={(n, nextJson) => {
                 void handleQuickPropChange(n, PAGE_COMMENTS_PROP_KEY, nextJson);

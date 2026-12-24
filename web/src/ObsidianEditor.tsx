@@ -2352,7 +2352,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
       {/* Quiet Word / Character / Reading-Time & Target Footer */}
       <DocStatsBar
-        visible={Boolean(!props.compact && props.expanded && props.linkPanels !== false)}
+        visible={Boolean(!props.compact && props.expanded)}
         text={props.value}
         selectionText={selectionText()}
         currentNode={props.currentNode}
