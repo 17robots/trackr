@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show, type Setter } from "solid-js";
 import {
   isBackingList,
   isSidebarHidden,
@@ -29,7 +29,6 @@ import { createReportActions } from "./app/reportActions";
 import { createVaultConnectionActions } from "./app/vaultConnection";
 import { createNavigationActions } from "./app/navigation";
 import { invalidateAttachmentCache, reconcileViewStateNodeId } from "./app/viewStateMemory";
-import { createPlaygroundPage } from "./app/playground";
 import { createPageProps } from "./app/pageProps";
 import { createPageBodyActions } from "./app/pageBodies";
 import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
@@ -80,6 +79,15 @@ import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
+import { PaneContent } from "./PaneContent";
+import type { RightSidebarTab } from "./RightSidebar";
+import { SAVE_TRANSCLUDED_NODE_EVENT, type SaveTranscludedNodeDetail } from "./editor/transclusion";
+import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
+import {
+  loadSavedWorkspaces,
+  saveSavedWorkspaces,
+  type SavedWorkspaceLayout,
+} from "./workspacePrefs";
 import type { PaneContentCtx } from "./PaneContent";
 import { isCollectionPage } from "./pageView";
 import { createNoteComposerActions } from "./app/noteComposerActions";
@@ -129,6 +137,7 @@ import {
 
 const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
 const ServerAccountsModal = lazy(() => import("./modals/ServerAccountsModal"), { export: "ServerAccountsModal" });
+const RightSidebar = lazy(() => import("./RightSidebar"), { export: "RightSidebar" });
 
 export function App() {
   const {
@@ -285,12 +294,12 @@ export function App() {
   // Obsidian-style Workspace Tabs & Split View Manager (extracted to src/app/useTabManager.ts)
   const {
     tabs, setTabs, activeTabId, setActiveTabId, splitTabId, setSplitTabId, splitRatio,
-    setSplitRatio, splitResizing, activePane, setActivePane, newTabPickerOpen,
+    setSplitRatio, splitOrientation, setSplitOrientation, toggleSplitOrientation, splitResizing, activePane, setActivePane, newTabPickerOpen,
     setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab, currentPageId,
     containerTab, expandedBlockId, primaryTabs, focusedTab, patchTabById,
     patchActiveTab, patchFocusedPaneTab, replaceContainerId, setCurrentPageId, setContainerTab, setExpandedBlockId,
     activateTab, openInNewTab, openBlankTab, openTargetInSplit,
-    closeSplitPane, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
+    closeSplitPane, togglePinTab, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
     reorderPrimaryTab, duplicateTab, closeOtherTabs, closeTabsToRight, stepOpenTab,
     swapSplitPanes, promoteSplitToMain, toggleActivePaneFocus, toggleSplitView,
     startSplitResize, openGraphView, closeGraphView, openVaultHealthView,
@@ -688,6 +697,7 @@ export function App() {
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
     globalSearchOpen, setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    globalSearchInitialTab, setGlobalSearchInitialTab,
     shortcutsOpen, setShortcutsOpen, editBlockModal,
     setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
@@ -1179,6 +1189,187 @@ export function App() {
     pushHistory, bodySaves, saveBody, setRawNodes, refreshPageBlocks,
   });
 
+  // Obsidian Stacked Tabs (Sliding Panes) & Saved Workspace Layouts
+  const [stackedTabs, setStackedTabs] = createSignal(false);
+  const [savedWorkspaces, setSavedWorkspaces] = createSignal<SavedWorkspaceLayout[]>([]);
+
+  createEffect(
+    () => [connected(), workspace()?.id, activeUrl()] as const,
+    ([isConn, wsId]) => {
+      if (!isConn || !wsId) return;
+      setSavedWorkspaces(loadSavedWorkspaces());
+    },
+  );
+
+  function saveCurrentWorkspaceLayout(name: string) {
+    const layout: SavedWorkspaceLayout = {
+      id: `ws_${Date.now().toString(36)}`,
+      name,
+      tabs: tabs().map((t) => ({ ...t })),
+      activeTabId: activeTabId(),
+      splitTabId: splitTabId(),
+      splitRatio: splitRatio(),
+      splitOrientation: splitOrientation(),
+      stackedTabs: stackedTabs(),
+      rightSidebarOpen: rightSidebarOpen(),
+      savedAt: new Date().toISOString(),
+    };
+    const next = [layout, ...savedWorkspaces().filter((w) => w.name.toLowerCase() !== name.toLowerCase())];
+    setSavedWorkspaces(next);
+    saveSavedWorkspaces(next);
+    showToast(`Saved workspace "${name}"`);
+  }
+
+  function loadWorkspaceLayout(layout: SavedWorkspaceLayout) {
+    if (layout.tabs.length > 0) {
+      setTabs(layout.tabs.map((t) => ({ ...t })));
+      setActiveTabId(layout.activeTabId || layout.tabs[0].id);
+      setSplitTabId(layout.splitTabId ?? null);
+      setSplitRatio(layout.splitRatio || 50);
+    }
+    setSplitOrientation(layout.splitOrientation ?? "vertical");
+    setStackedTabs(Boolean(layout.stackedTabs));
+    if (layout.rightSidebarOpen !== undefined) setRightSidebarOpen(layout.rightSidebarOpen);
+    showToast(`Loaded workspace "${layout.name}"`);
+  }
+
+  function deleteWorkspaceLayout(id: string) {
+    const next = savedWorkspaces().filter((w) => w.id !== id);
+    setSavedWorkspaces(next);
+    saveSavedWorkspaces(next);
+  }
+
+  function openTabInNewWindow(tab: WorkspaceTab) {
+    if (typeof window === "undefined") return;
+    const hash = tab.containerTab !== "empty" && tab.containerId > 0 ? `#node/${tab.containerId}` : "";
+    const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+    window.open(url, "_blank");
+  }
+
+  // Persistent drag-to-resize left sidebar width (null = theme/scale default)
+  const [leftSidebarWidth, setLeftSidebarWidthRaw] = createSignal<number | null>(
+    (() => {
+      try {
+        const raw = localStorage.getItem("trackr.leftSidebarWidth");
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 180 && n <= 440 ? n : null;
+      } catch {
+        return null;
+      }
+    })(),
+  );
+  const [resizingLeftSidebar, setResizingLeftSidebar] = createSignal(false);
+  const setLeftSidebarWidth = (next: number | null) => {
+    const clamped = next === null ? null : Math.max(180, Math.min(440, Math.round(next)));
+    setLeftSidebarWidthRaw(clamped);
+    try {
+      if (clamped === null) localStorage.removeItem("trackr.leftSidebarWidth");
+      else localStorage.setItem("trackr.leftSidebarWidth", String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Obsidian-style Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags, Properties)
+  const [rightSidebarOpen, setRightSidebarOpenRaw] = createSignal<boolean>(
+    (() => {
+      try {
+        return localStorage.getItem("trackr.rightSidebarOpen") === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const [rightSidebarTab, setRightSidebarTabRaw] = createSignal<RightSidebarTab>(
+    (() => {
+      try {
+        const v = localStorage.getItem("trackr.rightSidebarTab") as RightSidebarTab | null;
+        return v && ["outline", "backlinks", "outgoing", "graph", "comments", "tags", "properties"].includes(v)
+          ? v
+          : "outline";
+      } catch {
+        return "outline";
+      }
+    })(),
+  );
+  const [rightSidebarWidth, setRightSidebarWidthRaw] = createSignal<number>(
+    (() => {
+      try {
+        const n = Number(localStorage.getItem("trackr.rightSidebarWidth"));
+        return Number.isFinite(n) && n >= 220 && n <= 460 ? n : 276;
+      } catch {
+        return 276;
+      }
+    })(),
+  );
+  const setRightSidebarOpen = (next: boolean) => {
+    setRightSidebarOpenRaw(next);
+    try {
+      localStorage.setItem("trackr.rightSidebarOpen", next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const setRightSidebarTab = (next: RightSidebarTab) => {
+    setRightSidebarTabRaw(next);
+    try {
+      localStorage.setItem("trackr.rightSidebarTab", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const setRightSidebarWidth = (next: number) => {
+    setRightSidebarWidthRaw(next);
+    try {
+      localStorage.setItem("trackr.rightSidebarWidth", String(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Auto-open right sidebar on inline comment click + Cmd/Ctrl+Shift+I shortcut
+  createEffect(
+    () => Boolean(workspace()),
+    (hasWs) => {
+      if (!hasWs) return;
+      const onOpenInline = () => {
+        if (window.innerWidth > 900) {
+          setRightSidebarTab("comments");
+          setRightSidebarOpen(true);
+        }
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "i") {
+          e.preventDefault();
+          setRightSidebarOpen(!rightSidebarOpen());
+        }
+      };
+      window.addEventListener(OPEN_INLINE_COMMENT_EVENT, onOpenInline);
+      window.addEventListener("keydown", onKey);
+      return () => {
+        window.removeEventListener(OPEN_INLINE_COMMENT_EVENT, onOpenInline);
+        window.removeEventListener("keydown", onKey);
+      };
+    },
+  );
+
+  // Live-editable synced/transcluded blocks save directly back to the source node.
+  createEffect(
+    () => Boolean(workspace()),
+    (hasWs) => {
+      if (!hasWs) return;
+      const onSaveTranscluded = (ev: Event) => {
+        const detail = (ev as CustomEvent<SaveTranscludedNodeDetail>).detail;
+        if (!detail?.node) return;
+        handleQuickBodyChange(detail.node, detail.nextBody);
+        showToast(`Synced "${detail.node.title}"`);
+      };
+      window.addEventListener(SAVE_TRANSCLUDED_NODE_EVENT, onSaveTranscluded);
+      return () => window.removeEventListener(SAVE_TRANSCLUDED_NODE_EVENT, onSaveTranscluded);
+    },
+  );
+
   const {
     hostReports, automationReports, handlePromoteCollectionBlock, savePageReport,
     deletePageReport, handleRunReportById,
@@ -1401,6 +1592,7 @@ export function App() {
   async function openPlayground() {
     const ws = workspace();
     if (!ws) return;
+    const { createPlaygroundPage } = await import("./app/playground");
     await createPlaygroundPage({
       client,
       workspaceId: ws.id,
@@ -1461,7 +1653,7 @@ export function App() {
     openDailyNote, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
-    setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode: effectiveVimMode,
+    setGlobalSearchOpen, setGlobalSearchInitialTab, globalSearchOpen, openTabInNewWindow, navJumpBack, navJumpForward, vimMode: effectiveVimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
@@ -1760,6 +1952,7 @@ export function App() {
     pane: paneCtx, splitTabId, tabs, tabDisplayInfo, activeTabId, setSplitTabId,
     setSplitPickerOpen, openCollectionInSplit, openNodeInSplit, setActivePane, activePane,
     splitResizing, splitPickerOpen, buildPickerCandidates, startSplitResize, setSplitRatio,
+    splitOrientation, toggleSplitOrientation,
     swapSplitPanes, promoteSplitToMain, closeSplitPane, patchTabById,
   };
 
@@ -1793,6 +1986,21 @@ export function App() {
     setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    globalSearchInitialTab, setGlobalSearchInitialTab,
+    onOpenPropertiesExplorer: () => {
+      setRightSidebarTab("properties");
+      setRightSidebarOpen(true);
+    },
+    onTogglePinCurrentTab: () => {
+      const cur = activeTab();
+      if (!cur) return;
+      const pinned = togglePinTab(cur.id);
+      showToast(pinned ? "Tab pinned" : "Tab unpinned");
+    },
+    onOpenCurrentInNewWindow: () => {
+      const ft = focusedTab();
+      if (ft) openTabInNewWindow(ft);
+    },
     setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
@@ -1991,11 +2199,13 @@ export function App() {
         class={[
           "shell",
           sidebarCollapsed() ? "collapsed" : "",
+          resizingLeftSidebar() ? "resizing-sidebar" : "",
           zenMode() ? "zen-mode" : "",
           canEdit() ? "" : "view-only",
         ]
           .filter(Boolean)
           .join(" ")}
+        style={leftSidebarWidth() !== null ? { "--sidebar-w": `${leftSidebarWidth()}px` } : undefined}
         onTouchStart={onShellTouchStart}
         onTouchMove={onShellTouchMove}
         onTouchEnd={onShellTouchEnd}
@@ -2015,6 +2225,10 @@ export function App() {
           setGlobalSearchOpen(true);
         }}
         onRemoveSavedSearch={removeSavedSearch}
+        savedWorkspaces={savedWorkspaces()}
+        onSaveWorkspaceLayout={saveCurrentWorkspaceLayout}
+        onLoadWorkspaceLayout={loadWorkspaceLayout}
+        onDeleteWorkspaceLayout={deleteWorkspaceLayout}
         expanded={expanded()}
         currentPageId={currentPageId()}
         containerTab={containerTab()}
@@ -2099,6 +2313,9 @@ export function App() {
           void openAccounts(tab, vault, origin);
         }}
         askConfirm={askConfirm}
+        onResizeWidth={(w) => setLeftSidebarWidth(w)}
+        onResetWidth={() => setLeftSidebarWidth(null)}
+        onResizingChange={setResizingLeftSidebar}
         onVaultRenamed={(vaultUrl, newTitle) => {
           if (normalizeVaultUrl(activeUrl()) !== normalizeVaultUrl(vaultUrl)) return;
           setServerWorkspaces((prev) => {
@@ -2191,7 +2408,15 @@ export function App() {
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}
           onActivateTab={activateTab}
           onToggleSplitView={toggleSplitView}
-          onCloseTab={closeTab}
+          onCloseTab={(tabId) => {
+            const closed = closeTab(tabId);
+            if (!closed) showToast("Pinned tab is protected — right-click to unpin");
+          }}
+          onTogglePinTab={(tabId) => {
+            const pinned = togglePinTab(tabId);
+            showToast(pinned ? "Tab pinned" : "Tab unpinned");
+          }}
+          onOpenTabInNewWindow={openTabInNewWindow}
           onReorderTab={reorderPrimaryTab}
           onDuplicateTab={duplicateTab}
           onCloseOtherTabs={closeOtherTabs}
@@ -2217,12 +2442,86 @@ export function App() {
             if (newTab) openInNewTab({ containerId: crumb.id });
             else openNode(crumb);
           }}
+          getBreadcrumbSiblings={(crumb) =>
+            nonTemplateNodes().filter(
+              (n) => n.parent_id === crumb.parent_id && !isSidebarHidden(n),
+            )
+          }
           onOpenQuickOpen={() => setPaletteMode("open")}
+          rightSidebarOpen={rightSidebarOpen()}
+          onToggleRightSidebar={() => setRightSidebarOpen(!rightSidebarOpen())}
+          stackedTabs={stackedTabs()}
+          onToggleStackedTabs={() => {
+            const next = !stackedTabs();
+            setStackedTabs(next);
+            if (next && splitTabId()) closeSplitPane();
+          }}
         />
 
-        {/* MAIN CANVAS (supports optional side-by-side Split View!) */}
+        {/* MAIN STAGE: Canvas / Split View / Stacked Tabs + Obsidian Collapsible Right Inspector */}
+        <div class="workspace-stage">
+        <Show
+          when={!stackedTabs()}
+          fallback={
+            <main class="canvas stacked-tabs-host" aria-label="Stacked tabs workspace">
+              <For each={tabs()}>
+                {(sTab, idx) => {
+                  const info = () => tabDisplayInfo(sTab);
+                  const isAct = () => sTab.id === activeTabId();
+                  let paneEl: HTMLDivElement | undefined;
+                  return (
+                    <section
+                      ref={(el) => {
+                        paneEl = el as HTMLDivElement;
+                      }}
+                      class={isAct() ? "stacked-tab-pane is-active" : "stacked-tab-pane"}
+                      style={{ left: `${idx() * 38}px` }}
+                      onPointerDown={() => activateTab(sTab.id)}
+                    >
+                      <button
+                        type="button"
+                        class="stacked-tab-spine"
+                        title={`Focus "${info().title}"`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          activateTab(sTab.id);
+                          paneEl?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+                        }}
+                      >
+                        <span class="stacked-tab-spine-icon">{info().icon}</span>
+                        <span class="stacked-tab-spine-title">{info().title}</span>
+                      </button>
+                      <div class="stacked-tab-content">
+                        <PaneContent
+                          ctx={paneCtx}
+                          tab={() => sTab}
+                          split={false}
+                          patchTab={(patch) => patchTabById(sTab.id, patch)}
+                          openPage={(n) =>
+                            patchTabById(sTab.id, {
+                              containerId: n.id,
+                              containerTab: "page",
+                              expandedBlockId: null,
+                            })
+                          }
+                          openCollectionNode={(n, blk, mode) => openNodeFromCollection(n, blk, mode)}
+                        />
+                      </div>
+                    </section>
+                  );
+                }}
+              </For>
+            </main>
+          }
+        >
         <main
-          class={splitTabId() ? "canvas canvas-split-host" : "canvas"}
+          class={
+            splitTabId()
+              ? splitOrientation() === "horizontal"
+                ? "canvas canvas-split-host canvas-split-horizontal"
+                : "canvas canvas-split-host"
+              : "canvas"
+          }
           style={splitTabId() ? `--split-left: ${splitRatio()}%` : undefined}
         >
           <div
@@ -2298,6 +2597,45 @@ export function App() {
           {/* Side-by-Side Split View Secondary Pane */}
           <AppSplitPane ctx={splitPaneCtx} />
         </main>
+        </Show>
+        <Show when={rightSidebarOpen() && !zenMode()}>
+          <Loading fallback={null}>
+            <RightSidebar
+              open={true}
+              tab={rightSidebarTab()}
+              width={rightSidebarWidth()}
+              currentNode={currentPage() ?? null}
+              allNodes={nodes()}
+              formsByModel={formsByModel()}
+              onChangeTab={setRightSidebarTab}
+              onClose={() => setRightSidebarOpen(false)}
+              onResizeWidth={setRightSidebarWidth}
+              onOpenNode={(n) => openNode(n)}
+              onOpenNodeNewTab={(n) => openNodeInNewTab(n)}
+              onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
+              onJumpToHeading={(heading) => {
+                const cur = currentPage();
+                if (cur) setPendingHeadingTarget({ nodeId: cur.id, heading });
+              }}
+              onClickTag={(tag) => openTagSearch(tag)}
+              onLinkUnlinkedMention={(srcNode, nextBody) => {
+                handleQuickBodyChange(srcNode, nextBody);
+                showToast(`Linked mention in "${srcNode.title}"`);
+              }}
+              onSaveComments={(n, nextJson) => {
+                void handleQuickPropChange(n, PAGE_COMMENTS_PROP_KEY, nextJson);
+              }}
+              onRenameProperty={async (edits, oldKey, newKey) => {
+                for (const ed of edits) {
+                  await handleQuickPropsChange(ed.node, ed.patch);
+                }
+                showToast(`Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}`);
+              }}
+              onOpenFullGraph={(n) => openGraphView(n?.id ?? null)}
+            />
+          </Loading>
+        </Show>
+        </div>
       </div>
 
       <MobileNavBar

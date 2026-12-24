@@ -28,6 +28,7 @@ import {
   isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
+  parseNodeAliases,
   type SavedServer,
   type TrackrNode,
 } from "./types";
@@ -208,9 +209,10 @@ export function SearchModal({
         continue;
       }
       const inTitle = (n.title || "").toLowerCase().includes(freeText);
+      const inAlias = !inTitle && parseNodeAliases(n).some((a) => a.toLowerCase().includes(freeText));
       const inBody = (n.body_md || "").toLowerCase().includes(freeText);
       let inProps = false;
-      if (!inTitle && !inBody) {
+      if (!inTitle && !inAlias && !inBody) {
         for (const [k, v] of Object.entries(n.props ?? {})) {
           if (isInternalPropKey(k)) continue;
           if (String(v ?? "").toLowerCase().includes(freeText)) {
@@ -219,7 +221,7 @@ export function SearchModal({
           }
         }
       }
-      if (inTitle || inBody || inProps) {
+      if (inTitle || inAlias || inBody || inProps) {
         seen.add(n.id);
         out.push(n);
       }
@@ -473,13 +475,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    height: 38,
+    height: 36,
     paddingHorizontal: 10,
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   input: { flex: 1, fontSize: 15, paddingVertical: 0 },
-  cancelTxt: { fontSize: 14, fontWeight: "600" },
+  cancelTxt: { fontSize: 14, fontWeight: "500" },
   tabsRow: {
     flexDirection: "row",
     gap: 6,
@@ -488,12 +490,12 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tabChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  tabChipTxt: { fontSize: 12, fontWeight: "600" },
+  tabChipTxt: { fontSize: 12, fontWeight: "500" },
   listContent: { paddingBottom: 20 },
   resultRow: {
     flexDirection: "row",

@@ -181,11 +181,22 @@ export function SidebarDrawer({
       PanResponder.create({
         onMoveShouldSetPanResponder: (_evt, g) =>
           g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.35,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          drawerAnim.stopAnimation();
+        },
         onPanResponderMove: (_evt, g) => {
           const progress = Math.max(0, Math.min(1, 1 + g.dx / drawerWidth));
           drawerAnim.setValue(progress);
         },
         onPanResponderRelease: (_evt, g) => {
+          if (g.dx < -drawerWidth * 0.25 || g.vx < -0.45) {
+            onClose();
+          } else {
+            onSnapOpen();
+          }
+        },
+        onPanResponderTerminate: (_evt, g) => {
           if (g.dx < -drawerWidth * 0.25 || g.vx < -0.45) {
             onClose();
           } else {
@@ -1017,11 +1028,11 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    borderRightWidth: 1,
+    borderRightWidth: StyleSheet.hairlineWidth,
     shadowColor: "#000",
-    shadowOpacity: 0.5,
-    shadowRadius: 24,
-    shadowOffset: { width: 10, height: 0 },
+    shadowOpacity: 0.42,
+    shadowRadius: 20,
+    shadowOffset: { width: 8, height: 0 },
     elevation: 18,
   },
   filterWrap: {
@@ -1033,10 +1044,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    height: 36,
+    height: 34,
     paddingHorizontal: 10,
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   filterInput: {
     flex: 1,

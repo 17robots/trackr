@@ -1,3 +1,4 @@
+import "./styles/08-settings.css";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { parseFlatDcf } from "./api";

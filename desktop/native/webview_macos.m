@@ -46,8 +46,50 @@ static void post_wakeup_event(void) {
 
 @implementation TrackrAppDelegate
 
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+  (void)change;
+  (void)context;
+  if ([keyPath isEqualToString:@"title"] && object == self.webView) {
+    NSString *title = self.webView.title;
+    if (title && title.length > 0) {
+      [self.window setTitle:title];
+    } else {
+      [self.window setTitle:@"Trackr"];
+    }
+  }
+}
+
+- (void)zoomIn:(id)sender {
+  (void)sender;
+  if (!self.webView) return;
+  CGFloat next = MIN(2.5, self.webView.pageZoom + 0.1);
+  self.webView.pageZoom = next;
+  [[NSUserDefaults standardUserDefaults] setDouble:(double)next forKey:@"TrackrPageZoom"];
+}
+
+- (void)zoomOut:(id)sender {
+  (void)sender;
+  if (!self.webView) return;
+  CGFloat next = MAX(0.5, self.webView.pageZoom - 0.1);
+  self.webView.pageZoom = next;
+  [[NSUserDefaults standardUserDefaults] setDouble:(double)next forKey:@"TrackrPageZoom"];
+}
+
+- (void)zoomReset:(id)sender {
+  (void)sender;
+  if (!self.webView) return;
+  self.webView.pageZoom = 1.0;
+  [[NSUserDefaults standardUserDefaults] setDouble:1.0 forKey:@"TrackrPageZoom"];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
   (void)notification;
+  @try {
+    [self.webView removeObserver:self forKeyPath:@"title"];
+  } @catch (__unused NSException *e) {}
   [self.watchTimer invalidate];
   [NSApp stop:nil];
   post_wakeup_event();
@@ -220,6 +262,14 @@ static void setup_main_menu(void) {
   [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
   [editItem setSubmenu:editMenu];
 
+  NSMenuItem *viewItem = [[NSMenuItem alloc] init];
+  [menubar addItem:viewItem];
+  NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
+  [viewMenu addItemWithTitle:@"Zoom In" action:@selector(zoomIn:) keyEquivalent:@"+"];
+  [viewMenu addItemWithTitle:@"Zoom Out" action:@selector(zoomOut:) keyEquivalent:@"-"];
+  [viewMenu addItemWithTitle:@"Actual Size" action:@selector(zoomReset:) keyEquivalent:@"0"];
+  [viewItem setSubmenu:viewMenu];
+
   [NSApp setMainMenu:menubar];
 }
 
@@ -253,12 +303,17 @@ int trackr_macos_run_window(
                                                        defer:NO];
     [window setTitle:@"Trackr"];
     [window center];
+    [window setFrameAutosaveName:@"TrackrMainWindow"];
 
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     if (devtools) {
       [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
     }
     WKWebView *view = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    double savedZoom = [[NSUserDefaults standardUserDefaults] doubleForKey:@"TrackrPageZoom"];
+    if (savedZoom >= 0.5 && savedZoom <= 2.5) {
+      view.pageZoom = (CGFloat)savedZoom;
+    }
     [view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [window setContentView:view];
 
@@ -269,6 +324,7 @@ int trackr_macos_run_window(
     delegate.checkCtx = ctx;
     delegate.exitCode = 0;
 
+    [view addObserver:delegate forKeyPath:@"title" options:NSKeyValueObservingOptionNew context:NULL];
     [view setUIDelegate:delegate];
     [view setNavigationDelegate:delegate];
     [window setDelegate:delegate];

@@ -55,7 +55,6 @@ export function createCellRenderers(deps: CollectionActions) {
     openCellEditor,
     refocusCollection,
     navigateFromCell,
-    openNodeWithEvent,
   } = deps;
 
   function commitInlineCell(node: TrackrNode, col: string, rawVal: string) {
@@ -132,26 +131,6 @@ export function createCellRenderers(deps: CollectionActions) {
             <span class="container-glyph">{viewIcon(pageViewOf(node))}</span>
           </Show>
           <span class="editable-title-text">{node.title}</span>
-          <Show when={tableMode}>
-            <button
-              type="button"
-              class="table-open-pill"
-              title="Open page · Ctrl/⌘-click for new tab"
-              onClick={(e) => {
-                e.stopPropagation();
-                openNodeWithEvent(node, e);
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1 && props.onOpenNodeNewTab) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  props.onOpenNodeNewTab(node);
-                }
-              }}
-            >
-              Open ↗
-            </button>
-          </Show>
           <Show when={props.onQuickRename && !tableMode}>
             <button
               type="button"
@@ -165,7 +144,7 @@ export function createCellRenderers(deps: CollectionActions) {
               <IconPencil size={12} />
             </button>
           </Show>
-          <Show when={props.onDeleteNode}>
+          <Show when={props.onDeleteNode && !tableMode}>
             <button
               type="button"
               class="inline-rename-btn danger-hover"
@@ -1373,6 +1352,8 @@ export function createCellRenderers(deps: CollectionActions) {
     return (
       <td
         data-col-idx={colIdx}
+        data-col-name={col}
+        data-row-id={node.id}
         class={[
           "inline-cell",
           isEditing() ? "editing" : canEdit ? "editable" : "",
@@ -1382,6 +1363,7 @@ export function createCellRenderers(deps: CollectionActions) {
           .join(" ")}
         title={cellTitle()}
         onClick={(e) => {
+          if (e.shiftKey) return;
           setFocusedNodeId(node.id);
           setFocusedColIdx(colIdx);
           if (!canEdit) return;
@@ -1392,6 +1374,15 @@ export function createCellRenderers(deps: CollectionActions) {
       >
         <Show when={!isEditing()} fallback={renderInlineEditorControl(node, col)}>
           {renderDisplayContent()}
+        </Show>
+        <Show when={isCellFocused() && canEdit && !isEditing()}>
+          <span
+            class="table-cell-fill-handle"
+            data-fill-node-id={node.id}
+            data-fill-col={col}
+            data-fill-col-idx={colIdx}
+            title="Drag down to fill column cells"
+          />
         </Show>
       </td>
     );

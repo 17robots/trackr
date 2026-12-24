@@ -86,12 +86,46 @@ export function detectInlineTokenTrigger(
   return null;
 }
 
+interface NodeTagsCacheEntry {
+  body: string;
+  props: TrackrNode["props"];
+  tags: string[];
+}
+
+const nodeTagsCache = new WeakMap<TrackrNode, NodeTagsCacheEntry>();
+
+function getNodeInlineAndPropTags(node: TrackrNode): string[] {
+  const body = node.body_md ?? "";
+  const props = node.props;
+  const hit = nodeTagsCache.get(node);
+  if (hit && hit.body === body && hit.props === props) return hit.tags;
+
+  const tags: string[] = [];
+  for (const [k, v] of Object.entries(props ?? {})) {
+    const kl = k.toLowerCase();
+    if (kl === "tags" || kl === "tag") {
+      for (const item of parseMultiValue(v)) {
+        const clean = item.trim().replace(/^#/, "");
+        if (clean) tags.push(clean);
+      }
+    }
+  }
+  if (body && body.includes("#")) {
+    INLINE_TAG_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = INLINE_TAG_RE.exec(body)) !== null) {
+      const clean = m[1].trim().replace(/^#/, "");
+      if (clean) tags.push(clean);
+    }
+  }
+  nodeTagsCache.set(node, { body, props, tags });
+  return tags;
+}
+
 /** Collects all tags across vault bodies and tag properties, sorted by frequency descending. */
 export function collectVaultTags(nodes: readonly TrackrNode[]): Array<{ tag: string; count: number }> {
   const counts = new Map<string, { display: string; count: number }>();
-  const bump = (raw: string) => {
-    const clean = raw.trim().replace(/^#/, "");
-    if (!clean) return;
+  const bump = (clean: string) => {
     const low = clean.toLowerCase();
     const cur = counts.get(low);
     if (cur) cur.count += 1;
@@ -100,19 +134,8 @@ export function collectVaultTags(nodes: readonly TrackrNode[]): Array<{ tag: str
 
   for (const n of nodes) {
     if (isTrashedNode(n) || isTemplateNode(n)) continue;
-    for (const [k, v] of Object.entries(n.props ?? {})) {
-      const kl = k.toLowerCase();
-      if (kl === "tags" || kl === "tag") {
-        for (const item of parseMultiValue(v)) bump(item);
-      }
-    }
-    const body = n.body_md ?? "";
-    if (body) {
-      INLINE_TAG_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = INLINE_TAG_RE.exec(body)) !== null) {
-        bump(m[1]);
-      }
+    for (const tag of getNodeInlineAndPropTags(n)) {
+      bump(tag);
     }
   }
 

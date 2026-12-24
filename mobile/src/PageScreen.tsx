@@ -140,6 +140,7 @@ import {
   parseCsvIds,
   parseCsvStrings,
   parseFlatDcf,
+  parseNodeAliases,
   parsePagePolicy,
   parseReportBlock,
   parseSavedViews,
@@ -180,6 +181,8 @@ const SLASH_COMMANDS: { id: string; label: string; desc: string; kind: "snippet"
   { id: "3col", label: "/3col", desc: "3-column side-by-side text layout", kind: "row", cols: 3, rows: 1 },
   { id: "grid", label: "/grid", desc: "2×2 multi-row text grid", kind: "row", cols: 2, rows: 2 },
   { id: "callout", label: "/callout", desc: "Collapsible info callout", kind: "snippet", snippet: "\n> [!note]+ Title\n> Details here\n" },
+  { id: "toggle", label: "/toggle", desc: "Lightweight toggle list", kind: "snippet", snippet: "\n<details open>\n<summary>Toggle title</summary>\n\nDetails here\n</details>\n" },
+  { id: "toc", label: "/toc", desc: "Table of contents", kind: "snippet", snippet: "\n[[_TOC_]]\n" },
   { id: "table", label: "/table", desc: "Markdown table", kind: "snippet", snippet: "\n| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n" },
   { id: "todo", label: "/todo", desc: "Checklist item", kind: "snippet", snippet: "\n- [ ] " },
   { id: "code", label: "/code", desc: "Code block", kind: "snippet", snippet: "\n```\n\n```\n" },
@@ -437,6 +440,11 @@ const PageScreenInner = function PageScreen({
   const isWideLayout = winWidth >= 680;
   const [canvasGestureActive, setCanvasGestureActive] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [inlineBlockEdit, setInlineBlockEdit] = useState<{
+    startLine: number;
+    endLine: number;
+    draft: string;
+  } | null>(null);
   const [titleDraft, setTitleDraft] = useState(node.title);
   const [bodyDraft, setBodyDraft] = useState(node.body_md);
   const [descDraft, setDescDraft] = useState(
@@ -646,6 +654,7 @@ const PageScreenInner = function PageScreen({
       setUndoDepth(0);
       setRedoDepth(0);
       setEditing(false);
+      setInlineBlockEdit(null);
       onEditingChange?.(false);
       setTitleDraft(node.title);
       setBodyDraft(node.body_md);
@@ -870,7 +879,8 @@ const PageScreenInner = function PageScreen({
     return canUserEditRow(policy, node, { isVaultOwner, username: server.username || "" });
   }, [node, allNodes, isVaultOwner, server.username]);
 
-  const pageLocked = !pageEditPolicy.allowed || isViewer;
+  const userPageLocked = node.props?._page_locked === "true";
+  const pageLocked = !pageEditPolicy.allowed || isViewer || userPageLocked;
   const bodyUnavailable = loadingBody || Boolean(node.body_omitted);
 
   // Combine model fields + parent collection schema fields + custom props for inline properties panel
@@ -1220,8 +1230,61 @@ const PageScreenInner = function PageScreen({
 
   const wikilinkSuggestions = useMemo(() => {
     if (wikilinkQuery === null) return [];
-    const q = wikilinkQuery.trim().toLowerCase();
-    const out: Array<{ key: string; title: string; unresolved?: boolean }> = [];
+    const rawQ = wikilinkQuery.trim();
+    const hashIdx = rawQ.indexOf("#");
+
+    // Obsidian `[[Page#Heading]]` and `[[Page#^block-id]]` autocomplete on mobile!
+    if (hashIdx >= 0) {
+      const pagePart = rawQ.slice(0, hashIdx).trim();
+      const frag = rawQ.slice(hashIdx + 1).trim();
+      const isBlock = frag.startsWith("^");
+      const subQ = (isBlock ? frag.slice(1) : frag).toLowerCase();
+      const targetNode = pagePart
+        ? allNodes.find(
+            (n) =>
+              !isTrashedNode(n) &&
+              !isTemplateNode(n) &&
+              (n.title.trim().toLowerCase() === pagePart.toLowerCase() ||
+                parseNodeAliases(n).some((a) => a.toLowerCase() === pagePart.toLowerCase())),
+          )
+        : undefined;
+      const srcBody = targetNode ? targetNode.body_md || "" : bodyDraft;
+      const prefix = targetNode ? targetNode.title : pagePart;
+      const out: Array<{ key: string; title: string; insertValue: string; unresolved?: boolean }> = [];
+      if (isBlock) {
+        const blockRe = /(?:^|\s)\^([A-Za-z0-9][A-Za-z0-9_-]{1,31})\s*$/;
+        for (const ln of srcBody.split(/\r?\n/)) {
+          const m = blockRe.exec(ln);
+          if (!m) continue;
+          const id = m[1];
+          const preview = ln.replace(blockRe, "").trim() || `^${id}`;
+          if (!subQ || id.toLowerCase().includes(subQ) || preview.toLowerCase().includes(subQ)) {
+            out.push({
+              key: `blk-${id}`,
+              title: `^${id} · ${preview.slice(0, 28)}`,
+              insertValue: `${prefix}#^${id}`,
+            });
+          }
+        }
+        return out.slice(0, 8);
+      }
+      for (const ln of srcBody.split(/\r?\n/)) {
+        const hm = /^(#{1,6})\s+(.+)$/.exec(ln.trim());
+        if (!hm) continue;
+        const hText = hm[2].trim();
+        if (!subQ || hText.toLowerCase().includes(subQ)) {
+          out.push({
+            key: `hdg-${hText}`,
+            title: `#${hText}`,
+            insertValue: `${prefix}#${hText}`,
+          });
+        }
+      }
+      return out.slice(0, 8);
+    }
+
+    const q = rawQ.toLowerCase();
+    const out: Array<{ key: string; title: string; insertValue?: string; unresolved?: boolean }> = [];
     const seen = new Set<string>();
 
     for (const n of allNodes) {
@@ -1229,10 +1292,21 @@ const PageScreenInner = function PageScreen({
       const title = (n.title || "").trim();
       if (!title) continue;
       const low = title.toLowerCase();
-      if (seen.has(low)) continue;
-      seen.add(low);
-      if (!q || low.includes(q)) {
-        out.push({ key: `node-${n.id}`, title });
+      if (!seen.has(low)) {
+        seen.add(low);
+        if (!q || low.includes(q)) {
+          out.push({ key: `node-${n.id}`, title, insertValue: title });
+        }
+      }
+      if (q) {
+        for (const alias of parseNodeAliases(n)) {
+          const alLow = alias.toLowerCase();
+          if (!alLow.includes(q) || alLow === low) continue;
+          const k = `alias-${n.id}-${alLow}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          out.push({ key: k, title: `${alias} → ${title}`, insertValue: `${title}|${alias}` });
+        }
       }
     }
 
@@ -1267,11 +1341,11 @@ const PageScreenInner = function PageScreen({
       .filter((u) => !q || u.title.toLowerCase().includes(q))
       .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
     for (const u of unresolvedSorted) {
-      out.push({ key: `unres-${u.title.toLowerCase()}`, title: u.title, unresolved: true });
+      out.push({ key: `unres-${u.title.toLowerCase()}`, title: u.title, insertValue: u.title, unresolved: true });
     }
 
     return out.slice(0, 8);
-  }, [wikilinkQuery, allNodes, node.id]);
+  }, [wikilinkQuery, allNodes, node.id, bodyDraft]);
 
   // Checklist statistics & controls (ignoring fenced code blocks)
   const checklistStats = useMemo(() => countMarkdownChecklist(bodyDraft), [bodyDraft]);
@@ -2086,27 +2160,6 @@ const PageScreenInner = function PageScreen({
             Properties{propRows.length > 0 ? ` (${propRows.length})` : ""}
           </Text>
         </Pressable>
-
-        {propsExpanded && !pageLocked && (
-          <Pressable
-            hitSlop={8}
-            style={[
-              styles.propsHeaderAddBtn,
-              { borderColor: theme.border, backgroundColor: theme.bgElevated },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
-              setNewPropKey("");
-              setNewPropVal("");
-              setNewPropType("text");
-              setAddingProp(true);
-            }}
-          >
-            <IconPlus size={12} color={theme.accent} strokeWidth={2.4} />
-            <Text style={[styles.propsHeaderAddTxt, { color: theme.accent }]}>Add</Text>
-          </Pressable>
-        )}
       </View>
 
       {propsExpanded && (
@@ -2876,11 +2929,83 @@ const PageScreenInner = function PageScreen({
               bodyContainerYRef.current = e.nativeEvent.layout.y;
             }}
           >
+            {/* Tap-in-Place Block Editor (Obsidian/Notion Mobile feel: edit a single block without leaving formatted view) */}
+            {inlineBlockEdit && !pageLocked && (
+              <View
+                style={{
+                  borderWidth: 1,
+                  borderColor: theme.accent,
+                  backgroundColor: theme.bgElevated,
+                  borderRadius: 10,
+                  padding: 10,
+                  gap: 8,
+                }}
+              >
+                <TextInput
+                  autoFocus
+                  multiline
+                  value={inlineBlockEdit.draft}
+                  onChangeText={(t) =>
+                    setInlineBlockEdit((cur) => (cur ? { ...cur, draft: t } : null))
+                  }
+                  style={{
+                    color: theme.text,
+                    fontSize: 15,
+                    lineHeight: 22,
+                    minHeight: 44,
+                    textAlignVertical: "top",
+                  }}
+                />
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <Pressable
+                    onPress={() => {
+                      const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
+                      const cur = inlineBlockEdit;
+                      lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...cur.draft.split("\n"));
+                      applyBodyChange(lines.join("\n"));
+                      setInlineBlockEdit(null);
+                      enterEditMode();
+                    }}
+                    style={{ paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6, backgroundColor: theme.surface }}
+                  >
+                    <Text style={{ fontSize: 12, color: theme.textMuted, fontWeight: "600" }}>
+                      Full Markdown
+                    </Text>
+                  </Pressable>
+                  <View style={{ flexDirection: "row", gap: 6 }}>
+                    <Pressable
+                      onPress={() => setInlineBlockEdit(null)}
+                      style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}
+                    >
+                      <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Cancel</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
+                        const cur = inlineBlockEdit;
+                        lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...cur.draft.split("\n"));
+                        applyBodyChange(lines.join("\n"));
+                        setInlineBlockEdit(null);
+                        void Haptics.selectionAsync();
+                      }}
+                      style={{ paddingVertical: 5, paddingHorizontal: 12, borderRadius: 6, backgroundColor: theme.accent }}
+                    >
+                      <Text style={{ fontSize: 12.5, color: "#fff", fontWeight: "600" }}>Done</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+            )}
             {pageFlow.segments.length > 0 ? (
               pageFlow.segments.map((seg, idx) => {
                 if (seg.kind === "row") {
                   return renderBlockRow(seg.row, idx, seg.lead, seg.cellIds);
                 }
+                const pageFont =
+                  node.props?._page_font === "serif" || node.props?._page_font === "mono"
+                    ? (node.props._page_font as "serif" | "mono")
+                    : "sans";
+                const smallText = node.props?._small_text === "true";
 
                 return (
                   <Pressable
@@ -2895,6 +3020,22 @@ const PageScreenInner = function PageScreen({
                       server={server}
                       allNodes={allNodes}
                       sourceLines={seg.sourceLines}
+                      pageFont={pageFont}
+                      smallText={smallText}
+                      onTapBlock={
+                        pageLocked
+                          ? undefined
+                          : (realStart, realEnd) => {
+                              const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
+                              const slice = lines.slice(realStart, realEnd + 1).join("\n");
+                              void Haptics.selectionAsync();
+                              setInlineBlockEdit({
+                                startLine: realStart,
+                                endLine: realEnd,
+                                draft: slice,
+                              });
+                            }
+                      }
                       onOpenNode={onSelectNode}
                       onOpenWikilink={onOpenWikilink}
                       onOpenTag={onOpenTag}
@@ -3094,7 +3235,8 @@ const PageScreenInner = function PageScreen({
                   const before = bodyDraft.slice(0, pos);
                   const startIdx = before.lastIndexOf("[[");
                   if (startIdx >= 0) {
-                    const next = `${bodyDraft.slice(0, startIdx)}[[${cand.title}]]${bodyDraft.slice(pos)}`;
+                    const insertVal = cand.insertValue ?? cand.title;
+                    const next = `${bodyDraft.slice(0, startIdx)}[[${insertVal}]]${bodyDraft.slice(pos)}`;
                     applyBodyChange(next);
                   }
                 }}
@@ -3889,6 +4031,26 @@ const PageScreenInner = function PageScreen({
             </Text>
           </Pressable>
 
+          {!isViewer && pageEditPolicy.allowed && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                setActionsOpen(false);
+                void Haptics.selectionAsync();
+                void onSavePatch(node.id, {
+                  props: { _page_locked: userPageLocked ? null : "true" },
+                });
+              }}
+            >
+              <Text style={{ fontSize: 15, width: 16, textAlign: "center" }}>
+                {userPageLocked ? "🔓" : "🔒"}
+              </Text>
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                {userPageLocked ? "Unlock page" : "Lock page (read-only)"}
+              </Text>
+            </Pressable>
+          )}
+
           {!isViewer && (
             <Pressable
               style={styles.sheetRow}
@@ -4560,19 +4722,6 @@ const styles = StyleSheet.create({
   },
   propsHeaderTxt: {
     fontSize: 12,
-    fontWeight: "600",
-  },
-  propsHeaderAddBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  propsHeaderAddTxt: {
-    fontSize: 11.5,
     fontWeight: "600",
   },
   propsBody: {

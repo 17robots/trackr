@@ -97,14 +97,14 @@ export interface ChronicleLayout {
 }
 
 export const CHRONICLE_ERA_PALETTE = [
-  "#3b82f6",
-  "#10b981",
-  "#f59e0b",
-  "#a855f7",
-  "#ec4899",
-  "#06b6d4",
-  "#f97316",
-  "#84cc16",
+  "#7aa2e3",
+  "#4dab7a",
+  "#d9a45c",
+  "#a78bfa",
+  "#d884ac",
+  "#5eb5c9",
+  "#d98a5b",
+  "#8db96b",
 ];
 
 const ORDINAL_WORDS: Record<string, number> = {

@@ -142,6 +142,7 @@ export function CardsView(props: CardsViewProps) {
                         src={(cov() as { kind: "image"; url: string }).url}
                         alt=""
                         loading="lazy"
+                        decoding="async"
                       />
                     </Show>
                   </div>

@@ -9,12 +9,14 @@ import {
 import { getNodeTitleSet, resolveBlobUrl } from "../api";
 import { isBlockMarkerLine } from "../docEmbeds";
 import {
+  BLOCK_ID_TAIL_RE,
   CALLOUT_HEAD_RE,
   extractFootnoteDefs,
   FOOTNOTE_DEF_RE,
   highlightCodeLine,
   INLINE_TOKEN_RE,
   isMarkdownTableSeparator,
+  isNotionColorName,
   listIndentLevel,
   parseCalloutHeader,
   followWikilink,
@@ -28,6 +30,7 @@ import {
   CalloutHeaderWidget,
   CheckboxWidget,
   CodeFenceCapWidget,
+  DateChipWidget,
   ExternalLinkWidget,
   FootnoteRefWidget,
   HiddenPrefixWidget,
@@ -111,6 +114,22 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
     const cursorOnLine = (from: number, to: number) =>
       ranges.some((r) => r.from <= to && r.to >= from);
 
+    // Focus Mode (Active Paragraph Spotlight): find contiguous non-blank lines around main cursor
+    const focusMode = Boolean(opts.isFocusMode?.());
+    let focusStartLine = -1;
+    let focusEndLine = -1;
+    if (focusMode) {
+      const curLn = doc.lineAt(view.state.selection.main.head).number;
+      focusStartLine = curLn;
+      focusEndLine = curLn;
+      while (focusStartLine > 1 && doc.line(focusStartLine - 1).text.trim() !== "") {
+        focusStartLine -= 1;
+      }
+      while (focusEndLine < doc.lines && doc.line(focusEndLine + 1).text.trim() !== "") {
+        focusEndLine += 1;
+      }
+    }
+
     // Only lines up to the end of the viewport are scanned, starting from the nearest
     // checkpoint above it.
     const firstViewLine = doc.lineAt(viewport.from).number;
@@ -135,6 +154,9 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       const inView = line.to >= viewport.from && line.from <= viewport.to;
       const out = inView ? decos : offscreen;
       offscreen.length = 0;
+      if (inView && focusMode && ln >= focusStartLine && ln <= focusEndLine) {
+        out.push(Decoration.line({ class: "cm-focus-active" }).range(line.from));
+      }
       const trimmed = text.trim();
       if (isBlockMarkerLine(trimmed)) {
         activeCalloutTone = null;
@@ -494,6 +516,34 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           } else {
             out.push(Decoration.mark({ class: "cm-md-comment" }).range(from, to));
           }
+        } else if (raw.startsWith("{c:") && raw.endsWith("{/c}")) {
+          const closeIdx = raw.indexOf("}");
+          const color = raw.slice(3, closeIdx);
+          if (isNotionColorName(color)) {
+            const openLen = closeIdx + 1;
+            out.push(Decoration.mark({ class: `md-color-${color}` }).range(from + openLen, to - 4));
+            if (!active) {
+              out.push(Decoration.replace({}).range(from, from + openLen));
+              out.push(Decoration.replace({}).range(to - 4, to));
+            } else {
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + openLen));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 4, to));
+            }
+          }
+        } else if (raw.startsWith("{bg:") && raw.endsWith("{/bg}")) {
+          const closeIdx = raw.indexOf("}");
+          const color = raw.slice(4, closeIdx);
+          if (isNotionColorName(color)) {
+            const openLen = closeIdx + 1;
+            out.push(Decoration.mark({ class: `md-bg-${color}` }).range(from + openLen, to - 5));
+            if (!active) {
+              out.push(Decoration.replace({}).range(from, from + openLen));
+              out.push(Decoration.replace({}).range(to - 5, to));
+            } else {
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + openLen));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 5, to));
+            }
+          }
         } else if (raw.startsWith("![[")) {
           const inner = raw.slice(3, -2);
           const pipe = inner.indexOf("|");
@@ -637,7 +687,14 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             if (!active) {
               out.push(
                 Decoration.replace({
-                  widget: new ImageWidget(alt, resolvedSrc, from, opts.onOpenLightbox),
+                  widget: new ImageWidget(
+                    alt,
+                    rawSrc,
+                    resolvedSrc,
+                    from,
+                    opts.onOpenLightbox,
+                    opts.onDocMutateSave,
+                  ),
                 }).range(from, to),
               );
             } else {
@@ -679,6 +736,17 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           } else {
             out.push(Decoration.mark({ class: "cm-md-link" }).range(from, urlTo));
           }
+        } else if (raw.startsWith("@") && /^@\d{4}-\d{2}-\d{2}$/.test(raw)) {
+          const iso = raw.slice(1);
+          if (!active) {
+            out.push(
+              Decoration.replace({
+                widget: new DateChipWidget(iso, opts.onDocMutateSave),
+              }).range(from, to),
+            );
+          } else {
+            out.push(Decoration.mark({ class: "cm-md-date-edit" }).range(from, to));
+          }
         } else if (raw.startsWith("#")) {
           const tag = raw.slice(1);
           if (!active) {
@@ -692,15 +760,58 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           }
         }
       }
+      // Subtle styling for trailing Obsidian `^block-id` anchors
+      const blockIdMatch = text.match(BLOCK_ID_TAIL_RE);
+      if (blockIdMatch) {
+        const idLen = blockIdMatch[1].length + 1; // `^id`
+        const idFrom = line.to - idLen;
+        if (idFrom >= line.from + inlineStartOffset) {
+          out.push(
+            Decoration.mark({
+              class: "cm-md-block-id",
+              attributes: { title: `Block ID ^${blockIdMatch[1]}` },
+            }).range(idFrom, line.to),
+          );
+        }
+      }
+
+      // Highlight unresolved Notion-style inline comments anchored to quotes on this line
+      const inlineComments = opts.getInlineComments?.();
+      if (inlineComments && inlineComments.length > 0 && text.length > 0) {
+        for (const ic of inlineComments) {
+          const q = ic.quote;
+          if (!q || q.length < 2) continue;
+          const idx = text.indexOf(q, inlineStartOffset);
+          if (idx >= 0) {
+            out.push(
+              Decoration.mark({
+                class: "cm-md-comment-anchor",
+                attributes: {
+                  "data-comment-id": ic.id,
+                  title: "Click to view comment thread",
+                },
+              }).range(line.from + idx, line.from + idx + q.length),
+            );
+          }
+        }
+      }
     }
 
     return Decoration.set(decos, true);
   }
 
+  const commentSignature = (): string => {
+    const list = opts.getInlineComments?.();
+    if (!list || list.length === 0) return "";
+    return list.map((c) => `${c.id}:${c.quote}`).join("|");
+  };
+
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       points: LineCheckpoints = new Map();
+      lastComments = commentSignature();
+      lastFocusMode = Boolean(opts.isFocusMode?.());
       constructor(view: EditorView) {
         this.decorations = buildDecorations(view, this.points);
       }
@@ -714,7 +825,13 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             dropCheckpointsFrom(this.points, update.startState.doc.lineAt(firstChanged).number);
           }
         }
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+        const nextComments = commentSignature();
+        const commentsChanged = nextComments !== this.lastComments;
+        if (commentsChanged) this.lastComments = nextComments;
+        const nextFocus = Boolean(opts.isFocusMode?.());
+        const focusChanged = nextFocus !== this.lastFocusMode;
+        if (focusChanged) this.lastFocusMode = nextFocus;
+        if (update.docChanged || update.selectionSet || update.viewportChanged || commentsChanged || focusChanged) {
           this.decorations = buildDecorations(update.view, this.points);
         }
       }

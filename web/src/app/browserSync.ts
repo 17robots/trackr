@@ -159,17 +159,17 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
       const ft = focusedTab();
       if (!ws || !connected()) return { title: "Trackr", nodeId: null as number | null };
       if (!ft || ft.containerTab === "empty") {
-        return { title: `New Tab — ${ws.name}`, nodeId: null as number | null };
+        return { title: `New Tab — ${ws.name} — Trackr`, nodeId: null as number | null };
       }
       if (ft.containerTab === "graph") {
-        return { title: `Knowledge Graph — ${ws.name}`, nodeId: null as number | null };
+        return { title: `Knowledge Graph — ${ws.name} — Trackr`, nodeId: null as number | null };
       }
       if (ft.containerTab === "health") {
-        return { title: `Vault Health — ${ws.name}`, nodeId: null as number | null };
+        return { title: `Vault Health — ${ws.name} — Trackr`, nodeId: null as number | null };
       }
       const node = ft.containerId > 0 ? nodesById().get(ft.containerId) : undefined;
       return {
-        title: node ? `${node.title} — ${ws.name}` : `${ws.name} — Trackr`,
+        title: node ? `${node.title} — ${ws.name} — Trackr` : `${ws.name} — Trackr`,
         nodeId: node ? node.id : null,
       };
     },

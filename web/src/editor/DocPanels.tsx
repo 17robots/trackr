@@ -1,15 +1,18 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { BacklinkEntry, IncomingRelationGroup, TrackrNode } from "../api";
 import { canEdit, currentUser } from "../app/access";
 import type { extractDocumentHeadings } from "../markdownHelpers";
 import {
   addPageComment,
+  addPageCommentReply,
   deletePageComment,
   formatCommentTime,
+  OPEN_INLINE_COMMENT_EVENT,
   PAGE_COMMENTS_PROP_KEY,
   parsePageComments,
   serializePageComments,
   toggleResolvePageComment,
+  type OpenInlineCommentDetail,
   type PageComment,
 } from "../pageComments";
 import { pageIcon } from "../pageView";
@@ -335,6 +338,30 @@ export function PageCommentsPanel(props: {
   const [userToggled, setUserToggled] = createSignal(false);
   const [showResolved, setShowResolved] = createSignal(false);
   const [draft, setDraft] = createSignal("");
+  const [replyingToId, setReplyingToId] = createSignal<string | null>(null);
+  const [replyDraft, setReplyDraft] = createSignal("");
+  const [focusedCommentId, setFocusedCommentId] = createSignal<string | null>(null);
+
+  createEffect(
+    () => props.currentNode?.id,
+    (nodeId) => {
+      if (!nodeId) return;
+      const onOpenInline = (ev: Event) => {
+        const detail = (ev as CustomEvent<OpenInlineCommentDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId) return;
+        setUserToggled(true);
+        setPanelOpen(true);
+        if (detail.commentId) {
+          setFocusedCommentId(detail.commentId);
+          window.setTimeout(() => {
+            setFocusedCommentId((cur) => (cur === detail.commentId ? null : cur));
+          }, 2800);
+        }
+      };
+      window.addEventListener(OPEN_INLINE_COMMENT_EVENT, onOpenInline);
+      return () => window.removeEventListener(OPEN_INLINE_COMMENT_EVENT, onOpenInline);
+    },
+  );
 
   const isExpanded = () => (userToggled() ? panelOpen() : openComments().length > 0);
   const visibleComments = () => (showResolved() ? comments() : openComments());
@@ -354,6 +381,17 @@ export function PageCommentsPanel(props: {
     setDraft("");
     setUserToggled(true);
     setPanelOpen(true);
+  }
+
+  function submitReply(parentId: string, ev?: Event) {
+    ev?.preventDefault();
+    if (!canEdit() || !props.currentNode || !props.onSaveComments) return;
+    const text = replyDraft().trim();
+    if (!text) return;
+    const author = currentUser()?.username || "You";
+    commit(addPageCommentReply(comments(), parentId, author, text));
+    setReplyDraft("");
+    setReplyingToId(null);
   }
 
   return (
@@ -390,12 +428,31 @@ export function PageCommentsPanel(props: {
               <div class="page-comments-list">
                 <For each={visibleComments()}>
                   {(c) => (
-                    <div class={c.resolved ? "page-comment-card resolved" : "page-comment-card"}>
+                    <div
+                      class={
+                        (c.resolved ? "page-comment-card resolved" : "page-comment-card") +
+                        (focusedCommentId() === c.id ? " is-focused" : "")
+                      }
+                    >
+                      <Show when={c.quote}>
+                        <div class="page-comment-quote">“{c.quote}”</div>
+                      </Show>
                       <div class="page-comment-head">
                         <strong class="page-comment-author">{c.author}</strong>
                         <span class="muted page-comment-time">{formatCommentTime(c.createdAt)}</span>
                         <Show when={canEdit() && props.onSaveComments}>
                           <div class="page-comment-actions">
+                            <button
+                              type="button"
+                              class="page-comment-act"
+                              title="Reply to thread"
+                              onClick={() => {
+                                setReplyingToId((cur) => (cur === c.id ? null : c.id));
+                                setReplyDraft("");
+                              }}
+                            >
+                              Reply
+                            </button>
                             <button
                               type="button"
                               class="page-comment-act"
@@ -416,6 +473,35 @@ export function PageCommentsPanel(props: {
                         </Show>
                       </div>
                       <div class="page-comment-text">{c.text}</div>
+                      <Show when={(c.replies?.length ?? 0) > 0}>
+                        <div class="page-comment-replies">
+                          <For each={c.replies}>
+                            {(r) => (
+                              <div class="page-comment-reply">
+                                <div class="page-comment-head">
+                                  <strong class="page-comment-author">{r.author}</strong>
+                                  <span class="muted page-comment-time">{formatCommentTime(r.createdAt)}</span>
+                                </div>
+                                <div class="page-comment-text">{r.text}</div>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={replyingToId() === c.id}>
+                        <form class="page-comment-reply-form" onSubmit={(e) => submitReply(c.id, e)}>
+                          <input
+                            type="text"
+                            class="input"
+                            placeholder="Write a reply…"
+                            value={replyDraft()}
+                            onInput={(e) => setReplyDraft(e.currentTarget.value)}
+                          />
+                          <button type="submit" class="btn compact primary" disabled={!replyDraft().trim()}>
+                            Reply
+                          </button>
+                        </form>
+                      </Show>
                     </div>
                   )}
                 </For>

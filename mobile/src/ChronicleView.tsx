@@ -98,9 +98,9 @@ export function ChronicleView({
 
   // Mirror saved view settings (edited via Edit View in the left Views menu)
   const axisField =
-    activeSavedView?.chronicleDateField !== undefined
+    activeSavedView?.chronicleDateField !== undefined && activeSavedView.chronicleDateField !== ""
       ? activeSavedView.chronicleDateField
-      : smartDefaultAxis;
+      : activeSavedView?.startDateField || smartDefaultAxis;
   const labelField = activeSavedView?.chronicleLabelField ?? "";
   const eraField = activeSavedView?.chronicleEraField ?? "";
   const summaryField = activeSavedView?.chronicleSummaryField ?? "";

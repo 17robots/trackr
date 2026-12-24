@@ -33,18 +33,44 @@ type ListItem = {
 type CalloutKind = "note" | "tip" | "important" | "warning" | "caution" | "info" | "todo" | "quote";
 
 type MdBlock =
-  | { type: "code"; lang?: string; text: string }
-  | { type: "math"; latex: string }
-  | { type: "transclusion"; target: string }
-  | { type: "table"; headers: string[]; rows: string[][] }
-  | { type: "heading"; level: number; text: string; slug: string }
-  | { type: "callout"; kind: CalloutKind; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean }
-  | { type: "quote"; text: string }
-  | { type: "hr" }
-  | { type: "list"; items: ListItem[] }
-  | { type: "image"; alt: string; url: string }
+  | { type: "code"; lang?: string; text: string; startLine?: number; endLine?: number }
+  | { type: "math"; latex: string; startLine?: number; endLine?: number }
+  | { type: "transclusion"; target: string; startLine?: number; endLine?: number }
+  | { type: "toggle"; summary: string; body: string; defaultOpen: boolean; startLine?: number; endLine?: number }
+  | { type: "toc"; startLine?: number; endLine?: number }
+  | { type: "table"; headers: string[]; rows: string[][]; startLine?: number; endLine?: number }
+  | { type: "heading"; level: number; text: string; slug: string; startLine?: number; endLine?: number }
+  | { type: "callout"; kind: CalloutKind; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean; startLine?: number; endLine?: number }
+  | { type: "quote"; text: string; startLine?: number; endLine?: number }
+  | { type: "hr"; startLine?: number; endLine?: number }
+  | { type: "list"; items: ListItem[]; startLine?: number; endLine?: number }
+  | { type: "image"; alt: string; url: string; startLine?: number; endLine?: number }
   | { type: "embed"; blockId: number }
-  | { type: "paragraph"; text: string };
+  | { type: "paragraph"; text: string; startLine?: number; endLine?: number };
+
+const MOBILE_TEXT_COLORS: Record<string, string> = {
+  gray: "#9b9a97",
+  brown: "#b58367",
+  orange: "#e29248",
+  yellow: "#d9b44a",
+  green: "#67b279",
+  blue: "#6fa3e6",
+  purple: "#a78bfa",
+  pink: "#e278a8",
+  red: "#e06c75",
+};
+
+const MOBILE_BG_COLORS: Record<string, string> = {
+  gray: "rgba(155, 154, 151, 0.22)",
+  brown: "rgba(181, 131, 103, 0.24)",
+  orange: "rgba(226, 146, 72, 0.24)",
+  yellow: "rgba(217, 180, 74, 0.28)",
+  green: "rgba(103, 178, 121, 0.24)",
+  blue: "rgba(111, 163, 230, 0.24)",
+  purple: "rgba(167, 139, 250, 0.24)",
+  pink: "rgba(226, 120, 168, 0.24)",
+  red: "rgba(224, 108, 117, 0.24)",
+};
 
 const IMG_LINE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/;
 const TRANSCLUSION_LINE_RE = /^!\[\[([^\]]+)\]\]\s*$/;
@@ -250,8 +276,61 @@ function parseBlocksAndFootnotes(raw: string): {
     // Standalone ![[Page]] transclusion line
     const transMatch = TRANSCLUSION_LINE_RE.exec(trimmed);
     if (transMatch) {
-      blocks.push({ type: "transclusion", target: transMatch[1].trim() });
+      blocks.push({ type: "transclusion", target: transMatch[1].trim(), startLine: startI, endLine: startI });
       i += 1;
+      continue;
+    }
+
+    // Inline Table of Contents (`[[_TOC_]]` or `[TOC]`)
+    if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(trimmed)) {
+      blocks.push({ type: "toc", startLine: startI, endLine: startI });
+      i += 1;
+      continue;
+    }
+
+    // Lightweight Notion-style Toggle (`<details [open]><summary>...</summary>...</details>`)
+    if (/^<details(?:\s+open)?>/i.test(trimmed)) {
+      const defaultOpen = /\bopen\b/i.test(trimmed);
+      let summary = "Toggle";
+      const bodyLines: string[] = [];
+      const inlineSum = trimmed.match(/<summary>([\s\S]*?)<\/summary>/i);
+      if (inlineSum) summary = inlineSum[1].trim() || "Toggle";
+      if (/<\/details>\s*$/i.test(trimmed)) {
+        const inner = trimmed
+          .replace(/^<details[^>]*>/i, "")
+          .replace(/<summary>[\s\S]*?<\/summary>/i, "")
+          .replace(/<\/details>\s*$/i, "")
+          .trim();
+        if (inner) bodyLines.push(inner);
+        blocks.push({
+          type: "toggle",
+          summary,
+          body: bodyLines.join("\n"),
+          defaultOpen,
+          startLine: startI,
+          endLine: startI,
+        });
+        i += 1;
+        continue;
+      }
+      i += 1;
+      while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i].trim())) {
+        const cur = lines[i].trim();
+        const sm = cur.match(/^<summary>([\s\S]*?)<\/summary>$/i);
+        if (sm && bodyLines.length === 0) summary = sm[1].trim() || "Toggle";
+        else bodyLines.push(lines[i]);
+        i += 1;
+      }
+      const endLine = Math.min(lines.length - 1, i);
+      if (i < lines.length) i += 1;
+      blocks.push({
+        type: "toggle",
+        summary,
+        body: bodyLines.join("\n").trim(),
+        defaultOpen,
+        startLine: startI,
+        endLine,
+      });
       continue;
     }
 
@@ -278,6 +357,8 @@ function parseBlocksAndFootnotes(raw: string): {
         level: hMatch[1].length,
         text: hMatch[2],
         slug: slugifyHeading(hMatch[2]),
+        startLine: startI,
+        endLine: startI,
       });
       i += 1;
       continue;
@@ -377,7 +458,7 @@ function parseBlocksAndFootnotes(raw: string): {
           task: it.task,
         };
       });
-      blocks.push({ type: "list", items });
+      blocks.push({ type: "list", items, startLine: startI, endLine: Math.max(startI, i - 1) });
       continue;
     }
 
@@ -389,6 +470,7 @@ function parseBlocksAndFootnotes(raw: string): {
       if (!ct) break;
       if (ct.startsWith("```")) break;
       if (ct.startsWith("$$") || TRANSCLUSION_LINE_RE.test(ct)) break;
+      if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(ct) || /^<details(?:\s+open)?>/i.test(ct)) break;
       if (FOOTNOTE_DEF_RE.test(ct)) break;
       if (EMBED_LINE_RE.test(ct) || ROW_LINE_RE.test(ct) || ct === ":::trackr-text:::" || ct === ":::") break;
       if (IMG_LINE_RE.test(ct)) break;
@@ -404,7 +486,7 @@ function parseBlocksAndFootnotes(raw: string): {
       pBuf.push(lines[i]);
       i += 1;
     }
-    blocks.push({ type: "paragraph", text: pBuf.join("\n") });
+    blocks.push({ type: "paragraph", text: pBuf.join("\n"), startLine: startI, endLine: Math.max(startI, i - 1) });
   }
 
   return { blocks, footnotes };
@@ -480,6 +562,10 @@ export interface MarkdownViewProps {
   /** Optional mapping from 0-based line index in `text` to original 0-based line index in `bodyMd` (-1 for synthetic lines). */
   sourceLines?: number[];
   onRenderEmbedBlock?: (blockId: number) => React.ReactNode;
+  /** Tap-in-place block editing callback (maps block start/end lines to real bodyMd lines). */
+  onTapBlock?: (realStartLine: number, realEndLine: number) => void;
+  pageFont?: "sans" | "serif" | "mono";
+  smallText?: boolean;
 }
 
 export const MarkdownView = memo(function MarkdownView({
@@ -494,23 +580,122 @@ export const MarkdownView = memo(function MarkdownView({
   onToggleTask,
   sourceLines,
   onRenderEmbedBlock,
+  onTapBlock,
+  pageFont = "sans",
+  smallText = false,
 }: MarkdownViewProps) {
   const { theme } = useTheme();
   const { blocks, footnotes } = useMemo(() => parseBlocksAndFootnotes(text || ""), [text]);
+  const [toggleOpenMap, setToggleOpenMap] = useState<Record<number, boolean>>({});
   const [zoomImage, setZoomImage] = useState<{
     source: { uri: string; headers?: Record<string, string> };
     alt: string;
   } | null>(null);
 
+  const fontFamilyStyle =
+    pageFont === "serif"
+      ? { fontFamily: "Georgia" as const }
+      : pageFont === "mono"
+        ? { fontFamily: "monospace" as const }
+        : undefined;
+
+  const mapBlockRange = (startLine?: number, endLine?: number): [number, number] | null => {
+    if (startLine === undefined || endLine === undefined) return null;
+    if (!sourceLines) return [startLine, endLine];
+    const rs = sourceLines[startLine];
+    const re = sourceLines[endLine];
+    if (typeof rs !== "number" || rs < 0 || typeof re !== "number" || re < 0) return null;
+    return [rs, re];
+  };
+
   if (blocks.length === 0 && footnotes.length === 0) return null;
 
   const renderInline = (input: string): React.ReactNode[] => {
-    // Splits on [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, #tag
+    // Splits on color/bg, [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, @YYYY-MM-DD, #tag
     const parts = input.split(
-      /(\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
+      /(\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))@\d{4}-\d{2}-\d{2}\b|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
     );
     return parts.map((part, idx) => {
       if (!part) return null;
+
+      // Live relative @YYYY-MM-DD date chip
+      const dateMatch = /^@(\d{4})-(\d{2})-(\d{2})$/.exec(part);
+      if (dateMatch) {
+        const y = Number(dateMatch[1]);
+        const mo = Number(dateMatch[2]);
+        const d = Number(dateMatch[3]);
+        const target = new Date(y, mo - 1, d);
+        const now = new Date();
+        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+        let label = part.slice(1);
+        let chipColor = theme.textSoft;
+        if (diffDays === 0) {
+          label = "Today";
+          chipColor = theme.accent;
+        } else if (diffDays === 1) {
+          label = "Tomorrow";
+          chipColor = theme.warn;
+        } else if (diffDays === -1) {
+          label = "Yesterday";
+          chipColor = theme.err;
+        } else if (diffDays > 1 && diffDays <= 7) {
+          label = `In ${diffDays}d`;
+          chipColor = theme.warn;
+        } else if (diffDays < -1 && diffDays >= -7) {
+          label = `${Math.abs(diffDays)}d ago`;
+          chipColor = theme.err;
+        } else if (!Number.isNaN(target.getTime())) {
+          label = target.toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+            ...(y === today.getFullYear() ? {} : { year: "numeric" }),
+          });
+          if (diffDays < 0) chipColor = theme.err;
+        }
+        return (
+          <Text
+            key={idx}
+            style={{
+              color: chipColor,
+              backgroundColor: theme.bgElevated,
+              fontWeight: "600",
+              fontSize: 13,
+            }}
+          >
+            {` 📅 ${label} `}
+          </Text>
+        );
+      }
+
+      // {c:color}...{/c}
+      const colorMatch = /^\{c:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/c\}$/.exec(part);
+      if (colorMatch) {
+        return (
+          <Text key={idx} style={{ color: MOBILE_TEXT_COLORS[colorMatch[1]] ?? theme.text }}>
+            {colorMatch[2]}
+          </Text>
+        );
+      }
+
+      // {bg:color}...{/bg}
+      const bgMatch = /^\{bg:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/bg\}$/.exec(part);
+      if (bgMatch) {
+        return (
+          <Text
+            key={idx}
+            style={[
+              styles.highlight,
+              {
+                backgroundColor: MOBILE_BG_COLORS[bgMatch[1]] ?? theme.accentBg,
+                color: theme.text,
+              },
+            ]}
+          >
+            {bgMatch[2]}
+          </Text>
+        );
+      }
 
       // [[target]] or [[target|alias]] or [[#heading]]
       const wikiMatch = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part);
@@ -522,7 +707,7 @@ export const MarkdownView = memo(function MarkdownView({
             key={idx}
             style={[
               styles.wikilink,
-              { color: theme.accent, backgroundColor: theme.accentBg },
+              { color: theme.accent },
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
@@ -533,7 +718,7 @@ export const MarkdownView = memo(function MarkdownView({
               }
             }}
           >
-            {` ${label} `}
+            {label}
           </Text>
         );
       }
@@ -687,7 +872,7 @@ export const MarkdownView = memo(function MarkdownView({
           }
 
           case "heading": {
-            const fontSize =
+            const baseFontSize =
               block.level === 1
                 ? 22
                 : block.level === 2
@@ -699,9 +884,15 @@ export const MarkdownView = memo(function MarkdownView({
                       : block.level === 5
                         ? 13.5
                         : 12.5;
+            const fontSize = smallText ? Math.max(12, baseFontSize - 2) : baseFontSize;
+            const range = mapBlockRange(block.startLine, block.endLine);
             return (
-              <View
+              <Pressable
                 key={bIdx}
+                disabled={!onTapBlock || !range}
+                onPress={() => {
+                  if (onTapBlock && range) onTapBlock(range[0], range[1]);
+                }}
                 onLayout={
                   onHeadingLayout
                     ? (e) => onHeadingLayout(block.slug, e.nativeEvent.layout.y)
@@ -709,9 +900,10 @@ export const MarkdownView = memo(function MarkdownView({
                 }
               >
                 <Text
-                  selectable
+                  selectable={!onTapBlock}
                   style={[
                     styles.heading,
+                    fontFamilyStyle,
                     {
                       fontSize,
                       lineHeight: Math.round(fontSize * 1.35),
@@ -724,16 +916,108 @@ export const MarkdownView = memo(function MarkdownView({
                 >
                   {renderInline(block.text)}
                 </Text>
+              </Pressable>
+            );
+          }
+
+          case "paragraph": {
+            const range = mapBlockRange(block.startLine, block.endLine);
+            return (
+              <Pressable
+                key={bIdx}
+                disabled={!onTapBlock || !range}
+                onPress={() => {
+                  if (onTapBlock && range) onTapBlock(range[0], range[1]);
+                }}
+              >
+                <Text
+                  selectable={!onTapBlock}
+                  style={[
+                    styles.paragraph,
+                    fontFamilyStyle,
+                    smallText && { fontSize: 13.5, lineHeight: 20 },
+                    { color: theme.textSoft },
+                  ]}
+                >
+                  {renderInline(block.text)}
+                </Text>
+              </Pressable>
+            );
+          }
+
+          case "toggle": {
+            const isOpen = toggleOpenMap[bIdx] ?? block.defaultOpen;
+            return (
+              <View
+                key={bIdx}
+                style={{
+                  borderLeftWidth: 2,
+                  borderLeftColor: theme.border,
+                  paddingLeft: 10,
+                  paddingVertical: 2,
+                }}
+              >
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setToggleOpenMap((prev) => ({ ...prev, [bIdx]: !isOpen }));
+                  }}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
+                >
+                  <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                    {isOpen ? "▾" : "▸"}
+                  </Text>
+                  <Text style={[{ fontSize: smallText ? 13.5 : 15, fontWeight: "600", color: theme.text }, fontFamilyStyle]}>
+                    {renderInline(block.summary)}
+                  </Text>
+                </Pressable>
+                {isOpen && block.body ? (
+                  <View style={{ paddingLeft: 12, paddingTop: 4, gap: 4 }}>
+                    <Text style={[styles.paragraph, fontFamilyStyle, smallText && { fontSize: 13.5, lineHeight: 20 }, { color: theme.textSoft }]}>
+                      {renderInline(block.body)}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             );
           }
 
-          case "paragraph":
-            return (
-              <Text key={bIdx} selectable style={[styles.paragraph, { color: theme.textSoft }]}>
-                {renderInline(block.text)}
-              </Text>
+          case "toc": {
+            const docHeadings = blocks.filter(
+              (b): b is Extract<MdBlock, { type: "heading" }> => b.type === "heading",
             );
+            const minLvl = docHeadings.length > 0 ? Math.min(...docHeadings.map((h) => h.level)) : 1;
+            return (
+              <View
+                key={bIdx}
+                style={{
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                  backgroundColor: theme.bgElevated,
+                  borderRadius: 8,
+                  padding: 10,
+                  gap: 4,
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.5, color: theme.textMuted }}>
+                  TABLE OF CONTENTS
+                </Text>
+                {docHeadings.length === 0 ? (
+                  <Text style={{ fontSize: 12.5, color: theme.textMuted }}>No headings yet</Text>
+                ) : (
+                  docHeadings.map((h, hi) => (
+                    <Pressable
+                      key={`${h.slug}-${hi}`}
+                      onPress={() => onJumpToHeading?.(h.slug)}
+                      style={{ paddingVertical: 3, paddingLeft: Math.max(0, h.level - minLvl) * 12 }}
+                    >
+                      <Text style={{ fontSize: 13.5, color: theme.accent }}>{h.text}</Text>
+                    </Pressable>
+                  ))
+                )}
+              </View>
+            );
+          }
 
           case "code":
             if (block.lang === "mermaid") {
@@ -914,13 +1198,17 @@ export const MarkdownView = memo(function MarkdownView({
                 ? { uri: block.url }
                 : null;
             if (!source) return null;
+            const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(block.alt || "");
+            const cleanAlt = widthMatch ? widthMatch[1].trim() : block.alt;
+            const customWidth = widthMatch ? Math.max(80, Math.min(360, Number(widthMatch[2]))) : undefined;
             return (
               <Pressable
                 key={bIdx}
-                onPress={() => setZoomImage({ source, alt: block.alt })}
+                onPress={() => setZoomImage({ source, alt: cleanAlt })}
                 style={[
                   styles.imageWrap,
                   { borderColor: theme.border, backgroundColor: theme.bgCard },
+                  customWidth ? { maxWidth: customWidth, alignSelf: "flex-start" as const } : null,
                 ]}
               >
                 <Image
@@ -928,9 +1216,9 @@ export const MarkdownView = memo(function MarkdownView({
                   style={styles.image}
                   resizeMode="contain"
                 />
-                {block.alt && block.alt !== "Image" ? (
+                {cleanAlt && cleanAlt !== "Image" ? (
                   <Text style={[styles.imageCaption, { color: theme.textMuted }]}>
-                    {block.alt}
+                    {cleanAlt}
                   </Text>
                 ) : null}
               </Pressable>
@@ -1016,9 +1304,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   wikilink: {
-    fontWeight: "600",
-    borderRadius: 5,
-    overflow: "hidden",
+    fontWeight: "500",
+    textDecorationLine: "underline",
   },
   inlineCode: {
     fontFamily: "monospace",
@@ -1027,8 +1314,8 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   codeBox: {
-    borderRadius: 11,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   codeHeader: {
@@ -1061,8 +1348,8 @@ const styles = StyleSheet.create({
   listMarker: { width: 18, fontSize: 14.5, lineHeight: 22, textAlign: "center" },
   listText: { flex: 1, fontSize: 15, lineHeight: 22 },
   tableWrap: {
-    borderWidth: 1,
-    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 7,
     overflow: "hidden",
   },
   tableRow: {
@@ -1080,8 +1367,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   imageWrap: {
-    borderWidth: 1,
-    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     overflow: "hidden",
   },
   image: {

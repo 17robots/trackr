@@ -1,3 +1,4 @@
+import "./styles/08-settings.css";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { AutomationRun } from "./api";
 import {

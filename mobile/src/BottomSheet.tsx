@@ -136,8 +136,8 @@ export function BottomSheet({
       style={[
         styles.sheet,
         {
-          backgroundColor: theme.surface,
-          borderTopColor: theme.borderStrong,
+          backgroundColor: theme.mode === "light" ? theme.surface : theme.bgElevated,
+          borderTopColor: theme.border,
           maxHeight: maxH,
           height: fixedH,
           paddingBottom: Math.max(14, insets.bottom + 8),
@@ -254,14 +254,14 @@ const styles = StyleSheet.create({
   },
   sheet: {
     width: "100%",
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    borderTopWidth: 1,
+    borderTopLeftRadius: 14,
+    borderTopRightRadius: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
     shadowColor: "#000",
-    shadowOpacity: 0.45,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: -8 },
+    shadowOpacity: 0.42,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: -6 },
     elevation: 16,
   },
   handleZone: {

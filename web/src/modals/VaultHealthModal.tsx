@@ -464,7 +464,7 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
                                 rel="noreferrer"
                                 title={`Open ${att.filename}`}
                               >
-                                <img src={url()} alt={att.filename} loading="lazy" />
+                                <img src={url()} alt={att.filename} loading="lazy" decoding="async" />
                               </a>
                             </Show>
                             <div class="attachment-meta" style="min-width: 0; flex: 1">

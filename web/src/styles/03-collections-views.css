@@ -1342,14 +1342,13 @@
   height: 32px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
   color: var(--text-soft);
   font-size: 18px;
   display: grid;
   place-items: center;
   cursor: pointer;
-  opacity: 0.65;
-  backdrop-filter: blur(6px);
+  opacity: 0.78;
   transition: opacity 120ms ease, background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
@@ -1387,11 +1386,10 @@
   padding: 3px 8px;
   border-radius: 5px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
   color: var(--text-soft);
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  backdrop-filter: blur(6px);
 }
 
 .lb-fit-btn {
@@ -1416,8 +1414,7 @@
   padding: 7px 12px;
   border-radius: 7px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--bg) 95%, transparent);
 }
 
 .lb-caption-left {

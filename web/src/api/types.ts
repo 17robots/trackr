@@ -324,6 +324,8 @@ export interface SavedBaseView {
   boardWipLimits?: Record<string, number>;
   /** Table view: optional sub-item hierarchy field ("_parent" for parent_id or a relation field name). */
   tableSubItemField?: string;
+  /** Table view: wrap long cell text across multiple lines instead of truncating. */
+  tableWrapCells?: boolean;
   /** Timeline view: optional relation field name for finish-to-start dependency arrows. */
   timelineDependencyField?: string;
   /** Timeline view: auto-shift downstream dependent bars when dragging a blocker later. */

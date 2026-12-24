@@ -256,8 +256,8 @@ export function TabBar({
                 style={[
                   styles.tabRow,
                   {
-                    backgroundColor: active ? theme.accentBg : theme.bg,
-                    borderColor: active ? theme.accent : theme.border,
+                    backgroundColor: active ? theme.surfaceHover : "transparent",
+                    borderColor: active ? theme.borderStrong : theme.border,
                   },
                 ]}
                 onPress={() => {
@@ -442,11 +442,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    minHeight: 46,
+    minHeight: 44,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   tabIcon: {
     width: 20,

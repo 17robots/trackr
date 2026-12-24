@@ -278,8 +278,13 @@ export function PagePeek(props: PagePeekProps) {
       e.stopImmediatePropagation();
     };
 
-    if (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      if (stepSibling(e.key === "ArrowLeft" ? -1 : 1)) stop();
+    if (
+      e.altKey &&
+      !mod &&
+      (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")
+    ) {
+      const dir = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+      if (stepSibling(dir)) stop();
       return;
     }
     if (mod && e.shiftKey && !e.altKey && e.key === "Enter" && props.onOpenNodeNewTab) {
@@ -389,8 +394,13 @@ export function PagePeek(props: PagePeekProps) {
   const isTemplate = () => isTemplateNode(node());
   const viewBlocked = (v: PageView) => viewSwitchBlocked(props.view, v, node().body_md);
 
+  const isPageLocked = () => node().props._page_locked === "true";
+  function togglePageLock() {
+    props.onUpdateProp(node(), "_page_locked", isPageLocked() ? "" : "true");
+  }
+
   const canInlineEditBody = () =>
-    props.view === "text" && canEdit() && pageBlocks().length === 0;
+    props.view === "text" && canEdit() && !isPageLocked() && pageBlocks().length === 0;
 
   function startInlineEdit() {
     if (!canInlineEditBody()) {
@@ -470,6 +480,8 @@ export function PagePeek(props: PagePeekProps) {
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined}
         fullWidth={isFullWidth()}
         onSetFullWidth={props.view === "canvas" ? undefined : setFullWidth}
+        pageLocked={isPageLocked()}
+        onToggleLock={togglePageLock}
         peekMode={props.mode}
         onTogglePeekMode={() => props.onChangeMode(props.mode === "center" ? "side" : "center")}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(node()) : undefined}
@@ -499,16 +511,16 @@ export function PagePeek(props: PagePeekProps) {
     return (
       <>
         <Show when={siblingIndex() >= 0 && (props.siblingNodes?.length ?? 0) > 1 && props.onSelectSibling}>
-          <div class="item-sibling-nav" title="Previous / next page ([ / ] or Alt+←/→)">
-            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Previous page ([)" onClick={() => stepSibling(-1)}>
-              ‹
+          <div class="item-sibling-nav" title="Previous / next row (↑ / ↓, [ / ] or Alt+↑/↓)">
+            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Previous row (Alt+↑ or [)" aria-label="Previous row" onClick={() => stepSibling(-1)}>
+              ↑
             </button>
-            <span class="muted" style="font-size: 11.5px; font-variant-numeric: tabular-nums">
+            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Next row (Alt+↓ or ])" aria-label="Next row" onClick={() => stepSibling(1)}>
+              ↓
+            </button>
+            <span class="muted" style="font-size: 11.5px; font-variant-numeric: tabular-nums; padding-left: 2px">
               {siblingIndex() + 1} / {props.siblingNodes!.length}
             </span>
-            <button type="button" class="ghost-tool" style="padding: 2px 6px" title="Next page (])" onClick={() => stepSibling(1)}>
-              ›
-            </button>
           </div>
         </Show>
         <Show when={props.onMoveToCollection && !isTemplate() && canEdit()}>
@@ -615,6 +627,8 @@ export function PagePeek(props: PagePeekProps) {
         viewBlockedReason={viewBlocked}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin && !isTemplate() ? () => props.onTogglePin?.(node()) : undefined}
+        locked={isPageLocked()}
+        onUnlock={togglePageLock}
         barLeft={renderBarLeft()}
         menu={renderMenu()}
         isPeek={true}

@@ -1,3 +1,4 @@
+import "./styles/08-settings.css";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { parseCsvStrings, parseFlatDcf, type PageBlock, type TrackrNode } from "./api";
 import type { Automation } from "./automations/model";

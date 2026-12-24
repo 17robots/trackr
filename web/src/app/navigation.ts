@@ -3,7 +3,7 @@
 // one page, so opening a page puts that page in the tab, whatever its view.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { encodeFlatDcf, getNodeTitleMap, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
@@ -15,7 +15,7 @@ import { markFreshNamedPage, registerOptimisticCreate } from "./optimisticNodes"
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; graphFocusNodeId?: number | null; }) => void;
+  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; graphFocusNodeId?: number | null; afterTabId?: string; }) => void;
   openTargetInSplit: (spec: Omit<WorkspaceTab, "id">, _replaceCurrentSplit?: boolean) => void;
   setPeekState: Setter<PeekState | null>;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -66,6 +66,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       containerId: blk.container_id,
       containerTab: "page",
       expandedBlockId: blk.id,
+      afterTabId: activeTab()?.id,
     });
   }
 
@@ -145,6 +146,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       containerId: n.id,
       containerTab: "page",
       expandedBlockId: null,
+      afterTabId: activeTab()?.id,
     });
   }
 
@@ -199,7 +201,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     }
   }
 
-  // Shows the page in the focused pane's tab.
+  // Shows the page in the focused pane's tab (or opens an adjacent tab if the active tab is pinned).
   function openNode(n: TrackrNode) {
     setPaletteOpen(false);
     setPeekState(null);
@@ -210,6 +212,16 @@ export function createNavigationActions(deps: NavigationDeps) {
       return;
     }
     const prevTab = activeTab();
+    if (prevTab?.pinned && prevTab.containerId !== n.id) {
+      openInNewTab({
+        containerId: n.id,
+        containerTab: "page",
+        expandedBlockId: null,
+        afterTabId: prevTab.id,
+      });
+      recordNavJump(n.id);
+      return;
+    }
     if (prevTab && navHistory.length === 0) recordNavJump(prevTab.containerId);
     patchActiveTab(page);
     recordNavJump(n.id);
@@ -219,7 +231,9 @@ export function createNavigationActions(deps: NavigationDeps) {
     const ref = parseWikilinkRef(targetTitle);
     const clean = ref.page.trim();
     if (!clean) return;
-    const found = nodes().find((n) => n.title.trim().toLowerCase() === clean.toLowerCase());
+    const found =
+      nodes().find((n) => n.title.trim().toLowerCase() === clean.toLowerCase()) ??
+      getNodeTitleMap(nodes()).get(clean.toLowerCase());
     if (found) {
       if (ref.heading) {
         setPendingHeadingTarget({ nodeId: found.id, heading: ref.heading });

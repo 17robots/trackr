@@ -1,3 +1,4 @@
+import "./styles/06-canvas.css";
 import { createEffect, For, onCleanup, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "./api";
 import { DiagramControls, DiagramDock, DiagramSelectionBar } from "./diagram/DiagramChrome";

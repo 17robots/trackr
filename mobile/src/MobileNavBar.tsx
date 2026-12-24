@@ -98,7 +98,7 @@ export function MobileNavBar({
         style={[
           styles.bar,
           {
-            backgroundColor: theme.surface,
+            backgroundColor: theme.sidebar,
             borderTopColor: theme.border,
             paddingBottom: Math.max(6, insets.bottom),
           },

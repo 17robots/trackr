@@ -92,6 +92,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
   };
   const [globalSearchOpen, setGlobalSearchOpen] = createSignal(false);
   const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = createSignal("");
+  const [globalSearchInitialTab, setGlobalSearchInitialTab] = createSignal<"search" | "replace" | "tags">("search");
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
 
   const [editBlockModal, setEditBlockModal] = createSignal<PageBlock | null>(null);
@@ -274,6 +275,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
     globalSearchOpen, setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    globalSearchInitialTab, setGlobalSearchInitialTab,
     shortcutsOpen, setShortcutsOpen, editBlockModal,
     setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,

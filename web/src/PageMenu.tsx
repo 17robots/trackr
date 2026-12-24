@@ -8,6 +8,11 @@ import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { canEdit } from "./app/access";
 import { writeClipboardText } from "./clipboardText";
 import { IconSettings } from "./Icons";
+import {
+  FOCUS_MODE_CHANGE_EVENT,
+  loadFocusModeEnabled,
+  saveFocusModeEnabled,
+} from "./workspacePrefs";
 
 export interface PageShareActions {
   getShare: () => Promise<{ shared: boolean; url?: string }>;
@@ -82,6 +87,12 @@ export interface PageMenuProps {
   onTogglePin?: () => void;
   fullWidth?: boolean;
   onSetFullWidth?: (full: boolean) => void;
+  pageFont?: "sans" | "serif" | "mono";
+  onSetPageFont?: (font: "sans" | "serif" | "mono") => void;
+  smallText?: boolean;
+  onSetSmallText?: (small: boolean) => void;
+  pageLocked?: boolean;
+  onToggleLock?: () => void;
   editorMode?: ObsidianMode;
   onSetEditorMode?: (mode: ObsidianMode) => void;
   /** Peeks only: the current peek shape and how to switch it. */
@@ -106,6 +117,12 @@ export function PageMenu(props: PageMenuProps) {
   const [shareLoading, setShareLoading] = createSignal(false);
   const [shareUrl, setShareUrl] = createSignal<string | null>(null);
   const [shareCopied, setShareCopied] = createSignal(false);
+  const [focusMode, setFocusMode] = createSignal(loadFocusModeEnabled());
+  onSettled(() => {
+    const onFocusEv = (ev: Event) => setFocusMode(Boolean((ev as CustomEvent<boolean>).detail));
+    window.addEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusEv);
+    return () => window.removeEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusEv);
+  });
   createEffect(open, (isOpen) => {
     if (!isOpen) {
       setExportOpen(false);
@@ -386,6 +403,14 @@ export function PageMenu(props: PageMenuProps) {
                     () => props.onTogglePin?.(),
                   )}
                 </Show>
+                <Show when={props.onToggleLock && canEdit()}>
+                  {item(
+                    props.pageLocked ? "page-menu-lock active" : "page-menu-lock",
+                    <>{props.pageLocked ? "🔓" : "🔒"}</>,
+                    <>{props.pageLocked ? "Unlock page" : "Lock page"}</>,
+                    () => props.onToggleLock?.(),
+                  )}
+                </Show>
               </div>
             </Show>
 
@@ -416,6 +441,80 @@ export function PageMenu(props: PageMenuProps) {
                         }}
                       >
                         Full
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.onSetPageFont}>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Font</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={(props.pageFont ?? "sans") === "sans" ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => props.onSetPageFont?.("sans")}
+                      >
+                        Sans
+                      </button>
+                      <button
+                        type="button"
+                        class={props.pageFont === "serif" ? "ghost-pill active" : "ghost-pill"}
+                        style="font-family: Georgia, serif"
+                        onClick={() => props.onSetPageFont?.("serif")}
+                      >
+                        Serif
+                      </button>
+                      <button
+                        type="button"
+                        class={props.pageFont === "mono" ? "ghost-pill active" : "ghost-pill"}
+                        style="font-family: var(--mono)"
+                        onClick={() => props.onSetPageFont?.("mono")}
+                      >
+                        Mono
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.onSetSmallText}>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Text size</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={!props.smallText ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => props.onSetSmallText?.(false)}
+                      >
+                        Default
+                      </button>
+                      <button
+                        type="button"
+                        class={props.smallText ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => props.onSetSmallText?.(true)}
+                      >
+                        Small
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.onSetEditorMode}>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Focus</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={!focusMode() ? "ghost-pill active" : "ghost-pill"}
+                        title="Normal brightness"
+                        onClick={() => saveFocusModeEnabled(false)}
+                      >
+                        Off
+                      </button>
+                      <button
+                        type="button"
+                        class={focusMode() ? "ghost-pill active" : "ghost-pill"}
+                        title="Spotlight active paragraph while writing"
+                        onClick={() => saveFocusModeEnabled(true)}
+                      >
+                        Spotlight
                       </button>
                     </div>
                   </div>

@@ -3,19 +3,28 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { isBlockMarkerLine } from "../docEmbeds";
 import {
   CALLOUT_HEAD_RE,
+  extractDocumentHeadings,
   followWikilink,
   isMarkdownTableSeparator,
   parseCalloutHeader,
+  parseMarkdownBlocks,
   parseTableAlignments,
   splitMarkdownTableRow,
+  stripInlineColorMarkup,
 } from "../markdownHelpers";
+import type { TrackrNode } from "../api";
 import { renderMathHtml } from "../mathRender";
 import { renderMermaidSvg } from "../mermaidRender";
 import { parseStandaloneMediaLine, type StandaloneMediaLine } from "../mediaEmbeds";
 import { isSafeEmbedPdfUrl, safeMediaUrl } from "../urlSafety";
 import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
 import { MarkdownTableWidget } from "./tableWidget";
-import { resolveTransclusionData } from "./transclusion";
+import {
+  applyTranscludedBodyEdit,
+  resolveRichTransclusionData,
+  SAVE_TRANSCLUDED_NODE_EVENT,
+  type SaveTranscludedNodeDetail,
+} from "./transclusion";
 
 /* ============================================================================
  * Live Preview Rich Widgets (Callouts, Math, Tables, Transclusions)
@@ -221,13 +230,164 @@ class MediaBlockWidget extends WidgetType {
   }
 }
 
+class ToggleBlockWidget extends WidgetType {
+  constructor(
+    readonly summary: string,
+    readonly body: string,
+    readonly open: boolean,
+    readonly from: number,
+    readonly to: number,
+    readonly opts: LivePreviewCallbacks,
+  ) {
+    super();
+  }
+  eq(other: ToggleBlockWidget) {
+    return (
+      other.summary === this.summary &&
+      other.body === this.body &&
+      other.open === this.open
+    );
+  }
+  toDOM(view: EditorView) {
+    const details = document.createElement("details");
+    details.className = "md-toggle-block cm-md-toggle-block";
+    if (this.open) details.open = true;
+
+    const sum = document.createElement("summary");
+    sum.className = "md-toggle-summary";
+    appendSafeInlineDom(sum, this.summary || "Toggle", this.opts);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "md-toggle-edit-btn";
+    editBtn.textContent = "Edit";
+    editBtn.title = "Edit toggle markdown";
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const base = view.posAtDOM(details.parentElement ?? details);
+      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, base + 10) } });
+      view.focus();
+    });
+    sum.appendChild(editBtn);
+    details.appendChild(sum);
+
+    const content = document.createElement("div");
+    content.className = "md-toggle-body";
+    if (this.body.trim()) {
+      for (const blk of parseMarkdownBlocks(this.body)) {
+        const el = document.createElement("div");
+        el.className = blk.kind === "heading" ? `md-toggle-h h${Math.min(3, blk.level)}` : "md-toggle-line";
+        if (blk.kind === "para" || blk.kind === "heading" || blk.kind === "quote") {
+          appendSafeInlineDom(el, blk.text, this.opts);
+        } else if (blk.kind === "bullet" || blk.kind === "ordered" || blk.kind === "task") {
+          el.textContent = blk.kind === "task" ? (blk.checked ? "☑ " : "☐ ") : blk.kind === "ordered" ? `${blk.num}. ` : "• ";
+          appendSafeInlineDom(el, blk.text, this.opts);
+        } else if (blk.kind === "code") {
+          const pre = document.createElement("pre");
+          pre.className = "md-toggle-code";
+          pre.textContent = blk.code;
+          el.appendChild(pre);
+        } else {
+          continue;
+        }
+        content.appendChild(el);
+      }
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "Empty toggle — click Edit to add content";
+      content.appendChild(empty);
+    }
+    details.appendChild(content);
+
+    details.addEventListener("toggle", () => {
+      const base = view.posAtDOM(details.parentElement ?? details);
+      if (base < 0) return;
+      const line = view.state.doc.lineAt(base);
+      const isOpen = details.open;
+      const wantTag = isOpen ? "<details open>" : "<details>";
+      if (line.text.trim() !== wantTag && /^<details(?:\s+open)?>$/i.test(line.text.trim())) {
+        view.dispatch({
+          changes: { from: line.from, to: line.to, insert: wantTag },
+        });
+        this.opts.onDocMutateSave(view.state.doc.toString());
+      }
+    });
+
+    return blockGap(details);
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+class TocBlockWidget extends WidgetType {
+  constructor(
+    readonly headings: ReadonlyArray<{ level: number; text: string; lineIdx: number }>,
+    readonly opts: LivePreviewCallbacks,
+  ) {
+    super();
+  }
+  eq(other: TocBlockWidget) {
+    return (
+      other.headings.length === this.headings.length &&
+      other.headings.every((h, i) => h.text === this.headings[i]?.text && h.level === this.headings[i]?.level)
+    );
+  }
+  toDOM() {
+    const card = document.createElement("div");
+    card.className = "md-toc-block";
+    const head = document.createElement("div");
+    head.className = "md-toc-title";
+    head.textContent = "Table of contents";
+    card.appendChild(head);
+    if (this.headings.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.style.fontSize = "12px";
+      empty.textContent = "Add headings (#, ##, ###) to populate this table of contents.";
+      card.appendChild(empty);
+      return blockGap(card);
+    }
+    const minLevel = Math.min(...this.headings.map((h) => h.level));
+    const list = document.createElement("div");
+    list.className = "md-toc-list";
+    for (const h of this.headings) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "md-toc-item";
+      btn.style.paddingLeft = `${Math.max(0, h.level - minLevel) * 14 + 6}px`;
+      btn.textContent = stripInlineColorMarkup(h.text);
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.opts.onJumpToHeading(h.text);
+      });
+      list.appendChild(btn);
+    }
+    card.appendChild(list);
+    return blockGap(card);
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 class TransclusionWidget extends WidgetType {
   constructor(
     readonly target: string,
     readonly alias: string,
     readonly resolvedTitle: string,
-    readonly excerptLines: string[],
+    readonly rawBody: string,
     readonly exists: boolean,
+    readonly editable: boolean,
+    readonly sourceNode: TrackrNode | undefined,
+    readonly blockId: string | undefined,
     readonly editPos: number,
     readonly opts: LivePreviewCallbacks,
   ) {
@@ -238,13 +398,14 @@ class TransclusionWidget extends WidgetType {
       other.target === this.target &&
       other.alias === this.alias &&
       other.exists === this.exists &&
-      other.excerptLines.join("\n") === this.excerptLines.join("\n")
+      other.editable === this.editable &&
+      other.rawBody === this.rawBody
     );
   }
   toDOM(view: EditorView) {
     const card = document.createElement("div");
     card.className = this.exists
-      ? "md-transclusion-card"
+      ? "md-transclusion-card synced"
       : "md-transclusion-card missing";
 
     const head = document.createElement("div");
@@ -253,9 +414,9 @@ class TransclusionWidget extends WidgetType {
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
     titleBtn.className = "md-transclusion-title";
-    titleBtn.textContent = this.resolvedTitle;
+    titleBtn.textContent = `↻ ${this.resolvedTitle}`;
     titleBtn.title = this.exists
-      ? `Open "${this.target}"`
+      ? `Synced transclusion · Open "${this.target}"`
       : `Create & open "${this.target}"`;
     titleBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();
@@ -270,11 +431,160 @@ class TransclusionWidget extends WidgetType {
     const actions = document.createElement("div");
     actions.className = "md-transclusion-actions";
 
+    const body = document.createElement("div");
+    body.className = "md-transclusion-body";
+
+    const renderReadBody = (mdText: string) => {
+      body.innerHTML = "";
+      if (!this.exists) {
+        const msg = document.createElement("div");
+        msg.className = "muted";
+        msg.textContent = `Note "${this.target}" not found — click title to create.`;
+        body.appendChild(msg);
+        return;
+      }
+      const parsed = parseMarkdownBlocks(mdText).slice(0, 32);
+      if (parsed.length === 0) {
+        const msg = document.createElement("div");
+        msg.className = "muted";
+        msg.textContent = "(Empty note)";
+        body.appendChild(msg);
+        return;
+      }
+      for (const blk of parsed) {
+        if (blk.kind === "heading") {
+          const h = document.createElement("div");
+          h.className = `md-transclusion-h h${Math.min(3, blk.level)}`;
+          appendSafeInlineDom(h, blk.text, this.opts);
+          body.appendChild(h);
+        } else if (blk.kind === "para") {
+          const p = document.createElement("div");
+          p.className = "md-transclusion-line";
+          appendSafeInlineDom(p, blk.text, this.opts);
+          body.appendChild(p);
+        } else if (blk.kind === "task" || blk.kind === "bullet" || blk.kind === "ordered") {
+          const li = document.createElement("div");
+          li.className =
+            blk.kind === "task" && blk.checked
+              ? "md-transclusion-li is-done"
+              : "md-transclusion-li";
+          li.textContent =
+            blk.kind === "task"
+              ? blk.checked
+                ? "☑ "
+                : "☐ "
+              : blk.kind === "ordered"
+                ? `${blk.num}. `
+                : "• ";
+          appendSafeInlineDom(li, blk.text, this.opts);
+          body.appendChild(li);
+        } else if (blk.kind === "quote") {
+          const q = document.createElement("blockquote");
+          q.className = "md-transclusion-quote";
+          appendSafeInlineDom(q, blk.text, this.opts);
+          body.appendChild(q);
+        } else if (blk.kind === "callout") {
+          const co = document.createElement("div");
+          co.className = "md-transclusion-callout";
+          const t = document.createElement("strong");
+          t.textContent = blk.title;
+          co.appendChild(t);
+          if (blk.lines.length > 0) {
+            const sub = document.createElement("div");
+            appendSafeInlineDom(sub, blk.lines.slice(0, 4).join(" "), this.opts);
+            co.appendChild(sub);
+          }
+          body.appendChild(co);
+        } else if (blk.kind === "code") {
+          const pre = document.createElement("pre");
+          pre.className = "md-transclusion-code";
+          pre.textContent = blk.code;
+          body.appendChild(pre);
+        }
+      }
+    };
+
+    renderReadBody(this.rawBody);
+
+    if (this.exists && this.editable && this.sourceNode) {
+      const srcNode = this.sourceNode;
+      let editingSynced = false;
+      const syncEditBtn = document.createElement("button");
+      syncEditBtn.type = "button";
+      syncEditBtn.className = "ghost-tool";
+      syncEditBtn.textContent = "Edit synced";
+      syncEditBtn.title = "Edit this synced block inline — saves live to the source note";
+      syncEditBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      syncEditBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (editingSynced) return;
+        editingSynced = true;
+        body.innerHTML = "";
+        const ta = document.createElement("textarea");
+        ta.className = "md-transclusion-editor";
+        ta.value = this.rawBody;
+        ta.rows = Math.max(3, Math.min(12, this.rawBody.split("\n").length + 1));
+        const controls = document.createElement("div");
+        controls.className = "md-transclusion-edit-bar";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "btn compact primary";
+        saveBtn.textContent = "Save synced";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn compact";
+        cancelBtn.textContent = "Cancel";
+        const commitSync = () => {
+          const nextFullBody = applyTranscludedBodyEdit(srcNode.body_md, ta.value, this.blockId);
+          if (this.opts.onSaveTranscludedNode) {
+            this.opts.onSaveTranscludedNode(srcNode, nextFullBody);
+          } else {
+            window.dispatchEvent(
+              new CustomEvent<SaveTranscludedNodeDetail>(SAVE_TRANSCLUDED_NODE_EVENT, {
+                detail: { node: srcNode, nextBody: nextFullBody },
+              }),
+            );
+          }
+          editingSynced = false;
+          renderReadBody(ta.value);
+        };
+        saveBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          commitSync();
+        });
+        cancelBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          editingSynced = false;
+          renderReadBody(this.rawBody);
+        });
+        ta.addEventListener("keydown", (ev) => {
+          if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+            ev.preventDefault();
+            commitSync();
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            editingSynced = false;
+            renderReadBody(this.rawBody);
+          }
+        });
+        controls.appendChild(cancelBtn);
+        controls.appendChild(saveBtn);
+        body.appendChild(ta);
+        body.appendChild(controls);
+        queueMicrotask(() => ta.focus());
+      });
+      actions.appendChild(syncEditBtn);
+    }
+
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "ghost-tool";
     editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
-    editBtn.title = "Edit ![[embed]] markdown";
+    editBtn.title = "Edit ![[embed]] reference";
     editBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -303,27 +613,6 @@ class TransclusionWidget extends WidgetType {
     head.appendChild(titleBtn);
     head.appendChild(actions);
     card.appendChild(head);
-
-    const body = document.createElement("div");
-    body.className = "md-transclusion-body";
-    if (!this.exists) {
-      const msg = document.createElement("div");
-      msg.className = "muted";
-      msg.textContent = `Note "${this.target}" not found — click title to create.`;
-      body.appendChild(msg);
-    } else if (this.excerptLines.length === 0) {
-      const msg = document.createElement("div");
-      msg.className = "muted";
-      msg.textContent = "(Empty note)";
-      body.appendChild(msg);
-    } else {
-      for (const ln of this.excerptLines) {
-        const p = document.createElement("div");
-        p.className = "md-transclusion-line";
-        appendSafeInlineDom(p, ln, this.opts);
-        body.appendChild(p);
-      }
-    }
     card.appendChild(body);
     return blockGap(card);
   }
@@ -485,22 +774,93 @@ function buildRichBlockDecorations(
       continue;
     }
 
-    // 3. Standalone note transclusion (![[Page]] or ![[Page#Heading|Alias]])
+    // 2b. Inline Table of Contents (`[[_TOC_]]` or `[TOC]`)
+    if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(trimmed) && !touches(line.from, line.to)) {
+      const headings = extractDocumentHeadings(doc.toString());
+      decos.push(
+        Decoration.replace({
+          widget: new TocBlockWidget(headings, opts),
+          block: true,
+        }).range(line.from, line.to),
+      );
+      ln++;
+      continue;
+    }
+
+    // 2c. Lightweight Notion-style Toggle (`<details [open]><summary>...</summary>...</details>`)
+    if (/^<details(?:\s+open)?>/i.test(trimmed)) {
+      const open = /\bopen\b/i.test(trimmed);
+      let summary = "Toggle";
+      const bodyLines: string[] = [];
+      let endLn = ln;
+      const inlineSum = trimmed.match(/<summary>([\s\S]*?)<\/summary>/i);
+      if (inlineSum) summary = inlineSum[1].trim() || "Toggle";
+      if (/<\/details>\s*$/i.test(trimmed)) {
+        const inner = trimmed
+          .replace(/^<details[^>]*>/i, "")
+          .replace(/<summary>[\s\S]*?<\/summary>/i, "")
+          .replace(/<\/details>\s*$/i, "")
+          .trim();
+        if (inner) bodyLines.push(inner);
+      } else {
+        let scan = ln + 1;
+        while (scan <= doc.lines) {
+          const st = doc.line(scan).text;
+          if (/^<\/details>\s*$/i.test(st.trim())) {
+            endLn = scan;
+            break;
+          }
+          const sm = st.trim().match(/^<summary>([\s\S]*?)<\/summary>$/i);
+          if (sm && bodyLines.length === 0) {
+            summary = sm[1].trim() || "Toggle";
+          } else {
+            bodyLines.push(st);
+          }
+          scan++;
+        }
+      }
+      if (endLn > ln || /<\/details>\s*$/i.test(trimmed)) {
+        const blockFrom = line.from;
+        const blockTo = doc.line(endLn).to;
+        if (!touches(blockFrom, blockTo)) {
+          decos.push(
+            Decoration.replace({
+              widget: new ToggleBlockWidget(
+                summary,
+                bodyLines.join("\n").trim(),
+                open,
+                blockFrom,
+                blockTo,
+                opts,
+              ),
+              block: true,
+            }).range(blockFrom, blockTo),
+          );
+        }
+        ln = endLn + 1;
+        continue;
+      }
+    }
+
+    // 3. Standalone note transclusion (![[Page]], ![[Page#Heading]], or ![[Page#^blockId]])
     const transM = trimmed.match(/^!\[\[([^\]]+)\]\]$/);
     if (transM && !touches(line.from, line.to)) {
       const inner = transM[1];
       const pipe = inner.indexOf("|");
       const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
       const alias = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
-      const resolved = resolveTransclusionData(target, alias, opts.getAllNodes());
+      const resolved = resolveRichTransclusionData(target, alias, opts.getAllNodes());
       decos.push(
         Decoration.replace({
           widget: new TransclusionWidget(
             target,
             alias,
             resolved.resolvedTitle,
-            resolved.excerptLines,
+            resolved.rawBody,
             resolved.exists,
+            Boolean(resolved.editable),
+            resolved.sourceNode,
+            resolved.blockId,
             line.from,
             opts,
           ),

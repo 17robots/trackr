@@ -21,7 +21,14 @@ import {
   extractTemplatePrompts,
 } from "../src/editor/templateInsert";
 import {
+  formatRelativeDateChip,
+  parseImageAltWidth,
+  tokenizeInline,
+} from "../src/markdownHelpers";
+import {
+  collectVaultPropertyUsage,
   collectVaultTagUsage,
+  planVaultPropertyRename,
   planVaultTagRefactor,
   previewVaultReplace,
 } from "../src/vaultRefactor";
@@ -374,5 +381,47 @@ describe("Generalized built-in hub templates (My Day Hub)", () => {
     expect(addedBlocks[2].cfg.target_kind).toBe("collection");
     expect(addedBlocks[2].cfg.include_fields).toContain("Date");
     expect(addedBlocks[2].cfg.include_body).toBe("true");
+  });
+});
+
+describe("Image resize syntax, relative @date chips, and All Properties Explorer", () => {
+  test("parseImageAltWidth parses caption|width, |width, and plain alt text", () => {
+    expect(parseImageAltWidth("Architecture|420")).toEqual({ alt: "Architecture", width: 420 });
+    expect(parseImageAltWidth("|300")).toEqual({ alt: "", width: 300 });
+    expect(parseImageAltWidth("Diagram|500x300")).toEqual({ alt: "Diagram", width: 500 });
+    expect(parseImageAltWidth("Plain caption")).toEqual({ alt: "Plain caption", width: null });
+    expect(parseImageAltWidth("Too small|10")).toEqual({ alt: "Too small|10", width: null });
+  });
+
+  test("formatRelativeDateChip & tokenizeInline handle @YYYY-MM-DD while ignoring emails", () => {
+    const now = new Date(2026, 11, 24); // 2026-12-24
+    expect(formatRelativeDateChip("2026-12-24", now)).toEqual({ label: "Today", tone: "today" });
+    expect(formatRelativeDateChip("2026-12-25", now)).toEqual({ label: "Tomorrow", tone: "soon" });
+    expect(formatRelativeDateChip("2026-12-23", now)).toEqual({ label: "Yesterday", tone: "past" });
+    expect(formatRelativeDateChip("2026-12-27", now)).toEqual({ label: "In 3 days", tone: "soon" });
+    expect(formatRelativeDateChip("2026-12-21", now)).toEqual({ label: "3 days ago", tone: "past" });
+
+    const toks = tokenizeInline("Due @2026-12-25 contact a@2026-12-25.com");
+    expect(toks.filter((t) => t.kind === "date")).toEqual([{ kind: "date", iso: "2026-12-25" }]);
+  });
+
+  test("collectVaultPropertyUsage and planVaultPropertyRename aggregate and safely merge keys", () => {
+    const nodes = [
+      makeNode(1, "Alpha", { props: { status: "Open", _page_locked: "true", icon: "★" } }),
+      makeNode(2, "Beta", { props: { status: "Done", Status: "Existing" } }),
+      makeNode(3, "Gamma", { props: { Status: "In Progress", priority: "High" } }),
+    ];
+    const usage = collectVaultPropertyUsage(nodes);
+    expect(usage.map((u) => [u.key, u.pageCount])).toEqual([
+      ["status", 2],
+      ["Status", 2],
+      ["priority", 1],
+    ]);
+
+    const edits = planVaultPropertyRename(nodes, "status", "Status");
+    expect(edits.length).toBe(2);
+    expect(edits[0].patch).toEqual({ status: "", Status: "Open" });
+    // Preserves existing target value when merging into a key that already has a value
+    expect(edits[1].patch).toEqual({ status: "" });
   });
 });

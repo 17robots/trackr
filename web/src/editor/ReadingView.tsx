@@ -2,11 +2,15 @@ import { createMemo, createSignal, For, Show, type Element as SolidElement } fro
 import { getNodeTitleSet, resolveBlobUrl, type TrackrNode } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import {
+  extractDocumentHeadings,
   extractFootnoteDefs,
+  formatRelativeDateChip,
   highlightCodeLine,
+  parseImageAltWidth,
   parseMarkdownBlocks,
   followWikilink,
   parseWikilinkRef,
+  stripInlineColorMarkup,
   tokenizeInline,
   type FootnoteDef,
 } from "../markdownHelpers";
@@ -41,6 +45,12 @@ function InlineRich(props: {
     <For each={tokenizeInline(props.text)}>
       {(tok) => {
         if (tok.kind === "comment") return null;
+        if (tok.kind === "color") {
+          return <span class={`md-color-${tok.color}`}>{tok.text}</span>;
+        }
+        if (tok.kind === "bg") {
+          return <mark class={`md-bg-${tok.color}`}>{tok.text}</mark>;
+        }
         if (tok.kind === "bolditalic") {
           return (
             <strong>
@@ -70,6 +80,14 @@ function InlineRich(props: {
             >
               [{tok.id}]
             </sup>
+          );
+        }
+        if (tok.kind === "date") {
+          const info = formatRelativeDateChip(tok.iso);
+          return (
+            <span class={`md-date-chip tone-${info.tone}`} title={tok.iso}>
+              📅 {info.label}
+            </span>
           );
         }
         if (tok.kind === "tag") {
@@ -136,17 +154,20 @@ function InlineRich(props: {
             );
           }
           const src = safeMediaUrl(resolved, "image");
-          if (!src) return <span>{tok.alt || "Image"}</span>;
+          const parsedImg = parseImageAltWidth(tok.alt);
+          if (!src) return <span>{parsedImg.alt || "Image"}</span>;
           return (
             <img
               class="md-preview-img"
               src={src}
-              alt={tok.alt || "Image"}
+              alt={parsedImg.alt || "Image"}
+              style={parsedImg.width ? { width: `${parsedImg.width}px` } : undefined}
               loading="lazy"
+              decoding="async"
               title="Click to zoom"
               onClick={(e) => {
                 e.stopPropagation();
-                props.onOpenLightbox?.(src, tok.alt);
+                props.onOpenLightbox?.(src, parsedImg.alt);
               }}
             />
           );
@@ -491,6 +512,70 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                               onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
                             />
                           </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              );
+            }
+            if (blk.kind === "toggle") {
+              return (
+                <details class="md-toggle-block" open={blk.open} onClick={(e) => e.stopPropagation()}>
+                  <summary class="md-toggle-summary">
+                    <InlineRich
+                      text={blk.summary}
+                      allNodes={props.allNodes}
+                      blobBaseUrl={props.blobBaseUrl}
+                      footnoteDefs={fnDefs()}
+                      onOpenWikilink={props.onOpenWikilink}
+                      onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                      onClickTag={props.onClickTag}
+                      onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                    />
+                  </summary>
+                  <div class="md-toggle-body">
+                    <For each={blk.body.split(/\r?\n/).filter((l) => l.trim().length > 0)}>
+                      {(ln) => (
+                        <div class="md-toggle-line">
+                          <InlineRich
+                            text={ln}
+                            allNodes={props.allNodes}
+                            blobBaseUrl={props.blobBaseUrl}
+                            footnoteDefs={fnDefs()}
+                            onOpenWikilink={props.onOpenWikilink}
+                            onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                            onClickTag={props.onClickTag}
+                            onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                          />
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </details>
+              );
+            }
+            if (blk.kind === "toc") {
+              const hs = extractDocumentHeadings(props.value);
+              const minLvl = hs.length > 0 ? Math.min(...hs.map((h) => h.level)) : 1;
+              return (
+                <div class="md-toc-block" onClick={(e) => e.stopPropagation()}>
+                  <div class="md-toc-title">Table of contents</div>
+                  <Show
+                    when={hs.length > 0}
+                    fallback={<div class="muted" style="font-size: 12px">No headings yet</div>}
+                  >
+                    <div class="md-toc-list">
+                      <For each={hs}>
+                        {(h) => (
+                          <button
+                            type="button"
+                            class="md-toc-item"
+                            style={{ "padding-left": `${Math.max(0, h.level - minLvl) * 14 + 6}px` }}
+                            onClick={() => props.onJumpToHeading(h.text)}
+                          >
+                            {stripInlineColorMarkup(h.text)}
+                          </button>
                         )}
                       </For>
                     </div>

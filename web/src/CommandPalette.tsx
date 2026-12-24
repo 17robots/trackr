@@ -16,8 +16,10 @@ import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
 import {
+  loadFocusModeEnabled,
   loadSpellcheckEnabled,
   loadTypewriterScrollEnabled,
+  saveFocusModeEnabled,
   saveSpellcheckEnabled,
   saveTypewriterScrollEnabled,
 } from "./workspacePrefs";
@@ -227,6 +229,11 @@ export function CommandPaletteModal(props: {
   vimMode?: boolean;
   onToggleVimMode?: () => void;
   onOpenGlobalSearch?: (initialQuery?: string) => void;
+  onOpenGlobalReplace?: () => void;
+  onOpenPropertiesExplorer?: () => void;
+  onTogglePinCurrentTab?: () => void;
+  currentTabPinned?: boolean;
+  onOpenCurrentInNewWindow?: () => void;
   onSaveSearch?: (query: string) => void;
   onOpenGraph?: () => void;
   onOpenLocalGraph?: () => void;
@@ -611,7 +618,21 @@ export function CommandPaletteModal(props: {
         continue;
       }
 
-      const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, n.title) : { score: 200, indices: [] };
+      let titleHit = joinedTerms ? fuzzyMatch(joinedTerms, n.title) : { score: 200, indices: [] };
+      let aliasMatched = false;
+      if (joinedTerms && !titleHit) {
+        const rawAliases = n.props?.aliases ?? n.props?.alias ?? n.props?.Aliases ?? n.props?.Alias;
+        if (rawAliases) {
+          for (const al of String(rawAliases).split(/[,\n;|]+/)) {
+            const ah = fuzzyMatch(joinedTerms, al.trim());
+            if (ah) {
+              titleHit = { score: Math.max(10, ah.score - 10), indices: [] };
+              aliasMatched = true;
+              break;
+            }
+          }
+        }
+      }
       let allTermsInHay = true;
       for (let t = 0; t < terms.length; t++) {
         if (!entryContainsTerm(idxEntry, terms[t])) {
@@ -622,7 +643,7 @@ export function CommandPaletteModal(props: {
       if (!titleHit && !allTermsInHay) continue;
 
       let score = titleHit ? titleHit.score : 160;
-      if (joinedTerms) {
+      if (joinedTerms && !aliasMatched) {
         if (idxEntry.titleLow === joinedTerms) score += 260;
         else if (idxEntry.titleLow.startsWith(joinedTerms)) score += 140;
       }
@@ -1584,6 +1605,67 @@ export function CommandPaletteModal(props: {
         keywords: "typewriter scroll center writing focus editor",
         run: () => saveTypewriterScrollEnabled(!loadTypewriterScrollEnabled()),
       },
+      {
+        id: "cmd:focus-spotlight",
+        group: "Workspace",
+        icon: "◉",
+        label: loadFocusModeEnabled()
+          ? "Disable Focus Mode (Paragraph Spotlight)"
+          : "Enable Focus Mode (Paragraph Spotlight)",
+        hint: loadFocusModeEnabled() ? "ON" : "OFF",
+        keywords: "focus mode spotlight dim active paragraph writing editor",
+        run: () => saveFocusModeEnabled(!loadFocusModeEnabled()),
+      },
+      ...(props.onOpenGlobalReplace
+        ? [
+            {
+              id: "cmd:vault-find-replace",
+              group: "Workspace",
+              icon: "⇄",
+              label: "Find & Replace Across Vault",
+              shortcut: "⌘⇧H",
+              keywords: "find replace refactor bulk rename text across vault",
+              run: props.onOpenGlobalReplace,
+            },
+          ]
+        : []),
+      ...(props.onOpenPropertiesExplorer
+        ? [
+            {
+              id: "cmd:all-properties",
+              group: "Workspace",
+              icon: "⊞",
+              label: "Open All Properties Explorer",
+              keywords: "properties keys inspector rename merge frontmatter metadata",
+              run: props.onOpenPropertiesExplorer,
+            },
+          ]
+        : []),
+      ...(props.onTogglePinCurrentTab
+        ? [
+            {
+              id: "cmd:pin-tab",
+              group: "Tabs",
+              icon: "📌",
+              label: props.currentTabPinned ? "Unpin Current Tab" : "Pin Current Tab",
+              keywords: "pin unpin tab protect lock dashboard",
+              run: props.onTogglePinCurrentTab,
+            },
+          ]
+        : []),
+      ...(props.onOpenCurrentInNewWindow
+        ? [
+            {
+              id: "cmd:popout-window",
+              group: "Tabs",
+              icon: "⬈",
+              label: "Open Current Tab in New Window",
+              shortcut: "⌘⇧N",
+              keywords: "pop out window multi window new window",
+              run: props.onOpenCurrentInNewWindow,
+            },
+          ]
+        : []),
       ...(props.onOpenTrash
         ? [
             {

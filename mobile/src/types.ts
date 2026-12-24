@@ -1158,3 +1158,69 @@ export function pillColorsForValue(
     ? { bg: "rgba(15, 23, 42, 0.06)", fg: "#334155", border: "rgba(15, 23, 42, 0.14)" }
     : { bg: "rgba(255, 255, 255, 0.07)", fg: "#cbd5e1", border: "rgba(255, 255, 255, 0.14)" };
 }
+
+/** Parse Obsidian-style `aliases` / `alias` property on a node into clean alias strings. */
+export function parseNodeAliases(node: TrackrNode): string[] {
+  const raw =
+    node.props?.aliases ??
+    node.props?.alias ??
+    node.props?.Aliases ??
+    node.props?.Alias;
+  if (raw === undefined || raw === null) return [];
+  const text = String(raw).trim();
+  if (!text) return [];
+  if (text.startsWith("[") && text.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed.map((v) => String(v).trim()).filter(Boolean);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return text
+    .split(/[,\n;|]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export interface MobilePageComment {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+  resolved?: boolean;
+  quote?: string;
+  replies?: Array<{ id: string; author: string; text: string; createdAt: string }>;
+}
+
+export function parseMobilePageComments(raw: unknown): MobilePageComment[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: MobilePageComment[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : "";
+      const text = typeof rec.text === "string" ? rec.text.trim() : "";
+      if (!id || !text) continue;
+      out.push({
+        id,
+        author: typeof rec.author === "string" && rec.author.trim() ? rec.author.trim() : "You",
+        text,
+        createdAt: typeof rec.createdAt === "string" ? rec.createdAt : "",
+        resolved: rec.resolved === true,
+        quote: typeof rec.quote === "string" && rec.quote.trim() ? rec.quote.trim() : undefined,
+        replies: Array.isArray(rec.replies)
+          ? (rec.replies as Array<{ id: string; author: string; text: string; createdAt: string }>)
+          : undefined,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}

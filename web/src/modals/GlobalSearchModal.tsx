@@ -49,6 +49,7 @@ function HighlightedSnippet(props: { text: string; start: number; end: number })
 
 export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
+  let replaceFindEl: HTMLInputElement | undefined;
   let dialogRef: HTMLDivElement | undefined;
   let resultsEl: HTMLDivElement | undefined;
   const [modalTab, setModalTab] = createSignal<"search" | "replace" | "tags">(
@@ -76,7 +77,24 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let localTimer: number | undefined;
   const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
 
-  useDialogA11y(() => dialogRef, { initialFocus: () => inputEl });
+  useDialogA11y(() => dialogRef, {
+    initialFocus: () => (modalTab() === "replace" ? replaceFindEl ?? inputEl : inputEl),
+  });
+
+  createEffect(
+    () => modalTab(),
+    (tab) => {
+      queueMicrotask(() => {
+        if (tab === "replace") {
+          replaceFindEl?.focus();
+          replaceFindEl?.select();
+        } else if (tab === "search") {
+          inputEl?.focus();
+        }
+      });
+    },
+    { defer: true },
+  );
 
   createEffect(
     () => activeHitIdx(),
@@ -453,6 +471,9 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               <div class="gsearch-input-row">
                 <span class="gsearch-icon">⌕</span>
                 <input
+                  ref={(el) => {
+                    replaceFindEl = el;
+                  }}
                   class="gsearch-input"
                   value={query()}
                   placeholder="Find text across all page bodies…"
@@ -505,6 +526,35 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                     : `Replace ${selectedReplaceMatches()} in ${selectedReplacePlans().length}`}
                 </button>
               </div>
+              <Show when={replacePreview().plans.length > 0}>
+                <div class="row" style="justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11.5px">
+                  <span class="muted">
+                    {selectedReplacePlans().length} of {replacePreview().plans.length}{" "}
+                    {replacePreview().plans.length === 1 ? "page" : "pages"} selected ({selectedReplaceMatches()}{" "}
+                    {selectedReplaceMatches() === 1 ? "match" : "matches"})
+                  </span>
+                  <div class="row" style="gap: 4px">
+                    <button
+                      type="button"
+                      class="ghost-tool"
+                      style="font-size: 11px; padding: 2px 6px"
+                      onClick={() => setExcludedReplaceIds(new Set<number>())}
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost-tool"
+                      style="font-size: 11px; padding: 2px 6px"
+                      onClick={() =>
+                        setExcludedReplaceIds(new Set(replacePreview().plans.map((p) => p.node.id)))
+                      }
+                    >
+                      Deselect all
+                    </button>
+                  </div>
+                </div>
+              </Show>
               <Show when={replacePreview().error && query().length > 0}>
                 <div class="muted" style="font-size: 11.5px; color: var(--danger); margin-top: 4px">
                   {replacePreview().error}

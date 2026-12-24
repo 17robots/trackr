@@ -188,6 +188,12 @@ export function NodePageView(props: NodePageViewProps) {
   const [outlineJumpHeading, setOutlineJumpHeading] = createSignal<string | null>(null);
 
   const isEditingTemplate = () => isTemplateNode(props.node);
+  const isPageLocked = () => props.node.props._page_locked === "true";
+  function togglePageLock() {
+    const next = !isPageLocked();
+    props.onUpdateProp(props.node, "_page_locked", next ? "true" : "");
+    props.onToast?.(next ? "Page locked (read-only)" : "Page unlocked");
+  }
 
   const [propsCollapsed, setPropsCollapsedRaw] = createSignal(loadPropsCollapsed());
   function setPropsCollapsed(next: boolean) {
@@ -210,6 +216,7 @@ export function NodePageView(props: NodePageViewProps) {
     get docBlocks() { return props.docBlocks; },
     get paneActive() { return props.paneActive; },
     get vimMode() { return props.vimMode; },
+    get locked() { return isPageLocked(); },
     get scrollToHeading() { return outlineJumpHeading() ?? props.scrollToHeading; },
     get blobBaseUrl() { return props.blobBaseUrl; },
     get currentTitle() { return titleDraft() ?? props.node.title; },
@@ -1161,6 +1168,20 @@ export function NodePageView(props: NodePageViewProps) {
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
         fullWidth={isFullWidth()}
         onSetFullWidth={isCanvasPageNode(props.node) || isCollectionPage(props.node) ? undefined : setItemFullWidth}
+        pageFont={
+          props.node.props._page_font === "serif" || props.node.props._page_font === "mono"
+            ? props.node.props._page_font
+            : "sans"
+        }
+        onSetPageFont={(font) =>
+          props.onUpdateProp(props.node, "_page_font", font === "sans" ? "" : font)
+        }
+        smallText={props.node.props._small_text === "true"}
+        onSetSmallText={(small) =>
+          props.onUpdateProp(props.node, "_small_text", small ? "true" : "")
+        }
+        pageLocked={isPageLocked()}
+        onToggleLock={togglePageLock}
         editorMode={noteMode()}
         onSetEditorMode={body.setNoteMode}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
@@ -1247,7 +1268,13 @@ export function NodePageView(props: NodePageViewProps) {
         viewers={props.presenceViewers}
         onTitleRowClick={() => setFocusedSlot(0)}
         titleExtra={isCanvasPageNode(props.node) ? renderCanvasStats() : undefined}
-        onUpdateProp={props.onUpdateProp}
+        onUpdateProp={(n, k, v) => {
+          if (isPageLocked()) {
+            props.onToast?.("Page is locked — click 🔒 Locked to unlock");
+            return;
+          }
+          props.onUpdateProp(n, k, v);
+        }}
         blobBaseUrl={props.blobBaseUrl}
         onUploadCover={
           props.onUploadFile
@@ -1266,6 +1293,8 @@ export function NodePageView(props: NodePageViewProps) {
         viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, displayBody())}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin && !isEditingTemplate() ? () => props.onTogglePin?.(props.node) : undefined}
+        locked={isPageLocked()}
+        onUnlock={togglePageLock}
         barLeft={renderBarLeft()}
         barRight={renderBarRight()}
         menu={renderMenu()}
@@ -1288,7 +1317,13 @@ export function NodePageView(props: NodePageViewProps) {
         formsByModel={props.formsByModel}
         availableModels={props.availableModels}
         collectionFields={props.collectionFields}
-        onUpdateProp={props.onUpdateProp}
+        onUpdateProp={(n, k, v) => {
+          if (isPageLocked()) {
+            props.onToast?.("Page is locked — click 🔒 Locked to unlock");
+            return;
+          }
+          props.onUpdateProp(n, k, v);
+        }}
         onAddCollectionProperty={props.onAddCollectionProperty}
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
@@ -1323,6 +1358,9 @@ export function NodePageView(props: NodePageViewProps) {
       class={[
         "node-page-shell",
         isFullWidth() ? "full-width" : "",
+        props.node.props._page_font === "serif" ? "page-font-serif" : "",
+        props.node.props._page_font === "mono" ? "page-font-mono" : "",
+        props.node.props._small_text === "true" ? "page-small-text" : "",
       ]
         .filter(Boolean)
         .join(" ")}

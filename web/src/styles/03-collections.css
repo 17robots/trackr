@@ -1488,6 +1488,7 @@ table.data-table tbody tr:last-child td {
 }
 
 table.data-table td.table-name-cell {
+  --name-cell-bg: var(--bg);
   color: var(--text);
   font-weight: 450;
   position: sticky;
@@ -1495,7 +1496,7 @@ table.data-table td.table-name-cell {
   z-index: 2;
   min-width: 170px;
   padding-left: 10px;
-  background: var(--bg);
+  background: var(--name-cell-bg);
   box-shadow: none;
 }
 
@@ -1661,12 +1662,14 @@ table.data-table thead .table-add-col-th .add-prop-trigger:hover {
 }
 
 table.data-table tbody tr:hover td.table-name-cell {
-  background: color-mix(in srgb, var(--bg) 95.5%, var(--text) 4.5%);
+  --name-cell-bg: color-mix(in srgb, var(--bg) 95.5%, var(--text) 4.5%);
+  background: var(--name-cell-bg);
 }
 
 table.data-table tbody tr.row-selected td.table-name-cell,
 table.data-table tbody tr.kbd-focused td.table-name-cell {
-  background: color-mix(in srgb, var(--bg) 88%, var(--accent) 12%);
+  --name-cell-bg: color-mix(in srgb, var(--bg) 88%, var(--accent) 12%);
+  background: var(--name-cell-bg);
 }
 
 table.data-table tbody tr:hover td {
@@ -4279,6 +4282,46 @@ tr:hover .inline-rename-btn,
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
   gap: 5px;
+}
+
+/* Table Wrap Cells + Spreadsheet Drag-Fill Handle & Range Selection */
+.data-table.wrap-cells td,
+.data-table.wrap-cells td .table-name-text,
+.data-table.wrap-cells td .cell-text,
+.data-table.wrap-cells td .table-prop-text {
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  word-break: break-word;
+  line-height: 1.45;
+  vertical-align: top;
+}
+
+.data-table td.inline-cell.cell-focused {
+  position: relative;
+}
+
+.table-cell-fill-handle {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 1.5px;
+  background: var(--accent);
+  border: 1px solid var(--bg);
+  cursor: crosshair;
+  z-index: 4;
+}
+
+.data-table td.cell-fill-target {
+  background: rgba(122, 162, 227, 0.16) !important;
+  box-shadow: inset 0 0 0 1px rgba(122, 162, 227, 0.65);
+}
+
+.data-table td.cell-in-range {
+  background: rgba(122, 162, 227, 0.14) !important;
+  box-shadow: inset 0 0 0 1px rgba(122, 162, 227, 0.45);
 }
 
 

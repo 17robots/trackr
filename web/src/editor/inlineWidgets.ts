@@ -4,6 +4,8 @@ import { getNodeTitleSet } from "../api/graph";
 import { writeClipboardText } from "../clipboardText";
 import {
   followWikilink,
+  formatRelativeDateChip,
+  parseImageAltWidth,
   parseWikilinkRef,
   toggleCalloutFoldLine,
   tokenizeInline,
@@ -290,32 +292,44 @@ export class ExternalLinkWidget extends WidgetType {
 
 export class ImageWidget extends WidgetType {
   constructor(
-    readonly alt: string,
-    readonly src: string,
+    readonly rawAlt: string,
+    readonly rawSrc: string,
+    readonly resolvedSrc: string,
     readonly from: number,
     readonly onOpenLightbox: (src: string, alt: string) => void,
+    readonly onAfterResize?: (nextDoc: string) => void,
   ) {
     super();
   }
   eq(other: ImageWidget) {
-    return other.alt === this.alt && other.src === this.src;
+    return (
+      other.rawAlt === this.rawAlt &&
+      other.rawSrc === this.rawSrc &&
+      other.resolvedSrc === this.resolvedSrc
+    );
   }
   toDOM(view: EditorView) {
+    const parsed = parseImageAltWidth(this.rawAlt);
     const wrap = document.createElement("span");
     wrap.className = "cm-md-image-wrap";
-    const safeSrc = safeMediaUrl(this.src, "image");
+    const safeSrc = safeMediaUrl(this.resolvedSrc, "image");
     if (!safeSrc) {
       const span = document.createElement("span");
-      span.textContent = this.alt || "Blocked image";
+      span.textContent = parsed.alt || "Blocked image";
       wrap.appendChild(span);
       return wrap;
     }
     const img = document.createElement("img");
     img.className = "cm-md-image";
     img.src = safeSrc;
-    img.alt = this.alt || "Image";
+    img.alt = parsed.alt || "Image";
     img.loading = "lazy";
-    img.title = `${this.alt || "Image"} · Click to zoom · Alt-click to edit markdown`;
+    img.decoding = "async";
+    img.draggable = false;
+    if (parsed.width) {
+      img.style.width = `${parsed.width}px`;
+    }
+    img.title = `${parsed.alt || "Image"} · Click to zoom · Drag edge to resize · Alt-click to edit markdown`;
     img.addEventListener("mousedown", (e) => {
       if (e.altKey) {
         e.preventDefault();
@@ -333,10 +347,139 @@ export class ImageWidget extends WidgetType {
       }
       e.preventDefault();
       e.stopPropagation();
-      this.onOpenLightbox(safeSrc, this.alt);
+      this.onOpenLightbox(safeSrc, parsed.alt);
     });
     wrap.appendChild(img);
+
+    // Drag-to-resize handles (Notion-style) when editor is editable
+    if (!view.state.readOnly && this.onAfterResize) {
+      const badge = document.createElement("span");
+      badge.className = "cm-md-image-size-badge";
+      wrap.appendChild(badge);
+
+      const attachHandle = (side: "left" | "right") => {
+        const handle = document.createElement("span");
+        handle.className = `cm-md-image-resize-handle is-${side}`;
+        handle.title = "Drag to resize image";
+        handle.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const startX = e.clientX;
+          const startWidth = Math.round(img.getBoundingClientRect().width) || parsed.width || 360;
+          const maxWidth = Math.max(240, Math.round(view.dom.clientWidth - 32));
+          let curWidth = startWidth;
+          wrap.classList.add("is-resizing");
+          badge.textContent = `${curWidth}px`;
+          const sign = side === "right" ? 1 : -1;
+
+          const onMove = (ev: PointerEvent) => {
+            const dx = (ev.clientX - startX) * sign;
+            curWidth = Math.max(80, Math.min(Math.min(1400, maxWidth), Math.round(startWidth + dx)));
+            img.style.width = `${curWidth}px`;
+            badge.textContent = `${curWidth}px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            wrap.classList.remove("is-resizing");
+            if (Math.abs(curWidth - startWidth) < 2) return;
+            const pos = view.posAtDOM(wrap);
+            const line = view.state.doc.lineAt(Math.max(0, Math.min(view.state.doc.length, pos)));
+            const expectedToken = `![${this.rawAlt}](${this.rawSrc})`;
+            const idx = line.text.indexOf(expectedToken);
+            if (idx < 0) return;
+            const nextAlt = parsed.alt ? `${parsed.alt}|${curWidth}` : `|${curWidth}`;
+            const nextToken = `![${nextAlt}](${this.rawSrc})`;
+            const tokFrom = line.from + idx;
+            const tokTo = tokFrom + expectedToken.length;
+            view.dispatch({ changes: { from: tokFrom, to: tokTo, insert: nextToken } });
+            this.onAfterResize?.(view.state.doc.toString());
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
+        });
+        wrap.appendChild(handle);
+      };
+      attachHandle("left");
+      attachHandle("right");
+    }
+
     return wrap;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+export class DateChipWidget extends WidgetType {
+  constructor(
+    readonly iso: string,
+    readonly onAfterEdit?: (nextDoc: string) => void,
+  ) {
+    super();
+  }
+  eq(other: DateChipWidget) {
+    return other.iso === this.iso;
+  }
+  toDOM(view: EditorView) {
+    const info = formatRelativeDateChip(this.iso);
+    const chip = document.createElement("span");
+    chip.className = `cm-md-date-chip tone-${info.tone}`;
+    chip.textContent = `📅 ${info.label}`;
+    chip.title = `${this.iso} · Click to reschedule · Alt-click to edit raw date`;
+    chip.addEventListener("mousedown", (e) => {
+      if (e.altKey) {
+        e.preventDefault();
+        const pos = view.posAtDOM(chip);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 1) } });
+        view.focus();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    chip.addEventListener("click", (e) => {
+      if (e.altKey || view.state.readOnly || !this.onAfterEdit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const input = document.createElement("input");
+      input.type = "date";
+      input.value = this.iso;
+      input.className = "cm-md-date-picker-hidden";
+      const rect = chip.getBoundingClientRect();
+      input.style.left = `${rect.left}px`;
+      input.style.top = `${rect.bottom + 2}px`;
+      document.body.appendChild(input);
+      const cleanup = () => {
+        input.remove();
+      };
+      input.addEventListener("change", () => {
+        const nextIso = input.value.trim();
+        cleanup();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(nextIso) || nextIso === this.iso) return;
+        const pos = view.posAtDOM(chip);
+        const token = `@${this.iso}`;
+        const line = view.state.doc.lineAt(Math.max(0, Math.min(view.state.doc.length, pos)));
+        const rel = Math.max(0, pos - line.from);
+        let idx = line.text.indexOf(token, Math.max(0, rel - 2));
+        if (idx < 0) idx = line.text.indexOf(token);
+        if (idx < 0) return;
+        view.dispatch({
+          changes: { from: line.from + idx, to: line.from + idx + token.length, insert: `@${nextIso}` },
+        });
+        this.onAfterEdit?.(view.state.doc.toString());
+      });
+      input.addEventListener("blur", cleanup);
+      input.focus();
+      try {
+        (input as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+      } catch {
+        // fallback: focused date input still accepts keyboard/click
+      }
+    });
+    return chip;
   }
   ignoreEvent() {
     return true;
@@ -351,6 +494,12 @@ export interface LivePreviewCallbacks {
   onClickTag: (tag: string) => void;
   onOpenLightbox: (src: string, alt: string) => void;
   onDocMutateSave: (nextDoc: string) => void;
+  /** Optional unresolved inline comment anchors (selected text quotes) to highlight. */
+  getInlineComments?: () => ReadonlyArray<{ id: string; quote: string }>;
+  /** Optional callback to edit a transcluded/synced source node inline. */
+  onSaveTranscludedNode?: (node: TrackrNode, nextBody: string) => void;
+  /** Optional getter for Focus Mode (Active Paragraph Spotlight). */
+  isFocusMode?: () => boolean;
 }
 
 export function appendSafeInlineDom(
@@ -361,7 +510,17 @@ export function appendSafeInlineDom(
   const titleSet = getNodeTitleSet(opts.getAllNodes());
   for (const tok of tokenizeInline(text)) {
     if (tok.kind === "comment") continue;
-    if (tok.kind === "bolditalic") {
+    if (tok.kind === "color") {
+      const el = document.createElement("span");
+      el.className = `md-color-${tok.color}`;
+      el.textContent = tok.text;
+      parent.appendChild(el);
+    } else if (tok.kind === "bg") {
+      const el = document.createElement("mark");
+      el.className = `md-bg-${tok.color}`;
+      el.textContent = tok.text;
+      parent.appendChild(el);
+    } else if (tok.kind === "bolditalic") {
       const strong = document.createElement("strong");
       const em = document.createElement("em");
       em.textContent = tok.text;
@@ -436,6 +595,13 @@ export function appendSafeInlineDom(
         a.addEventListener("click", (e) => e.stopPropagation());
         parent.appendChild(a);
       }
+    } else if (tok.kind === "date") {
+      const info = formatRelativeDateChip(tok.iso);
+      const span = document.createElement("span");
+      span.className = `md-date-chip tone-${info.tone}`;
+      span.title = tok.iso;
+      span.textContent = `📅 ${info.label}`;
+      parent.appendChild(span);
     } else if (tok.kind === "tag") {
       const span = document.createElement("span");
       span.className = "md-tag-pill";

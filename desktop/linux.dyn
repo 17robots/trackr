@@ -21,6 +21,9 @@ extern fn window_new "gtk_window_new"(kind: c.int) rawptr
 extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: cstr)
 extern fn window_set_icon_name "gtk_window_set_icon_name"(window: rawptr, name: cstr)
 extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
+extern fn window_maximize "gtk_window_maximize"(window: rawptr)
+extern fn window_get_size "gtk_window_get_size"(window: rawptr, width: *c.int, height: *c.int)
+extern fn window_is_maximized "gtk_window_is_maximized"(window: rawptr) c.int
 extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
 extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
 extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
@@ -44,10 +47,25 @@ struct GdkRGBA {
   blue: f64,
   alpha: f64,
 }
+struct GdkEventKey {
+  kind: c.int,
+  _pad0: c.int,
+  window: rawptr,
+  send_event: i8,
+  _pad1: u8,
+  _pad2: u16,
+  time: u32,
+  state: u32,
+  keyval: u32,
+}
 
 extern fn web_view_new "webkit_web_view_new"() rawptr
 extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: cstr)
 extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: cstr, base_uri: cstr)
+extern fn web_view_get_title "webkit_web_view_get_title"(view: rawptr) cstr
+extern fn web_view_get_uri "webkit_web_view_get_uri"(view: rawptr) cstr
+extern fn web_view_get_zoom_level "webkit_web_view_get_zoom_level"(view: rawptr) f64
+extern fn web_view_set_zoom_level "webkit_web_view_set_zoom_level"(view: rawptr, zoom_level: f64)
 extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
 extern fn web_view_set_background_color "webkit_web_view_set_background_color"(view: rawptr, rgba: *const GdkRGBA)
 extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
@@ -155,6 +173,228 @@ fn is_allowed_webview_uri(uri: str) bool {
   return false
 }
 
+fn is_popout_app_uri(uri: str) bool {
+  if !is_allowed_webview_uri(uri) { return false }
+  if starts_with_icase(uri, "about:blank") || starts_with_icase(uri, "blob:") { return false }
+  if strings.contains(uri, "/api/") || strings.contains(uri, "/share/") { return false }
+  return true
+}
+
+// Persistent window state (width, height, maximized, zoom_pct) and multi-window tracking.
+const GdkShiftMask: u32 = 1
+const GdkControlMask: u32 = 4
+const GdkKeyPlus: u32 = 0x002b
+const GdkKeyMinus: u32 = 0x002d
+const GdkKeyEqual: u32 = 0x003d
+const GdkKeyUnderscore: u32 = 0x005f
+const GdkKey0: u32 = 0x0030
+const GdkKeyNUpper: u32 = 0x004e
+const GdkKeyNLower: u32 = 0x006e
+const GdkKeyKpAdd: u32 = 0xffab
+const GdkKeyKpSubtract: u32 = 0xffad
+const GdkKeyKp0: u32 = 0xffb0
+
+open_window_count: c.int = 0
+saved_win_w: c.int = 1280
+saved_win_h: c.int = 820
+saved_win_max: c.int = 0
+saved_zoom_pct: c.int = 100
+default_launch_url_buf: [1024]u8
+default_launch_url_len: usize = 0
+
+fn set_default_launch_url(url: str) {
+  n := url.len
+  if n > default_launch_url_buf.len { n = default_launch_url_buf.len }
+  for i in 0..n { default_launch_url_buf[i] = url[i] }
+  default_launch_url_len = n
+}
+
+fn default_launch_url() str {
+  return #cast(str, default_launch_url_buf[..default_launch_url_len])
+}
+
+fn clamp_int(v: c.int, lo: c.int, hi: c.int) c.int {
+  if v < lo { return lo }
+  if v > hi { return hi }
+  return v
+}
+
+fn platform_state_dir() str in region {
+  data := process.environment_or("XDG_DATA_HOME", "")
+  base: str = ""
+  if data.len > 0 && data[0] == '/' {
+    base = strings.format("{}/trackr", trimmed_slashes(data))
+  } else {
+    home := process.environment_or("HOME", "")
+    if home.len == 0 { return "" }
+    base = strings.format("{}/.local/share/trackr", trimmed_slashes(home))
+  }
+  fs.make_directory_all(base) catch { return "" }
+  base_c := c.cstr_from_str(base) catch nil
+  if base_c != nil { _ = posix_chmod(base_c, 0o700) }
+  return base
+}
+
+fn parse_ascii_int(s: str) c.int {
+  if s.len == 0 { return 0 }
+  acc: c.int = 0
+  for i in 0..s.len {
+    b := s[i]
+    if b < '0' || b > '9' { break }
+    acc = acc * 10 + #cast(c.int, b - '0')
+  }
+  return acc
+}
+
+fn load_window_state() {
+  region {
+    dir := platform_state_dir()
+    if dir.len == 0 { return }
+    path := strings.format("{}/window-state.txt", dir)
+    raw := fs.read_all(path, 256) catch { return }
+    // Format: "<w> <h> <maximized> <zoom_pct>"
+    nums: [4]c.int = [1280, 820, 0, 100]
+    field: usize = 0
+    i: usize = 0
+    for i < raw.len && field < 4 {
+      for i < raw.len && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
+        i += 1
+      }
+      start := i
+      for i < raw.len && raw[i] >= '0' && raw[i] <= '9' {
+        i += 1
+      }
+      if i > start {
+        nums[field] = parse_ascii_int(#cast(str, raw[start..i]))
+        field += 1
+      } else {
+        break
+      }
+    }
+    if field >= 2 {
+      saved_win_w = clamp_int(nums[0], 640, 4096)
+      saved_win_h = clamp_int(nums[1], 480, 2560)
+    }
+    if field >= 3 {
+      if nums[2] != 0 {
+        saved_win_max = 1
+      } else {
+        saved_win_max = 0
+      }
+    }
+    if field >= 4 {
+      saved_zoom_pct = clamp_int(nums[3], 50, 250)
+    }
+  }
+}
+
+fn save_window_state() {
+  region {
+    dir := platform_state_dir()
+    if dir.len == 0 { return }
+    path := strings.format("{}/window-state.txt", dir)
+    content := strings.format("{} {} {} {}\n", saved_win_w, saved_win_h, saved_win_max, saved_zoom_pct)
+    fs.write_all(path, #cast([]const u8, content)) catch {}
+  }
+}
+
+fn on_title_changed(view: rawptr, pspec: rawptr, user_data: rawptr) {
+  _ = pspec
+  if view == nil || user_data == nil { return }
+  title := web_view_get_title(view)
+  if title != nil {
+    t_str := c.str_from_cstr(title, 512) catch ""
+    if t_str.len > 0 {
+      window_set_title(user_data, title)
+      return
+    }
+  }
+  window_set_title(user_data, "Trackr")
+}
+
+fn on_window_delete(window: rawptr, event: rawptr, user_data: rawptr) c.int {
+  _ = event
+  if window != nil {
+    is_max := window_is_maximized(window)
+    if is_max != 0 {
+      saved_win_max = 1
+    } else {
+      saved_win_max = 0
+    }
+    if is_max == 0 {
+      w: c.int = 0
+      h: c.int = 0
+      window_get_size(window, &w, &h)
+      if w >= 400 && h >= 300 {
+        saved_win_w = clamp_int(w, 640, 4096)
+        saved_win_h = clamp_int(h, 480, 2560)
+      }
+    }
+  }
+  if user_data != nil {
+    z := web_view_get_zoom_level(user_data)
+    pct := #cast(c.int, z * 100.0 + 0.5)
+    saved_zoom_pct = clamp_int(pct, 50, 250)
+  }
+  save_window_state()
+  return 0
+}
+
+fn on_window_destroy(window: rawptr, user_data: rawptr) {
+  _ = window
+  _ = user_data
+  if open_window_count > 0 {
+    open_window_count -= 1
+  }
+}
+
+fn on_window_key_press(window: rawptr, event: *GdkEventKey, user_data: rawptr) c.int {
+  _ = window
+  if event == nil || user_data == nil { return 0 }
+  mods := event.state
+  ctrl := (mods & GdkControlMask) != 0
+  shift := (mods & GdkShiftMask) != 0
+  if !ctrl { return 0 }
+  kv := event.keyval
+  if kv == GdkKeyPlus || kv == GdkKeyEqual || kv == GdkKeyKpAdd {
+    cur := web_view_get_zoom_level(user_data)
+    next := cur + 0.1
+    if next > 2.5 { next = 2.5 }
+    web_view_set_zoom_level(user_data, next)
+    saved_zoom_pct = clamp_int(#cast(c.int, next * 100.0 + 0.5), 50, 250)
+    save_window_state()
+    return 1
+  }
+  if kv == GdkKeyMinus || kv == GdkKeyUnderscore || kv == GdkKeyKpSubtract {
+    cur := web_view_get_zoom_level(user_data)
+    next := cur - 0.1
+    if next < 0.5 { next = 0.5 }
+    web_view_set_zoom_level(user_data, next)
+    saved_zoom_pct = clamp_int(#cast(c.int, next * 100.0 + 0.5), 50, 250)
+    save_window_state()
+    return 1
+  }
+  if !shift && (kv == GdkKey0 || kv == GdkKeyKp0) {
+    web_view_set_zoom_level(user_data, 1.0)
+    saved_zoom_pct = 100
+    save_window_state()
+    return 1
+  }
+  if shift && (kv == GdkKeyNUpper || kv == GdkKeyNLower) {
+    uri_c := web_view_get_uri(user_data)
+    target := default_launch_url()
+    if uri_c != nil {
+      u := c.str_from_cstr(uri_c, 2048) catch ""
+      if is_popout_app_uri(u) { target = u }
+    }
+    if target.len > 0 {
+      _ = create_trackr_window(target, "", false)
+    }
+    return 1
+  }
+  return 0
+}
+
 fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_data: rawptr) c.int {
   _ = view
   if decision == nil { return 0 }
@@ -182,6 +422,10 @@ fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_d
       return 1
     }
     policy_decision_ignore(decision)
+    if decision_type == WebKitPolicyDecisionTypeNewWindowAction && is_popout_app_uri(uri_str) {
+      _ = create_trackr_window(uri_str, "", false)
+      return 1
+    }
     if is_safe_http_url(uri_str) {
       if decision_type == WebKitPolicyDecisionTypeNewWindowAction ||
         navigation_action_get_navigation_type(action) == WebKitNavigationTypeLinkClicked ||
@@ -237,8 +481,13 @@ fn on_web_view_create(view: rawptr, action: rawptr, user_data: rawptr) rawptr {
     if req != nil {
       uri := uri_request_get_uri(req)
       if uri != nil {
-        // Only open http:// and https:// links externally (API-SEC-19).
         uri_str := c.str_from_cstr(uri, 8192) catch ""
+        // Pop out same-origin Trackr pages into a native secondary Trackr window.
+        if is_popout_app_uri(uri_str) {
+          _ = create_trackr_window(uri_str, "", false)
+          return nil
+        }
+        // Only open http:// and https:// links externally (API-SEC-19).
         if is_safe_http_url(uri_str) {
           _ = show_uri_on_window(user_data, uri, 0, nil)
         }
@@ -247,13 +496,70 @@ fn on_web_view_create(view: rawptr, action: rawptr, user_data: rawptr) rawptr {
   }
   return nil
 }
+
+fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr {
+  region {
+    window := window_new(0)
+    window_set_title(window, "Trackr")
+    window_set_icon_name(window, "trackr")
+    window_set_default_size(window, saved_win_w, saved_win_h)
+    view := web_view_new()
+    _ = signal_connect_data(view, "notify::title", #cast(rawptr, on_title_changed), window, nil, 0)
+    // Restrict in-WebView navigations to Trackr's own origin; open external http(s) links in the OS browser.
+    _ = signal_connect_data(view, "decide-policy", #cast(rawptr, on_decide_policy), window, nil, 0)
+    // Pop out same-origin windows natively; open external target="_blank" links in the OS browser.
+    _ = signal_connect_data(view, "create", #cast(rawptr, on_web_view_create), window, nil, 0)
+    // Save window size, maximized state & zoom on close; handle native zoom & new window shortcuts.
+    _ = signal_connect_data(window, "delete-event", #cast(rawptr, on_window_delete), view, nil, 0)
+    _ = signal_connect_data(window, "destroy", #cast(rawptr, on_window_destroy), nil, nil, 0)
+    _ = signal_connect_data(window, "key-press-event", #cast(rawptr, on_window_key_press), view, nil, 0)
+    // Paint dark background immediately before HTML/CSS loads to eliminate startup white flash.
+    bg := GdkRGBA{ red: 0.098, green: 0.098, blue: 0.098, alpha: 1.0 }
+    web_view_set_background_color(view, &bg)
+    if saved_zoom_pct != 100 {
+      web_view_set_zoom_level(view, #cast(f64, saved_zoom_pct) / 100.0)
+    }
+    settings := web_view_settings(view)
+    settings_clipboard(settings, 1)
+    settings_enable_page_cache(settings, 0)
+    // Native smooth scrolling + disable unused browser subsystems to trim idle WebKitGTK RAM.
+    settings_enable_smooth_scrolling(settings, 1)
+    settings_enable_webgl(settings, 0)
+    settings_enable_webaudio(settings, 0)
+    settings_enable_media_stream(settings, 0)
+    settings_enable_dns_prefetching(settings, 0)
+    if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
+      settings_developer_extras(settings, 1)
+    }
+    container_add(window, view)
+    if problem.len > 0 {
+      web_view_load_html(view, c.cstr_from_str(problem_page(problem)) catch nil, nil)
+    } else {
+      web_view_load(view, c.cstr_from_str(url) catch nil)
+    }
+    open_window_count += 1
+    widget_show_all(window)
+    if restore_maximized && saved_win_max != 0 {
+      window_maximize(window)
+    }
+    return window
+  }
+}
 extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() rawptr
 extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
+extern fn memory_pressure_settings_set_conservative_threshold "webkit_memory_pressure_settings_set_conservative_threshold"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_set_strict_threshold "webkit_memory_pressure_settings_set_strict_threshold"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_set_poll_interval "webkit_memory_pressure_settings_set_poll_interval"(settings: rawptr, value: f64)
 extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
 extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(settings: rawptr)
 extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: cstr, storage: c.int)
 extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
 extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_smooth_scrolling "webkit_settings_set_enable_smooth_scrolling"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_webgl "webkit_settings_set_enable_webgl"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_webaudio "webkit_settings_set_enable_webaudio"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_media_stream "webkit_settings_set_enable_media_stream"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_dns_prefetching "webkit_settings_set_enable_dns_prefetching"(settings: rawptr, enabled: c.int)
 extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
 
 fn platform_cookie_path() str in region {
@@ -318,11 +624,10 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
     console.eprintln("trackr-desktop: no display to open a window on")
     return 1
   }
-  window := window_new(0)
-  window_set_title(window, "Trackr")
-  window_set_icon_name(window, "trackr")
-  window_set_default_size(window, 1280, 820)
-  // Tune WebKitGTK memory model for a single local SPA and persist session
+  load_window_state()
+  set_allowed_origin(url)
+  set_default_launch_url(url)
+  // Tune WebKitGTK memory model for a local SPA and persist session
   // cookies to SQLite across desktop app restarts.
   // Note: webkit_website_data_manager_set_memory_pressure_settings is a static
   // 1-arg function that must be called BEFORE the default WebContext/DataManager
@@ -330,6 +635,9 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
   mps := memory_pressure_settings_new()
   if mps != nil {
     memory_pressure_settings_set_memory_limit(mps, 384)
+    memory_pressure_settings_set_conservative_threshold(mps, 0.55)
+    memory_pressure_settings_set_strict_threshold(mps, 0.75)
+    memory_pressure_settings_set_poll_interval(mps, 15.0)
     website_data_manager_set_memory_pressure_settings(mps)
     memory_pressure_settings_free(mps)
   }
@@ -337,8 +645,6 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
   if ctx != nil {
     // 0 == WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER (avoids multi-tab browser RAM bloat)
     web_context_set_cache_model(ctx, 0)
-    // Native Save As dialog for report & file downloads instead of silent drops into ~/Downloads.
-    _ = signal_connect_data(ctx, "download-started", #cast(rawptr, on_download_started), window, nil, 0)
     cookie_path := platform_cookie_path()
     if cookie_path.len > 0 {
       cm := web_context_get_cookie_manager(ctx)
@@ -348,35 +654,14 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
       }
     }
   }
-  set_allowed_origin(url)
-  view := web_view_new()
-  // Restrict in-WebView navigations to Trackr's own origin; open external http(s) links in the OS browser.
-  _ = signal_connect_data(view, "decide-policy", #cast(rawptr, on_decide_policy), window, nil, 0)
-  // Open target="_blank" links (such as report "Open" links) in the system handler.
-  _ = signal_connect_data(view, "create", #cast(rawptr, on_web_view_create), window, nil, 0)
-  // Paint dark background immediately before HTML/CSS loads to eliminate startup white flash.
-  bg := GdkRGBA{ red: 0.098, green: 0.098, blue: 0.098, alpha: 1.0 }
-  web_view_set_background_color(view, &bg)
-  settings := web_view_settings(view)
-  settings_clipboard(settings, 1)
-  settings_enable_page_cache(settings, 0)
-  if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
-    settings_developer_extras(settings, 1)
+  window := create_trackr_window(url, problem, true)
+  if ctx != nil {
+    // Native Save As dialog for report & file downloads instead of silent drops into ~/Downloads.
+    _ = signal_connect_data(ctx, "download-started", #cast(rawptr, on_download_started), window, nil, 0)
   }
-  container_add(window, view)
-  if problem.len > 0 {
-    web_view_load_html(view, c.cstr_from_str(problem_page(problem)) catch nil, nil)
-  } else {
-    web_view_load(view, c.cstr_from_str(url) catch nil)
-  }
-  widget_show_all(window)
-  // Holding a reference keeps the window object valid after the user closes
-  // it, so the loop below can see it become hidden without a GTK callback.
-  _ = object_ref(window)
-  defer object_unref(window)
 
   last_check := time.realtime_now().seconds
-  for widget_visible(window) != 0 {
+  for open_window_count > 0 {
     _ = main_iteration(1)
     now := time.realtime_now().seconds
     if now != last_check {

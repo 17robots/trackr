@@ -62,6 +62,7 @@ import { SearchModal } from "./SearchModal";
 import { ServerAdminModal } from "./ServerAdminModal";
 import { SettingsModal } from "./SettingsModal";
 import type { NewRowTemplateData } from "./CollectionView";
+import { RightInspectorDrawer } from "./RightInspectorDrawer";
 import { SidebarDrawer } from "./SidebarDrawer";
 import {
   enqueueMutation,
@@ -93,6 +94,7 @@ import {
   isTrashedNode,
   parseAutomationBlock,
   parseFlatDcf,
+  parseNodeAliases,
   todayIso,
   type Automation,
   type Model,
@@ -165,6 +167,7 @@ function TrackrMobileInner() {
 
   // Drawer & Bottom Sheets
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerDragging, setDrawerDragging] = useState(false);
   const drawerAnim = useRef(new Animated.Value(0)).current;
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
@@ -247,7 +250,11 @@ function TrackrMobileInner() {
   const refreshPendingCountRef = useRef<(() => Promise<number>) | null>(null);
   const activePageFlushRef = useRef<(() => void) | null>(null);
   const { width: winWidth } = useWindowDimensions();
-  const drawerWidth = Math.min(316, Math.round(winWidth * 0.84));
+  const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
+  const drawerWidthRef = useRef(drawerWidth);
+  drawerWidthRef.current = drawerWidth;
 
   // MOB-BUG-13: Clean up timers on unmount
   useEffect(() => {
@@ -479,6 +486,7 @@ function TrackrMobileInner() {
   }, [drawerAnim]);
 
   const closeDrawer = useCallback(() => {
+    setDrawerDragging(false);
     Animated.timing(drawerAnim, {
       toValue: 0,
       duration: 165,
@@ -496,32 +504,140 @@ function TrackrMobileInner() {
   const edgeSwipeResponder = useMemo(
     () =>
       PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_evt, g) =>
-          !drawerOpen && g.dx > 8 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+          !drawerOpenRef.current && g.dx > 6 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
+        onMoveShouldSetPanResponderCapture: (_evt, g) =>
+          !drawerOpenRef.current && g.dx > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+        onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
-          setDrawerOpen(true);
+          drawerAnim.stopAnimation();
+          setDrawerDragging(true);
         },
         onPanResponderMove: (_evt, g) => {
-          const progress = Math.max(0, Math.min(1, g.dx / drawerWidth));
+          const w = Math.max(200, drawerWidthRef.current);
+          const progress = Math.max(0, Math.min(1, g.dx / w));
           drawerAnim.setValue(progress);
         },
         onPanResponderRelease: (_evt, g) => {
-          if (g.dx > drawerWidth * 0.25 || g.vx > 0.45) {
+          const w = Math.max(200, drawerWidthRef.current);
+          setDrawerDragging(false);
+          if (g.dx > w * 0.22 || g.vx > 0.35) {
             snapDrawerOpen();
           } else {
             closeDrawer();
           }
         },
-        onPanResponderTerminate: () => {
-          closeDrawer();
+        onPanResponderTerminate: (_evt, g) => {
+          const w = Math.max(200, drawerWidthRef.current);
+          setDrawerDragging(false);
+          if (g.dx > w * 0.22 || g.vx > 0.35) {
+            snapDrawerOpen();
+          } else {
+            closeDrawer();
+          }
         },
       }),
-    [drawerOpen, drawerAnim, drawerWidth, snapDrawerOpen, closeDrawer],
+    [drawerAnim, snapDrawerOpen, closeDrawer],
   );
 
-  // Android hardware Back button: close sidebar drawer or pop tab back-stack before exiting
+  // Right-edge swipe Inspector Drawer (Obsidian Mobile Outline / Backlinks / Links / Comments)
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [rightDrawerDragging, setRightDrawerDragging] = useState(false);
+  const rightDrawerAnim = useRef(new Animated.Value(0)).current;
+  const rightDrawerOpenRef = useRef(false);
+  rightDrawerOpenRef.current = rightDrawerOpen;
+  const rightDrawerWidth = Math.min(340, Math.round(winWidth * 0.84));
+  const rightDrawerWidthRef = useRef(rightDrawerWidth);
+  rightDrawerWidthRef.current = rightDrawerWidth;
+
+  const snapRightDrawerOpen = useCallback(() => {
+    setRightDrawerOpen(true);
+    Animated.spring(rightDrawerAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      damping: 26,
+      stiffness: 290,
+      mass: 0.75,
+    }).start();
+  }, [rightDrawerAnim]);
+
+  const closeRightDrawer = useCallback(() => {
+    setRightDrawerDragging(false);
+    Animated.timing(rightDrawerAnim, {
+      toValue: 0,
+      duration: 165,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) setRightDrawerOpen(false);
+    });
+  }, [rightDrawerAnim]);
+
+  const rightEdgeSwipeResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, g) =>
+          !rightDrawerOpenRef.current && g.dx < -6 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
+        onMoveShouldSetPanResponderCapture: (_evt, g) =>
+          !rightDrawerOpenRef.current && g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          rightDrawerAnim.stopAnimation();
+          setRightDrawerDragging(true);
+        },
+        onPanResponderMove: (_evt, g) => {
+          const w = Math.max(200, rightDrawerWidthRef.current);
+          const progress = Math.max(0, Math.min(1, -g.dx / w));
+          rightDrawerAnim.setValue(progress);
+        },
+        onPanResponderRelease: (_evt, g) => {
+          const w = Math.max(200, rightDrawerWidthRef.current);
+          setRightDrawerDragging(false);
+          if (-g.dx > w * 0.22 || -g.vx > 0.35) {
+            snapRightDrawerOpen();
+          } else {
+            closeRightDrawer();
+          }
+        },
+        onPanResponderTerminate: (_evt, g) => {
+          const w = Math.max(200, rightDrawerWidthRef.current);
+          setRightDrawerDragging(false);
+          if (-g.dx > w * 0.22 || -g.vx > 0.35) {
+            snapRightDrawerOpen();
+          } else {
+            closeRightDrawer();
+          }
+        },
+      }),
+    [rightDrawerAnim, snapRightDrawerOpen, closeRightDrawer],
+  );
+
+  // Obsidian Mobile Pull-Down Quick Switcher on the top bar (swipe down > 34px)
+  const topBarPullResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, g) =>
+          g.dy > 14 && Math.abs(g.dy) > Math.abs(g.dx) * 1.4,
+        onPanResponderRelease: (_evt, g) => {
+          if (g.dy > 34 || g.vy > 0.5) {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setSearchInitialQuery("");
+            setSearchOpen(true);
+          }
+        },
+      }),
+    [],
+  );
+
+  // Android hardware Back button: close sidebar/inspector drawer or pop tab back-stack before exiting
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (rightDrawerOpen) {
+        closeRightDrawer();
+        return true;
+      }
       if (drawerOpen) {
         closeDrawer();
         return true;
@@ -533,7 +649,7 @@ function TrackrMobileInner() {
       return false;
     });
     return () => sub.remove();
-  }, [drawerOpen, closeDrawer, activeTab?.backStack.length, goBackInActiveTab]);
+  }, [rightDrawerOpen, closeRightDrawer, drawerOpen, closeDrawer, activeTab?.backStack.length, goBackInActiveTab]);
 
   // Initial load from SecureStore
   useEffect(() => {
@@ -1881,11 +1997,19 @@ function TrackrMobileInner() {
 
   const handleOpenWikilink = useCallback(
     (target: string) => {
-      const clean = target.trim().toLowerCase();
+      const clean = target.split("#")[0].trim().toLowerCase();
       if (!clean) return;
-      const found = nodes.find(
-        (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && n.title.trim().toLowerCase() === clean,
-      );
+      const found =
+        nodes.find(
+          (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && n.title.trim().toLowerCase() === clean,
+        ) ??
+        nodes.find(
+          (n) =>
+            !isTrashedNode(n) &&
+            !isTemplateNode(n) &&
+            !isBackingList(n) &&
+            parseNodeAliases(n).some((a) => a.toLowerCase() === clean),
+        );
       if (found) {
         openNodeInCurrentTab(found.id);
         return;
@@ -2593,23 +2717,25 @@ function TrackrMobileInner() {
     <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top"]}>
       <StatusBar style={theme.mode === "light" ? "dark" : "light"} />
 
-      {/* Slim Trackr Mobile Top Bar + Tab Count Box */}
-      <TabBar
-        tabs={tabs}
-        activeTabId={activeTabId}
-        activeTitle={selectedNode ? selectedNode.title || "Untitled" : "New tab"}
-        breadcrumbs={breadcrumbs}
-        canGoBack={(activeTab?.backStack.length ?? 0) > 0}
-        saveStatus={effectiveSaveStatus}
-        resolveNode={(id) => (id !== null ? nodesById.get(id) ?? null : null)}
-        onToggleSidebar={toggleDrawer}
-        onGoBack={goBackInActiveTab}
-        onOpenBreadcrumb={(crumb) => openNodeInCurrentTab(crumb.id)}
-        onActivateTab={(tabId) => setActiveTabId(tabId)}
-        onCloseTab={closeTab}
-        onNewTab={openBlankNewTab}
-        onRetryConnect={() => void loadVault(activeServer, activeWsId || undefined)}
-      />
+      {/* Slim Trackr Mobile Top Bar + Pull-Down Quick Switcher Gesture */}
+      <View {...topBarPullResponder.panHandlers}>
+        <TabBar
+          tabs={tabs}
+          activeTabId={activeTabId}
+          activeTitle={selectedNode ? selectedNode.title || "Untitled" : "New tab"}
+          breadcrumbs={breadcrumbs}
+          canGoBack={(activeTab?.backStack.length ?? 0) > 0}
+          saveStatus={effectiveSaveStatus}
+          resolveNode={(id) => (id !== null ? nodesById.get(id) ?? null : null)}
+          onToggleSidebar={toggleDrawer}
+          onGoBack={goBackInActiveTab}
+          onOpenBreadcrumb={(crumb) => openNodeInCurrentTab(crumb.id)}
+          onActivateTab={(tabId) => setActiveTabId(tabId)}
+          onCloseTab={closeTab}
+          onNewTab={openBlankNewTab}
+          onRetryConnect={() => void loadVault(activeServer, activeWsId || undefined)}
+        />
+      </View>
 
       {/* Main Workspace Stage (with left-edge swipe strip to pull Sidebar open) */}
       <View style={styles.workspaceStage}>
@@ -2887,14 +3013,20 @@ function TrackrMobileInner() {
           </ScrollView>
         )}
 
-        {/* Invisible 20px left-edge swipe catcher for pulling SidebarDrawer open */}
-        {!drawerOpen && (
-          <View
-            {...edgeSwipeResponder.panHandlers}
-            style={styles.leftEdgeSwipeCatcher}
-            pointerEvents="box-only"
-          />
-        )}
+        {/* Invisible left-edge swipe catcher for pulling SidebarDrawer open.
+            Stays mounted throughout the drag so lifting the finger always settles cleanly. */}
+        <View
+          {...edgeSwipeResponder.panHandlers}
+          style={styles.leftEdgeSwipeCatcher}
+          pointerEvents={!drawerOpen || drawerDragging ? "box-only" : "none"}
+        />
+
+        {/* Invisible right-edge swipe catcher for pulling RightInspectorDrawer open. */}
+        <View
+          {...rightEdgeSwipeResponder.panHandlers}
+          style={styles.rightEdgeSwipeCatcher}
+          pointerEvents={!rightDrawerOpen || rightDrawerDragging ? "box-only" : "none"}
+        />
 
         {/* Sleek Floating Toast Banner above MobileNavBar */}
         {toast && (
@@ -2997,9 +3129,31 @@ function TrackrMobileInner() {
         }}
       />
 
+      {/* Obsidian Right-Edge Slide-Over Inspector Drawer (Outline, Backlinks, Links, Comments) */}
+      <RightInspectorDrawer
+        visible={rightDrawerOpen || rightDrawerDragging}
+        anim={rightDrawerAnim}
+        currentNode={selectedNode}
+        allNodes={nodes}
+        username={activeServer?.username}
+        onClose={closeRightDrawer}
+        onSnapOpen={snapRightDrawerOpen}
+        onOpenNode={(n) => openNodeInCurrentTab(n.id)}
+        onOpenWikilink={handleOpenWikilink}
+        onSaveComments={
+          isViewer
+            ? undefined
+            : (targetNode, nextJson) => {
+                void handleSavePatch(targetNode.id, {
+                  props: { _comments_json: nextJson },
+                });
+              }
+        }
+      />
+
       {/* Trackr Slide-Over Sidebar Drawer */}
       <SidebarDrawer
-        visible={drawerOpen}
+        visible={drawerOpen || drawerDragging}
         drawerAnim={drawerAnim}
         nodes={nodes}
         currentPageId={selectedNodeId}
@@ -3652,7 +3806,15 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    width: 20,
+    width: 28,
+    zIndex: 10,
+  },
+  rightEdgeSwipeCatcher: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 28,
     zIndex: 10,
   },
   emptyCenter: {
