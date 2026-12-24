@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { trackrApi } from "./api";
@@ -697,6 +698,8 @@ export function CollectionView({
     return { ...baseActiveSavedView, ...localViewOverrides };
   }, [baseActiveSavedView, localViewOverrides, viewMode]);
 
+  const { width: windowWidth } = useWindowDimensions();
+  const [tableContainerWidth, setTableContainerWidth] = useState(0);
   const [viewsSheetOpen, setViewsSheetOpen] = useState(false);
   const [configSheetOpen, setConfigSheetOpen] = useState(false);
   const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
@@ -3430,14 +3433,74 @@ export function CollectionView({
           return <View style={styles.listWrap}>{displayedRows.map(renderListRow)}</View>;
         })()
       ) : viewMode === "table" ? (
-        /* 2. Table View: Horizontal-scrolling spreadsheet table with tappable cells */
+        /* 2. Table View: Full-width Obsidian Bases table (expands to fill phone width, scrolls horizontally only when columns overflow) */
+        (() => {
+          const BASE_TITLE_W = 172;
+          const BASE_PROP_W = 122;
+          const ADD_COL_W = canMutateConfig ? 44 : 0;
+          const ACTION_COL_W = hasTableRowActions ? 140 : 0;
+          const fallbackAvailW = Math.max(260, windowWidth - (compact ? 52 : 32));
+          const availTableW = Math.max(
+            0,
+            (tableContainerWidth > 0 ? tableContainerWidth : fallbackAvailW) - 2,
+          );
+          const naturalTableW =
+            BASE_TITLE_W + visibleTableCols.length * BASE_PROP_W + ADD_COL_W + ACTION_COL_W;
+          const extraTableW = Math.max(0, availTableW - naturalTableW);
+          const titleExtra =
+            visibleTableCols.length === 0 ? extraTableW : Math.round(extraTableW * 0.45);
+          const titleColWidth = BASE_TITLE_W + titleExtra;
+          const propColWidth =
+            visibleTableCols.length > 0
+              ? BASE_PROP_W + Math.floor((extraTableW - titleExtra) / visibleTableCols.length)
+              : BASE_PROP_W;
+          const totalTableWidth =
+            titleColWidth + visibleTableCols.length * propColWidth + ADD_COL_W + ACTION_COL_W;
+          const tableNeedsScroll = naturalTableW > availTableW;
+          const titleHasRightBorder =
+            visibleTableCols.length > 0 || canMutateConfig || hasTableRowActions;
+          const titleCellStyle = [
+            styles.tableTitleCell,
+            {
+              width: titleColWidth,
+              borderRightColor: theme.rowSep,
+              borderRightWidth: titleHasRightBorder ? StyleSheet.hairlineWidth : 0,
+            },
+          ];
+          const propCellStyle = (colIdx: number) => [
+            styles.tablePropCell,
+            {
+              width: propColWidth,
+              borderRightColor: theme.rowSep,
+              borderRightWidth:
+                colIdx < visibleTableCols.length - 1 || canMutateConfig || hasTableRowActions
+                  ? StyleSheet.hairlineWidth
+                  : 0,
+            },
+          ];
+          const addColCellStyle = [
+            styles.tableAddColCell,
+            {
+              borderRightColor: theme.rowSep,
+              borderRightWidth: hasTableRowActions ? StyleSheet.hairlineWidth : 0,
+            },
+          ];
+          const actionColCellStyle = [styles.tableActionCell, { borderRightWidth: 0 }];
+
+          return (
         <ScrollView
           horizontal
           nestedScrollEnabled
+          scrollEnabled={tableNeedsScroll}
           showsHorizontalScrollIndicator={false}
           style={[styles.tableOuter, { borderColor: theme.border }]}
+          contentContainerStyle={{ minWidth: "100%" }}
+          onLayout={(e) => {
+            const w = Math.floor(e.nativeEvent.layout.width);
+            if (w > 0 && w !== tableContainerWidth) setTableContainerWidth(w);
+          }}
         >
-          <View>
+          <View style={{ minWidth: Math.max(availTableW, totalTableWidth) }}>
             {/* Header Row */}
             <View
               style={[
@@ -3448,10 +3511,10 @@ export function CollectionView({
                 },
               ]}
             >
-              <View style={[styles.tableTitleCell, { borderRightColor: theme.rowSep }]}>
+              <View style={titleCellStyle}>
                 <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>Name</Text>
               </View>
-              {visibleTableCols.map((col) => {
+              {visibleTableCols.map((col, colIdx) => {
                 const canEditCol = Boolean(
                   canMutateConfig && !sharedModelFieldSet.has(col.name),
                 );
@@ -3459,7 +3522,7 @@ export function CollectionView({
                   <Pressable
                     key={col.name}
                     disabled={!canEditCol}
-                    style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                    style={propCellStyle(colIdx)}
                     onPress={() => canEditCol && openPropertiesSheet({ editCol: col.name })}
                   >
                     <Text
@@ -3474,14 +3537,14 @@ export function CollectionView({
               {canMutateConfig && (
                 <Pressable
                   accessibilityLabel="Add property column"
-                  style={[styles.tableAddColCell, { borderRightColor: theme.rowSep }]}
+                  style={addColCellStyle}
                   onPress={() => openPropertiesSheet("add")}
                 >
                   <IconPlus size={14} color={theme.textMuted} strokeWidth={2.2} />
                 </Pressable>
               )}
               {hasTableRowActions && (
-                <View style={[styles.tableActionCell, { borderRightColor: theme.rowSep }]}>
+                <View style={actionColCellStyle}>
                   <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>Actions</Text>
                 </View>
               )}
@@ -3496,7 +3559,7 @@ export function CollectionView({
                     key={node.id}
                     style={[styles.tableRow, { borderBottomColor: theme.rowSep }, hlStyle]}
                   >
-                    <View style={[styles.tableTitleCell, { borderRightColor: theme.rowSep }]}>
+                    <View style={titleCellStyle}>
                       <Pressable
                         style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}
                         onPress={() => openOrSelectRow(node)}
@@ -3526,7 +3589,7 @@ export function CollectionView({
                       </Pressable>
                     </View>
 
-                    {visibleTableCols.map((col) => {
+                    {visibleTableCols.map((col, colIdx) => {
                       const raw = getCellValue(node, col);
                       if (col.computed) {
                         const displayVal =
@@ -3534,7 +3597,7 @@ export function CollectionView({
                         return (
                           <View
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                            style={propCellStyle(colIdx)}
                           >
                             {displayVal ? (
                               <Text
@@ -3555,7 +3618,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                            style={propCellStyle(colIdx)}
                             onPress={() => {
                               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                               safeUpdateRowProps(node, { [col.name]: !checked });
@@ -3583,7 +3646,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                            style={propCellStyle(colIdx)}
                             onPress={() => openStatusPicker(node, col)}
                           >
                             {tokens.length > 0 ? (
@@ -3621,7 +3684,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                            style={propCellStyle(colIdx)}
                             onPress={() => openCellEditor(node, col)}
                           >
                             {targets.length > 0 ? (
@@ -3671,7 +3734,7 @@ export function CollectionView({
                       return (
                         <Pressable
                           key={col.name}
-                          style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                          style={propCellStyle(colIdx)}
                           onPress={() => openCellEditor(node, col)}
                         >
                           {displayVal ? (
@@ -3686,10 +3749,10 @@ export function CollectionView({
                       );
                     })}
                     {canMutateConfig && (
-                      <View style={[styles.tableAddColCell, { borderRightColor: theme.rowSep }]} />
+                      <View style={addColCellStyle} />
                     )}
                     {hasTableRowActions && (
-                      <View style={[styles.tableActionCell, { borderRightColor: theme.rowSep }]}>
+                      <View style={actionColCellStyle}>
                         {renderRowActionPills(node) ?? null}
                       </View>
                     )}
@@ -3745,17 +3808,17 @@ export function CollectionView({
                     },
                   ]}
                 >
-                  <View style={[styles.tableTitleCell, { borderRightColor: theme.rowSep }]}>
+                  <View style={titleCellStyle}>
                     <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
                       Count {filteredAndSortedRows.length}
                     </Text>
                   </View>
-                  {visibleTableCols.map((col) => {
+                  {visibleTableCols.map((col, colIdx) => {
                     const label = summaryByCol[col.name] ?? "";
                     return (
                       <View
                         key={`sum-${col.name}`}
-                        style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
+                        style={propCellStyle(colIdx)}
                       >
                         {label ? (
                           <Text style={[styles.tableHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
@@ -3766,15 +3829,17 @@ export function CollectionView({
                     );
                   })}
                   {canMutateConfig && (
-                    <View style={[styles.tableAddColCell, { borderRightColor: theme.rowSep }]} />
+                    <View style={addColCellStyle} />
                   )}
                   {hasTableRowActions && (
-                    <View style={[styles.tableActionCell, { borderRightColor: theme.rowSep }]} />
+                    <View style={actionColCellStyle} />
                   )}
                 </View>
               )}
           </View>
         </ScrollView>
+          );
+        })()
       ) : viewMode === "cards" ? (
         /* 3. Cards View: Windowed mapped View (no nested vertical FlatList inside ScrollView) */
         explicitGroups && explicitGroups.length > 0 ? (

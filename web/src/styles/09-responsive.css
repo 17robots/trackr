@@ -1564,6 +1564,20 @@
     gap: 4px;
   }
 
+  /* Single-column tables (Name + optional + button only): fill the full page width */
+  table.data-table:not(:has(th.table-prop-th)) th.table-name-th,
+  table.data-table:not(:has(th.table-prop-th)) td.table-name-cell {
+    position: static;
+    width: 100% !important;
+    max-width: none !important;
+    box-shadow: none;
+  }
+
+  table.data-table:not(:has(th.table-prop-th)) .table-name-th-inner,
+  table.data-table:not(:has(th.table-prop-th)) .table-name-cell-inner {
+    max-width: none;
+  }
+
   .data-table .editable-title-wrap {
     flex: 1 1 auto;
     min-width: 0;
