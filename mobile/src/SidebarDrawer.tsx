@@ -181,11 +181,22 @@ export function SidebarDrawer({
       PanResponder.create({
         onMoveShouldSetPanResponder: (_evt, g) =>
           g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.35,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          drawerAnim.stopAnimation();
+        },
         onPanResponderMove: (_evt, g) => {
           const progress = Math.max(0, Math.min(1, 1 + g.dx / drawerWidth));
           drawerAnim.setValue(progress);
         },
         onPanResponderRelease: (_evt, g) => {
+          if (g.dx < -drawerWidth * 0.25 || g.vx < -0.45) {
+            onClose();
+          } else {
+            onSnapOpen();
+          }
+        },
+        onPanResponderTerminate: (_evt, g) => {
           if (g.dx < -drawerWidth * 0.25 || g.vx < -0.45) {
             onClose();
           } else {

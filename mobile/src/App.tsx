@@ -165,6 +165,7 @@ function TrackrMobileInner() {
 
   // Drawer & Bottom Sheets
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerDragging, setDrawerDragging] = useState(false);
   const drawerAnim = useRef(new Animated.Value(0)).current;
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
@@ -247,7 +248,11 @@ function TrackrMobileInner() {
   const refreshPendingCountRef = useRef<(() => Promise<number>) | null>(null);
   const activePageFlushRef = useRef<(() => void) | null>(null);
   const { width: winWidth } = useWindowDimensions();
-  const drawerWidth = Math.min(316, Math.round(winWidth * 0.84));
+  const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
+  const drawerWidthRef = useRef(drawerWidth);
+  drawerWidthRef.current = drawerWidth;
 
   // MOB-BUG-13: Clean up timers on unmount
   useEffect(() => {
@@ -479,6 +484,7 @@ function TrackrMobileInner() {
   }, [drawerAnim]);
 
   const closeDrawer = useCallback(() => {
+    setDrawerDragging(false);
     Animated.timing(drawerAnim, {
       toValue: 0,
       duration: 165,
@@ -496,27 +502,41 @@ function TrackrMobileInner() {
   const edgeSwipeResponder = useMemo(
     () =>
       PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_evt, g) =>
-          !drawerOpen && g.dx > 8 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+          !drawerOpenRef.current && g.dx > 6 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
+        onMoveShouldSetPanResponderCapture: (_evt, g) =>
+          !drawerOpenRef.current && g.dx > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+        onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
-          setDrawerOpen(true);
+          drawerAnim.stopAnimation();
+          setDrawerDragging(true);
         },
         onPanResponderMove: (_evt, g) => {
-          const progress = Math.max(0, Math.min(1, g.dx / drawerWidth));
+          const w = Math.max(200, drawerWidthRef.current);
+          const progress = Math.max(0, Math.min(1, g.dx / w));
           drawerAnim.setValue(progress);
         },
         onPanResponderRelease: (_evt, g) => {
-          if (g.dx > drawerWidth * 0.25 || g.vx > 0.45) {
+          const w = Math.max(200, drawerWidthRef.current);
+          setDrawerDragging(false);
+          if (g.dx > w * 0.22 || g.vx > 0.35) {
             snapDrawerOpen();
           } else {
             closeDrawer();
           }
         },
-        onPanResponderTerminate: () => {
-          closeDrawer();
+        onPanResponderTerminate: (_evt, g) => {
+          const w = Math.max(200, drawerWidthRef.current);
+          setDrawerDragging(false);
+          if (g.dx > w * 0.22 || g.vx > 0.35) {
+            snapDrawerOpen();
+          } else {
+            closeDrawer();
+          }
         },
       }),
-    [drawerOpen, drawerAnim, drawerWidth, snapDrawerOpen, closeDrawer],
+    [drawerAnim, snapDrawerOpen, closeDrawer],
   );
 
   // Android hardware Back button: close sidebar drawer or pop tab back-stack before exiting
@@ -2887,14 +2907,13 @@ function TrackrMobileInner() {
           </ScrollView>
         )}
 
-        {/* Invisible 20px left-edge swipe catcher for pulling SidebarDrawer open */}
-        {!drawerOpen && (
-          <View
-            {...edgeSwipeResponder.panHandlers}
-            style={styles.leftEdgeSwipeCatcher}
-            pointerEvents="box-only"
-          />
-        )}
+        {/* Invisible left-edge swipe catcher for pulling SidebarDrawer open.
+            Stays mounted throughout the drag so lifting the finger always settles cleanly. */}
+        <View
+          {...edgeSwipeResponder.panHandlers}
+          style={styles.leftEdgeSwipeCatcher}
+          pointerEvents={!drawerOpen || drawerDragging ? "box-only" : "none"}
+        />
 
         {/* Sleek Floating Toast Banner above MobileNavBar */}
         {toast && (
@@ -2999,7 +3018,7 @@ function TrackrMobileInner() {
 
       {/* Trackr Slide-Over Sidebar Drawer */}
       <SidebarDrawer
-        visible={drawerOpen}
+        visible={drawerOpen || drawerDragging}
         drawerAnim={drawerAnim}
         nodes={nodes}
         currentPageId={selectedNodeId}
@@ -3652,7 +3671,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    width: 20,
+    width: 28,
     zIndex: 10,
   },
   emptyCenter: {
